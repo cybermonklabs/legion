@@ -197,8 +197,10 @@ func TestThePriorityFirstRuleBandsByResolvedPriority(t *testing.T) {
 				resolved := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "11:00"))
 				resolved.ResolvedPriority = []window.ResolvedAt{{At: at(t, "09:00"), Priority: "P0", Recorded: true}}
 				resolved.Rank = []window.RankAt{{At: at(t, "09:00"), Rank: "b"}}
+				// Release 20.42.5's rule started no issue outside the cap, so the cap of one
+				// decides which of the two starts first and the line's order alone moves it.
 				got := runFixture(t, fixtureWindow(t, 1, own, resolved), Options{
-					Admission: "test-cap+cap=1", Merge: "recorded", Priority: row.rule, Seed: 1,
+					Admission: "legion-v20.42.5+cap=1", Merge: "recorded", Priority: row.rule, Seed: 1,
 				})
 				requireIssues(t, got, row.want)
 			})

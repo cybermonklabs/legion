@@ -46,14 +46,15 @@ type piece struct {
 }
 
 // mark is one fact of an issue's work that the run places where the work puts it: a child filed
-// by the issue, a pull request of it entering a merge queue, or a read of a pull request's
-// merge state. Its moment moves with the work, so a rule that moves the issue's start moves
-// its children's filing and its conflicts with it (R2).
+// by the issue, a pull request of it entering a merge queue, a read of a pull request's merge
+// state, or the merger's ready mark on its work in merging. Its moment moves with the work, so
+// a rule that moves the issue's start moves its children's filing and its conflicts with it (R2).
 type mark struct {
 	rec   time.Time
 	child string
 	entry *queueEntry
 	read  *window.MergeStateRead
+	ready bool
 }
 
 // stage is one stretch of an issue's recorded work that runs from one arrival: the work from
@@ -81,11 +82,12 @@ type issueRun struct {
 	stages []*stage
 	stage  int
 	// piece is the piece of the stage that runs or runs next, running whether it is under way,
-	// since the moment it started running, ran how much of it has run and left how much is
-	// left of it.
+	// since the moment it started running, ended the moment the last work it ran ended, ran
+	// how much of the piece has run and left how much is left of it.
 	piece   int
 	running bool
 	since   time.Time
+	ended   time.Time
 	ran     time.Duration
 	left    time.Duration
 	// gen is the generation of the running piece: a fact the piece placed is stale once a wait
@@ -103,6 +105,9 @@ type issueRun struct {
 	// stretch is the moment the run began the run of pieces past implementing the issue is
 	// running, in which its head can conflict with its base; the zero time where it runs none.
 	stretch time.Time
+	// ready says the merger has marked the work the issue runs in merging ready: the mark the
+	// record holds inside that work, placed where the run's own work puts it.
+	ready bool
 	// slot says the issue holds one of the cap's slots and slotSince when it took it.
 	slot      bool
 	slotSince time.Time
@@ -286,35 +291,39 @@ func standing(from, to, at time.Time) bool {
 	return !from.After(at) && (to.IsZero() || at.Before(to))
 }
 
-// heldAt says whether a hold of the record stands on in at at.
-func heldAt(in *window.Issue, at time.Time) bool {
+// heldSince is when the hold of the record standing on in at at began, and whether one stands.
+func heldSince(in *window.Issue, at time.Time) (time.Time, bool) {
 	for _, hold := range in.Holds {
 		if standing(hold.Start, hold.End, at) {
-			return true
+			return hold.Start, true
 		}
 	}
-	return false
+	return time.Time{}, false
 }
 
-// gateClosedAt says whether a design gate of in stands closed at at: a gate the record
-// registered or closed and has not opened again by then. An issue with no gate event has no
-// gate, which holds nothing.
-func gateClosedAt(in *window.Issue, at time.Time) bool {
-	closed := false
+// gateClosedSince is when a design gate of in last stood closed from, and whether one stands
+// closed at at: a gate the record registered or closed and has not opened again by then. An
+// issue with no gate event has no gate, which holds nothing.
+func gateClosedSince(in *window.Issue, at time.Time) (time.Time, bool) {
+	closed := time.Time{}
 	for _, event := range in.Gates {
 		if event.At.After(at) {
 			break
 		}
 		switch event.Kind {
 		case "registered":
-			closed = !event.Open
+			if event.Open {
+				closed = time.Time{}
+				continue
+			}
+			closed = event.At
 		case "opened":
-			closed = false
+			closed = time.Time{}
 		case "closed":
-			closed = true
+			closed = event.At
 		}
 	}
-	return closed
+	return closed, !closed.IsZero()
 }
 
 // inForce is the value of a course of the window in force at at: the value of its last entry at

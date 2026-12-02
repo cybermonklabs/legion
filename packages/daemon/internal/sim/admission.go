@@ -1,0 +1,591 @@
+package sim
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/signals"
+)
+
+// This file holds the simulator's own admission rule: the value that says which issues hold one
+// of the cap's slots, which waits give a slot back, and what a pass may start, with one value
+// for each release of the record and one for the daemon's own rule.
+//
+// The rule is the simulator's own, and not the daemon's, because the daemon keeps a field only
+// for a choice it still runs: it has dropped every branch its own rule does not take, so the
+// choices the recorded releases made are no longer values the daemon can be given. The
+// simulator therefore holds each of those choices itself, written out release by release from
+// the record's own replay, so that a later change of the daemon moves no forecast of a recorded
+// window. The daemon's own value (`main`) is the one rule read from the daemon's code
+// (record.MainRule), field by field, with each choice the daemon now always makes stated below
+// as a constant beside the code that makes it; a change of that code is meant to fail the test
+// that drives the daemon and the simulator over one trace, and nothing else.
+//
+// The pass follows the daemon's own order (admit's promoteHolds): the waits of a started issue
+// are judged first, then the slots that come back, and only then the line is walked and each
+// candidate offered a slot, so a slot released at a pass is free at that pass. What a started
+// issue gives its slot back for follows blockers' waitsOf, and what the cap and the P0 bound let
+// through follows admit's capHold with record's StartsOutsideCap and CapCounted.
+
+// conflictPath is what a head that conflicts with its base does under a rule: the choice a
+// release made, which the moves its record holds show.
+type conflictPath string
+
+const (
+	// conflictMergeForward is the daemon's own: the issue keeps its phase and the base is merged
+	// forward, the merger being asked past the review.
+	conflictMergeForward conflictPath = "merge-forward"
+	// conflictMovesBack moves the issue back to implementing as a conflict.
+	conflictMovesBack conflictPath = "moves-back"
+	// conflictChecksRed moves the issue back to implementing as red checks, release 19.57.3's
+	// one path for a conflicting head.
+	conflictChecksRed conflictPath = "checks-red"
+	// conflictImplementerMergesForward keeps the phase in every phase and asks the implementer
+	// at once to merge the base forward, accepting, retro and merging included.
+	conflictImplementerMergesForward conflictPath = "implementer-merges-forward"
+)
+
+// The choices the daemon now always makes, which record.SlotRule holds no field for because the
+// daemon runs no other branch of them. Each names the daemon's code that makes it, so that a
+// reader of a run knows what the simulator's `main` ran and where to read it.
+const (
+	// alwaysChildrenWaitGivesBack: a started parent that waits on its open Dispatch children
+	// gives its slot back for the wait, whatever rule it runs under; blockers' waitsOf adds
+	// each open child of record.LineFacts.ChildWaits with no field to read.
+	alwaysChildrenWaitGivesBack = true
+	// alwaysStopsPhase: an open Dispatch child of a started parent stops the phase under way and
+	// moves the parent into awaiting_children, which keeps no slot, in place of each start the
+	// child holds; the parent comes back as the step its return takes (admit's childrenWaits,
+	// record's StartedParents and ReturnStep).
+	alwaysStopsPhase = true
+	// alwaysOpenChildHoldsAcceptance: an open Dispatch child of an issue, and a root of any tree
+	// resting on its approval, hold the issue's acceptance (record's acceptanceHeld, read by
+	// workflow's close_root.go and retro_hold.go).
+	alwaysOpenChildHoldsAcceptance = true
+	// alwaysMergesForward: a head that conflicts with its base keeps its phase while the base is
+	// merged forward (workflow's merge_forward.go, classify's decisions.go).
+	alwaysMergesForward = conflictMergeForward
+	// neverReleasesAtReady: no slot goes back at the merger's ready mark, because the daemon
+	// keeps no slot in merging at all (record.MainRule.KeepsSlotIn leaves merging out).
+	neverReleasesAtReady = false
+	// alwaysRetroAfterClose: the close of an issue whose newest run started and had no retro
+	// opens that retro after the close (workflow's retroAtClose, in retro.go and linger.go).
+	alwaysRetroAfterClose = true
+	// alwaysDefersConflictForRound: a confirmed conflict in testing or reviewing leaves the
+	// round to go on at the conflicting head (classify's ConflictDefersForRound).
+	alwaysDefersConflictForRound = true
+)
+
+// priorityP0 is the priority an issue admission starts outside the cap stands at, the one
+// Dispatch resolved for it where the window holds one and its own otherwise (IssueState.Priority,
+// record.Issue.StartsNow).
+const priorityP0 = "P0"
+
+// allowanceCrossing names the back-off's own crossing among the signals' (signals.Crossing): the
+// moment its allowance next rises, which is no signal's reading.
+const allowanceCrossing = "allowance"
+
+// slotRule is one rule of which issues hold one of the cap's admission slots and how the waiting
+// line gives them out. It is a value with a name: a run names one and every pass of that run is
+// decided by it, so two runs under two rules can run at once in one process.
+type slotRule struct {
+	// name is the rule's name, the word a caller picks it by.
+	name string
+	// keepsSlotIn is every phase in which an issue the daemon has started keeps its slot. A
+	// phase it leaves out holds none, and a start of such a phase waits for no slot.
+	keepsSlotIn []phase.Phase
+	// linkWaitGivesBack says whether a started issue that waits on an unfinished blocked_by link
+	// gives its slot back for the wait, and childrenWaitGivesBack whether a started parent that
+	// waits on its open children does.
+	linkWaitGivesBack     bool
+	childrenWaitGivesBack bool
+	// waitStopsPhase says whether a wait on another issue, on children or on a person stops the
+	// work under way: where it does, what is left of the work starts again from where it
+	// stopped when the issue comes back.
+	waitStopsPhase bool
+	// openChildHoldsAcceptance says whether a child of an issue that is still open holds the
+	// issue's acceptance. The run reads the acceptance the record shows, so the field says which
+	// of the two the window's own moves were recorded under.
+	openChildHoldsAcceptance bool
+	// conflict is what a head that conflicts with its base does under the rule. The run reads
+	// the moves the record shows, so the field says which path those moves were recorded under.
+	conflict conflictPath
+	// releaseAtReady says whether an issue in merging gives its slot back at the merger's ready
+	// mark, the completion of the merger's own work while the issue waits for the merge itself.
+	// It is read only under a rule that keeps a slot in merging.
+	releaseAtReady bool
+	// startsNow says whether an issue the line reads as P0 starts outside the cap and holds its
+	// slot there: the cap then counts the holders below P0 alone, and the P0 bound in force
+	// limits how many P0 issues hold a slot at once.
+	startsNow bool
+	// retroAfterClose says whether the close of an issue whose newest run started and had no
+	// retro opens that retro after the close, and conflictDefersForRound whether a conflict in
+	// testing or reviewing leaves the round to go on at the conflicting head. The run reads the
+	// work the record shows, so each says which choice that record was written under.
+	retroAfterClose        bool
+	conflictDefersForRound bool
+	// cap is the most slots the rule gives below P0 and p0Bound the most P0 issues that hold one
+	// outside the cap at once, each nil where the rule reads the window's own in force at the
+	// pass.
+	cap     *int
+	p0Bound *int
+	// signals is the mode in which a pass admits a start below P0 by the signals, and limits the
+	// limit set on each signal by name; a signal with no limit holds nothing.
+	signals signals.Mode
+	limits  map[string]float64
+}
+
+// keepsSlot says whether an issue standing at at keeps one of the cap's slots under r.
+func (r slotRule) keepsSlot(at phase.Phase) bool { return slices.Contains(r.keepsSlotIn, at) }
+
+// WaitStopsPhase answers whether a wait on another issue, on children or on a person stops the
+// work under way under r.
+func (r slotRule) WaitStopsPhase() bool { return r.waitStopsPhase }
+
+// Pass answers the slots that come back at p and the issues of the line that start, in the
+// daemon's own order: each holder is judged first and the slots that come back are named, then
+// the line is walked and each candidate offered a slot against the holders that are left.
+//
+// A holder gives its slot back where it stands in a phase the rule keeps none in, where the rule
+// gives it back at the merger's ready mark and the mark has come, or where it waits on another
+// issue through a wait the rule gives the slot back for. A candidate that holds a slot already,
+// or that stands in a phase keeping none, takes nothing from the cap and so is never held by it.
+// Any other candidate the line reads as P0 starts outside the cap under a rule that says so,
+// while fewer P0 issues than the bound in force hold a slot, or always where no bound is in
+// force. Every other candidate starts while the holders the cap counts leave a slot free, which
+// under a rule that admits by signals is the ceiling, or the back-off's allowance, with each
+// signal that has a limit under it. A cap that admits nothing starts nothing at all.
+func (r slotRule) Pass(p Pass) Decision {
+	var decision Decision
+	capped, urgent := 0, 0
+	for _, state := range p.Holding {
+		switch {
+		case r.givesBack(state):
+			decision.Release = append(decision.Release, state.Key)
+		case r.startsOutsideCap(state):
+			urgent++
+		default:
+			capped++
+		}
+	}
+	ceiling := r.ceiling(p)
+	if ceiling <= 0 {
+		return decision
+	}
+	bound := r.bound(p)
+	var snapshot signals.Snapshot
+	if r.signals != signals.Off {
+		snapshot = r.snapshot(p)
+	}
+	for _, state := range p.Line {
+		takes := !state.Slot && r.keepsSlot(state.Phase)
+		switch {
+		case !takes:
+		case r.startsOutsideCap(state):
+			if bound > 0 && urgent >= bound {
+				continue
+			}
+			urgent++
+		case !r.lets(p.Kind, snapshot, capped, ceiling):
+			continue
+		default:
+			capped++
+		}
+		decision.Start = append(decision.Start, Start{Key: state.Key, Slot: takes})
+	}
+	return decision
+}
+
+// NextDeadline is the earliest moment at which a signal r sets a limit on would next cross it
+// with no new fact of the window, and the moment the back-off's allowance next rises under a
+// rule that backs off: the pass a rule that admits by signals asks for, so that a start held
+// only by a signal is made when the signal falls rather than at the next fact. A rule that
+// admits by no signal asks for none.
+func (r slotRule) NextDeadline(p Pass) time.Time {
+	if r.signals == signals.Off {
+		return time.Time{}
+	}
+	var crossings []signals.Crossing
+	for _, name := range signals.Names() {
+		limit, set := r.limits[name]
+		if !set {
+			continue
+		}
+		if moment, due := p.Signals.Next(name, limit); due {
+			crossings = append(crossings, signals.Crossing{Signal: name, At: moment})
+		}
+	}
+	if r.signals == signals.Backoff {
+		if moment, due := signals.NextRise(r.ceiling(p), p.Signals.Setbacks(), p.At); due {
+			crossings = append(crossings, signals.Crossing{Signal: allowanceCrossing, At: moment})
+		}
+	}
+	earliest, due := signals.Earliest(crossings)
+	if !due {
+		return time.Time{}
+	}
+	return earliest.At
+}
+
+// givesBack says whether the slot of the holder state comes back at the pass.
+func (r slotRule) givesBack(state IssueState) bool {
+	switch {
+	case !r.keepsSlot(state.Phase):
+		return true
+	case r.releaseAtReady && state.Phase == phase.Merging && state.Ready:
+		return true
+	case state.WaitKind == waitLink:
+		return r.linkWaitGivesBack
+	case state.WaitKind == waitChildren:
+		return r.childrenWaitGivesBack
+	}
+	return false
+}
+
+// startsOutsideCap says whether the issue state starts outside the cap and holds its slot there
+// under r: the rule starts a P0 issue outside the cap and the line reads this one as P0.
+func (r slotRule) startsOutsideCap(state IssueState) bool {
+	return r.startsNow && state.Priority == priorityP0
+}
+
+// ceiling is the most slots the rule gives below P0 at p: its own where its name gave one, and
+// the cap the window holds in force otherwise.
+func (r slotRule) ceiling(p Pass) int {
+	if r.cap != nil {
+		return *r.cap
+	}
+	return p.Cap
+}
+
+// bound is the most P0 issues that hold a slot outside the cap at once at p: the rule's own
+// where its name gave one, and the window's in force otherwise. Zero is no bound in force, under
+// which every P0 issue that waits only for a slot starts.
+func (r slotRule) bound(p Pass) int {
+	if r.p0Bound != nil {
+		return *r.p0Bound
+	}
+	return p.P0Bound
+}
+
+// lets says whether a candidate below P0 that takes one of the cap's slots may take one, given
+// the holders the cap counts and the cap as a ceiling: the rule's own mode of admission by
+// signals decides it where it names one, and the cap alone otherwise.
+func (r slotRule) lets(kind PassKind, snapshot signals.Snapshot, capped, ceiling int) bool {
+	if r.signals == signals.Off {
+		return capped < ceiling
+	}
+	return signals.Decide(r.signals, signalPassKind(kind), snapshot, capped, ceiling).Lets()
+}
+
+// snapshot is what the pass reads of the signals under r: the value the run read of each signal
+// r sets a limit on, with that limit, and the memory guard's kills for a rule that backs off. A
+// signal r sets no limit on is left out, since it holds no start.
+func (r slotRule) snapshot(p Pass) signals.Snapshot {
+	snapshot := signals.Snapshot{Mode: r.signals, At: p.At, Readings: make(map[string]signals.Reading, len(r.limits))}
+	for _, name := range signals.Names() {
+		limit, set := r.limits[name]
+		if !set {
+			continue
+		}
+		snapshot.Readings[name] = signals.Reading{Value: p.Signals.Value(name), Limit: &limit}
+	}
+	if r.signals == signals.Backoff {
+		snapshot.Setbacks = p.Signals.Setbacks()
+	}
+	return snapshot
+}
+
+// signalPassKind is the kind of pass as the signals judge it: a start below P0 is admitted by
+// signals at the pass of a fact and at the pass of a signal's deadline, and never at the tick.
+func signalPassKind(kind PassKind) signals.PassKind {
+	switch kind {
+	case PassTick:
+		return signals.PassTick
+	case PassDeadline:
+		return signals.PassDeadline
+	}
+	return signals.PassEvent
+}
+
+// everyWorkflowPhase is every phase an issue the daemon had started stood in until it was done
+// under release 19.57.3: the phases a rule that keeps a started issue's slot through the whole
+// of its work keeps one in. The phase `step`, which the daemon's own rule keeps a slot in today,
+// came after each of the recorded releases.
+func everyWorkflowPhase() []phase.Phase {
+	return []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
+		phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging, phase.Held}
+}
+
+// beforeTheStepPhase is the phases releases 20.25.1, 20.42.5 and 22.14.1 kept a slot in: no slot
+// past the review and none during a wait on another issue, and no phase `step`, which came after
+// them.
+func beforeTheStepPhase() []phase.Phase {
+	return []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
+		phase.Testing, phase.Reviewing, phase.Held}
+}
+
+// windowTwoRule is the rule release 19.57.3 ran: a started issue keeps its slot in every phase
+// of the workflow until the merger's ready mark inside merging, which that release's
+// awaiting_merge was; no wait on another issue gives the slot back; red checks, that release's
+// one path for a conflicting head, move the issue back to implementing; no open child stops a
+// started parent's phase or holds its acceptance, as in every release before #4592's; no P0
+// issue starts outside the cap, as before #5488's; no close opens a retro after it, as before
+// #5630's; and a conflict in testing or reviewing is acted on there as in any earlier phase, as
+// before #6233's.
+func windowTwoRule() slotRule {
+	return slotRule{
+		name:                     "legion-v19.57.3",
+		keepsSlotIn:              everyWorkflowPhase(),
+		linkWaitGivesBack:        false,
+		childrenWaitGivesBack:    false,
+		waitStopsPhase:           false,
+		openChildHoldsAcceptance: false,
+		conflict:                 conflictChecksRed,
+		releaseAtReady:           true,
+		startsNow:                false,
+		retroAfterClose:          false,
+		conflictDefersForRound:   false,
+	}
+}
+
+// windowOneRule is the rule releases 20.25.1 and 20.42.5 ran: the slot choices the daemon still
+// makes — no slot past the review and none during a wait on another issue — and a head that
+// conflicts with its base moving back to implementing, where the daemon now keeps the phase and
+// merges the base forward. Its other choices are those of every release before #4592's, #5488's,
+// #5630's and #6233's.
+func windowOneRule() slotRule {
+	return slotRule{
+		name:                     "legion-v20.42.5",
+		keepsSlotIn:              beforeTheStepPhase(),
+		linkWaitGivesBack:        true,
+		childrenWaitGivesBack:    true,
+		waitStopsPhase:           false,
+		openChildHoldsAcceptance: false,
+		conflict:                 conflictMovesBack,
+		releaseAtReady:           false,
+		startsNow:                false,
+		retroAfterClose:          false,
+		conflictDefersForRound:   false,
+	}
+}
+
+// windowThreeRule is the rule release 22.14.1 ran: those same slot choices, and the conflict
+// path of #4464 without #4979's — a conflicting head keeps its phase in every phase, accepting,
+// retro and merging included, and the implementer is asked at once to merge the base forward,
+// where the daemon now leaves a conflict past the review to wait for merging and asks the merger
+// there. Its other choices are those of every release before #4592's, #5488's, #5630's and
+// #6233's.
+func windowThreeRule() slotRule {
+	return slotRule{
+		name:                     "legion-v22.14.1",
+		keepsSlotIn:              beforeTheStepPhase(),
+		linkWaitGivesBack:        true,
+		childrenWaitGivesBack:    true,
+		waitStopsPhase:           false,
+		openChildHoldsAcceptance: false,
+		conflict:                 conflictImplementerMergesForward,
+		releaseAtReady:           false,
+		startsNow:                false,
+		retroAfterClose:          false,
+		conflictDefersForRound:   false,
+	}
+}
+
+// mainRuleFrom is the daemon's own rule as the simulator runs it, read from the value the daemon
+// is built with: the phases that keep a slot, whether a link wait gives the slot back, whether a
+// P0 issue starts outside the cap and the mode it admits by signals in are read from main
+// itself, so a change of any of them in the daemon changes the rule the simulator runs; every
+// other choice is one the daemon now always makes, stated above as a constant with the code that
+// makes it.
+//
+// The order of the line that main also names (record.SlotRule.Order, the work that came back
+// first and the rest by rank, banded by the priority the daemon's line always bands by) is not a
+// choice of this rule: a run orders its line by the priority rule it names, and the rule that
+// orders it as the daemon's line stands is `priority-first`.
+func mainRuleFrom(main record.SlotRule) slotRule {
+	return slotRule{
+		name:                     main.Name,
+		keepsSlotIn:              slices.Clone(main.KeepsSlotIn),
+		linkWaitGivesBack:        main.LinkWaitGivesBack,
+		childrenWaitGivesBack:    alwaysChildrenWaitGivesBack,
+		waitStopsPhase:           alwaysStopsPhase,
+		openChildHoldsAcceptance: alwaysOpenChildHoldsAcceptance,
+		conflict:                 alwaysMergesForward,
+		releaseAtReady:           neverReleasesAtReady,
+		startsNow:                main.StartsNow,
+		retroAfterClose:          alwaysRetroAfterClose,
+		conflictDefersForRound:   alwaysDefersConflictForRound,
+		signals:                  main.Signals,
+	}
+}
+
+// with is r as the parameters a rule's name gave change it: the cap, the P0 bound, which waits
+// give the slot back, the mode of admission by signals and the limit on each signal. It refuses
+// a value the rule cannot take, and a limit set under a rule that admits by no signal, which
+// would decide nothing.
+func (r slotRule) with(given Params) (AdmissionRule, error) {
+	if value, ok := given["cap"]; ok {
+		slots, err := wholeAtLeast(value, "cap", 0)
+		if err != nil {
+			return nil, err
+		}
+		r.cap = &slots
+	}
+	if value, ok := given["p0bound"]; ok {
+		bound, err := wholeAtLeast(value, "p0bound", 1)
+		if err != nil {
+			return nil, err
+		}
+		r.p0Bound = &bound
+	}
+	if value, ok := given["waits"]; ok {
+		link, children, err := waitsGivingBack(value)
+		if err != nil {
+			return nil, err
+		}
+		r.linkWaitGivesBack, r.childrenWaitGivesBack = link, children
+	}
+	if value, ok := given["signals"]; ok {
+		mode, err := modeNamed(value)
+		if err != nil {
+			return nil, err
+		}
+		r.signals = mode
+	}
+	limits, err := limitsGiven(given)
+	if err != nil {
+		return nil, err
+	}
+	if len(limits) > 0 {
+		if r.signals == signals.Off {
+			return nil, fmt.Errorf("it sets a limit on %s and admits by no signal; give signals=ceiling or signals=backoff",
+				list(slices.Sorted(maps.Keys(limits))))
+		}
+		r.limits = limits
+	}
+	return r, nil
+}
+
+// wholeAtLeast is the whole number of at least least that the parameter name was given, or the
+// refusal of a value that is none.
+func wholeAtLeast(value, name string, least int) (int, error) {
+	whole, err := strconv.Atoi(value)
+	if err != nil || whole < least {
+		return 0, fmt.Errorf("%s is %q, not a whole number of %d or more", name, value, least)
+	}
+	return whole, nil
+}
+
+// waitsGivingBack is which waits on another issue give the slot back under a rule whose name
+// gives `waits`: `none`, `link`, `children` or `link,children`, in either order. The parts are
+// separated by a comma because a `+` separates the parameters of a name.
+func waitsGivingBack(value string) (link, children bool, err error) {
+	if value == "none" {
+		return false, false, nil
+	}
+	for part := range strings.SplitSeq(value, ",") {
+		switch part {
+		case waitLink:
+			link = true
+		case waitChildren:
+			children = true
+		default:
+			return false, false, fmt.Errorf("waits is %q; it names none, link, children or link,children", value)
+		}
+	}
+	return link, children, nil
+}
+
+// modeNamed is the mode of admission by signals that value names.
+func modeNamed(value string) (signals.Mode, error) {
+	switch value {
+	case "off":
+		return signals.Off, nil
+	case string(signals.Ceiling):
+		return signals.Ceiling, nil
+	case string(signals.Backoff):
+		return signals.Backoff, nil
+	}
+	return "", fmt.Errorf("signals is %q; it names off, ceiling or backoff", value)
+}
+
+// limitsGiven is the limit set on each signal by the parts `limit.<signal>=<value>` of a rule's
+// name, refusing a value that is no number and one outside the signal's own range
+// (signals.CheckLimit).
+func limitsGiven(given Params) (map[string]float64, error) {
+	var limits map[string]float64
+	for _, name := range signals.Names() {
+		value, ok := given["limit."+name]
+		if !ok {
+			continue
+		}
+		limit, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return nil, fmt.Errorf("the limit of %s is %q, which is no number", name, value)
+		}
+		if err := signals.CheckLimit(name, limit); err != nil {
+			return nil, err
+		}
+		if limits == nil {
+			limits = make(map[string]float64, len(signals.Names()))
+		}
+		limits[name] = limit
+	}
+	return limits, nil
+}
+
+// admissionParams is the parameters every admission rule takes in its name, the ones the spec's
+// R1 gives: the cap, the P0 bound, which waits give the slot back, and admission by signals with
+// a limit for each signal of R11.
+func admissionParams() []Param {
+	params := []Param{
+		{Name: "cap", Doc: "the most slots below P0 the rule gives at once, in place of the window's own cap"},
+		{Name: "p0bound", Doc: "the most P0 issues holding a slot outside the cap, in place of the window's own bound"},
+		{Name: "waits", Doc: "which waits on another issue give the slot back: none, link, children or link,children"},
+		{Name: "signals", Doc: "how a start below P0 is admitted by the signals: off, ceiling or backoff"},
+	}
+	for _, name := range signals.Names() {
+		params = append(params, Param{
+			Name: "limit." + name,
+			Doc:  "the limit at which the " + name + " signal holds a start below P0",
+		})
+	}
+	return params
+}
+
+func init() {
+	for _, each := range []struct {
+		doc  string
+		read func() slotRule
+	}{
+		{
+			doc:  "release 19.57.3: a slot kept in every phase until the merger's ready mark, no wait giving it back, red checks for a conflicting head",
+			read: windowTwoRule,
+		},
+		{
+			doc:  "releases 20.25.1 and 20.42.5: no slot past the review, a link or children wait giving it back, a conflicting head moved back to implementing",
+			read: windowOneRule,
+		},
+		{
+			doc:  "release 22.14.1: those slot choices, and a conflicting head whose implementer merges the base forward at once in every phase",
+			read: windowThreeRule,
+		},
+		{
+			doc:  "the daemon's own rule, read from the value the daemon is built with (record.MainRule)",
+			read: func() slotRule { return mainRuleFrom(record.MainRule) },
+		},
+	} {
+		mustRegister(Admission, Rule[AdmissionRule]{
+			Name:   each.read().name,
+			Doc:    each.doc,
+			Params: admissionParams(),
+			New:    func(given Params) (AdmissionRule, error) { return each.read().with(given) },
+		})
+	}
+}

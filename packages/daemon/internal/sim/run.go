@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -124,7 +125,8 @@ func (q *eventQueue) Pop() any {
 }
 
 // queueEntry is one stay of a pull request in a repository's merge queue as a run runs it: the
-// facts the record gave the stay, and the moment it entered the queue in the run.
+// facts the record gave the stay, the moment it entered the queue in the run, and the place of
+// its own wait among the waits the queue signal reads (signalsRun.queued).
 type queueEntry struct {
 	repo         string
 	pullRequest  int
@@ -135,6 +137,7 @@ type queueEntry struct {
 	merged       bool
 	cause        string
 	entered      time.Time
+	wait         int
 }
 
 // read is the entry as a merge rule reads it.
@@ -217,6 +220,11 @@ type run struct {
 	// issue's waiters by its blocked_by links.
 	children map[string][]childLink
 	blocking map[string][]blockLink
+	// signals is the window's record of the signals of R11 as this run reads them, with the
+	// state the run's own work adds to them, and idle the scratch the idle signal's holders
+	// are read into, so that no pass allocates one.
+	signals *signalsRun
+	idle    []time.Time
 	// deadline is the moment a pass of kind deadline is scheduled at, so that a rule naming the
 	// same moment at each pass gets one pass.
 	deadline time.Time
@@ -237,6 +245,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		children:  map[string][]childLink{},
 		blocking:  map[string][]blockLink{},
 	}
+	r.signals = newSignalsRun(w)
 	r.conflicts = newConflicts(w, opts.Conflicts, r.draws.of(DrawConflict))
 	r.keys = slices.Sorted(maps.Keys(w.Issues))
 	for _, key := range r.keys {
@@ -252,6 +261,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	}
 	r.repos = slices.Sorted(maps.Keys(w.Repositories))
 	r.readQueues()
+	r.readReady()
 	r.readReads()
 	r.readFilings()
 	r.scheduleFacts()
@@ -279,6 +289,25 @@ func (r *run) readQueues() {
 				stage := markStage(iss, stay.Entered)
 				stage.marks = append(stage.marks, mark{rec: stay.Entered, entry: entry})
 			}
+		}
+	}
+}
+
+// readReady reads the merger's ready marks of each issue as facts of the work that holds them:
+// the mark falls inside the issue's work in merging, so a rule that moves that work moves the
+// mark with it, and a rule that gives the slot back at the mark gives it back where the run's
+// own work puts it. A mark of an issue the run runs no work of falls at the moment the record
+// shows.
+func (r *run) readReady() {
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		for _, ready := range iss.in.Timeline.Ready {
+			if len(iss.stages) == 0 {
+				r.schedule(event{at: ready, kind: PassReady, issue: key})
+				continue
+			}
+			stage := markStage(iss, ready)
+			stage.marks = append(stage.marks, mark{rec: ready, ready: true})
 		}
 	}
 }
@@ -444,6 +473,12 @@ func (r *run) apply(ev event) bool {
 		if ev.source != "" {
 			r.fileChild(ev.issue, ev.at)
 		}
+	case PassReady:
+		iss := r.issues[ev.issue]
+		if iss == nil || !r.placed(ev) {
+			return false
+		}
+		iss.ready = true
 	case PassMergeState:
 		iss := r.issues[ev.issue]
 		if iss == nil || !r.placed(ev) {
@@ -498,6 +533,7 @@ func (r *run) pass(kind PassKind) {
 		Cap:     r.capAt(r.now),
 		P0Bound: r.boundAt(r.now),
 		Draw:    r.draws.of(DrawAdmission),
+		Signals: Signals{run: r, at: r.now},
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]
@@ -505,7 +541,7 @@ func (r *run) pass(kind PassKind) {
 		if !iss.slot && !due {
 			continue
 		}
-		waiting := r.waitingOn(iss)
+		waiting, _ := r.waitingOn(iss)
 		state := r.stateOf(iss, waiting)
 		if iss.slot {
 			p.Holding = append(p.Holding, state)
@@ -559,9 +595,9 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 		RootRank: r.rankOf(root),
 		Arrived:  iss.arrived(),
 		Due:      due,
-		Returned: iss.started,
 		Waiting:  waiting != "",
 		WaitKind: waiting,
+		Ready:    iss.ready,
 		Slot:     iss.slot,
 		Since:    iss.slotSince,
 	}
@@ -576,8 +612,8 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 		if !waiter.exists(r.now) || r.finished(link.waiter) {
 			continue
 		}
-		seen[link.waiter] = true
-		state.Blocking = append(state.Blocking, r.stateIn(waiter, r.waitingOn(waiter), depth+1, seen))
+		waiterWait, _ := r.waitingOn(waiter)
+		state.Blocking = append(state.Blocking, r.stateIn(waiter, waiterWait, depth+1, seen))
 	}
 	return state
 }
@@ -611,7 +647,8 @@ func (r *run) rankOf(key string) string {
 // startable says whether the issue's next start may be made at the run's moment: its next work
 // has fallen due and nothing waits for it.
 func (r *run) startable(iss *issueRun) bool {
-	return r.due(iss) && r.waitingOn(iss) == ""
+	kind, _ := r.waitingOn(iss)
+	return r.due(iss) && kind == ""
 }
 
 // due says whether the issue has work left that has fallen due and is running none.
@@ -626,27 +663,32 @@ func (r *run) due(iss *issueRun) bool {
 	return !iss.dueAt.IsZero() && !r.now.Before(iss.dueAt)
 }
 
-// waitingOn is what holds the issue at the run's moment: a hold on it or on an ancestor of it, a
-// design gate of its tree standing closed, a blocked_by link whose blocker is not finished, a
-// child of it that is still open, or an ask of it that stands unanswered; "" where nothing does.
-// The holds and the gates stand at the moments the record gives them; the links, the children
-// and the asks are read against the run's own work.
-func (r *run) waitingOn(iss *issueRun) string {
+// waitingOn is what holds the issue at the run's moment and when that wait began: a hold on it
+// or on an ancestor of it, a design gate of its tree standing closed, a blocked_by link whose
+// blocker is not finished, a child of it that is still open, or an ask of it that stands
+// unanswered; "" where nothing does. The holds and the gates stand at the moments the record
+// gives them; the links, the children and the asks are read against the run's own work, so a
+// children wait begins at the later of the link and the child's own arrival in the run.
+//
+// It answers the first wait it meets, in that order. Two of them standing at once is one issue
+// that both a rule's release (slotRule.givesBack) and R6's holder state (holderFacts) read by
+// the wait the walk met first.
+func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	for at, levels := iss.key, 0; at != "" && levels < ancestorLevels; at, levels = r.parentOf(at), levels+1 {
 		in := r.w.Issues[at]
 		if in == nil {
 			break
 		}
-		if heldAt(in, r.now) {
-			return waitHeld
+		if since, held := heldSince(in, r.now); held {
+			return waitHeld, since
 		}
-		if gateClosedAt(in, r.now) {
-			return waitGate
+		if since, closed := gateClosedSince(in, r.now); closed {
+			return waitGate, since
 		}
 	}
 	for _, link := range iss.in.BlockedBy {
 		if standing(link.From, link.To, r.now) && !r.finished(link.Blocker) {
-			return waitLink
+			return waitLink, link.From
 		}
 	}
 	for _, link := range r.children[iss.key] {
@@ -654,16 +696,21 @@ func (r *run) waitingOn(iss *issueRun) string {
 		if !standing(link.from, link.to, r.now) || !held || !child.exists(r.now) {
 			continue
 		}
-		if !r.finished(link.child) {
-			return waitChildren
+		if r.finished(link.child) {
+			continue
 		}
+		since := link.from
+		if len(child.stages) > 0 && child.stages[0].arrive.After(since) {
+			since = child.stages[0].arrive
+		}
+		return waitChildren, since
 	}
 	for _, ask := range iss.in.Asks {
 		if standing(ask.Opened, ask.Answered, r.now) {
-			return waitPerson
+			return waitPerson, ask.Opened
 		}
 	}
-	return ""
+	return "", time.Time{}
 }
 
 // finished says whether the run has taken key out of the workflow: an issue of the window whose
@@ -725,6 +772,11 @@ func (r *run) startIssue(key string, slot bool) {
 func (r *run) startPiece(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
 	iss.running, iss.out = true, false
+	// The merger's ready mark stands inside one visit to merging: work of any other phase
+	// leaves it behind, and the mark of the next visit is placed by that visit's own work.
+	if current.phase != phase.Merging {
+		iss.ready = false
+	}
 	// The stretch the conflict model reads begins at the first of the pieces past implementing
 	// the issue runs, and a piece of any other phase ends it.
 	if !stretchPhase(current.phase) {
@@ -745,8 +797,7 @@ func (r *run) startPiece(iss *issueRun) {
 func (r *run) endPiece(iss *issueRun) {
 	stage := iss.current()
 	current := stage.pieces[iss.piece]
-	iss.running = false
-	iss.ran, iss.left = 0, 0
+	iss.running, iss.ended = false, r.now
 	iss.piece++
 
 	var until time.Time
@@ -777,7 +828,7 @@ func (r *run) stopWork() {
 		if !iss.running {
 			continue
 		}
-		switch r.waitingOn(iss) {
+		switch kind, _ := r.waitingOn(iss); kind {
 		case waitLink, waitChildren, waitPerson:
 			r.cutPiece(iss)
 		}
@@ -796,7 +847,7 @@ func (r *run) cutPiece(iss *issueRun) {
 	}
 	iss.ran += ran
 	iss.left -= ran
-	iss.running = false
+	iss.running, iss.ended = false, r.now
 	iss.dueAt = r.now
 	iss.gen++
 }
@@ -836,6 +887,8 @@ func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, l
 			r.schedule(event{at: when, kind: PassMerge, repo: each.entry.repo, enter: each.entry, source: iss.key, gen: gen})
 		case each.read != nil:
 			r.schedule(event{at: when, kind: PassMergeState, issue: iss.key, read: each.read, source: iss.key, gen: gen})
+		case each.ready:
+			r.schedule(event{at: when, kind: PassReady, issue: iss.key, source: iss.key, gen: gen})
 		}
 	}
 }
@@ -926,6 +979,7 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 		entry := queue.waiting[place]
 		queue.waiting = slices.Delete(queue.waiting, place, place+1)
 		entry.entered = r.now
+		entry.wait = r.signals.queued(r.now)
 		queue.entries = append(queue.entries, entry)
 		moved = true
 	}
@@ -945,6 +999,7 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 		}
 		entry := queue.entries[place]
 		queue.entries = slices.Delete(queue.entries, place, place+1)
+		r.signals.left(entry.wait, r.now)
 		if outcome.Merged {
 			queue.merged[entry.pullRequest] = true
 		}
@@ -1001,7 +1056,8 @@ func (r *run) ranks(repo *window.Repository) map[string]int {
 			continue
 		}
 		seen[pull.Issue] = true
-		line = append(line, r.stateOf(iss, r.waitingOn(iss)))
+		waiting, _ := r.waitingOn(iss)
+		line = append(line, r.stateOf(iss, waiting))
 	}
 	return places(r.priority, line)
 }
@@ -1066,6 +1122,7 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	iss.out = true
 	iss.stage++
 	iss.started, iss.piece, iss.ran, iss.left, iss.stretch = false, 0, 0, 0, time.Time{}
+	iss.ready = false
 	iss.dueAt = time.Time{}
 	if next := iss.current(); next != nil {
 		iss.dueAt = next.arrive
@@ -1123,6 +1180,8 @@ func (r *run) result(opts Options) Result {
 		Seed:      opts.Seed,
 		Issues:    make(map[string]IssueResult, len(r.keys)),
 		Conflicts: r.conflicts.report(),
+		// The signals the window records nowhere, which gave no reading at any pass.
+		UnrecordedSignals: r.signals.unrecorded,
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]

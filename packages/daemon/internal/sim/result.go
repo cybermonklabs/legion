@@ -16,6 +16,11 @@ type Result struct {
 	// Conflicts is what the run decided of each conflict question it met, with the count of
 	// each kind of decision (R2).
 	Conflicts ConflictReport `json:"conflicts"`
+	// UnrecordedSignals names each signal of R11 that the window records nowhere, in R11's
+	// order: a signal with no record gives no reading at any pass, and a reading the window
+	// does not hold holds no start, whatever limit a rule sets on it. A window collected over a
+	// span whose deployment kept no record of the provider's minutes names the provider here.
+	UnrecordedSignals []string `json:"unrecordedSignals,omitempty"`
 }
 
 // IssueResult is one issue's run: when it first started, each of the cap's slots it took and

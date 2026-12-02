@@ -38,6 +38,10 @@ const (
 	PassDue PassKind = "due"
 	// PassSegment is the end of a work segment.
 	PassSegment PassKind = "segment"
+	// PassReady is the merger's ready mark on the work an issue runs in merging: the merger's
+	// completion of its own work, which records the head it stands on, while the issue waits
+	// in merging for the merge itself.
+	PassReady PassKind = "ready"
 	// PassMerge is an entry of a merge queue leaving it, merged or removed.
 	PassMerge PassKind = "merge"
 	// PassMergeState is a recorded read of a pull request's merge state, at the moment the
@@ -57,7 +61,8 @@ const (
 // loop takes first, and it never changes, so one window and one seed give one run.
 var PassKinds = []PassKind{
 	PassBoot, PassArrival, PassLink, PassGate, PassHold, PassPriority,
-	PassWaitEnd, PassWaitStart, PassDue, PassSegment, PassMerge, PassMergeState, PassDeadline, PassTick,
+	PassWaitEnd, PassWaitStart, PassDue, PassSegment, PassReady, PassMerge, PassMergeState,
+	PassDeadline, PassTick,
 }
 
 // IssueState is what a rule reads of one issue at a pass.
@@ -97,6 +102,10 @@ type IssueState struct {
 	// WaitKind is what it waits on ("link", "children" or "person"), "" where it waits on
 	// nothing.
 	WaitKind string
+	// Ready says the merger has marked the work the issue runs in merging ready: its own work
+	// is over and the issue waits in merging for the merge itself. A rule that gives the slot
+	// back at that mark reads it.
+	Ready bool
 	// Slot says the issue holds one of the cap's slots, and Since when it took it.
 	Slot  bool
 	Since time.Time
@@ -132,6 +141,10 @@ type Pass struct {
 	// Draw is the run's source of admission draws, seeded by the run's seed on a stream of its
 	// own: a draw here moves no draw of another kind.
 	Draw *rand.Rand
+	// Signals is what the run read of the signals at the pass, which a rule that admits by
+	// them reads and every other rule leaves alone: the run works out a reading only where a
+	// rule asks for one.
+	Signals Signals
 }
 
 // AdmissionRule decides, at each pass, which slots come back and which issues of the line

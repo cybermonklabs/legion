@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T08:00:00Z",
+  "to": "2001-03-05T20:00:00Z",
+  "parts": [
+    {
+      "from": "2001-03-05T08:00:00Z",
+      "to": "2001-03-05T20:00:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "0000000000000000000000000000000000000000",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "caps": [{ "at": "2001-03-05T08:00:00Z", "cap": 2 }],
+  "tickInterval": "2h0m0s",
+  "issues": {
+    "ACME-1": {
+      "key": "ACME-1",
+      "project": "ACME",
+      "priority": [{ "at": "2001-03-05T09:00:00Z", "priority": "P1" }],
+      "rank": [{ "at": "2001-03-05T09:00:00Z", "rank": "a" }],
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "timeline": {
+        "segments": [
+          {
+            "phase": "planning",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T12:00:00Z",
+            "endedBy": "move"
+          }
+        ]
+      }
+    },
+    "ACME-2": {
+      "key": "ACME-2",
+      "project": "ACME",
+      "priority": [{ "at": "2001-03-05T09:00:00Z", "priority": "P2" }],
+      "rank": [{ "at": "2001-03-05T09:00:00Z", "rank": "b" }],
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-05T10:00:00Z", "labels": ["legion"] }],
+      "timeline": {
+        "segments": [
+          {
+            "phase": "planning",
+            "start": "2001-03-05T10:00:00Z",
+            "end": "2001-03-05T12:00:00Z",
+            "endedBy": "move"
+          }
+        ]
+      }
+    }
+  }
+}

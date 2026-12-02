@@ -1,0 +1,103 @@
+package sim
+
+import (
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// This file is the spec's R6 read over a run's own work: what each holder of one of the cap's
+// admission slots is doing with it. The deployment reads it from its store
+// (record.HolderStateOf) and a run reads it from the work it runs, in the same words and by the
+// same precedence, so that a reading of production and a reading of a simulation say the same
+// thing of the same holder. The idle signal of R11 counts the holders this reading leaves idle
+// (signals.IdleShare), and the measures of R4 count their hours.
+
+// holderFacts is what a run knows at its own moment of one issue that holds a slot. A zero
+// moment is a fact that does not stand: the holder runs no work, nothing holds it, it waits on
+// nobody. A run finds at most one wait of a holder, the first its own walk meets (run.waitingOn),
+// so the precedence below decides between two waits only where a caller gives two.
+type holderFacts struct {
+	// working is when the work under way began, which is a turn of one of the issue's roles.
+	working time.Time
+	// held is when the hold standing on the issue, or on an ancestor of it, began.
+	held time.Time
+	// person is when its wait on a person began: an unanswered ask of it, or its design gate
+	// standing closed.
+	person time.Time
+	// issue is when its wait on another issue began: an unfinished blocked_by link, or a child
+	// of it that is still open.
+	issue time.Time
+	// took is when it took the slot it holds now, and ended when the last work it ran ended,
+	// the zero time where none has.
+	took  time.Time
+	ended time.Time
+}
+
+// state is the holder's state and the moment it entered it: the first of record.HolderStates
+// that holds for it, as R6 gives the five. Work under way stands before every wait, because the
+// turn is what the slot is being spent on; a hold stands before a wait on a person, and that
+// before a wait on another issue. A holder none of the four is true of is idle, from the later
+// of the end of its last work and the moment it took this slot: work that ended before it took
+// this slot, work of a run it had before it was admitted again, is no idle time of this slot's.
+//
+// The daemon reads two further facts into these states that no recorded window holds, so a run
+// reads neither: a start or a task of one of the holder's roles on its way, which it counts as
+// working (record.HolderFacts.Starting and PendingTasks), and a claim nothing will wake, which
+// it counts as stopped beside a held phase (record.HolderFacts.Stranded). A run reads working
+// from the work under way and stopped from the hold alone.
+func (f holderFacts) state() (record.HolderState, time.Time) {
+	switch {
+	case !f.working.IsZero():
+		return record.HolderWorking, f.working
+	case !f.held.IsZero():
+		return record.HolderStopped, f.held
+	case !f.person.IsZero():
+		return record.HolderPerson, f.person
+	case !f.issue.IsZero():
+		return record.HolderIssue, f.issue
+	}
+	since := f.took
+	if f.ended.After(since) {
+		since = f.ended
+	}
+	return record.HolderIdle, since
+}
+
+// holderFacts is what the run knows of the holder iss at the run's moment: the work it runs, the
+// wait that stands over it, the slot it holds and the end of the work it last ran.
+func (r *run) holderFacts(iss *issueRun) holderFacts {
+	facts := holderFacts{took: iss.slotSince, ended: iss.ended}
+	if iss.running {
+		facts.working = iss.since
+	}
+	kind, since := r.waitingOn(iss)
+	switch kind {
+	case waitHeld:
+		facts.held = since
+	case waitGate, waitPerson:
+		facts.person = since
+	case waitLink, waitChildren:
+		facts.issue = since
+	}
+	return facts
+}
+
+// idleHolders is how many of the cap's slots the run's issues hold at its moment, and the moment
+// each holder standing idle became idle: what the idle signal is read from (signals.IdleAt). The
+// moments are kept in a slice of the run's own, so no pass allocates one.
+func (r *run) idleHolders() (int, []time.Time) {
+	holders := 0
+	r.idle = r.idle[:0]
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		if !iss.slot {
+			continue
+		}
+		holders++
+		if state, since := r.holderFacts(iss).state(); state == record.HolderIdle {
+			r.idle = append(r.idle, since)
+		}
+	}
+	return holders, r.idle
+}

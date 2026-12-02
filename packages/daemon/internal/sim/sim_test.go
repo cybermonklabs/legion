@@ -258,9 +258,10 @@ func startInOrder(p Pass, slots int, takes func(IssueState) bool) Decision {
 	return decision
 }
 
-// capRule is the admission rule of these tests while the simulator's own, read from the record's
-// releases, come with the step that builds them: it starts the issues of the line up to a cap,
-// every phase but accepting, retro and merging keeps its slot, and no wait gives a slot back.
+// capRule is a rule no release of the record ran, which these tests keep because they need one:
+// it starts the issues of the line up to a cap, every phase but accepting, retro and merging
+// keeps its slot, no wait gives a slot back, and whether a wait stops the phase is a parameter
+// of its name, which no rule value of the record's releases makes a choice of.
 type capRule struct {
 	slots int
 	stops bool
@@ -452,11 +453,13 @@ func TestARuleRegisteredInATestFileRunsByName(t *testing.T) {
 			},
 		},
 		{
-			// The same window with the oldest arrival first and the record's own merges: the
-			// three issues start in key order as the cap frees a slot, and each pull request
-			// leaves the queue at the moment the record shows.
-			name:      "the rules the simulator registers",
-			admission: "test-cap+cap=1", merge: "recorded", priority: "test-arrival",
+			// The same window under a rule a release of the record ran, the oldest arrival
+			// first and the record's own merges: the three issues start in key order as the
+			// cap frees a slot, and each pull request leaves the queue at the moment the
+			// record shows. Release 20.42.5 started no P0 issue outside the cap, so the cap of
+			// one holds the two P0 issues of the window as it holds any other.
+			name:      "a rule the simulator registers",
+			admission: "legion-v20.42.5+cap=1", merge: "recorded", priority: "test-arrival",
 			want: map[string]IssueResult{
 				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "13:00"),
 				"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "14:00"),

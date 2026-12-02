@@ -1,8 +1,9 @@
 // Command legion-sim simulates a recorded window of a Legion project's work under admission,
 // merge and priority rules picked by name (internal/sim): a dev tool of its own, which the legion
 // CLI neither holds nor imports, with all of its state in memory. Its commands include `rules`,
-// which lists the rules a caller can pick, and `build`, which turns a raw directory into a
-// compressed format-1 window file.
+// which lists the rules a caller can pick, `build`, which turns a raw directory into a
+// compressed format-1 window file, and `run`, which runs one window file under one rule of each
+// kind.
 // Its command line keeps the rules cmd/legion's does, which packages/envoy/clitest checks: help
 // on every command, a usage error that names the word it refuses and exits 2, flags read after a
 // positional, and completion for each shell. The helpers below that keep them follow cmd/legion's
@@ -63,6 +64,7 @@ func newRoot(stdout, stderr io.Writer, rules *sim.Registry) *cobra.Command {
 		newRulesCommand(stdout, rules),
 		newCollectCommand(stdout),
 		newBuildCommand(stdout),
+		newRunCommand(stdout, rules),
 	)
 	root.SetOut(stdout)
 	root.SetErr(stderr)

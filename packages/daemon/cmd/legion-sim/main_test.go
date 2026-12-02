@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -239,4 +241,72 @@ func TestLegionSimBuildWritesAWindowAndPrintsSha256AndSize(t *testing.T) {
 	if w.Project != "ACME" || w.Format != window.Format {
 		t.Fatalf("built window has project=%q format=%d", w.Project, w.Format)
 	}
+}
+
+// `legion-sim run --window <file> --admission <rule> --merge <rule> --priority <rule> --seed <n>`
+// runs one window under one rule of each kind picked by name and prints what became of each of
+// its issues; with --json it writes the run's result as a value that reads back as one. The
+// window of testdata holds two issues that reach the line at the same moment and plan for two
+// hours each, so a cap of one makes the second wait for the first's slot and a cap of two does
+// not: the rule the caller names decides what the command prints.
+func TestLegionSimRunRunsAWindowUnderTheRulesItIsGiven(t *testing.T) {
+	t.Parallel()
+	binary := buildLegionSim(t)
+	for _, row := range []struct {
+		name      string
+		admission string
+		want      map[string]string
+	}{
+		{
+			name: "a cap of one", admission: "main+cap=1",
+			want: map[string]string{"ACME-1": "2001-03-05T10:00:00Z", "ACME-2": "2001-03-05T12:00:00Z"},
+		},
+		{
+			name: "a cap of two", admission: "main+cap=2",
+			want: map[string]string{"ACME-1": "2001-03-05T10:00:00Z", "ACME-2": "2001-03-05T10:00:00Z"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			args := []string{
+				"run", "--window", filepath.Join("testdata", "window.json"),
+				"--admission", row.admission, "--merge", "recorded", "--priority", "rank", "--seed", "1",
+			}
+			text := runLegionSim(t, binary, args...)
+			for key, start := range row.want {
+				if line := key + ": started " + start; !strings.Contains(text, line) {
+					t.Errorf("legion-sim run printed\n%s\nwant a line %q", text, line)
+				}
+			}
+			if !strings.Contains(text, "admission: "+row.admission) || !strings.Contains(text, "seed: 1") {
+				t.Errorf("legion-sim run printed\n%s\nwant the rule %s and the seed it was given", text, row.admission)
+			}
+
+			var result sim.Result
+			if err := json.Unmarshal([]byte(runLegionSim(t, binary, append(args, "--json")...)), &result); err != nil {
+				t.Fatalf("legion-sim run --json: %v", err)
+			}
+			for key, start := range row.want {
+				if got := result.Issues[key].FirstStart.UTC().Format(time.RFC3339); got != start {
+					t.Errorf("%s started at %s in the run's JSON; want %s", key, got, start)
+				}
+			}
+			if result.Rules[sim.Admission] != row.admission || result.Seed != 1 {
+				t.Errorf("the run's JSON names the rules %v and the seed %d; want %s and 1", result.Rules, result.Seed, row.admission)
+			}
+		})
+	}
+}
+
+// runLegionSim runs the built command with args and answers what it wrote, failing t for a run
+// that does not exit 0 or that writes anything on stderr.
+func runLegionSim(t *testing.T, binary string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil || stderr.Len() > 0 {
+		t.Fatalf("legion-sim %s: %v, stderr %q; want exit 0 and empty stderr", strings.Join(args, " "), err, stderr.String())
+	}
+	return stdout.String()
 }

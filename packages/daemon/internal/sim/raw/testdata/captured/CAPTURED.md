@@ -61,19 +61,21 @@ The leak check's line was read with `jsonPayload.msg:"daemon: the deployment lea
 | `log/supervise-pod-started.json` | `supervise: started a role's process in its issue pod`, an issue pod's start | 2026-12-01T20:46:59Z |
 | `log/outbox-idle-pod-released.json` | `outbox: released the idle pod of an issue, …`, its idle release | 2026-12-01T20:47:04Z |
 
-No deployed daemon writes the two lines of the spec's R9 yet, so each was captured from the test of the release branch that writes it, at its head `d05166a6d477`, in a copy of that branch (`git archive origin/legion/<KEY> | tar -x`) with `LEGION_TEST_PG_DSN` set and one `t.Logf` of the test's log buffer added in the copy, which was deleted after:
+No deployed daemon writes the lines of the spec's R9 yet, so each was captured from the test of the release branch that writes it, in a copy of that branch (`git archive <head> | tar -x`) with `LEGION_TEST_PG_DSN` set and one `t.Logf` of the test's log buffer added in the copy, which was deleted after.
+The merge-state read was captured at that branch's head `d05166a6d477`; the two pass lines were captured again at this branch's head, where a parent moved into `awaiting_children` gives its slot back with the reason `children_wait`.
 
 ```sh
-GOMAXPROCS=2 GOGC=20 go test -p=1 -count=1 -v -run '^TestAPassThatMovesASlotWritesOneRecordLine$' ./internal/admit/
+GOMAXPROCS=2 GOGC=20 go test -p=1 -count=1 -v -run '^(TestAPassThatMovesASlotWritesOneRecordLine|TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait)$' ./internal/admit/
 GOMAXPROCS=2 GOGC=20 go test -p=1 -count=1 -v -run '^TestEachReadOfAMergeStateIsLoggedWithItsHeadAndBase$' ./internal/workflow/
 ```
 
 | File | msg | Captured |
 |---|---|---|
-| `log/admission-pass-moved-slots.json` | `admission: a pass moved slots`, the line of the row that passes over candidates | 2026-12-01T20:22:46Z |
+| `log/admission-pass-moved-slots.json` | `admission: a pass moved slots`, the line of the pass that passes over candidates | 2026-12-02T05:12:25Z |
+| `log/admission-pass-children-wait.json` | the same msg, the line of the pass that takes a started parent's slot back for its open children | 2026-12-02T05:12:26Z |
 | `log/workflow-merge-state-read.json` | `workflow: GitHub's merge state of a pull request was read`, the line of a read of a head the record has left | 2026-12-01T20:23:35Z |
 
-No log store took these two in, so each is a one-entry array of `{jsonPayload}` with no timestamp.
+No log store took these three in, so each is a one-entry array of `{jsonPayload}` with no timestamp.
 
 ## New: Dispatch
 
