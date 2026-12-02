@@ -25,7 +25,7 @@ runs:
         docker run --detach --name postgres --publish 5432:5432 --env POSTGRES_PASSWORD=ci --shm-size=1g \
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-start-period 60s --health-start-interval 1s --health-interval 10s --health-timeout 5s --health-retries 5 \
           ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 \
-          postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+          postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         for _ in $(seq 120); do
           status=$(docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' postgres)
           [ "$status" = 'running starting' ] || break
