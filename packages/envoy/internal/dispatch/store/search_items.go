@@ -100,10 +100,11 @@ func documentNameExtension(name string) (stem, extension string) {
 // key the fill walks it by.
 //
 // The statement answers, in this order: id, project_key, issue_key, author as text, written_at,
-// node_kind, node_id, the two parts the name is made of (nameParts), text, and search as text;
-// the item's kind is the source's (readSearchItems). A vector's text form reads back as the same
-// vector (`::tsvector`), which is how it crosses Go to the upsert without a codec of its own, and
-// an author's jsonb does the same.
+// node_kind, node_id, the two parts the name is made of (nameParts), text, search as text, and
+// title_lexemes as text; the item's kind is the source's (readSearchItems). A vector's text form
+// reads back as the same vector (`::tsvector`), and an array's as the same array (`::text[]`),
+// which is how each crosses Go to the upsert without a codec of its own, and an author's jsonb
+// does the same.
 type searchItemSource struct {
 	kind string
 	// selected is the select list and the from clause, with no where.
@@ -130,39 +131,67 @@ type searchItemSource struct {
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and
 // where are its arm's (api/search.go searchKeywordLegsIn, searchDocumentKeywordLegIn), each text
-// the functions that make the kind's search column today, and each vector the vector today's arm
-// of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
-// the item's own search column, and a document's is its document_search vector, the whole vector
-// of its latest version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
+// the functions that make the kind's search column today, and each vector computed here by the
+// expression the kind's trigger computes it by today, so a row's vector is the one the trigger
+// wrote for the same text, and the table needs no trigger's column to fill it:
+//
+//   - an issue's, issues_search's and artifact_versions_issues_search's (20261105145242,
+//     20261124034909): issue_search_vector of its key, its title and issue_embedding_spec, the
+//     markdown of its primary document's latest version. Its title_lexemes is
+//     title_lexemes(title), which issues_search writes into issues.title_lexemes (0088); every
+//     other kind's is null.
+//   - a document's, artifact_versions_search's (20261121060636), which
+//     artifact_versions_document_search copies into document_search (20261101182454):
+//     search_vector of the empty head and search_document_text(markdown), of its latest version
+//     that holds markdown. That version is read from artifact_versions by its (artifact_id,
+//     number) key, as the trigger's guard and its `excluded.number >= document_search.number`
+//     choose the one document_search holds, and its created_at is the row's written time, as
+//     document_search's is that version's.
+//   - a comment's and a message's, comments_search's and messages_search's (0087): search_vector
+//     of the empty head and search_text(body).
+//   - an ask's, asks_search's (0087): search_vector of the empty head and search_text of the
+//     question, a space and ask_search_suffix(options, answer).
+//
+// A per-table column holds the vector its function made when the row was last written, so where
+// a later migration changed a function and rewrote no stored vector (20261121060636 changed
+// search_document_text), an item not written since can hold a vector its row here, made by the
+// function as it stands, does not equal. A document's name and slug are in its text and its name,
+// and not in its vector, as they are not in the vector today's arm matches: a vector of the two
 // beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector.
+// search_vector would then keep only the markdown's first half. A text a source uses twice, an
+// issue's spec or a post's body, is made once in a lateral (`offset 0` keeps the planner from
+// folding it back into each use). A strict function is never handed a null: a null spec is the
+// empty spec, and a null vector the empty vector.
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
 		selected: `
 		select i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
 		       i.key, i.title,
-		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
-		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text
-		  from issues i`,
+		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' || search_document_text(coalesce(spec.markdown, '')),
+		       coalesce(issue_search_vector(i.key, i.title, spec.markdown), ''::tsvector)::text,
+		       title_lexemes(i.title)::text
+		  from issues i
+		  cross join lateral (select issue_embedding_spec(i.key) as markdown offset 0) spec`,
 		key: "i.key", keyType: "text",
 		nameParts: SearchNameOfIssue,
 	},
 	{
 		kind: "document",
 		selected: `
-		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
-		       coalesce(d.search, ''::tsvector)::text
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || latest.body,
+		       coalesce(search_vector('', latest.body), ''::tsvector)::text,
+		       null
 		  from artifacts a
 		  join projects p on p.key = a.project_key
-		  join document_search d on d.artifact_id = a.id
-		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
+		  cross join lateral (
+		    select v.created_at, search_document_text(v.markdown) as body
+		      from artifact_versions v
+		     where v.artifact_id = a.id and v.markdown is not null
+		     order by v.number desc
+		     limit 1) latest`,
 		filter: `a.kind = 'doc'`,
 		key:    "a.id", keyType: "uuid",
 		nameParts: SearchNameOfDocument,
@@ -173,11 +202,13 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		select c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
-		       search_text(c.body),
-		       coalesce(c.search, ''::tsvector)::text
+		       body.text,
+		       coalesce(search_vector('', body.text), ''::tsvector)::text,
+		       null
 		  from comments c
 		  left join issues i on i.key = c.issue_key
-		  left join artifacts a on a.id = c.artifact_id`,
+		  left join artifacts a on a.id = c.artifact_id
+		  cross join lateral (select search_text(c.body) as text offset 0) body`,
 		key: "c.id", keyType: "uuid",
 	},
 	{
@@ -186,11 +217,13 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		select k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
-		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       coalesce(k.search, ''::tsvector)::text
+		       body.text,
+		       coalesce(search_vector('', body.text), ''::tsvector)::text,
+		       null
 		  from asks k
 		  left join issues i on i.key = k.issue_key
-		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
+		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+		  cross join lateral (select search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)) as text offset 0) body`,
 		key: "k.id", keyType: "uuid",
 	},
 	{
@@ -199,10 +232,12 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		select m.id::text, i.project_key, m.issue_key, m.author::text,
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
-		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
+		       body.text,
+		       coalesce(search_vector('', body.text), ''::tsvector)::text,
+		       null
 		  from messages m
-		  join issues i on i.key = m.issue_key`,
+		  join issues i on i.key = m.issue_key
+		  cross join lateral (select search_text(m.body) as text offset 0) body`,
 		key: "m.id", keyType: "uuid",
 	},
 })
@@ -258,6 +293,8 @@ type searchItem struct {
 	writtenAt                    time.Time
 	nodeKind, nodeID, name, text string
 	search                       string
+	// titleLexemes is an issue's title_lexemes as text, nil for every other kind.
+	titleLexemes *string
 }
 
 // readSearchItems runs one of source's statements and answers its rows, each of source's kind and
@@ -273,7 +310,7 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 		item := searchItem{kind: source.kind}
 		var first, second string
 		if err := rows.Scan(&item.id, &item.projectKey, &item.issueKey, &item.author, &item.writtenAt,
-			&item.nodeKind, &item.nodeID, &first, &second, &item.text, &item.search); err != nil {
+			&item.nodeKind, &item.nodeID, &first, &second, &item.text, &item.search, &item.titleLexemes); err != nil {
 			return nil, fmt.Errorf("read a %s item: %w", source.kind, err)
 		}
 		if source.nameParts != nil {
@@ -294,21 +331,23 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
 // rewrite of a row will cost an entry in the bm25 index a later release builds on the table.
 const upsertSearchItemsQuery = `
-	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
+	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search,
+	                          title_lexemes)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
-	       u.search::tsvector
+	       u.search::tsvector, u.title_lexemes::text[]
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
-	              $9::text[], $10::text[], $11::text[])
-	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
+	              $9::text[], $10::text[], $11::text[], $12::text[])
+	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search, title_lexemes)
 	on conflict (kind, id) do update
 	   set project_key = excluded.project_key, issue_key = excluded.issue_key, author = excluded.author,
 	       written_at = excluded.written_at, node_kind = excluded.node_kind, node_id = excluded.node_id,
-	       name = excluded.name, text = excluded.text, search = excluded.search
+	       name = excluded.name, text = excluded.text, search = excluded.search, title_lexemes = excluded.title_lexemes
 	 where (search_items.project_key, search_items.issue_key, search_items.author, search_items.written_at,
-	        search_items.node_kind, search_items.node_id, search_items.name, search_items.text, search_items.search)
+	        search_items.node_kind, search_items.node_id, search_items.name, search_items.text, search_items.search,
+	        search_items.title_lexemes)
 	       is distinct from
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
-	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search)`
+	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search, excluded.title_lexemes)`
 
 // upsertSearchItems writes items and answers how many rows it inserted or changed.
 func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
@@ -326,14 +365,15 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	names := make([]string, len(items))
 	texts := make([]string, len(items))
 	searches := make([]string, len(items))
+	titleLexemes := make([]*string, len(items))
 	for i, item := range items {
 		kinds[i], ids[i] = item.kind, item.id
 		projectKeys[i], issueKeys[i], authors[i] = item.projectKey, item.issueKey, item.author
 		writtenAts[i], nodeKinds[i], nodeIDs[i] = item.writtenAt, item.nodeKind, item.nodeID
-		names[i], texts[i], searches[i] = item.name, item.text, item.search
+		names[i], texts[i], searches[i], titleLexemes[i] = item.name, item.text, item.search, item.titleLexemes
 	}
 	tag, err := tx.Exec(ctx, upsertSearchItemsQuery,
-		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches)
+		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches, titleLexemes)
 	if err != nil {
 		return 0, fmt.Errorf("write %d search items: %w", len(items), err)
 	}

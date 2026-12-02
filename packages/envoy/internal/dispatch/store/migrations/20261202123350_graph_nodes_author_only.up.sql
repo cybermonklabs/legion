@@ -1,0 +1,21 @@
+-- pgmigrate:non-transactional
+-- 20261202123350_graph_nodes_author_only.up.sql — the index a read of whether one node is reserved
+-- for its author now takes.
+--
+-- The term statistics of search_items (20261202123349) count no item whose node is reserved for
+-- its author (graph_nodes.visibility = 'author', refs/visibility.go). The worker that keeps them
+-- reads that of each item it writes, and a read of the statistics leaves out, for each lexeme it
+-- reads, the counted items whose node is reserved for its author now, so a change of who may see
+-- an item counts before the worker takes it. Each read asks it of a node by the node's (kind,
+-- id). Few nodes are reserved for their author, so this index is small: a read walks those few
+-- rather than probe graph_nodes' primary key, which holds every node, once for each counted item.
+--
+-- What it locks. graph_nodes holds a node for every block of every document, so the index is a
+-- migration of its own in the form store/README.md gives for a table past the census's size limit
+-- ("A table past the census limit still takes a new index"): the concurrent build takes SHARE
+-- UPDATE EXCLUSIVE on graph_nodes, which no ordinary read or write of it waits on. It is a
+-- performance index: no constraint and no later migration depends on it. A failed build leaves
+-- an INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY and builds
+-- again on the next attempt.
+create index concurrently if not exists graph_nodes_author_only
+    on graph_nodes (kind, id) where visibility = 'author';

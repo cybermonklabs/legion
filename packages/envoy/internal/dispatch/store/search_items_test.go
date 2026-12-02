@@ -204,10 +204,11 @@ func drainSearchItems(t *testing.T, store *Store) {
 
 // searchItemRow is one row of search_items as text, column by column in
 // searchItemColumns' order, so that two readings compare as arrays.
-type searchItemRow [11]string
+type searchItemRow [12]string
 
-var searchItemColumns = [11]string{
+var searchItemColumns = [12]string{
 	"kind", "id", "project_key", "issue_key", "author", "written_at", "node_kind", "node_id", "name", "text", "search",
+	"title_lexemes",
 }
 
 // The places in searchItemRow of the columns a test reads by name.
@@ -221,16 +222,19 @@ const (
 func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
-		select kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, '', name, text, search::text
+		select kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, '', name, text, search::text,
+		       title_lexemes::text
 		  from search_items`, func(kind, first, second string) string { return second })
 }
 
 // expectedSearchItems is the row every searchable item should have, read from the live tables
-// apart from the store's own read (searchtest.ExpectedItemsQuery).
+// apart from the store's own read (searchtest.ExpectedItemsQuery), with an issue's title lexemes
+// as its issues_search trigger wrote them into issues.title_lexemes and null for every other kind.
 func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
-		select kind, id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search
+		select kind, id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search,
+		       case when kind = 'issue' then (select i.title_lexemes::text from issues i where i.key = e.id) end
 		  from (`+searchtest.ExpectedItemsQuery+`) e`, func(kind, first, second string) string {
 		switch kind {
 		case "issue":
@@ -243,8 +247,8 @@ func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchIte
 }
 
 // searchItemRows reads query's rows - kind, id, project_key, issue_key, author, written_at,
-// node_kind, node_id, two name parts, text, search - making each one's name of its parts with
-// name.
+// node_kind, node_id, two name parts, text, search, title_lexemes - making each one's name of its
+// parts with name.
 func searchItemRows(t *testing.T, store *Store, query string, name func(kind, first, second string) string) map[searchItemKey]searchItemRow {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), query)
@@ -255,10 +259,10 @@ func searchItemRows(t *testing.T, store *Store, query string, name func(kind, fi
 	read := map[searchItemKey]searchItemRow{}
 	for rows.Next() {
 		var kind, id, nodeKind, nodeID, first, second, text, search string
-		var projectKey, issueKey, author *string
+		var projectKey, issueKey, author, titleLexemes *string
 		var writtenAt time.Time
 		if err := rows.Scan(&kind, &id, &projectKey, &issueKey, &author, &writtenAt, &nodeKind, &nodeID,
-			&first, &second, &text, &search); err != nil {
+			&first, &second, &text, &search, &titleLexemes); err != nil {
 			t.Fatalf("read a search item: %v", err)
 		}
 		orNull := func(value *string) string {
@@ -272,7 +276,8 @@ func searchItemRows(t *testing.T, store *Store, query string, name func(kind, fi
 			t.Fatalf("%s %s is read twice", kind, id)
 		}
 		read[key] = searchItemRow{kind, id, orNull(projectKey), orNull(issueKey), orNull(author),
-			writtenAt.UTC().Format(time.RFC3339Nano), nodeKind, nodeID, name(kind, first, second), text, search}
+			writtenAt.UTC().Format(time.RFC3339Nano), nodeKind, nodeID, name(kind, first, second), text, search,
+			orNull(titleLexemes)}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the search items: %v", err)
@@ -816,24 +821,49 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 	}
 }
 
-// The table reads each item's text as today's keyword vector of its kind reads it, and each
-// item's vector as the vector today's arm of its kind matches. For an issue, a comment, an ask
-// with options and an answer, and a message, a row's vector is the item's own search column; a
-// document's is its document_search vector as it stands, and its text begins with its name and
-// slug, which are in its text and its name and not in its vector, as they are not in the vector
-// today's arm matches. Each text is the design's expression, which keeps an ask block out of a
-// document's text and puts search_text's space into a run of 17 underscore-joined segments. And a
-// comment whose vector would pass Postgres's 1 MB limit is written with the bounded vector
-// search_vector makes: its write and the worker's drain of it do not fail.
+// The table computes each item's vector by the expression its kind's trigger computes the
+// per-table column by (searchItemSources), so each row's vector is the one that trigger wrote,
+// and moving a reader onto the table changes none of its matches. Each of the two writers, the
+// worker's drain and the fill, writes every row so: an issue whose spec is its primary document,
+// with a second version that re-vectored it (artifact_versions_issues_search); a comment, an ask
+// with options and an answer, and a message on the issue, each equal to its own search column;
+// and a document, equal to its document_search vector and written at that version's time, among
+// them a document of several versions whose newest holds markdown and one whose newest holds
+// none, whose row is its newest version that does, the version document_search holds. An issue's
+// title_lexemes is issues.title_lexemes, and every other kind's is null.
+//
+// The table also reads each item's text as today's keyword vector of its kind reads it: a
+// document's text begins with its name and slug, which are in its text and its name and not in
+// its vector, as they are not in the vector today's arm matches, and each text is the design's
+// expression, which keeps an ask block out of a document's text and puts search_text's space into
+// a run of 17 underscore-joined segments. And a comment whose vector would pass Postgres's 1 MB
+// limit is written with the bounded vector search_vector makes: its write and each writer's
+// read of it do not fail.
 //
 // Negative control: to_tsvector of that comment's body alone raises 54000, which is asserted
 // below, so the text does pass the limit. A document vector made from its name and slug beside
 // its markdown (search_vector of the two) fails the document_search equality; seen failing so.
-func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
+// An issue vector made with no spec (issue_search_vector of the key, the title and null) fails
+// the issue's equality, and a document source that reads the oldest version with markdown fails
+// each document of several versions; seen failing both.
+func TestTheSearchTableComputesTheVectorsTheTriggersComputed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	f := seedSearchItems(t, store)
+	seedSearchItemsVersion(t, store, f.spec, 2, searchItemsMarkdown+"\nThe spec's second version adds a word: zeppelin.\n")
+	stale := seedSearchItemsRow(t, store, "a document whose newest version holds no markdown", `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('SRCH', 'rollout', 'Rollout', 'doc', $1) returning id::text`, searchItemsAlice)
+	seedSearchItemsVersion(t, store, stale, 1, "The first rollout plan.")
+	seedSearchItemsVersion(t, store, stale, 2, "The second rollout plan, which search reads.")
+	seedSearchItemsExec(t, store, "its third version, which holds no markdown", `
+		insert into artifact_versions (artifact_id, number, content, mime, size, authors)
+		values ($1, 3, '\x00'::bytea, 'application/octet-stream', 1, '[]')`, stale)
+	var staleHeld int
+	if err := store.Pool.QueryRow(ctx, `select number from document_search where artifact_id = $1`, stale).Scan(&staleHeld); err != nil || staleHeld != 2 {
+		t.Fatalf("document_search holds version %d of the document whose newest holds no markdown (%v), want 2", staleHeld, err)
+	}
 	long := searchtest.DistinctWords(120_000, "\n")
 	var pgErr *pgconn.PgError
 	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !errors.As(err, &pgErr) || pgErr.Code != "54000" {
@@ -841,84 +871,112 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 	longComment := seedSearchItemsRow(t, store, "a comment past the vector limit",
 		`insert into comments (issue_key, author, body) values ('SRCH-1', $1, $2) returning id::text`, searchItemsAlice, long)
-	drainSearchItems(t, store)
 
-	rows, err := store.Pool.Query(ctx, `
-		select s.kind, s.id, s.search = x.search
-		  from search_items s
-		  join (select 'issue' as kind, key as id, coalesce(search, ''::tsvector) as search from issues
-		        union all select 'comment', id::text, coalesce(search, ''::tsvector) from comments
-		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks
-		        union all select 'message', id::text, coalesce(search, ''::tsvector) from messages) x
-		    on x.kind = s.kind and x.id = s.id`)
-	if err != nil {
-		t.Fatalf("compare the vectors: %v", err)
-	}
-	compared := map[searchItemKey]bool{}
-	for rows.Next() {
-		var key searchItemKey
-		var equal bool
-		if err := rows.Scan(&key.kind, &key.id, &equal); err != nil {
-			t.Fatalf("read a comparison: %v", err)
-		}
-		compared[key] = true
-		if !equal {
-			t.Errorf("%s %s: the row's vector is not the item's search column", key.kind, key.id)
-		}
-	}
-	rows.Close()
-	for _, key := range []searchItemKey{
-		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"message", f.issueMessage},
-	} {
-		if !compared[key] {
-			t.Errorf("%s %s has no row to compare", key.kind, key.id)
-		}
-	}
-
-	for _, document := range []string{f.spec, f.projectDocument} {
-		var whole, named bool
-		if err := store.Pool.QueryRow(ctx, `
-			select s.search = d.search,
-			       starts_with(s.text, search_text(a.name) || ' ' || search_text(a.slug) || E'\n')
+	requireTheTriggersVectors := func(writer string) {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `
+			select s.kind, s.id, s.search = x.search, s.title_lexemes is not distinct from x.title_lexemes,
+			       s.written_at = coalesce(x.written_at, s.written_at)
 			  from search_items s
-			  join document_search d on d.artifact_id::text = s.id
-			  join artifacts a on a.id = d.artifact_id
-			 where s.kind = 'document' and s.id = $1`, document).Scan(&whole, &named); err != nil {
-			t.Fatalf("compare document %s's vector: %v", document, err)
+			  join (select 'issue' as kind, key as id, coalesce(search, ''::tsvector) as search, title_lexemes,
+			               null::timestamptz as written_at
+			          from issues
+			        union all select 'comment', id::text, coalesce(search, ''::tsvector), null, null from comments
+			        union all select 'ask', id::text, coalesce(search, ''::tsvector), null, null from asks
+			        union all select 'message', id::text, coalesce(search, ''::tsvector), null, null from messages
+			        union all select 'document', artifact_id::text, search, null, created_at from document_search) x
+			    on x.kind = s.kind and x.id = s.id`)
+		if err != nil {
+			t.Fatalf("compare the vectors after the %s: %v", writer, err)
 		}
-		if !whole {
-			t.Errorf("document %s's vector is not its document_search vector", document)
+		compared := map[searchItemKey]bool{}
+		for rows.Next() {
+			var key searchItemKey
+			var vector, lexemes, written bool
+			if err := rows.Scan(&key.kind, &key.id, &vector, &lexemes, &written); err != nil {
+				t.Fatalf("read a comparison after the %s: %v", writer, err)
+			}
+			compared[key] = true
+			if !vector {
+				t.Errorf("after the %s %s %s's vector is not the one its trigger wrote", writer, key.kind, key.id)
+			}
+			if !lexemes {
+				t.Errorf("after the %s %s %s's title_lexemes is not issues.title_lexemes, or not null for a kind that is no issue", writer, key.kind, key.id)
+			}
+			if !written {
+				t.Errorf("after the %s document %s's written time is not its document_search version's", writer, key.id)
+			}
 		}
-		if !named {
-			t.Errorf("document %s's text does not begin with its name and slug", document)
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("compare the vectors after the %s: %v", writer, err)
+		}
+		stored := storedSearchItems(t, store)
+		if len(compared) != len(stored) {
+			t.Errorf("after the %s %d of the table's %d rows have a trigger's vector to compare, want every one", writer, len(compared), len(stored))
+		}
+		for _, key := range []searchItemKey{
+			{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk},
+			{"message", f.issueMessage}, {"document", f.spec}, {"document", f.projectDocument}, {"document", stale},
+		} {
+			if !compared[key] {
+				t.Errorf("after the %s %s %s has no row to compare", writer, key.kind, key.id)
+			}
+		}
+
+		for _, document := range []string{f.spec, f.projectDocument, stale} {
+			var named bool
+			if err := store.Pool.QueryRow(ctx, `
+				select starts_with(s.text, search_text(a.name) || ' ' || search_text(a.slug) || E'\n')
+				  from search_items s
+				  join artifacts a on a.id::text = s.id
+				 where s.kind = 'document' and s.id = $1`, document).Scan(&named); err != nil {
+				t.Fatalf("read document %s's text after the %s: %v", document, writer, err)
+			}
+			if !named {
+				t.Errorf("after the %s document %s's text does not begin with its name and slug", writer, document)
+			}
+		}
+		want := expectedSearchItems(t, store)
+		for key, wanted := range want {
+			if got := stored[key][searchItemText]; got != wanted[searchItemText] {
+				t.Errorf("after the %s %s %s: text = %.200q, want %.200q", writer, key.kind, key.id, got, wanted[searchItemText])
+			}
+		}
+		for _, key := range []searchItemKey{{"issue", f.issue}, {"document", f.spec}, {"document", f.projectDocument}} {
+			text := stored[key][searchItemText]
+			if strings.Contains(text, "hidden question") {
+				t.Errorf("after the %s %s %s's text holds the ask block's question: %q", writer, key.kind, key.id, text)
+			}
+			if !strings.Contains(text, strings.Repeat("seg_", 16)+" end") {
+				t.Errorf("after the %s %s %s's text does not hold search_text's space after the sixteenth segment: %q", writer, key.kind, key.id, text)
+			}
+		}
+		if ask := stored[searchItemKey{"ask", f.issueAsk}][searchItemText]; !strings.Contains(ask, "one index for every kind") || !strings.Contains(ask, "bm25 it is") {
+			t.Errorf("after the %s the ask's text %q holds neither its options nor its answer", writer, ask)
+		}
+		var opening, respecced bool
+		if err := store.Pool.QueryRow(ctx, `
+			select (select search @@ to_tsquery('english', 'w000001') from search_items where kind = 'comment' and id = $1),
+			       (select search @@ to_tsquery('english', 'zeppelin') from search_items where kind = 'issue' and id = $2)`,
+			longComment, f.issue).Scan(&opening, &respecced); err != nil {
+			t.Fatalf("match the long comment and the issue after the %s: %v", writer, err)
+		}
+		if !opening {
+			t.Errorf("after the %s the long comment's vector does not hold w000001, the text's first word", writer)
+		}
+		if !respecced {
+			t.Errorf("after the %s the issue's vector does not hold zeppelin, a word of its spec's second version", writer)
 		}
 	}
 
-	stored := storedSearchItems(t, store)
-	want := expectedSearchItems(t, store)
-	for key, wanted := range want {
-		if got := stored[key][searchItemText]; got != wanted[searchItemText] {
-			t.Errorf("%s %s: text = %.200q, want %.200q", key.kind, key.id, got, wanted[searchItemText])
-		}
+	drainSearchItems(t, store)
+	requireTheTriggersVectors("worker's drain")
+	restartSearchItemsFill(t, store)
+	if _, err := store.FillSearchItems(ctx); err != nil {
+		t.Fatalf("fill: %v", err)
 	}
-	for _, key := range []searchItemKey{{"issue", f.issue}, {"document", f.spec}, {"document", f.projectDocument}} {
-		text := stored[key][searchItemText]
-		if strings.Contains(text, "hidden question") {
-			t.Errorf("%s %s's text holds the ask block's question: %q", key.kind, key.id, text)
-		}
-		if !strings.Contains(text, strings.Repeat("seg_", 16)+" end") {
-			t.Errorf("%s %s's text does not hold search_text's space after the sixteenth segment: %q", key.kind, key.id, text)
-		}
-	}
-	if ask := stored[searchItemKey{"ask", f.issueAsk}][searchItemText]; !strings.Contains(ask, "one index for every kind") || !strings.Contains(ask, "bm25 it is") {
-		t.Errorf("the ask's text %q holds neither its options nor its answer", ask)
-	}
-	var opening bool
-	if err := store.Pool.QueryRow(ctx,
-		`select search @@ to_tsquery('english', 'w000001') from search_items where kind = 'comment' and id = $1`, longComment).
-		Scan(&opening); err != nil || !opening {
-		t.Errorf("the long comment's vector holds w000001, the text's first word: %v, %v; want true", opening, err)
-	}
+	requireTheTriggersVectors("fill")
 }
 
 // The name field's one normalization, and the two names made with it. Each `-`, `_` and `.` is

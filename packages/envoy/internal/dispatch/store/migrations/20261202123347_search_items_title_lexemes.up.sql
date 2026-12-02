@@ -1,0 +1,21 @@
+-- 20261202123347_search_items_title_lexemes.up.sql — an issue's title lexemes on its row of
+-- 20261201082431's search_items, so the near-copy check (api/duplicates.go) can read them from
+-- the table rather than from issues.title_lexemes.
+--
+-- title_lexemes is title_lexemes(title) (0088), the function issues_search writes into
+-- issues.title_lexemes, on an issue's row, and null on the row of every other kind. The table's
+-- writers compute it with the row (store/search_items.go, searchItemSources). The release before
+-- this one names no title_lexemes in its upsert, so during a roll an issue row its queue drain
+-- inserts holds null, and one it rewrites keeps the lexemes the row held; a row stored before
+-- this migration holds null until a writer of this build writes the issue again. No trigger
+-- writes the column.
+--
+-- What it locks. `alter table ... add column` takes ACCESS EXCLUSIVE on search_items for the
+-- milliseconds the catalog change takes: a nullable column with no default and no constraint
+-- rewrites and scans no row, so the pre-deploy census exempts the migration at any size of the
+-- table (internal/pgmigrate/exempt.go, tableSizeExemption and addsPlainColumns). Only the
+-- table's own writers wait on that lock - the queue drain and the fill's batches, of this build
+-- and the release before - and no person's request reads or writes the table, so a wait delays
+-- only how soon an item's row follows its write. The column is the migration's only statement,
+-- so nothing else is held while it waits, under the runner's five-second bound on a lock wait.
+alter table search_items add column title_lexemes text[];
