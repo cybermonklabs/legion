@@ -4867,10 +4867,10 @@ func TestALinkedResultsAnswerNamesItsRepository(t *testing.T) {
 }
 
 // A pull request row an earlier release stored under a name no repository GitHub could hold —
-// `acme/..`, which a rename stored before the routes held names to GitHub's rule made the
-// canonical name of its rows — is read for a check CI proves without any GitHub path built from
-// that name: its halves would go into the paths as they are, and `..` asks about a path above
-// the repository's, so the read splits the name with refs.SplitGitHubRepo first.
+// `acme/..`, the name a repository rename stored before the routes held names to GitHub's rule
+// gave its rows — is read for a check CI proves without any GitHub path built from that name: its
+// halves would go into the paths as they are, and `..` asks about a path above the repository's,
+// so the read splits the name with refs.SplitGitHubRepo first.
 func TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

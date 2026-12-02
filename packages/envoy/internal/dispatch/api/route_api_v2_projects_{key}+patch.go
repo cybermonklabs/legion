@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and " +
 			"spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at " +
 			"every boot. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
-			"lowercase with one trailing .git trimmed and stored under its new name where the repository was renamed, " +
+			"lowercase with one trailing .git trimmed, " +
 			"and null clears it. The default " +
 			"belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 " +
 			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +

@@ -135,7 +135,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair, issue := pushed(t)
 		// The claim is made by a writer's read, on every stack: GitHub names no pull request for
 		// either commit yet, so that read claims both (server.commitPulls.Claim, in
-		// comparisonReader.readThroughHead, under the issue's canonical repository name) and
+		// comparisonReader.readThroughHead, under the repository the issue resolves to) and
 		// stores nothing.
 		claimed := pair.writersRead(t, issue, "the writer's read that claims both commits")
 		claimed.calls(t, parityPulls, 2)

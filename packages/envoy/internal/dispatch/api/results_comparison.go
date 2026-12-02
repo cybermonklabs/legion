@@ -121,16 +121,14 @@ func (s *server) resultsNow() time.Time {
 // issue in each repository and the merge of its work on each branch, the pull request heads of
 // each issue, the stored heads of each repository-and-commit pair and GitHub's answer about each
 // repository, branch and commit, and about each commit holding each merge, are each read once per
-// read of the results, and so are the canonical name of each linked repository a result's row
-// takes its commit to be of, one GitHub said holds that commit when the result was recorded, and
-// the repositories each issue links a merged pull request in. The branch is in the key of
-// GitHub's answer about a commit, and not the repository and the commit alone, because one
-// issue's Verification document may hold an `after_merge` check and a `default_branch` check
-// with a result at the same commit: two questions, with two answers, that one key for both would
-// collapse into whichever was asked first. Across reads, a repository's default branch, a commit's
-// place on a branch, whether a commit holds a merge and the last read-through of a commit's pull
-// requests are held by delivery (server.branches, branch_commits, commit_holds and
-// server.commitPulls).
+// read of the results, and so are the repositories each issue links a merged pull request in. The
+// branch is in the key of GitHub's answer about a commit, and not the repository and the commit
+// alone, because one issue's Verification document may hold an `after_merge` check and a
+// `default_branch` check with a result at the same commit: two questions, with two answers, that
+// one key for both would collapse into whichever was asked first. Across reads, a repository's
+// default branch, a commit's place on a branch, whether a commit holds a merge and the last
+// read-through of a commit's pull requests are held by delivery (server.branches, branch_commits,
+// commit_holds and server.commitPulls).
 // A read-only caller's read writes none of those: it reads them as a
 // writer's read does, and carries what a writer's read would write for the rest of its own
 // request alone (answers, carried).
@@ -810,15 +808,15 @@ func (c *comparisonReader) onNamedBranch(
 // that bound and records the read together, so two reads that ask at once spend one call.
 //
 // The read is against the repository the result's commit is taken to be of (commitRepositoryOf):
-// a linked repository the result's row names, under its canonical name, and else the canonical
-// repository the check's issue resolves to (repositoryOf), the same issue headBases asks the
-// stored rows about. Asked of the issue's own repository, a commit only a linked repository
-// holds answers 422 on every read, and a linked pull request whose head reaches that commit
-// after the record would never be learned. The readable test is that repository's own. A read
-// that fails leaves the bases exactly as the stored rows say, which is what a result reads with
-// no read-through at all: a GitHub call that did not land is no evidence either way. A read that
-// fails after it attributed some of the pull requests GitHub named stores that part, or passes it
-// on, as a head it learned (delivery.Attributor.ReadThroughCommitPulls).
+// a linked repository the result's row names, and else the repository the check's issue resolves
+// to (repositoryOf), the same issue headBases asks the stored rows about. Asked of the issue's own
+// repository, a commit only a linked repository holds answers 422 on every read, and a linked
+// pull request whose head reaches that commit after the record would never be learned. The
+// readable test is that repository's own. A read that fails leaves the bases exactly as the stored
+// rows say, which is what a result reads with no read-through at all: a GitHub call that did not
+// land is no evidence either way. A read that fails after it attributed some of the pull requests
+// GitHub named stores that part, or passes it on, as a head it learned
+// (delivery.Attributor.ReadThroughCommitPulls).
 func (c *comparisonReader) readThroughHead(ctx context.Context, result model.CheckResult) bool {
 	if c.server.deps.GitHub == nil {
 		return false

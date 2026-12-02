@@ -404,11 +404,12 @@ type provedCI struct {
 // under one ciReadDeadline, and answers the run of the highest id of each name in names: GitHub
 // keeps every attempt of a run, and the newest decides (classify.mergeAttemptSets in the daemon
 // keeps one name's run the same way). A row whose repository is no name GitHub allows
-// (refs.SplitGitHubRepo) is the error before any GitHub call: a rename stored before the routes
-// held names to that rule can make `acme/..` the canonical name of a row, and its halves would go
-// into the paths as they are. A deployment holding no App key, a token GitHub would not mint, an
-// HTTP error, a rate limit and the deadline are each the error, worded as GitHub answered it. The
-// token never reaches it: it is sent in a header, and no answer names it.
+// (refs.SplitGitHubRepo) is the error before any GitHub call: an earlier release could key a row
+// by `acme/..`, the name a repository rename stored before the routes held names to that rule
+// gave it, and its halves would go into the paths as they are. A deployment holding no App key, a
+// token GitHub would not mint, an HTTP error, a rate limit and the deadline are each the error,
+// worded as GitHub answered it. The token never reaches it: it is sent in a header, and no answer
+// names it.
 func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*ciRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {

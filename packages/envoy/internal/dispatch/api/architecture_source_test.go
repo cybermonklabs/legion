@@ -712,8 +712,8 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 		t.Fatalf("parseSourceRepo(/arch) = %q, %q; want an empty owner refused", owner, name)
 	}
 	// The parse trims the space around a repository before it reads it, as a deploy repository
-	// or a renamed_to typed with a space after it carries. The negative control is a parse that
-	// reads the value untrimmed, which refuses it.
+	// typed with a space after it carries. The negative control is a parse that reads the value
+	// untrimmed, which refuses it.
 	if owner, name, err := parseSourceRepo(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
 		t.Fatalf("parseSourceRepo(%q) = %q, %q, %v; want legion and arch", " Legion/Arch.git\n", owner, name, err)
 	}

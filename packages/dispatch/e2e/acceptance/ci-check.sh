@@ -453,10 +453,10 @@ SQL
 
 # --- setup ---------------------------------------------------------------------------------------
 
-# PROJECT's default repository, where it has one (`default_repo` on GET /api/v1/projects, stored
-# under the name the repository is called today): every issue of the project resolves to it, so a
-# recorded result's commit must be one it holds, and the fake serves it. Where PROJECT has none,
-# the run drives a repository of its own, which no project has as its default.
+# PROJECT's default repository, where it has one (`default_repo` on GET /api/v1/projects): every
+# issue of the project resolves to it, so a recorded result's commit must be one it holds, and the
+# fake serves it. Where PROJECT has none, the run drives a repository of its own, which no project
+# has as its default.
 get "/api/v1/projects"
 want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \

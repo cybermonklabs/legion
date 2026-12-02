@@ -84,7 +84,7 @@ The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or 
 Each header names the size of the index on a copy of production's event log and the read that it serves.
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
-`events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
+`events_created_at` has no predicate, and the predicate of `events_artifact_renamed` names one type.
 `asof.TestTheShadowsUseTheirIndexes` checks that each of the ten indexes appears in the plan of the read it serves.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
@@ -105,9 +105,8 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261120140004_events_message_state`, the same key over the message types: the `edited_at` and the body of a message at the cut (the `messages` shadow).
 
-- `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, serves no read in this release.
-  The index stays because this release adds no migration.
-  The release that drops `repo_projects` can also drop the index.
+- `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, served no read from `legion-envoy-v35.80.0` on.
+  Migration `20261202073947_drop_events_repo_project` dropped it.
 
 - `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `asof.AskFollowerTypes`: the follows and unfollows of an ask at the cut (the `ask_followers` shadow).
 

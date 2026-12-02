@@ -133,12 +133,12 @@ func TestIssueRepositoryRefusesALoopedParentChain(t *testing.T) {
 }
 
 // mainIssueRepoLateral is main's own SQL, held here letter for letter as the oracle of the
-// comparison below, but for the one read this change moved: the project's default, which main
-// read from the repo_projects row marked is_default, and which is now the project's own
-// default_repo column (migration 20261119000230 copied each such row there). It is a copy of
-// that text, not text built from the package's constants: a lateral built from those would move
-// with them, and the two sides would agree however the resolution rule changed. IssueDepthCap
-// is written as the 32 main spliced into it for the same reason.
+// comparison below, except for the one read this change moved: it reads the project's default
+// from projects.default_repo. So the comparison proves that IssueRepository resolves an issue
+// whose chain names no repository to its project's default_repo, and every other issue as main's
+// lateral does. It is a copy of that text, not text built from the package's constants: a lateral
+// built from those would move with them, and the two sides would agree however the resolution
+// rule changed. IssueDepthCap is written as the 32 main spliced into it for the same reason.
 const mainIssueRepoLateral = `
 	left join lateral (
 		with recursive chain as (

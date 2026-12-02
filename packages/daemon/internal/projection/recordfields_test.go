@@ -212,7 +212,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		HandedOver:      true, TakenBack: true, DispatchStatus: "needs_review",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		RepoCorrection: &record.RepositoryCorrection{Before: "acme/gadgets", At: correctedAt},
-		RepoChange:     &record.RepositoryChange{Pending: "zeta/tools", Reason: "zeta/tools is not mapped to project OTHER in Dispatch"},
+		RepoChange:     &record.RepositoryChange{Pending: "zeta/tools", Reason: "the GitHub App cannot read zeta/tools"},
 		Ancestry:       []string{parent, "LEGION-300"}, HandedOverFrom: "LEGION-200",
 		Awaiting: &record.Awaiting{
 			Ask: "9a8fd348-55d5-4d72-a793-3cd037f75f13", Since: record.EventMark{Seq: 12, At: projectedAt.Add(-time.Hour)},
