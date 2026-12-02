@@ -3639,10 +3639,24 @@ which the runner already holds, on port 5433, with the settings those checks nam
 to preloading the module before the step "Test what the race build cannot run at all or at full
 size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
 
+## How the envoy-go jobs reach their Postgres
+
+When an envoy-go job uses `.github/scripts/postgres-service-loopback.sh`, it leaves its Postgres port unpublished so `docker-proxy` does not copy every byte of each connection.
+The helper reads the container's IPv4 address and sets kernel network address translation (NAT) rules for `127.0.0.1:5432`, and for `127.0.0.1:5433` on the second server in `race-impossible`.
+The rules send that port's traffic to the container's port 5432 and translate the source so replies return to the runner.
+The URLs still say `localhost`, which keeps the loopback host that Dispatch's dev sign-in and the natslive callout proof need.
+
+`localhost` can resolve to `::1` as well as `127.0.0.1`, but without a published port nothing listens on `[::1]:5432` or `[::1]:5433` for these services.
+In pgx v5, [`pgconn.buildConnectOneConfigs` and `pgconn.connectPreferred`](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/pgconn.go) turn each resolved address into a dial candidate and try them in order until one connects.
+If `::1` comes first, pgx pays one refused TCP dial per new connection before it tries `127.0.0.1`, not one per query or reuse of a pooled connection.
+If `127.0.0.1` comes first and connects, pgx never tries `::1`.
+
+The measurements are in the pull request of dispatch://INFRA-6315.
+
 ## The round trips of each envoy-go job's Postgres
 
 "Time round trips to the idle service and start the round-trip probe" builds the probe and measures each Postgres service before the tests start.
-It measures the published `localhost` port the tests use and the direct container address, so their difference can show the cost of the published port's proxy.
+It measures the `localhost` port the tests use and the direct container address, so their difference can show what reaching the service through `localhost` adds.
 It then starts one sampler per service, with a round trip on each path every 200 ms, or every 1 s in the `natslive` job.
 The plan of dispatch://INFRA-6315 (its I6) gives a job a 1 s sampler when the job's wall at the instrument's commit, less the dispatched modes' `mixed` control, exceeds the wall of main's own run by more than the job's published spread.
 In that issue's runs at main `cef0916a410e`, `natslive` took 270 and 282 s so (runs 46978587780 and 46978594155) against 221 s in main's own run 46921923837, and its spread is 10.8 s.
@@ -3656,7 +3670,7 @@ The `race-impossible` job is the only one with a second Postgres, `pg-stat-state
 Leave `round-trips` empty for `default`, the mode used on pull requests, merge groups and the daily run.
 `plain`, `delay-0.5ms`, `delay-1ms` and `sample-alone` add a mixed SQL and wall-time control to the idle measurements, except in `alone`.
 The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and repeat it with the delay in place.
-They put the delay on the host end of each Postgres container's virtual Ethernet link: both the published port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
+They put the delay on the host end of each Postgres container's virtual Ethernet link: both the `localhost` port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
 The `alone` job normally takes only the idle measurements so the sampler does not compete with tests that measure time on an otherwise idle runner.
 `sample-alone` starts the sampler in that job too, so a dispatched comparison can measure what adding it costs.
 
