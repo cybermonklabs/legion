@@ -104,7 +104,15 @@ export function IssueHeader({
   const block = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
   const header = useRef<HTMLElement | null>(null);
-  useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
+  // Whether a write the header's controls set off is out: a status that a pick, Close or the
+  // palette's row is saving, a write of the issue's own fields, the pin. A control that the answer
+  // to such a write takes away is the reader's loss where their act sent the write, though the
+  // press itself was answered before the write landed (`useFocusKeeper`).
+  useFocusKeeper(
+    header,
+    HEADER_FOCUS_FALLBACKS,
+    writes.statusSaving || updateIssue.isPending || writes.pin.isPending
+  );
   useIssuePalette({
     isClosed,
     priorityWrite,

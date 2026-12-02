@@ -1509,12 +1509,43 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       await expect(editor, "Enter left the title's editor open").toHaveCount(0);
     }
 
-    // A focus the page gives back to Edit title opens no editor: Details, opened by `Shift+M`
-    // while Edit title holds the focus, puts the focus on its Close, so Escape, closing it, gives
-    // the focus back to Edit title, and a key typed then is no part of the title. Not by the
-    // Details control: its own open leaves the focus where it is (decision 584), so nothing would
-    // give the focus back, and the row would pass with a focus that opens the editor.
+    // Where the Contents pane gave way to Details - 1280 px, where the column beside the pane and
+    // Details would keep less than 600 px - Details closing brings the pane back, and the reader's
+    // close puts the focus in it, on its line of the reader's place (`focusOnPaneLine`), not on
+    // the control that opened Details (design part 3.3, by the architect's choice,
+    // dispatch://INFRA-6968/comment/05007e3d-cae8-44c9-9d4e-74adc528a151): a key typed then is no
+    // part of the title. Details is opened by `Shift+M` while Edit title holds the focus, which
+    // puts the focus on its Close; not by the Details control, whose own open leaves the focus
+    // where it is (decision 584).
     await expect(edit, "Enter dropped the focus out of the header").toBeFocused();
+    await page.keyboard.press("Shift+M");
+    await expect(details(page), "Shift+M on Edit title opened no Details").toBeVisible();
+    await expectFocusInDetails(page, "Shift+M left the focus on Edit title");
+    await page.keyboard.press("Escape");
+    await expect(details(page), "Escape left Details open").toBeHidden();
+    await expect
+      .poll(() => focusOnPaneLine(page), {
+        message:
+          "Details closing where the pane gave way to it left the pane's line without the focus",
+      })
+      .toBe(true);
+    await page.keyboard.press("x");
+    await expect(editor, "a key typed on the pane's line opened the title's editor").toHaveCount(0);
+    await focusThePage(page);
+    expect((await getIssue(key)).title, "a key typed on the pane's line changed the title").toBe(
+      "The header's issue"
+    );
+
+    // A focus the page gives back to Edit title opens no editor. Where the pane stands beside
+    // Details - 1440 px, where the column keeps 636 px - Details closing gives the focus back to
+    // the control it was opened from: Details, opened by `Shift+M` while Edit title holds the
+    // focus, puts the focus on its Close, so Escape, closing it, gives the focus back to Edit
+    // title, and a key typed then is no part of the title. Not by the Details control: its own
+    // open leaves the focus where it is (decision 584), so nothing would give the focus back, and
+    // the row would pass with a focus that opens the editor. The window is 1280 px again after.
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await edit.focus();
+    await expect(edit, "Edit title took no focus at 1440 px").toBeFocused();
     await page.keyboard.press("Shift+M");
     await expect(details(page), "Shift+M on Edit title opened no Details").toBeVisible();
     await expectFocusInDetails(page, "Shift+M left the focus on Edit title, so none is given back");
@@ -1537,6 +1568,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       (await getIssue(key)).title,
       "a focus given back to Edit title opened the title's editor"
     ).toBe("The header's issue");
+    await page.setViewportSize({ height: 900, width: 1280 });
 
     // The palette offers Close issue and Set priority P2, and not Reopen issue.
     await page.keyboard.press("Control+k");
@@ -2610,6 +2642,23 @@ async function expectFocusInDetails(
       message,
     })
     .toBe(true);
+}
+
+/** Whether the focus is where the Contents pane takes it as the reader's act opens it again
+ *  (`contents-frame.tsx`'s `focusPaneLine`): on its line of the reader's place, else on its Hide
+ *  where no line holds that place, as on a page at its top whose first rows come before the
+ *  outline's first entry. Read in one evaluation, so the line and the focus are of one instant. */
+function focusOnPaneLine(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const pane = document.querySelector('[data-testid="issue-contents"]');
+    const taker =
+      pane?.querySelector(
+        '[data-index-entry][aria-current="location"], [data-contents-entry][aria-selected="true"]'
+      ) ??
+      pane?.querySelector("[data-pane-hide]") ??
+      null;
+    return taker !== null && document.activeElement === taker;
+  });
 }
 
 /** Closes Details by Escape, and waits until it is hidden and two frames are drawn, so a focus

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for; the layer cases need the reader's key and the close it makes inside one task, as React draws a key's change in the key's own event, and user-event's key awaits between its events.
+// biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for; the layer cases need the reader's key and the close it makes inside one task, as React draws a key's change in the key's own event, and user-event's key awaits between its events; the cases of an act that reaches past its control need the act, the focus given back and the write it sends inside one task, before the frames that answer the press, and user-event's press awaits between its events.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { type FocusFallback, hearPresses, useFocusKeeper } from "./focus-keeper";
@@ -1311,3 +1312,192 @@ test.each([
     }
   }
 );
+
+/** Lets the page's frames run for the rest of the case, as happy-dom draws them, as immediates:
+ *  a case that reads the reader's press answered two frames after it, as in a browser, while the
+ *  act it set off is still out. */
+function letFramesRun(): void {
+  releaseFrames();
+  releaseFrames = () => undefined;
+}
+
+/** Lets the two frames after a press pass, by which a press of a control that is not held is
+ *  answered (`watchPresses`), and one more. */
+async function framesPass(): Promise<void> {
+  await act(async () => {
+    for (const _ of [0, 1, 2]) await nextFrame();
+  });
+}
+
+/**
+ * A region as the header draws one, for the reader's acts that reach past the control they were
+ * made on: a Status that a close disables; an Approve, held while a change request is out, and the
+ * Request changes dialog it opens, drawn inside the region, whose Send is held while that request
+ * is out; a refused write's Retry, which stays enabled while its write runs again; and the
+ * fallback. Beside the region, the search palette, a dialog the app draws in its root, with its
+ * Close issue row. `writing` is what the region tells its keeper: a write its controls set off is
+ * out, as the header says of its status, its issue's fields and its pin (`IssueHeader.tsx`).
+ */
+function ActRegion({
+  approve = true,
+  dialog = false,
+  palette = false,
+  retry = true,
+  sending = false,
+  status = "enabled",
+  writing = false,
+}: {
+  approve?: boolean;
+  dialog?: boolean;
+  palette?: boolean;
+  retry?: boolean;
+  sending?: boolean;
+  status?: "enabled" | "disabled";
+  writing?: boolean;
+}) {
+  const region = useRef<HTMLDivElement>(null);
+  useFocusKeeper(
+    region,
+    [({ root }) => root.querySelector<HTMLElement>("[data-fallback='first']")],
+    writing
+  );
+  return (
+    <>
+      <div ref={region}>
+        <select aria-label="Status" disabled={status === "disabled"}>
+          <option>In progress</option>
+        </select>
+        {approve ? (
+          <button aria-disabled={sending || undefined} type="button">
+            Approve
+          </button>
+        ) : null}
+        {dialog ? (
+          <div aria-label="Request changes" role="dialog">
+            <textarea aria-label="Reason" />
+            <button aria-disabled={sending || undefined} type="button">
+              Send
+            </button>
+          </div>
+        ) : null}
+        {retry ? <button type="button">Retry</button> : null}
+        <button data-fallback="first" type="button">
+          First fallback
+        </button>
+      </div>
+      {palette ? (
+        <div aria-label="Search" role="dialog">
+          <button type="button">Search</button>
+          <button type="button">Close issue</button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// Row `:3092` of `e2e/issue-page-p.e2e.ts` (decision 645): the reader runs the palette's Close
+// issue with the focus on the Status. In the click's task the palette closes, gives the focus back
+// to the Status and runs the row, whose write goes out; the press that closed the palette is
+// answered two frames on, long before the write lands; the write's answer then disables the
+// Status. That loss is the reader's own, and the focus stays in the region.
+test("the palette's row the reader runs from a control of the region hands the focus on inside the region once its write disables that control", async () => {
+  letFramesRun();
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(<ActRegion />);
+  try {
+    const status = screen.getByRole("combobox", { name: "Status" });
+    act(() => status.focus());
+    // Control+k opens the palette, which takes the focus: the keeper watches it.
+    view.rerender(<ActRegion palette />);
+    act(() => button("Search").focus());
+    await act(async () => {});
+    fireEvent.click(button("Close issue"));
+    view.rerender(<ActRegion />);
+    act(() => status.focus());
+    view.rerender(<ActRegion writing />);
+    await framesPass();
+    // The write lands, and the issue's read, closed now, disables the Status in the commit that
+    // says no write is out.
+    view.rerender(<ActRegion status="disabled" />);
+    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+  } finally {
+    view.unmount();
+    stopFixup();
+  }
+});
+
+// Row `:3143` of `e2e/issue-page-p.e2e.ts` (decision 645): Shift+R on Approve opens Request
+// changes inside the region, and the reader's Enter on its Send sends the change request, which
+// holds Send and Approve while it is out. Once it is read the dialog shuts and gives the focus
+// back to Approve, still held, and the read's answer then takes Approve away. That loss is the
+// reader's own: the dialog handed their Send's press on to Approve with the focus.
+test("a change request the reader sends from a dialog of the region, which gives the focus back to the control that opened it, hands the focus on once its answer takes that control away", async () => {
+  letFramesRun();
+  const view = render(<ActRegion />);
+  try {
+    act(() => button("Approve").focus());
+    view.rerender(<ActRegion dialog />);
+    act(() => screen.getByRole("textbox", { name: "Reason" }).focus());
+    act(() => button("Send").focus());
+    // Enter on Send, which the browser makes a click.
+    fireEvent.keyDown(button("Send"), { key: "Enter" });
+    fireEvent.click(button("Send"));
+    view.rerender(<ActRegion dialog sending />);
+    await framesPass();
+    view.rerender(<ActRegion sending />);
+    act(() => button("Approve").focus());
+    await framesPass();
+    view.rerender(<ActRegion approve={false} />);
+    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+  } finally {
+    view.unmount();
+  }
+});
+
+// Row `:3681` of `e2e/issue-page-p.e2e.ts` (decision 645): the reader's Enter on a refused write's
+// Retry sends the write again, and Retry, which stays enabled while it runs, keeps the focus past
+// the frames that answer the press. The write lands and its line goes with Retry. That loss is
+// the reader's own: the write their press sent took the line away.
+test("a Retry whose write outlasts the frames that answer its press hands the focus on once that write lands and takes its line away", async () => {
+  letFramesRun();
+  const view = render(<ActRegion />);
+  try {
+    act(() => button("Retry").focus());
+    // Enter on Retry, which the browser makes a click.
+    fireEvent.keyDown(button("Retry"), { key: "Enter" });
+    fireEvent.click(button("Retry"));
+    view.rerender(<ActRegion writing />);
+    await framesPass();
+    expect(button("Retry")).toHaveFocus();
+    view.rerender(<ActRegion retry={false} />);
+    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+  } finally {
+    view.unmount();
+  }
+});
+
+// Decision 645, rows F1 and F5 of `e2e/issue-page-views.e2e.ts`: a write the region says is out
+// that no press of the reader's sent - another of the page's writes, which went out with the
+// focus merely resting on Retry - makes no loss theirs: the line a read nobody asked for takes
+// away leaves the focus on the page's body.
+test("a write the region says is out, which went out with no press of the reader's standing, leaves the focus on the page's body when its answer takes the control away", async () => {
+  letFramesRun();
+  const view = render(<ActRegion />);
+  try {
+    act(() => button("Retry").focus());
+    view.rerender(<ActRegion writing />);
+    await framesPass();
+    view.rerender(<ActRegion retry={false} />);
+    // A move the keeper made of a loss it read would run one task after its check.
+    await act(async () => {
+      for (const _ of [0, 1]) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 0);
+        await promise;
+      }
+    });
+    expect(document.body).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
