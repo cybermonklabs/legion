@@ -127,16 +127,11 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       reason: "Replying to an issue ask creates a comment whose body can cite an issue.",
       rowId: "post-citing-item",
     },
-  "features/inbox/AskThread.tsx#AskReplyComposer|api.createArtifactComment|POST /api/v1/artifacts/{id}/comments|ask_id,body":
+  "features/inbox/ask-comment.ts#postAskComment|api.createArtifactComment|POST /api/v1/artifacts/{id}/comments|<dynamic>":
     {
       countChanging: true,
-      reason: "Replying to a document ask creates a comment whose body can cite an issue.",
-      rowId: "post-citing-item",
-    },
-  "features/inbox/useAskAnswerForm.ts#useAskAnswerForm|api.createArtifactComment|POST /api/v1/artifacts/{id}/comments|ask_id,body":
-    {
-      countChanging: true,
-      reason: "Clarifying an open document ask posts a comment whose body can cite an issue.",
+      reason:
+        "Ask back on an open document ask and Reply on an answered one post a comment on the ask's document whose body can cite an issue.",
       rowId: "answer-decline-clarify-ask",
     },
   "features/inbox/useAskHandOn.ts#useAskHandOn|api.handAskTo|PUT /api/v1/asks/{id}/asked-of|<none>":
