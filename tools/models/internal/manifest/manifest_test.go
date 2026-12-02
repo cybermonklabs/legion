@@ -311,9 +311,93 @@ func TestInvalidTimeoutOverrideNamesField(t *testing.T) {
 	}
 }
 
+func TestHoldPropertyCannotNameItsOwnTimeout(t *testing.T) {
+	f := newFixture(t)
+	f.prop(0)["timeout"] = "90s"
+	f.refused("properties[0].timeout", "the hold properties share one run")
+}
+
+func TestInvalidPerRunTimeoutNamesField(t *testing.T) {
+	f := newFixture(t)
+	for _, value := range []any{"tomorrow", "0s", "-1m", "9223372036854775808ns", 90, nil} {
+		f.prop(1)["timeout"] = value
+		f.refused("properties[1].timeout", "expected a positive Go duration")
+	}
+	delete(f.prop(1), "timeout")
+	for _, value := range []any{"tomorrow", "0s", "-1m", "9223372036854775808ns", 90, nil} {
+		f.fault()["timeout"] = value
+		f.refused("faults[0].timeout", "expected a positive Go duration")
+	}
+}
+
+func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
+	t.Run("witness in simulate", func(t *testing.T) {
+		f := newFixture(t)
+		f.prop(1)["stage"], f.prop(1)["timeout"] = "simulate", "90s"
+		f.refused("properties[1].timeout", "a property checked only in simulate has no TLC run")
+	})
+	t.Run("go property", func(t *testing.T) {
+		f := newFixture(t)
+		f.addGo(f.model, "replay")
+		addComparison(f.model, "replayed", "replay")
+		f.prop(2)["timeout"] = "90s"
+		f.refused("properties[2].timeout", "a Go or Lean property has no TLC run")
+	})
+	t.Run("lean theorem", func(t *testing.T) {
+		f := newFixture(t)
+		lean := f.addLean()
+		lean["properties"].([]fields)[0]["timeout"] = "90s"
+		f.refused("properties[0].timeout", "a Go or Lean property has no TLC run", "models[1] (lean)")
+	})
+	t.Run("fault in simulate", func(t *testing.T) {
+		f := newFixture(t)
+		f.fault()["stage"], f.fault()["timeout"] = "simulate", "90s"
+		f.refused("faults[0].timeout", "this fault has no TLC run")
+	})
+	t.Run("fault on a property checked only in simulate", func(t *testing.T) {
+		f := newFixture(t)
+		f.prop(0)["stage"], f.fault()["timeout"] = "simulate", "90s"
+		f.refused("faults[0].timeout", "this fault has no TLC run")
+	})
+	t.Run("fault on a Go property", func(t *testing.T) {
+		f := newFixture(t)
+		f.addGo(f.model, "replay")
+		addComparison(f.model, "replayed", "replay")
+		f.model["faults"] = append(f.model["faults"].([]fields), fields{"name": "go-fault", "patch": fixturePatch, "violates": "replayed", "timeout": "90s"})
+		f.refused("faults[1].timeout", "this fault has no TLC run")
+	})
+	t.Run("fault in a Lean model", func(t *testing.T) {
+		f := newFixture(t)
+		lean := f.addLean()
+		lean["faults"] = []fields{{"name": "lean-fault", "patch": fixturePatch, "violates": "verified", "timeout": "90s"}}
+		f.refused("faults[0].timeout", "this fault has no TLC run", "models[1] (lean)")
+	})
+	t.Run("violate property at no depth with exhaustive", func(t *testing.T) {
+		f := newFixture(t)
+		f.prop(1)["kind"], f.prop(1)["timeout"], f.prop(1)["depths"] = "violate", "90s", []string{"ci"}
+		delete(f.depth("ci"), "exhaustive")
+		f.refused("properties[1].timeout", "no depth that checks this property runs it in TLC")
+		delete(f.prop(1), "depths")
+		f.valid(1) // deep checks it in TLC.
+		delete(f.depth("deep"), "exhaustive")
+		f.refused("properties[1].timeout", "no depth that checks this property runs it in TLC")
+	})
+	t.Run("fault at no depth with exhaustive", func(t *testing.T) {
+		f := newFixture(t)
+		f.fault()["timeout"], f.prop(0)["depths"] = "90s", []string{"ci"}
+		delete(f.depth("ci"), "exhaustive")
+		f.refused("faults[0].timeout", "no depth that checks this fault runs it in TLC")
+		delete(f.prop(0), "depths")
+		f.valid(1) // deep checks it in TLC.
+		delete(f.depth("deep"), "exhaustive")
+		f.refused("faults[0].timeout", "no depth that checks this fault runs it in TLC")
+	})
+}
+
 func TestDeepBudgetIsPerModel(t *testing.T) {
 	f := newFixture(t)
-	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "200m"}
+	// Each model's budget also counts the one transpile of its entry, here 1ns of the total.
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "200m", "transpile": "1ns"}
 	var second fields
 	data, err := json.Marshal(f.model)
 	if err != nil {
@@ -325,7 +409,7 @@ func TestDeepBudgetIsPerModel(t *testing.T) {
 	second["id"] = "second"
 	f.add(second)
 	f.valid(2)
-	depth(second, "deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "350m1ns"
+	depth(second, "deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "350m"
 	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit (21000s)", "models[1] (second)")
 }
 
@@ -519,8 +603,8 @@ func TestTextListingShowsPerKindBounds(t *testing.T) {
 		name string
 		want fields
 	}{
-		{"ci", fields{"hold": "1800s", "violate": "1800s", "temporal": "1800s", "witness": "1800s", "fault": "1800s"}},
-		{"deep", fields{"hold": "2h", "violate": "1h", "temporal": "1h", "witness": "1h", "fault": "30s"}},
+		{"ci", fields{"hold": "1800s", "violate": "1800s", "temporal": "1800s", "witness": "1800s", "fault": "1800s", "transpile": "1800s"}},
+		{"deep", fields{"hold": "2h", "violate": "1h", "temporal": "1h", "witness": "1h", "fault": "30s", "transpile": "1h"}},
 	} {
 		got := depth(m, row.name)["exhaustive"].(fields)["timeouts"]
 		if !reflect.DeepEqual(got, row.want) {

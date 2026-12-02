@@ -100,5 +100,9 @@ The shadows read `schema_migrations`, and some statements name `public.events`, 
 Ten indexes on `events` serve the shadows' reads.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
 `events_repo_project` (`20261120140005`) serves no read in this release.
-The index stays because this release adds no migration.
+The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
 `internal/dispatch/store/README.md` lists the indexes and the reads they serve.
+
+Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` with no default and no check (catalog-only `ALTER TABLE`, `select 0` census), leaving earlier builds able to read and write the schema unchanged.
+`issuesShadow` (`asof/shadows_issues.go`) answers `(s.payload->>'due_date')::date as due_date` in the table's column order, with no `asof.AbsentFields` entry.
+Payloads written before the field existed, and payloads the previous release writes while it serves the migrated database (during the roll or after a rollback, `TestThePreviousBuildKeepsADueDateItDoesNotKnow`), carry no `due_date`, so a read at a cut after such an event answers null even where the issue's row holds a day, as it does for `repo`.
