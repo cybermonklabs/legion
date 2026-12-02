@@ -1653,6 +1653,7 @@ func main() {
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
+	registerPoolMetrics(met, database.Pool, registration)
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)

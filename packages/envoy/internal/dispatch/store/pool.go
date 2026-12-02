@@ -692,7 +692,7 @@ const outboxPoolSize = 2
 // pools above, so it is counted here rather than by a method of Pool.
 const registryPoolSize = 1
 
-// listenerConnections is how many connections the listener pool dials and hands off at once in
+// ListenerConnections is how many connections the listener pool dials and hands off at once in
 // production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
 // (outbox/lease.go) and the document rooms' two (Dedicated) - the shared listener hub that room
 // sync and cmd/dispatch's woken background loops are registered on, and the NOTIFY sender, which
@@ -705,12 +705,12 @@ const registryPoolSize = 1
 // inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
 // fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
 // production never sets, so it is not counted here.
-const listenerConnections = 5
+const ListenerConnections = 5
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres:
 // every pool's size - the shared, rooms, room-appends, health, lease, outbox, compaction and
 // display-tree-fill pools, the registry's own pool (processes.Register) and the event horizon's
-// (Horizon) - and the listener connections it may hold at once (listenerConnections), which the
+// (Horizon) - and the listener connections it may hold at once (ListenerConnections), which the
 // listener pool dials and hands off rather than holds. The server's start check multiplies it by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, resolveConnectionBudget). One connection is not in it:
@@ -719,7 +719,7 @@ const listenerConnections = 5
 // and closes it when the migration's statement returns. So the infra component's connection
 // budget counts the lock watch as a process kind of its own, of one connection, beside the
 // server's processes.
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections
 
 // Outbox is the pool the events outbox reads and records events through, reads the
 // followers and authors a publish routes to, and holds its publisher hold on. Under load the API's
@@ -895,6 +895,44 @@ func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
+
+// PoolStats is one open pool's connection counts.
+type PoolStats struct {
+	Name string
+	Stat *pgxpool.Stat
+}
+
+// Stats reports the shared pool's and every opened separate pool's connection counts, in one fixed
+// order. An unopened separate pool is omitted and never opened by reading Stats, so scraping it
+// opens no connection.
+func (p *Pool) Stats() []PoolStats {
+	p.mu.Lock()
+	entries := [...]struct {
+		name string
+		pool *pgxpool.Pool
+	}{
+		{"requests", p.pool},
+		{"rooms", p.rooms},
+		{"room-appends", p.roomAppends},
+		{"health", p.health},
+		{"listen", p.listen},
+		{"leases", p.leases},
+		{"outbox", p.outbox},
+		{"compaction", p.compaction},
+		{"horizon", p.horizon},
+		{"text-trees", p.textTrees},
+	}
+	p.mu.Unlock()
+
+	stats := make([]PoolStats, 0, len(entries))
+	for _, entry := range entries {
+		if entry.pool == nil {
+			continue
+		}
+		stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat()})
+	}
+	return stats
+}
 
 // ConnectionUse is how many connections of the shared, document-rooms and room-appends pools are
 // in use, and how many those pools have taken back since they opened, whether returned or

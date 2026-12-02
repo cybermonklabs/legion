@@ -459,6 +459,15 @@ func (r *Registration) heartbeat(ctx context.Context) {
 // live, and must stop serving, since each of the two would refuse the cookies the other mints.
 func (r *Registration) Lost() <-chan error { return r.lost }
 
+// PoolStat reports the connection counts of the registry's own one-connection pool, or nil on a
+// nil or zero Registration.
+func (r *Registration) PoolStat() *pgxpool.Stat {
+	if r == nil || r.pool == nil {
+		return nil
+	}
+	return r.pool.Stat()
+}
+
 // beat is one heartbeat, bounded by heartbeatTimeout. It returns the refusal renew reports, and
 // nil otherwise. A failure is logged and the next tick tries again; a process whose heartbeats
 // keep failing for LiveWindow drops out of Live while it still serves, which is the cost of a

@@ -1,6 +1,6 @@
 package store
 
-//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
+//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, ListenerConnections)
 //ci:reads .dispatch/architecture/dispatch-store.md internal/dispatch/store/counts_in_documents_test.go reads it, for the lease pool's own count, which that document states in words
 //ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table and connection sum it states must equal the same constants
 
@@ -40,7 +40,7 @@ import (
 // said. The listeners' breakdown is two sentences, "Four of them wait on Postgres notifications"
 // and "The fifth sends the cursors". The first is registered below as the total less one. The
 // second is not: "fifth" is an ordinal, which the reader writes no word for, and a raise of
-// listenerConnections is caught by the first term and by the sentences that state the total, so
+// ListenerConnections is caught by the first term and by the sentences that state the total, so
 // the ordinal left alone costs that raise nothing.
 //
 // Keep it to the counts these three documents state of this package. A number another package
@@ -116,17 +116,17 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 		{File: site, Pattern: `and ` + number + ` for its entry in the list of running servers`,
 			Number: registryPoolSize, Says: "the connection for its entry in the registry"},
 		{File: readme, Pattern: `\| Listeners \(` + "`listenerConnections`" + `\) \| ` + number + ` \|`,
-			Number: listenerConnections, Says: "the listeners' row of the pool table"},
+			Number: ListenerConnections, Says: "the listeners' row of the pool table"},
 		{File: readme, Pattern: `up to ` + number + ` Postgres connections per process outside the shared pool`,
-			Number: listenerConnections, Says: "the listeners a process holds outside the shared pool"},
+			Number: ListenerConnections, Says: "the listeners a process holds outside the shared pool"},
 		{File: site, Pattern: `holds up to ` + number + ` more open for as long as it runs`,
-			Number: listenerConnections, Says: "the listeners a server holds for as long as it runs"},
+			Number: ListenerConnections, Says: "the listeners a server holds for as long as it runs"},
 		// The breakdown of that total, one level down: the listeners that wait on a Postgres
 		// notification are every one of them but the cursor sender, so this term is the total
 		// less one and a raise leaves it false unless it is read here. The sentence beside it,
 		// "The fifth sends the cursors", is declined in the header above.
 		{File: site, Pattern: number + ` of them wait on Postgres notifications`,
-			Number: listenerConnections - 1,
+			Number: ListenerConnections - 1,
 			Says:   "the listeners that wait on a Postgres notification, the total less the cursor sender"},
 	}...)
 	docnumbers.Check(t, root, stated)
@@ -159,7 +159,7 @@ func sumTerms(t *testing.T, root, readme, number string) []docnumbers.Stated {
 		{outboxPoolSize, "the outbox pool"},
 		{horizonPoolSize, "the horizon pool"},
 		{registryPoolSize, "the registry pool"},
-		{listenerConnections, "the permanent listeners"},
+		{ListenerConnections, "the permanent listeners"},
 	}
 	stated := make([]docnumbers.Stated, 0, len(terms))
 	prefix := `opens at most `
