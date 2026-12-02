@@ -808,6 +808,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		keepPublish:         client.PublishStoredAck,
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		consumerGrant:       &consumerGrantAnswer{},
 	})

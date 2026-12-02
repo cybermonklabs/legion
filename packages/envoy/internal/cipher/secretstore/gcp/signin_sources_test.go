@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -368,43 +368,84 @@ func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
 // no answer to the email read signs in, naming the machine's identity generically; a server that
 // answers neither, and an answer that is not Google's, are no metadata server, so the refusal lists
 // every source; a Google server that answers the token read with an error is present and broken,
-// so that error stops the sign-in. Each row is timed against the wait the metadata client's own
-// deadlines allow it (waits), less the time this process was held up (testwait.OnTimeWithin).
+// so that error stops the sign-in. A read the server holds ends at the one bound the metadata
+// client arms for it on a fake clock (gcptest.UseMetadataServerOn), which the row moves there only
+// once the bound is armed and the sign-in has not returned: the email read, after the token, at
+// probeWait, and the token read at tokenWait, with no email read after it.
 func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' and gcptest.StartPartialMetadataServer's t.Setenv, and its own); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' and gcptest.StartPartialMetadataServer's t.Setenv, and its own).
+	const (
+		// probeWait and tokenWait are the bounds of the email read and of the token read, written
+		// here and never read from the code under test, so a changed bound fails the row.
+		probeWait = 1500 * time.Millisecond
+		tokenWait = 10 * time.Second
+	)
+	start := time.Date(2026, time.November, 28, 9, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		name         string
 		token, email gcptest.MetadataAnswer
-		waits        time.Duration
+		held         string        // the path of the read the server holds, "" where it holds none
+		endsAfter    time.Duration // the bound the code arms for the read the server holds
 		says         []string
 		saysNot      string
 	}{
-		{"mints a token, never answers the email read", gcptest.AnswerGoogle, gcptest.AnswerHeld, googleidentity.ProbeTimeout,
+		{"mints a token, never answers the email read", gcptest.AnswerGoogle, gcptest.AnswerHeld, gcptest.MetadataEmailPath, probeWait,
 			nil, ""},
-		// 10 s is googleidentity's bound on a token read that connected (its timeout).
-		{"answers neither", gcptest.AnswerHeld, gcptest.AnswerHeld, 10 * time.Second,
+		{"answers neither", gcptest.AnswerHeld, gcptest.AnswerHeld, gcptest.MetadataTokenPath, tokenWait,
 			[]string{"found no Google credential", "the metadata server: no metadata server"}, "ask the metadata server for this machine's access token"},
-		{"answers, but not as Google", gcptest.AnswerNotGoogle, gcptest.AnswerNotGoogle, 0,
+		{"answers, but not as Google", gcptest.AnswerNotGoogle, gcptest.AnswerNotGoogle, "", 0,
 			[]string{"found no Google credential", "not a Google metadata server"}, "ask the metadata server for this machine's access token"},
-		{"answers the token read with an error", gcptest.AnswerGoogleFault, gcptest.AnswerGoogle, 0,
+		{"answers the token read with an error", gcptest.AnswerGoogleFault, gcptest.AnswerGoogle, "", 0,
 			[]string{"ask the metadata server for this machine's access token", "answered HTTP 500"}, "found no Google credential"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
 			id := gcptest.HoldScratchTest(fake)
 			opts := gcptest.Failing(t)
-			gcptest.UseMetadataServer(&opts)
+			clk := clocktest.New(start)
+			gcptest.UseMetadataServerOn(&opts, clk)
 			gcptest.UseFake(t, &opts, fake)
 			gcptest.UseGcloudConfigurations(t, &opts, "", nil)
 			t.Setenv("PATH", t.TempDir())
-			gcptest.StartPartialMetadataServer(t, row.token, row.email)
-			meter := testwait.StartStallMeter(t)
-			started := time.Now()
-			w, err := openWriter(t, opts)
-			took := testwait.OnTimeWithin(t, meter, "the sign-in against this metadata server", started, row.waits, testwait.LateSlack)
+			metadata, holding, release := gcptest.StartPartialMetadataServer(t, row.token, row.email)
+			var w secretstore.Writer
+			var err error
+			done := make(chan struct{})
+			go func() {
+				w, err = openWriter(t, opts)
+				close(done)
+			}()
+			// A row that ends before the sign-in returned lets every held read go, so the sign-in
+			// returns before the server and the settings it reads are taken back.
+			t.Cleanup(func() {
+				release()
+				testwait.Receive(t, "the sign-in to return once the metadata server let its reads go", done)
+			})
+			if row.held != "" {
+				if path := testwait.Receive(t, "the metadata server to hold a read of the sign-in", holding); path != row.held {
+					t.Fatalf("the metadata server holds a read of %s, want %s", path, row.held)
+				}
+				// The code arms a read's bound before it sends the read, so the bound is armed now.
+				if armed, want := clk.Armed(), start.Add(row.endsAfter); len(armed) != 1 || !armed[0].Equal(want) {
+					t.Fatalf("while the server holds %s the metadata client has armed %v on its clock, want only %s (%s after %s)", row.held, armed, want, row.endsAfter, start)
+				}
+				select {
+				case <-done:
+					t.Fatalf("the sign-in returned (error %v) while the server held %s, before its clock reached the read's bound", err, row.held)
+				default:
+				}
+				clk.Advance(row.endsAfter)
+			}
+			testwait.Receive(t, "the sign-in against this metadata server to return", done)
+			if armed := clk.Armed(); len(armed) != 0 {
+				t.Fatalf("the metadata client left %v armed on its clock after the sign-in returned, want none", armed)
+			}
+			if n := metadata.RequestsTo(gcptest.MetadataEmailPath); row.held == gcptest.MetadataTokenPath && n != 0 {
+				t.Fatalf("the metadata server was asked for the email %d times after it held the token read, want none", n)
+			}
 			if row.says == nil {
 				if err != nil {
-					t.Fatalf("OpenWriter after %s: %v", took, err)
+					t.Fatalf("OpenWriter: %v", err)
 				}
 				if got, want := w.Identity(), "the metadata server: this machine's or this pod's identity"; got != want {
 					t.Fatalf("Identity() = %q, want %q", got, want)
@@ -418,7 +459,7 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 				return
 			}
 			if err == nil {
-				t.Fatalf("OpenWriter after %s signed in; want a refusal saying %q", took, row.says)
+				t.Fatalf("OpenWriter signed in; want a refusal saying %q", row.says)
 			}
 			for _, said := range row.says {
 				if !strings.Contains(err.Error(), said) {

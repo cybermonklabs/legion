@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -34,12 +33,13 @@ func init() {
 }
 
 // workspaceReadHelperPlan is what the read of a case is given on the command line in a pod: the
-// cover, the workspace and the budget, and the root the image's own paths are taken from, which the
-// child must be told since it is a process of its own.
+// cover, the workspace, the budget and the scope the read is made in, and the root the image's own
+// paths are taken from, which the child must be told since it is a process of its own.
 type workspaceReadHelperPlan struct {
 	Cover      RoleCover `json:"cover"`
 	Dir        string    `json:"dir"`
 	BudgetMs   int64     `json:"budgetMs"`
+	AllHeads   bool      `json:"allHeads"`
 	SystemRoot string    `json:"systemRoot"`
 }
 
@@ -53,8 +53,8 @@ func useContainedWorkspaceRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration) ([]string, []string, error) {
-		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, Dir: dir, BudgetMs: budget.Milliseconds(), SystemRoot: roleSystemRoot})
+	workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration, allHeads bool) ([]string, []string, error) {
+		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, Dir: dir, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, SystemRoot: roleSystemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -79,7 +79,7 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		os.Exit(2)
 	}
 	roleSystemRoot = plan.SystemRoot
-	if err := WorkspaceRead(plan.Cover, plan.Dir, time.Duration(plan.BudgetMs)*time.Millisecond, os.Stdout); err != nil {
+	if err := WorkspaceRead(plan.Cover, plan.Dir, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -87,9 +87,10 @@ func TestWorkspaceReadHelper(t *testing.T) {
 }
 
 // readFixture is an issue's workspace and its shared clone where provisioning lays them out
-// (workspace.Location), under a scratch directory a read's namespace leaves as it is (it covers the
-// temporary directories), with one commit pushed to its remote: the shape the read's guards hold a
-// workspace to.
+// (layIssueDisk, in workspace_all_heads_test.go, which the all-head rows build on every platform
+// the module is vetted for), under a scratch directory a read's namespace leaves as it is (it
+// covers the temporary directories), with one commit pushed to its origin: the shape the read's
+// guards hold a workspace to.
 type readFixture struct {
 	root, clone, ws string
 	run             fixturegit.Runner
@@ -98,28 +99,50 @@ type readFixture struct {
 func newReadFixture(t *testing.T, root, home string) readFixture {
 	t.Helper()
 	run := fixturegit.Isolated(t, home)
-	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "legion-208")
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote, seed, clone, ws := filepath.Join(root, "remote"), filepath.Join(root, "seed"), located.Clone, located.Dir
-	for _, dir := range []string{filepath.Dir(clone), filepath.Dir(ws)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run.Run(root, fixturegit.InitBare(remote, "main")...)
-	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run.Run(seed, "git", "add", "base.txt")
-	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
-	run.Run(seed, "git", "push", "--quiet", remote, "main")
-	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
-	run.Run(clone, fixturegit.JJInit(clone, true)...)
-	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
+	clone, ws := layIssueDisk(t, run, root)
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
+}
+
+// The contained pause read finds an unpublished archive head that the ordinary read omits.
+// An ordinary child reply cannot satisfy a read that requires every head.
+func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
+	requireAllHeadsGit(t)
+	requireRoleNamespaces(t)
+	useContainedWorkspaceRead(t)
+	root := namespaceScratch(t, "")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	tree := f.run.Run(f.clone, "git", "rev-parse", "refs/remotes/origin/main^{tree}")
+	side := f.run.Run(f.clone, "git", "commit-tree", tree, "-m", "unpublished pause work")
+	f.run.Run(f.clone, "git", "update-ref", "refs/archive/paused", side)
+	conn := newFleetOf(t, Config{Workspace: f.ws}, "tester").role("tester")
+	read := func(id string, allHeads bool) shimwire.WorkspaceWorkResult {
+		t.Helper()
+		reply := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000, AllHeads: allHeads})
+		got, ok := reply.(shimwire.WorkspaceWorkResult)
+		if !ok || got.ID != id {
+			t.Fatalf("workspace read %s returned %#v", id, reply)
+		}
+		return got
+	}
+	launch := workspaceReadLaunch
+	workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration, _ bool) ([]string, []string, error) {
+		return launch(cover, dir, budget, false)
+	}
+	refused := read("different-scope", true)
+	workspaceReadLaunch = launch
+	if refused.OK || refused.Error == "" {
+		t.Fatalf("ordinary child answer to a pause-held workspace read = %+v, want refusal", refused)
+	}
+	if got := read("ordinary", false); !got.OK || got.Count != 0 {
+		t.Fatalf("ordinary workspace read = %+v, want no working-copy changes", got)
+	}
+	if got := read("pause", true); !got.OK || got.Count != 1 || len(got.Commits) != 1 || got.Commits[0] != side {
+		t.Fatalf("pause-held workspace read = %+v, want unpublished commit %s", got, side)
+	}
 }
 
 // Where no role's shim reads it, an issue pod's launcher reads the issue workspace for
@@ -373,7 +396,7 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, home, time.Minute); err == nil {
+	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, home, time.Minute, false); err == nil {
 		t.Fatal("control: the in-launcher read whose jj is the stand-in answered, want it refused at jj's failure")
 	}
 	control := reached("the in-launcher read")

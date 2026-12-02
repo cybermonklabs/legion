@@ -819,6 +819,7 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 
 	t.Run("a release that stopped after its Secret deletes and before its record", func(t *testing.T) {
 		rig, writes, rt, name := overKeptSandbox(t)
+		pausedUnusedPod(t, rig)
 		writes.refuseRecords(1)
 		releasesOnce(t, rig, "the kept Sandbox runs and owns its Secrets")
 		// The runner's clock stands still, so the row that the refusal returns to the outbox
@@ -829,6 +830,9 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		rig.drain(t)
 		if !rig.marked(t) {
 			t.Fatal("the release whose record was refused finished, want its row to run again")
+		}
+		if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "" {
+			t.Fatalf("the failed teardown ended its pause hold %q", end)
 		}
 		stopped := writes.since(from)
 		if refused := slices.IndexFunc(stopped, func(w apiWrite) bool { return w.setsRecord(name) && w.status == http.StatusForbidden }); refused < 0 {
@@ -853,6 +857,9 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		recordedAfterDeletes(t, writes.since(from), name, http.StatusNotFound)
 		keptReleased(t, writes.api, name)
 		holds(t, rig, rt)
+		if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "deleted" {
+			t.Fatalf("the retried teardown ended its pause hold %q, want deleted", end)
+		}
 		writes.api.requireServed(t)
 	})
 }
