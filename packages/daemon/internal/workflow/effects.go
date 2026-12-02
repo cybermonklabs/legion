@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -471,10 +472,12 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 const testerVerdictLabel = "Tester's verdict"
 
 // start starts what a move of issue into the phase it now stands in starts, from being the phase
-// the move left. Its two callers are the transition and the return out of awaiting_children
-// (ReturnFromChildren), so a move into a phase starts the same things whichever makes it: a held
-// accepting whose pull request merged during the wait goes back on today's path into accepting
-// (dispatch://INFRA-3320 R12).
+// the move left. Its callers are the transition, the return out of awaiting_children
+// (ReturnFromChildren), the start of each ready task at its first step (startReady), the start
+// again of a stopped task there (startAtFirstStep), the start of a retro held for children
+// (StartHeldRetro) and the hand-on of a freed agent (handOn), so a move into a phase starts the
+// same things whichever makes it: a held accepting whose pull request merged during the wait goes
+// back on today's path into accepting (dispatch://INFRA-3320 R12).
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
@@ -484,10 +487,11 @@ const testerVerdictLabel = "Tester's verdict"
 // the round's sentences already (startMarks.roundNamed), and no other, a fresh session among
 // them: the operator's `legion claims retry --fresh-session` reaches a retry of a held phase
 // (restart) and never a transition's start.
-// from is the phase the move into that phase left, which enter writes on the row beside the entry,
-// and movedBack whether that move was a move back to an earlier phase, which is written beside it
-// and is the caller's to read: the issue record already names the phase it moved into by the time
-// a start is made. A phase with no worker starts nobody.
+// begun says how the entry is raised, from the phase the move into that phase left
+// (record.WaitedStart.StepWaitFrom) and whether that move was a move back (StartMovedBack), each
+// the caller's, since the issue record already names the phase it moved into by the time a start
+// is made, and what the task tells beside where the work stands (startTaskOf). A phase with no
+// worker starts nobody.
 //
 // The architect's two phases (phase.RoleFor), admitted and accepting, start no worker: the
 // architect is already started — admission starts a root's with its tree and a child's own starts
@@ -507,14 +511,22 @@ const testerVerdictLabel = "Tester's verdict"
 // resume task each hand a role the work of a phase the issue already stands in, and the owed-entry
 // sweep runs every minute, so none of them revives the architect.
 //
-// told composes the start's task from where the work stands (standingPart), which start reads only
-// for a worker it starts or an owner it tells: a phase that starts nobody is told no task, and done, which
-// holds no place in the line of an issue's plan, has no standing to name. s is the scope of the started
-// task as its caller read it, after any move of its task (moveTask), which the standing and the
-// entry read in place of a read of their own: a transition reads its walk once.
-func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, told func(Standing) string,
-	from phase.Phase, movedBack bool,
-) error {
+// begun composes the start's task from where the work stands (standingPart), which start reads
+// only for a worker it starts or an owner it tells: a phase that starts nobody is told no task, and
+// done, which holds no place in the line of an issue's plan, has no standing to name. s is the
+// scope of the started task as its caller read it, after any move of its task (moveTask), which the
+// standing and the entry read in place of a read of their own: a transition reads its walk once.
+//
+// It is the one place a phase worker's step starts, and an agent does one step at a time: where
+// the step's agent does a step of another task, or a step of another task has waited for it since
+// earlier, the step waits for its agent instead (waitForAgent), and nothing of it starts: no entry
+// is raised, no start is counted, no start is queued and no record of the step is written. The task
+// stands at the step, and its row keeps begun whole (record.Store.KeepWaitedStart), so the start
+// after the wait, which the settle makes once the agent is free (handOnAgents), raises the entry
+// and tells the task this start would have, through this function again. A plan of one task never
+// waits: no other task holds its agent. A run with no plan rows names no agent, and passes no
+// agent's check.
+func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
 	if role == "" {
 		return nil
 	}
@@ -525,17 +537,111 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
-		return e.tellOwnersAcceptance(ctx, tx, s, told)
+		return e.tellOwnersAcceptance(ctx, tx, s, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
+	}
+	waits, err := e.waitForAgent(ctx, tx, &s, role)
+	if err != nil {
+		return err
+	}
+	if waits {
+		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
 	}
 	at, err := e.standingPart(ctx, tx, s)
 	if err != nil {
 		return err
 	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, told(at), from, movedBack, nil)
+	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil)
 	if err != nil {
 		return err
 	}
 	return e.started(ctx, tx, s, role, sent, entry, startMarks{roundNamed: true})
+}
+
+// startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
+// at the standing at, which the start reads itself (standingPart): the task begun holds as written
+// (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
+// and else the task composed from where the work stands, begun's report, the report of the step
+// before and the task's pull request as the move read them (startReport), and begun's reason, the
+// move's own (taskReported). A start whose step waits for its agent keeps begun whole on its
+// task's row, and the start after the wait is that start again, so a move back keeps its report,
+// its reason and its mark through the wait, a move forward the report of the step before, and a
+// return from children its task.
+func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
+	if begun.StartTask != "" {
+		return begun.StartTask
+	}
+	return taskReported(issue, at, begun.StartReport, begun.StartReason)
+}
+
+// waitForAgent says whether the step at the place of s's task waits for its agent rather than
+// starts, and writes what it waits for (record.Store.SetStepWait). The step's agent is the agent of
+// the step that works that place (Walk.stepAt, record.PlanStep.AgentName): none for a run with no
+// plan rows, for the merge and for a step of the key owner, whose start waits for nothing. The agent
+// is busy where the issue's running steps, read from the store in this transaction, since each
+// start before this one in it can have changed them, give it a step of another task, or where a step
+// of another task has waited for it since earlier (record.Store.AgentWaiter), so a freed agent goes
+// to the step that waited longest. The step a move just put at s's task's place is a running step
+// until this start (moveTask), and it is of s's task, so it is no busy step. A step that waits keeps
+// the moment its wait began, so its place in the line holds, and the log names the task and the step
+// the agent runs, or the task whose step waits before it. A step whose agent is free waits for
+// nothing: a wait it had, which the settle's hand-on of its freed agent reaches, ends on its task's
+// row and on s's walk, and s's copy reads the issue's running steps again, which now hold it.
+func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (bool, error) {
+	issue, w := s.issue, &s.walk
+	step, ok := w.stepAt(w.Place)
+	agent := step.AgentName()
+	if !ok || agent == "" {
+		return false, nil
+	}
+	running, err := e.store.RunningSteps(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	runs := slices.IndexFunc(running, func(step record.RunningStep) bool { return step.Agent == agent && step.Task != w.Task })
+	behind := ""
+	if runs < 0 {
+		waiter, err := e.store.AgentWaiter(ctx, tx, issue.Key, issue.Generation, agent)
+		if err != nil {
+			return false, err
+		}
+		if waiter != w.Task {
+			behind = waiter
+		}
+	}
+	if runs < 0 && behind == "" {
+		if w.Wait == record.StepWaitNone {
+			return false, nil
+		}
+		if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, w.Task, record.StepWaitNone, nil); err != nil {
+			return false, err
+		}
+		w.Wait, w.WaitSince = record.StepWaitNone, nil
+		s.issue.Running, err = e.store.RunningSteps(ctx, tx, issue)
+		return false, err
+	}
+	if w.Wait != record.StepWaitAgent || w.WaitSince == nil {
+		since := e.now()
+		if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, w.Task, record.StepWaitAgent, &since); err != nil {
+			return false, err
+		}
+		w.Wait, w.WaitSince = record.StepWaitAgent, &since
+	}
+	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", agent}
+	if runs >= 0 {
+		args = append(args, "runs", fmt.Sprintf("%s %d", running[runs].Task, running[runs].Place.Position))
+	} else {
+		args = append(args, "behind", behind)
+	}
+	e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
+	return true, nil
+}
+
+// placeWords is place as a log line names it: `step <i>`, `retro` or `merge`.
+func placeWords(place record.TaskPlace) string {
+	if place.Kind == record.PlaceStep {
+		return fmt.Sprintf("step %d", place.Position)
+	}
+	return place.Kind
 }
 
 // startStandingStep starts the step s's copy stands in on s's walk (standingStep), under the agent
@@ -1365,7 +1471,29 @@ const (
 // task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
 // none of them.
 func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.PullRequest, reason string) string {
-	text := taskOpening(issue, at) + at.lines
+	return taskReported(issue, at, startReport(issue, handoff, pr), reason)
+}
+
+// taskReported is task with what it tells between where the work stands and its reason composed
+// already (startReport): the one place a task is put together from its parts, so a start told
+// after a wait for its agent, from the report its start kept (record.WaitedStart.StartReport,
+// startTaskOf), is told what the start that waited would have been.
+func taskReported(issue record.Issue, at Standing, report, reason string) string {
+	text := taskOpening(issue, at) + at.lines + report
+	if reason != "" {
+		text += " " + reasonLabel + ": " + sentence(reason)
+	}
+	return text + at.owners
+}
+
+// startReport is what a start of a step of issue tells between where the work stands and its reason
+// (task): the report of the step before it that handoff is the row of (Handoff:, Handoff commit:,
+// the tester's verdict or the report of a step of the deployment's), then pr, the task's pull
+// request, with what a retro and a merge read of it, each sentence after a space. It reads issue's
+// key and phase and no standing, so the start of a step that waits for its agent keeps it as
+// written (Engine.start), and the start after the wait tells it in its place.
+func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullRequest) string {
+	var text string
 	if handoff.HandoffRecord != "" {
 		word := handoffWord(handoff.Role)
 		text += fmt.Sprintf(" %[4]s: %[1]s version %[2]d (dispatch handoff-read --issue %[3]s --phase %[1]s --version %[2]d); the newest version of that record: dispatch handoff-read --issue %[3]s --phase %[1]s. A version above %[2]d is a correction its writer recorded after the daemon accepted version %[2]d, so read it too.", word, handoff.HandoffVersion, issue.Key, handoffLabel)
@@ -1391,10 +1519,7 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
 			pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
 	}
-	if reason != "" {
-		text += " " + reasonLabel + ": " + sentence(reason)
-	}
-	return text + at.owners
+	return text
 }
 
 // sentence is s ended as a sentence: s itself where it already ends with a full stop, a question

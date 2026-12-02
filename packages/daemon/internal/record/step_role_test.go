@@ -156,3 +156,55 @@ func roleAtStep(issue Issue) claim.Role {
 	}
 	return ""
 }
+
+// A step that waits for its agent is no running step (Issue.Running, pods.RunningColumn), so the
+// role each write of an issue records in issues.observed_step_role (pods.StepRoleSQL) is never the
+// role of a step that waits: tasks a and b of LEGION-213, at step, stand at their second steps, a
+// at its checker's, which waits for its agent, and b at its reviewer's, which runs. Written while
+// a waits, the issue records reviewer, b's role, though a comes first in task id order; written
+// again once a's wait has ended, it records checker, a's.
+//
+// The fault it catches is the recorded role read from a step that waits, a role the issue's
+// running steps never hold (its control: pods.StepRoleSQL without the filter of the wait, under
+// which the issue records checker while a waits).
+func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	issue := issueFixture("LEGION-213")
+	issue.Phase = phase.Step
+	at := TaskPlace{Kind: PlaceStep, Position: 2}
+	v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+	var tasks []PlanTask
+	var steps []PlanStep
+	for id, second := range map[string]string{"a": "checker", "b": "reviewer"} {
+		tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Check " + id + ".", State: TaskRunning, Place: at})
+		steps = append(steps,
+			PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
+			PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 2, Role: second, Type: "review"})
+	}
+	recorded := func() string {
+		t.Helper()
+		var got string
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, tx.QueryRow(ctx, `select observed_step_role from issues where key = $1`, issue.Key).Scan(&got))
+		})
+		return got
+	}
+	since := planGivenAt
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		putPlan(t, tx, v, tasks, steps)
+		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", StepWaitAgent, &since))
+	})
+	if got := recorded(); got != "reviewer" {
+		t.Fatalf("%s with a's checker step waiting records the step role %q, want %q, b's running step", issue.Key, got, "reviewer")
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", StepWaitNone, nil))
+	})
+	if got := recorded(); got != "checker" {
+		t.Fatalf("%s with a's wait ended records the step role %q, want %q, a's step first in task id order", issue.Key, got, "checker")
+	}
+}

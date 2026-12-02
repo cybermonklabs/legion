@@ -116,6 +116,12 @@ var roleForReaders = map[readerSite]roleForReader{
 	// The role the hooks of a task's line work, read on the phases of its steps, its retro and its
 	// merge, which admitted never is (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, test: "TestTwoTasksOfTwoRolesKeepTheirOwnCounts"},
+	// Whether the task the per-issue read judges stands in implementing, for an issue with plan
+	// rows: an unheld running step of that task at implementing, which no step at admitted is.
+	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, test: "TestAHeldTaskIsNotToldItsPullRequestIsMissing"},
+	// The roles of the running steps of the settled pull request's task where its copy stands
+	// (settlementReach, ownSteps), which a pull request at admitted has none of.
+	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, test: "TestASettlementMovesNothingAndTellsTheThreeRoles"},
 	// The role of the step a task's copy ends in, of the phase's role on a run with no plan rows,
 	// which R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, never at
 	// admitted.

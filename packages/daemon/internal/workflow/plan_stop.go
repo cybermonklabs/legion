@@ -391,7 +391,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
-	told := func(at Standing) string { return task(moved, at, record.PhaseRow{}, pr, reason) }
+	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s)
 		if err != nil {
@@ -401,7 +401,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"tree", issue.Tree, "task", s.walk.Task, "act", "task_restarted", "from", from, "holds", first, "reason", reason)
 		waiting := s
 		waiting.issue.Phase = from
-		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: told(at), Cause: reason, Open: open})
+		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), Cause: reason, Open: open})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
@@ -417,7 +417,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 		return err
 	}
-	if err := e.start(ctx, tx, s, role, told, phase.Held, true); err != nil {
+	if err := e.start(ctx, tx, s, role, begun); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

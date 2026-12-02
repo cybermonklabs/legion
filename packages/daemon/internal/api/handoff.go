@@ -188,7 +188,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role)
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -232,9 +232,31 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// in at the close among them (its retro's task follows that turn), an architect's on a done
 	// root does, and so does a look's report that left out checkOpenedAt. Nothing of this call is
 	// recorded either way, so the answer is the whole of it, and it says who reports here and who
-	// has nothing to (doneNotServed).
-	if issue.Phase == phase.Done {
+	// has nothing to (doneNotServed). It reads the issue's own record (completionPosition.recorded),
+	// never where the completing task stands: a done task of an issue that runs its other tasks is
+	// refused below.
+	if position.recorded.Phase == phase.Done {
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.check, position.retro))
+		return
+	}
+	// A completion of an issue with plan rows is of one task of its plan (handoffPosition: the task
+	// of the step its claim's agent runs, else of the step the latest phases row naming its claim
+	// runs, else the task that merges), and issue stands where it stands for that task from here
+	// on. A completion of no task of the plan completes no phase of it, and nothing is recorded; its
+	// refusal says so (intake.NoStepOfPlan), since the phase the issue stands in may be the role's.
+	if position.noStep {
+		refusal := intake.NoStepOfPlan(grant.Role, grant.Issue)
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
+	// A task of a plan of several tasks that is done, or that left the workflow, stands in done
+	// (record.StandingOfTask) while its issue runs its other tasks: no phase of it is open, so a
+	// completion of it, a late report of its last step among them, completes nothing, and it is
+	// refused naming the task before anything is recorded (finishedTaskCompletion). An issue of one
+	// task stands where it stands itself, which the refusal above has read.
+	if issue.Phase == phase.Done {
+		refusal := finishedTaskCompletion(grant.Role, grant.Issue, position.task, position.taskState)
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
 	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
@@ -357,10 +379,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// child's completion refused before (while the tree lingered, or while the old gate was closed)
 	// would otherwise take the new generation's key.
 	//
-	// For an issue with plan rows the pass is its running task's (completionPosition), and the
+	// For an issue with plan rows the pass is the completing task's (completionPosition), and the
 	// task is in the key before it, so a new task at pass 0 takes no key an earlier task of the
-	// issue used. An issue with no plan rows keeps today's key, so a completion retried across the
-	// upgrade keeps its key.
+	// issue used. The phase in the key is that task's own, so two tasks' completions of one role and
+	// one pass take two keys, and for a plan of one task it is the issue's, as before tasks. An
+	// issue with no plan rows keeps today's key, so a completion retried across the upgrade keeps
+	// its key.
 	//
 	// The step a fail names its task's return to (returnTo) ends the key when the completion
 	// names one, for the reason the verdict is in it: the workflow commits its refusal of a step it
@@ -383,7 +407,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
 	// store would keep it (storetext.Text).
 	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers && storetext.Text(reported) != position.lastHandoff {
-		if !s.implementationPullRequest(w, r, issue, position.pullRequest, eventID) {
+		if !s.implementationPullRequest(w, r, issue, position.branch, position.pullRequest, eventID) {
 			return
 		}
 	}
@@ -392,7 +416,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// is: the first completion the workflow took is what stands, so a retry that rates again is
 	// answered already received and the first rating stands, and a completion the workflow
 	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
-	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim,
+	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim, Task: position.task,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit,
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry})
@@ -401,20 +425,26 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	if result.Duplicate {
+		// The pass is the completing task's own (completionPosition), so for an issue with plan
+		// rows the refusal names that task beside its phase; one with none names no task, as before.
+		phaseOf := string(issue.Phase)
+		if position.task != "" {
+			phaseOf += " of task " + position.task
+		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
 			"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
-			grant.Role, issue.Phase, pass, received))
+			grant.Role, phaseOf, pass, received))
 		return
 	}
 	if result.Refusal != nil {
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
 		return
 	}
-	// The completion is recorded and its transaction committed, so the daemon's read of the issue's
-	// pull request judges what this phase left; the hook only queues that read, which runs on the
-	// daemon's own goroutine, so this answer waits for no GitHub call.
+	// The completion is recorded and its transaction committed, so the daemon's read of the pull
+	// request of the task whose step completed judges what this phase left; the hook only queues
+	// that read, which runs on the daemon's own goroutine, so this answer waits for no GitHub call.
 	if s.handoffCompleted != nil {
-		s.handoffCompleted(grant.Issue)
+		s.handoffCompleted(grant.Issue, position.task)
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
@@ -650,7 +680,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // not linger and whose handoff record is not the one the implementer named for its previous phase
 // (workflow's HANDOFF_NOT_NEW). It returns false when it wrote the answer. Its mint and its read
 // count as handoffPullRequestCaller's (githubrate.WithCaller).
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, eventID string) bool {
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, recorded *record.PullRequest, eventID string) bool {
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
 	if err != nil {
@@ -665,7 +695,6 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return false
 	}
-	branch := claim.IssueBranch(issue.Key)
 	logUnread := func(err error) {
 		attributes := []any{"issue", issue.Key, "repo", issue.GitHubRepo, "branch", branch, "error", err}
 		var answer *githubrest.Answer
@@ -1039,6 +1068,20 @@ func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunR
 	}
 	return fmt.Sprintf("%s is done, and no phase of it is open. This completion names no check with checkOpenedAt, and this session works no retro after its close. This completion reported on nothing and recorded nothing. %s",
 		key, says)
+}
+
+// finishedTaskCompletion is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of role's completion of
+// task of issue, a task of a plan of several tasks whose state is done or left while its issue runs
+// its other tasks: the code of a completion of no phase that runs (intake.NotCurrentPhase), in
+// words that name the task and why no phase of it is open, as a finished task's refusal of an act
+// names them (intake.FinishedTask).
+func finishedTaskCompletion(role claim.Role, issue, task string, state record.TaskState) *intake.Refusal {
+	stands := "is done"
+	if state == record.TaskLeft {
+		stands = "left the workflow with its issue before it was done"
+	}
+	return &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
+		"task %s of %s %s, so the %s runs no phase of it; this completion changed nothing", task, issue, stands, role)}
 }
 
 // agentRole is the name of the agent agent's claim token ends in (claim.Token.Cut), as a refusal

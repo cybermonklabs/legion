@@ -784,8 +784,10 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		if err := e.clearHandoff(ctx, tx, issue.Key, c.role); err != nil {
 			return err
 		}
-		work := c.work
-		if err := e.start(ctx, tx, c.back, c.role, func(Standing) string { return work }, phase.AwaitingChildren, true); err != nil {
+		// The return's start tells the task its wait held as written, as a move back out of
+		// awaiting_children; where the step's agent does a step of another task, the step waits for
+		// it and keeps that task and that mark (Engine.start).
+		if err := e.start(ctx, tx, c.back, c.role, record.WaitedStart{StartTask: c.work, StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true}); err != nil {
 			return err
 		}
 	}

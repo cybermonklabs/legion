@@ -156,10 +156,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		view := s.issue
-		if err := e.start(ctx, tx, s, role, func(at Standing) string {
-			return task(view, at, record.PhaseRow{}, nil, "")
-		}, from, false); err != nil {
+		// The first start of a task names no pull request, as the move out of admitted never named
+		// one, and no report or reason.
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from}); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

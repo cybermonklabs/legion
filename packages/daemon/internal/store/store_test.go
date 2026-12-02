@@ -1104,18 +1104,20 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // before that version, it fails on the missing column or table. So does one that changes a table
 // a version of the list creates, as the givers of a plan version (20261124033010), the parent of a
 // plan task (20261124022547) and the task copies (20261201163533) add a column to
-// 20261117034837's issue_plans and plan_tasks, and the held task (20261201175018) writes
-// plan_tasks' state check again, adds plan_tasks.hold_reason and the three columns of a task's held
-// start, and holds the running task of each held issue from issues: applied as main's, before that
-// table exists, each fails on the missing table. So do the launch totals' 20261125171320 and the
-// owner's told columns' 20261128211638, which alter step_starts (20261117004117). This branch's
-// 20261201163533 is now the last migration that writes outbox_kind_check: it stands above main's
-// 20261129041016, which stands above 20261126164240, which stands above main's 20261126163320,
-// which stands above 20261126110259, and those, 20261122154643, 20261119203047 and 20261119003157
-// write it too, while main's 20261111090000, 20261111091500, 20261116144907, 20261123212127,
-// 20261130050204 and 20261130114611 write none. The cache
-// trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
-// either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
+// 20261117034837's issue_plans and plan_tasks, the held task (20261201175018) writes plan_tasks'
+// state check again, adds plan_tasks.hold_reason and the three columns of a task's held start, and
+// holds the running task of each held issue from issues, the step wait (20261202002845) adds
+// plan_tasks.step_wait, step_wait_since and start_reason, and the waited starts (20261202002846)
+// add plan_tasks.step_wait_from, start_report, start_task and start_moved_back: applied as main's,
+// before that table exists, each fails on the missing table. So do the launch totals'
+// 20261125171320 and the owner's told columns' 20261128211638, which alter step_starts
+// (20261117004117). This branch's 20261201163533 is now the last migration that writes
+// outbox_kind_check: it stands above main's 20261129041016, which stands above 20261126164240,
+// which stands above main's 20261126163320, which stands above 20261126110259, and those,
+// 20261122154643, 20261119203047 and 20261119003157 write it too, while main's 20261111090000,
+// 20261111091500, 20261116144907, 20261123212127, 20261130050204 and 20261130114611 write none.
+// The cache trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list
+// adds either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
 // (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
 // outbox_kind_check, and each changes only tables and columns that versions outside the list
 // create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim and
@@ -1144,6 +1146,11 @@ var thisRelease = map[int]bool{
 	20261130141611:        true,
 	migrations.TaskCopies: true,
 	20261201175018:        true,
+	// The step wait (20261202002845) and the waited starts (20261202002846) add columns to
+	// 20261117034837's plan_tasks: applied as main's, before that table exists, each fails on the
+	// missing table.
+	20261202002845: true,
+	20261202002846: true,
 }
 
 const idleRelease = 20261101222956

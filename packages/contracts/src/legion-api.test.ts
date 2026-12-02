@@ -4688,3 +4688,27 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer wit
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
 });
+// The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
+// an optional non-empty `task` naming the task of the issue's plan the act is of; a request with
+// no `task` is the request of the release before, and an empty string is refused.
+test("sign_off, retry_or_escalate and request_backward_move take an optional non-empty task", () => {
+  const cases = [
+    [
+      "phase backward",
+      LegionPhaseBackwardRequest,
+      { grantId: "grant-208", to: "implementing", reason: "needs another pass" },
+    ],
+    [
+      "phase retry",
+      LegionPhaseRetryRequest,
+      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
+    ],
+    ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
+  ] as const;
+  for (const [name, schema, base] of cases) {
+    expect(schema.safeParse(base).success, `${name} without task`).toBeTrue();
+    expect(schema.parse({ ...base, task: "a" }), `${name} with task`).toMatchObject({ task: "a" });
+    expect(schema.safeParse({ ...base, task: "" }).success, `${name} empty task`).toBeFalse();
+    expect(schema.safeParse({ ...base, task: 7 }).success, `${name} non-string task`).toBeFalse();
+  }
+});

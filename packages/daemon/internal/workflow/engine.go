@@ -1211,14 +1211,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	// A completion is of one task's step (completionScope), whatever the plan's count of tasks:
 	// the rest of this handler reads the copy of the issue read for that task, which stands in its
-	// own phase, and moves that task alone. A completion of a claim that runs no step of the plan
-	// is read on the plan's task that merges, whose step the refusals below judge.
+	// own phase, and moves that task alone. A completion of the role's own claim that reaches no
+	// step of the plan is read on the plan's task that merges, whose step the refusals below judge;
+	// a keyed agent's claim that reaches none is of no step, and is refused NoStepOfPlan here.
 	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if !ok {
-		return intake.Result{Refusal: intake.NotCurrentPhase(fact.Role, issue.Phase, issue.Key)}, nil
+		return intake.Result{Refusal: intake.NoStepOfPlan(fact.Role, issue.Key)}, nil
 	}
 	view := s.issue
 	issue = &view
@@ -1241,7 +1242,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -2527,55 +2528,35 @@ func noticeFailure(fact intake.ClaimFailed) *record.NoticeFailure {
 // hold is from and starts its role again (retryPhase), and an escalation records the reason
 // `escalated` and tells the controller (escalateHold). A hold its plan holds the issue in, a
 // stopped task or a parent held for its children, is neither one's to release, and both are
-// refused (planHoldRefusal) with nothing changed. The decision is of the held tasks (heldScopes),
-// each read on the copy of the issue read for it, whatever the plan's count of tasks: each held
-// task of the run, in task id order. So an issue of one task decides its one hold, and an issue of
-// several releases or
-// escalates each task its failed claims held and moves no task that runs. A decision where no task
-// stands held changes nothing. Each held task after the first is read again from the record the
-// decision on the task before it wrote (scopeAgain).
+// refused (planHoldRefusal) with nothing changed. The decision is of one held task (heldScope),
+// read on the copy of the issue read for it, whatever the plan's count of tasks: the task it
+// names, else the one held task of the run. A decision that names no task while two or more are
+// held is refused TASK_REQUIRED, and one that names a task that does not stand held, as no task of
+// a run with no plan rows does, is refused TASK_NOT_AT_PHASE, each changing nothing. A decision
+// where no task stands held changes nothing.
 func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.RetryOrEscalate) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	held, err := e.heldScopes(ctx, tx, *issue)
-	if err != nil || len(held) == 0 {
-		return intake.Result{}, err
+	s, refusal, err := e.heldScope(ctx, tx, *issue, fact.Task)
+	if err != nil || refusal != nil || !standsHeld(s.issue) {
+		return intake.Result{Refusal: refusal}, err
 	}
-	for _, s := range held {
-		if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
-			return intake.Result{Refusal: refusal}, err
-		}
+	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	switch fact.Decision {
 	case intake.EscalateDecision:
+		return intake.Result{}, e.escalateHold(ctx, tx, s, fact.Reason)
 	case intake.RetryDecision:
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
+		return intake.Result{}, e.retryHold(ctx, tx, s, fact)
 	default:
 		return intake.Result{}, nil
 	}
-	for i, s := range held {
-		if i > 0 {
-			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
-				return intake.Result{}, err
-			}
-			if !standsHeld(s.issue) {
-				continue
-			}
-		}
-		if fact.Decision == intake.EscalateDecision {
-			err = e.escalateHold(ctx, tx, s, fact.Reason)
-		} else {
-			err = e.retryHold(ctx, tx, s, fact)
-		}
-		if err != nil {
-			return intake.Result{}, err
-		}
-	}
-	return intake.Result{}, nil
 }
 
 // escalateHold records the owner's escalation of the hold of s's task, why being its own words.
@@ -2861,9 +2842,9 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// of this handler reads the copy of the issue read for that task, which stands in its own phase,
 	// and its walk, read once, for the refusal of a parent waiting on its children
 	// (waitingRefusal) and for the table below.
-	s, err := e.backwardScope(ctx, tx, *issue, fact)
-	if err != nil {
-		return intake.Result{}, err
+	s, refusal, err := e.backwardScope(ctx, tx, *issue, fact)
+	if err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	view, w := s.issue, s.walk
 	issue = &view
@@ -2892,7 +2873,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// A merged pull request refuses the move in every phase: in merging, where a root's close can
 	// wait on the rest of its tree (closeMerged), and in an earlier phase whose pull request merged
 	// early, which the architect is told of (merged).
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3208,8 +3189,11 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // The wait is the issue's own and is read first, before any task: a parent in awaiting_children is
 // refused with the wait's code whatever its tasks stand at. Then an issue no task of which stands
 // at accepting is refused SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's phase; a run with no plan
-// rows stands at accepting only in that phase (actScope). The sign-off is of the task that stands
-// at accepting, read on the copy of the issue read for it, whatever the plan's count of tasks.
+// rows stands at accepting only in that phase (actScope). The sign-off is of the task it names or
+// the one task at accepting, read on the copy of the issue read for it, whatever the plan's count
+// of tasks; a call naming no task while two or more stand there is refused TASK_REQUIRED, and one
+// naming a task not at accepting, or any task of a run with no plan rows, is refused
+// TASK_NOT_AT_PHASE, each changing nothing.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -3222,9 +3206,9 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 		}
 		return e.waitingRefusal(ctx, tx, *issue, waiting.walk, actSignOff, claim.RoleArchitect)
 	}
-	s, ok, err := e.actScope(ctx, tx, *issue, phase.Accepting)
-	if err != nil {
-		return intake.Result{}, err
+	s, ok, refusal, err := e.actScope(ctx, tx, *issue, fact.Task, phase.Accepting)
+	if err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	if !ok {
 		return refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)), nil
@@ -3247,7 +3231,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3409,14 +3393,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// start begins: no merger runs it, so it starts here under the agent its step names
 	// (startStandingStep), and its close ends it. Every other move starts what a move into its
 	// phase starts (start): the phase's worker, and for accepting, whose role is the architect, a
-	// child's failed architect started again and the accepting step.
+	// child's failed architect started again and the accepting step. Where the step's agent does a
+	// step of another task, the step waits for it (waitForAgent) and keeps this start whole: the
+	// report of the step that ended and the pull request, the move's reason, and its mark of a move
+	// back with the phase it left, which the start after the wait tells and raises in its turn.
 	if mergedAlready {
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
-	} else if err := e.start(ctx, tx, s, starting, func(at Standing) string {
-		return task(issue, at, handoff, pr, reason)
-	}, from, movedBack); err != nil {
+	} else if err := e.start(ctx, tx, s, starting, record.WaitedStart{StartReport: startReport(issue, handoff, pr), StartReason: reason, StepWaitFrom: from,
+		StartMovedBack: movedBack}); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {

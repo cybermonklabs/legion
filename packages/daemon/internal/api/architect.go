@@ -111,12 +111,17 @@ type HeldChild = record.BlockedIssue
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
 // architect to return an issue it owns from accepting. An architect may own more issues than its
 // own, so it names the issue; a phase worker's grant names its own, so issue may be left out and,
-// when given, must be the grant's.
+// when given, must be the grant's. Task names the task of the issue's plan the architect's move is
+// of (intake.BackwardMove.Task), optional: one that names none is of the one task at accepting. A
+// phase worker's move is of the task of the step its claim's agent runs, so its task may be left
+// out and, when given, must be that one (TASK_NOT_GRANTS). An issue with no plan rows holds no
+// task, and either move that names one there is refused (TASK_NOT_AT_PHASE).
 type PhaseBackwardRequest struct {
 	GrantID string      `json:"grantId"`
 	To      phase.Phase `json:"to"`
 	Reason  string      `json:"reason"`
 	Issue   string      `json:"issue,omitempty"`
+	Task    string      `json:"task,omitempty"`
 }
 
 // PhaseBackwardResponse confirms the phase-backward fact committed.
@@ -127,21 +132,28 @@ type PhaseBackwardResponse struct{}
 // task the restarted role is given and into the daemon's own log line for the release, and an
 // escalation sends it to the controller in the held notice, beside the cause that hold already
 // names (record.Notice.Escalation). A request naming none leaves the daemon's own words in the
-// restarted role's task and the escalation's notice without the field, so it is optional.
+// restarted role's task and the escalation's notice without the field, so it is optional. Task
+// is the held task of the issue's plan the decision is of (intake.RetryOrEscalate.Task), optional
+// too: a request that names none is of the one held task, and the workflow refuses it where two
+// or more are held (TASK_REQUIRED), and a named task that is not held (TASK_NOT_AT_PHASE).
 type PhaseRetryRequest struct {
 	GrantID  string                         `json:"grantId"`
 	Issue    string                         `json:"issue"`
 	Decision intake.RetryOrEscalateDecision `json:"decision"`
 	Reason   string                         `json:"reason,omitempty"`
+	Task     string                         `json:"task,omitempty"`
 }
 
 // PhaseRetryResponse confirms the retry-or-escalate fact committed.
 type PhaseRetryResponse struct{}
 
-// SignOffRequest records the owning architect's acceptance of an issue in accepting.
+// SignOffRequest records the owning architect's acceptance of an issue in accepting. Task names
+// the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
+// of the one task at accepting.
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
+	Task    string `json:"task,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -1555,7 +1567,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
 			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason,
-				By: architect.Claim, Generation: recorded.Generation, Entry: entry}, PhaseBackwardResponse{})
+				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}, PhaseBackwardResponse{})
 		return
 	}
 	grant, ok = s.phaseWorkerGrant(w, r, req.GrantID)
@@ -1566,12 +1578,60 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "ISSUE_NOT_GRANTS", fmt.Sprintf("a phase worker moves only its own issue %s, not %s", grant.Issue, req.Issue))
 		return
 	}
+	// A phase worker's move is of the task of the step its claim's agent runs, which the route
+	// reads rather than takes from the request, for a plan of any count of tasks: a task the
+	// request names must be that one. A run with no plan rows holds no task, so a task the request
+	// names there is refused before any fact, as the workflow refuses it (TaskOfNoPlan).
+	task, planned, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
+		return
+	}
+	if req.Task != "" && req.Task != task {
+		switch {
+		case !planned:
+			refusal := intake.TaskOfNoPlan(grant.Issue, req.Task)
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		case task == "":
+			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, and its agent runs no step of %s, so not %q", grant.Issue, grant.Issue, req.Task))
+		default:
+			s.writeFailure(w, r, http.StatusBadRequest, "TASK_NOT_GRANTS", fmt.Sprintf("a phase worker moves only the task of its own step of %s, %q, not %q", grant.Issue, task, req.Task))
+		}
+		return
+	}
 	var entry int64
 	if machine, running := s.supervisor.Machine(grant.Claim); running {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: entry}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+}
+
+// taskOfAgent is the task of the plan of issue key whose step the agent of token runs
+// (record.Issue.StepOfAgent), read in a snapshot of its own, for a plan of any count of tasks, and
+// whether the issue's run has plan rows: "" and false for an issue with no plan rows and an issue
+// the record does not hold, whose move is the issue's as before, and "" and true for an agent that
+// runs no step, whose move the workflow refuses.
+func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, bool, error) {
+	var task string
+	var planned bool
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := s.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
+		if err != nil || stored == nil {
+			return err
+		}
+		planned = true
+		_, agent, _ := token.Cut()
+		if step, ok := issue.StepOfAgent(agent); ok {
+			task = step.Task
+		}
+		return nil
+	})
+	return task, planned, err
 }
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
@@ -1596,7 +1656,7 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation}, PhaseRetryResponse{})
+		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
 }
 
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
@@ -1616,7 +1676,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.applyFact(w, r, requestFactID("signoff"), intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry}, SignOffResponse{})
+	s.applyFact(w, r, requestFactID("signoff"), intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}, SignOffResponse{})
 }
 
 // closeRoot ends the architect's tree while its root has started no phase — admitted, or waiting

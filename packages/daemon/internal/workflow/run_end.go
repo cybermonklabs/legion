@@ -104,8 +104,9 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 // the fact left over ends (runOver): the runs of each issue the fact touched, the released parents
 // among them, of each issue whose run it named an end for (nameEnd) though it wrote no record of
 // that issue, as the end of a retro after a close names one (retroReported), and of each member of
-// a tree whose root the fact wrote and which lingers, or whose linger it closed. A second settle of
-// one fact settles nothing.
+// a tree whose root the fact wrote and which lingers, or whose linger it closed. Last, each agent
+// the fact freed goes to the step that waited longest for it (handOnAgents). A second settle of one
+// fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -115,7 +116,108 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := e.releaseHeldParents(ctx, tx, slices.Concat(record.IssuesWritten(ctx), runs.unrested)); err != nil {
 		return err
 	}
-	return e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil)
+	if err := e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil); err != nil {
+		return err
+	}
+	return e.handOnAgents(ctx, tx, record.IssuesWritten(ctx))
+}
+
+// handOnAgents is the one place an agent a step of another task waits for is handed on, after each
+// move and each start of the fact: so a move that frees an agent and a move that puts a step of the
+// same agent at its task's place, in one fact, each had their own start first (Engine.start), and
+// the step a move made ready in the same act waits behind the steps that waited longer. The issues
+// of keys, each issue the fact wrote, that hold a step that waits for its agent are read first, in
+// one query for them all (record.Store.IssuesWithAgentWaiters), so a fact that leaves no step
+// waiting reads nothing more. For each of them, in the order the fact wrote them, each step of a
+// running task that waits for its agent, the one that waited longest first
+// (record.Store.AgentWaiters), is started where no running step of the issue holds its agent
+// (handOn). An issue the record does not hold has no step to start, and the hand-on goes on to the
+// next. An issue of a tree that lingers starts nothing, as no move does there, and neither does an
+// issue in awaiting_children, where no role works it: the return's start of each step its wait
+// holds waits for its agent then (ReturnFromChildren, Engine.start), and the settle of that return
+// hands the agent on.
+func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	waited, err := e.store.IssuesWithAgentWaiters(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if !slices.Contains(waited, key) {
+			continue
+		}
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil || issue.Phase == phase.AwaitingChildren {
+			continue
+		}
+		waiting, err := e.store.AgentWaiters(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if len(waiting) == 0 {
+			continue
+		}
+		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if lingers {
+			continue
+		}
+		for _, step := range waiting {
+			if err := e.handOn(ctx, tx, key, step.Task); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// handOn starts the step of task id of the issue keyed key that waits for its agent, where no
+// running step of the issue holds that agent: the issue and the task's scope are read again, since
+// each start before it in the same settle changed the issue's running steps. The step starts
+// through Engine.start, the start of every step, which ends its wait where it waited longest for
+// its agent (waitForAgent) and starts it under that agent's claim, raising the entry and telling
+// the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
+// a move back's report, reason and mark, a move forward's report of the step before, a return's
+// task as written, with the phase the move left. Only a step waits for its agent, so the role it
+// reads is the role of a step place, never the architect's at admitted. The role's handoff is
+// cleared first, as a transition clears it before its start (clearHandoff): the role's phases row
+// can hold the report of the step of another task that freed the agent.
+func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	s, err := e.scopeOf(ctx, tx, *issue, id)
+	if err != nil {
+		return err
+	}
+	w := s.walk
+	step, ok := w.stepAt(w.Place)
+	agent := step.AgentName()
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok || agent == "" {
+		return nil
+	}
+	if _, busy := issue.StepOfAgent(agent); busy {
+		return nil
+	}
+	row, ok := s.plan.TaskOf(id)
+	if !ok {
+		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agent, key, id)
+	}
+	role := w.endingRole(record.PlacePhase(w.Line, w.Steps, w.Place, w.State))
+	if err := e.clearHandoff(ctx, tx, key, role); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
+		"place", placeWords(w.Place), "role", role, "agent", agent)
+	return e.start(ctx, tx, s, role, row.WaitedStart)
 }
 
 // named is the key of each issue the fact named the end of a run of (nameEnd), in key order.

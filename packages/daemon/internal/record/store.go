@@ -622,10 +622,15 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 }
 
 var handedOffSQL = "select " + issueColumns + ", implementer.handoff_commit from issues" +
-	" join (select issue, handoff_commit from phases where role = '" + string(claim.RoleImplementer) + "' and handoff_commit <> '')" +
-	" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key" +
+	" join (select issue, handoff_commit, step_task from phases where role = '" + string(claim.RoleImplementer) + "' and handoff_commit <> '')" +
+	" implementer (implementer_issue, handoff_commit, implementer_task) on implementer.implementer_issue = issues.key" +
+	" left join lateral (select nullif(t.branch, '') from plan_tasks t where t.issue = issues.key and t.generation = issues.generation" +
+	" and t.task = implementer.implementer_task" +
+	" and (select count(*) from plan_tasks n where n.issue = issues.key and n.generation = issues.generation) > 1)" +
+	" handed (handed_branch) on true" +
 	" where project = $1 and github_repo <> '' and phase = '" + string(phase.Implementing) + "'" +
-	" and key not in (select issue from pull_requests where state = any($2))" +
+	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2)" +
+	" and (handed.handed_branch is null or p.branch = handed.handed_branch))" +
 	" order by key"
 
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
