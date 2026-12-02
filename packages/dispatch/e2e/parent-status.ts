@@ -212,18 +212,21 @@ export async function holdChosenChange(page: Page, key: string): Promise<HeldCha
   };
 }
 
-/** The dry run `holdDryRun` holds at the route: `held` settles once the dry run reaches the route,
- *  and `land` lets it through to Dispatch. */
+/** The dry run `holdDryRun` holds at the route: `held` settles once Dispatch has answered it, and
+ *  `land` hands that answer to the page. */
 interface HeldDryRun {
   readonly held: Promise<void>;
   readonly land: () => void;
 }
 
-/** Holds the dry-run `POST` of `key`'s status change at the route until the row lets it through
- *  to Dispatch (`land`). */
+/** Sends the dry-run `POST` of `key`'s status change to Dispatch as it goes out, under the session
+ *  the page has then, and holds Dispatch's answer at the route until the row hands it to the page
+ *  (`land`). Only the answer waits: Dispatch refuses a write whose `Dispatch-Login` names another
+ *  person than the session's (`refuseChangedLogin`), so a request held past a change of login
+ *  would be refused for that alone. */
 export async function holdDryRun(page: Page, key: string): Promise<HeldDryRun> {
-  const arrived = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const land = Promise.withResolvers<void>();
   const url = `**/api/v1/issues/${key}/status-change`;
   await page.route(url, async (route: Route) => {
     const request = route.request();
@@ -233,13 +236,14 @@ export async function holdDryRun(page: Page, key: string): Promise<HeldDryRun> {
     ) {
       return route.fallback();
     }
-    arrived.resolve();
-    await answer.promise;
-    await route.fallback();
+    const response = await route.fetch();
+    answered.resolve();
+    await land.promise;
+    await route.fulfill({ response });
   });
   return {
-    held: arrived.promise,
-    land: () => answer.resolve(),
+    held: answered.promise,
+    land: () => land.resolve(),
   };
 }
 

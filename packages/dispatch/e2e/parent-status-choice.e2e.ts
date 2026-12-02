@@ -890,10 +890,10 @@ test("parent-status-choice: a drop whose question closed while its chosen change
 // change has moved the children into the column. Here a lone card is seeded in Backlog first so
 // it ranks before the tree, whose parent is in Todo; the reader drops the parent onto the top of
 // the lone card (the head of Backlog), chooses Move them with it, and leaves the question open
-// while the change is held; then the change lands and the question closes by itself. The place
-// PATCH wait fails where an open question sends no place PATCH once its chosen change lands, and
-// the rank assertion fails where the parent is not placed before the lone card and each child
-// Move them with it moved into Backlog.
+// while the change is held; then the change lands and the question closes by itself. The rank
+// assertion, read again until the place has landed, fails where an open question sends no place
+// PATCH once its chosen change lands, and where the parent is not placed before the lone card and
+// each child Move them with it moved into Backlog.
 // SLOW(>=2s): a seeded lone card and tree of four issues, a load of the board, a whole-card drag,
 // the question's dry runs, the held change's landing and the place PATCH.
 test("parent-status-choice: a drop whose question stays open until its chosen change lands is placed at the drop", async ({
@@ -936,24 +936,34 @@ test("parent-status-choice: a drop whose question stays open until its chosen ch
     await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
     await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
 
-    const placed = answerTo(page, "PATCH", `/api/v1/issues/${parent}`);
     change.land();
     await expect(shelving).toHaveCount(0);
-    expect((await placed).ok()).toBe(true);
-
-    const [card, loneCard, workingCard, grandchildCard, waitingCard] = await Promise.all(
-      [parent, lone.key, tree.working.key, tree.grandchild.key, tree.waiting.key].map((key) =>
-        getIssue(key)
+    await expect
+      .poll(async () => (await getIssue(parent)).status, { timeout: 15_000 })
+      .toBe("backlog");
+    // The place PATCH follows the landing, so the ranks are read again until it has landed.
+    await expect
+      .poll(
+        async () => {
+          const [card, loneCard, workingCard, grandchildCard, waitingCard] = await Promise.all(
+            [parent, lone.key, tree.working.key, tree.grandchild.key, tree.waiting.key].map((key) =>
+              getIssue(key)
+            )
+          );
+          return (
+            card.rank < loneCard.rank &&
+            card.rank < workingCard.rank &&
+            card.rank < grandchildCard.rank &&
+            card.rank < waitingCard.rank
+          );
+        },
+        {
+          message:
+            "the parent was not placed before the lone card and its moved children at the head of Backlog",
+          timeout: 15_000,
+        }
       )
-    );
-    expect(card.status).toBe("backlog");
-    expect(
-      card.rank < loneCard.rank &&
-        card.rank < workingCard.rank &&
-        card.rank < grandchildCard.rank &&
-        card.rank < waitingCard.rank,
-      "the parent was not placed before the lone card and its moved children at the head of Backlog"
-    ).toBe(true);
+      .toBe(true);
     await expect(
       page.getByRole("region", { name: "Project board" }).getByRole("alert")
     ).toHaveCount(0);
@@ -965,12 +975,13 @@ test("parent-status-choice: a drop whose question stays open until its chosen ch
 // Every board move's PATCH checks the login read at the press before building its request, not
 // only a move queued at the start of its turn (`placed`, `PressedByAnother`, board-moves.ts).
 // Here alice drags a child in Todo (whose parent is in work) to In progress, a move the rule
-// allows, with its dry run held at the route; while it is held, bob signs in from a second tab
-// with no 401 so this tab switches to bob while keeping its cached lists; then the dry run
-// answers, and bob moves a lone card in the board's scope so alice's checked move has settled.
-// The `patches` assertion and the child's status assertion fail where `placed` does not guard
-// against a login change while the dry run was out: the PATCH goes out under bob's login and
-// moves the child to In progress.
+// allows; its dry run goes to Dispatch under her session, and Dispatch's answer is held at the
+// route (`holdDryRun`); while it is held, bob signs in from a second tab with no 401 so this tab
+// switches to bob while keeping its cached lists; then the answer reaches the page, and bob moves
+// a lone card in the board's scope so alice's checked move has settled. The `patches` assertion
+// fails where the move's PATCH step reads the login when it builds the request rather than at
+// the press: the PATCH goes out under bob's login, and the child's status assertion fails where
+// Dispatch takes it.
 // SLOW(>=2s): a seeded tree of four issues and a lone card, a load of the board, two whole-card
 // drags, a held dry run and another person's sign-in from a second tab.
 test("parent-status-choice: a checked move whose dry run answers after another person signed in writes nothing under their login", async ({
