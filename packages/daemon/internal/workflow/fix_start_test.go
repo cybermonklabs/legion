@@ -324,7 +324,7 @@ func TestALateJobReadOfAnEndedFixChangesNothing(t *testing.T) {
 			return err
 		}
 		at := stepClock
-		fix.State, fix.Result, fix.Way, fix.EndedAt = record.FixEnded, "stopped", 4, &at
+		fix.State, fix.Result, fix.Way, fix.EndedAt = record.FixEnded, "stopped", int(wayNone), &at
 		ended = true
 		return r.engine.store.UpdateFix(ctx, tx, *fix)
 	})
