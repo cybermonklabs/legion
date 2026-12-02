@@ -1252,8 +1252,8 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 // are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
-	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
-	// or a state cookie that could not be signed.
+	// codeSigninStartFailed is a sign-in /auth/start could not open: a state cookie that could
+	// not be signed.
 	codeSigninStartFailed = "SIGNIN_START_FAILED"
 	// codeAuthParamsInvalid is an /auth/callback that carries the issuer's error, lacks a code or
 	// a state, or carries a code longer than oidc.MaxCallbackCode.

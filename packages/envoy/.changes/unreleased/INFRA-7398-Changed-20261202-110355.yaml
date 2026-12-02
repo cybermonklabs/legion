@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch's file store reaches a `gs://` bucket through the library `cloud.google.com/go/storage`
+  in place of the deprecated `google.golang.org/api/storage/v1`. It still asks for the same
+  credential at the same moment, with the one scope `devstorage.read_write`: Dispatch makes the
+  authenticated HTTP client itself and gives it to the library, so a well-formed
+  `STORAGE_EMULATOR_HOST` does not send the store to another host. Two answers change. The library
+  sends a request again after a 408, a 429, a 5xx or a broken connection, within the store's
+  bounds of 30 seconds for an upload, 30 seconds to a read's first byte and 2 seconds for the
+  health read, where the store made one attempt before; a 403, a 404 and a 412 are still answered
+  at once. A malformed `STORAGE_EMULATOR_HOST` (a value holding `://` that Go's `url.Parse`
+  refuses) now refuses the boot with the library's parse error, where the store opened before.
+  The server also reads each SQLSTATE through one classifier on `github.com/jackc/pgerrcode`,
+  and mints its random tokens with one function; no answer of either changes.
+time: 2026-12-02T11:03:55Z
+custom:
+    Issue: INFRA-7398
