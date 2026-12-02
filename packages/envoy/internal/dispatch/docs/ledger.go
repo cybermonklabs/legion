@@ -436,10 +436,9 @@ func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.
 }
 
 // PendingVersionMarkdown is the markdown of version number of artifactID when it is the version
-// this transaction last numbered and queued (writeVersionTx) and has not written yet: a route that
-// reads the version it just made - the diff a named version's event carries - takes it from here,
-// since the table holds the row only once Commit has run the queue. False when this transaction
-// queued no such version.
+// this transaction last numbered and queued (writeVersionTx) and has not written yet: a reader of
+// the version it just made takes it from here (QueuedVersionMarkdown), since the table holds the
+// row only once Commit has run the queue. False when this transaction queued no such version.
 func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, bool) {
 	if l.sealed {
 		return "", false

@@ -1011,7 +1011,6 @@ func (s *server) storeArtifact(
 			return
 		}
 	}
-	var diff *string
 	if !created && kind == "doc" {
 		// This route writes its version itself rather than through the document service, so its
 		// open approval request follows that version just as every other version write does. An
@@ -1038,16 +1037,11 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		diff, err = s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 	}
 	// An uploaded document's body cites nodes whose rows carry a backlink count, exactly as a
 	// message or comment body does, so both payload shapes name what the upload moved.
 	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, documentChanges)
 	if created {
 		eventType = "artifact.created"
 		artifact.Versions = []model.Version{version}
@@ -1694,12 +1688,11 @@ func (s *server) commitArtifactVersionEvent(
 	actor model.Actor,
 	artifactID, name string,
 	written docs.VersionResult,
-	diff *string,
 ) (*model.Event, error) {
 	event, err := s.queueStampedEvent(ledger, eventOwner.event(
 		"artifact.version",
 		actor,
-		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
+		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
 		return nil, err
@@ -1785,13 +1778,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	version := named.Version
-	diff, err := s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, version)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, named, diff)
+	event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, named)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1801,7 +1788,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		return
 	}
 	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusCreated, version)
+	WriteJSON(w, http.StatusCreated, named.Version)
 }
 
 // editArtifactInput is the body of POST /api/v1/artifacts/{id}/edits and its issue and project
@@ -2013,15 +2000,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			}
 		}
 		if written != nil {
-			var diff *string
-			if written.Version.Named {
-				diff, err = s.namedVersionDiff(r.Context(), tx, ledger, artifact.ID, written.Version)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-			}
-			event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, *written, diff)
+			event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, *written)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return

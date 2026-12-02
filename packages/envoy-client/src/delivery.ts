@@ -615,7 +615,8 @@ export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
 // ask.opened/anchor_refreshed/handed_back/asked_of/answered/resolved the Ask, ask.edited the
 // edited Ask plus its prior fields and editor, message.created the Message,
 // comment.*/suggestion.* the Comment plus artifact_name, artifact.created {artifact},
-// artifact.version {artifact_id, name, version, diff?},
+// artifact.version {artifact_id, name, version, diff?} (diff only on an event written before
+//   Dispatch stopped storing it, dispatch://INFRA-7337),
 // artifact.human_edited {artifact_id, name, from_version, to_version, editors, diff, diff_truncated},
 // and child.status {child_key, from, to}.
 // Bus frames are untrusted, so each schema below declares exactly the fields

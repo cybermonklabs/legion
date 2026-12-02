@@ -2501,9 +2501,12 @@ func TestDoneIssueAllowsOnlyAStatusReopen(t *testing.T) {
 	}
 }
 
-func TestNamedArtifactVersionEventCarriesUnifiedDiff(t *testing.T) {
+// A named version's artifact.version event stores no diff and serves none (dispatch://INFRA-7337):
+// the version's text is in artifact_versions, so a reader that needs the change reads the two
+// versions, and the event keeps its name, its version and what it moved.
+func TestANamedVersionEventStoresNoDiff(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Version diff", "before")
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
@@ -2518,8 +2521,9 @@ func TestNamedArtifactVersionEventCarriesUnifiedDiff(t *testing.T) {
 		t.Fatalf("list version events: status=%d body=%s", events.Code, events.Body.String())
 	}
 	var log []struct {
-		Type    string          `json:"type"`
-		Payload json.RawMessage `json:"payload"`
+		ID      int64                      `json:"id"`
+		Type    string                     `json:"type"`
+		Payload map[string]json.RawMessage `json:"payload"`
 	}
 	if err := json.NewDecoder(events.Body).Decode(&log); err != nil {
 		t.Fatalf("decode version events: %v", err)
@@ -2528,15 +2532,19 @@ func TestNamedArtifactVersionEventCarriesUnifiedDiff(t *testing.T) {
 		if event.Type != "artifact.version" {
 			continue
 		}
-		var payload struct {
-			Diff *string `json:"diff"`
+		var version struct {
+			Named   bool   `json:"named"`
+			Summary string `json:"summary"`
 		}
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			t.Fatalf("decode version event payload: %v", err)
+		if err := json.Unmarshal(event.Payload["version"], &version); err != nil || !version.Named || version.Summary != "Change opening" {
+			t.Fatalf("the version event's version = %s (%v); want the named version \"Change opening\"", event.Payload["version"], err)
 		}
-		want := "--- previous\n+++ current\n@@ -1 +1 @@\n-before\n+after\n"
-		if payload.Diff == nil || *payload.Diff != want {
-			t.Fatalf("version diff = %#v, want %q", payload.Diff, want)
+		if diff, served := event.Payload["diff"]; served {
+			t.Fatalf("the named version's event serves a diff %s; want none", diff)
+		}
+		var stored bool
+		if err := database.Pool.QueryRow(context.Background(), `select payload ? 'diff' from events where id = $1`, event.ID).Scan(&stored); err != nil || stored {
+			t.Fatalf("the named version's stored event holds a diff: %t (%v); want none", stored, err)
 		}
 		return
 	}

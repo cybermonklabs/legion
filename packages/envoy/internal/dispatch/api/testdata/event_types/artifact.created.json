@@ -1,0 +1,86 @@
+{
+  "id": 1615031,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 278,
+  "type": "artifact.created",
+  "actor": {
+    "kind": "session",
+    "id": "01a22415-2958-731b-a66d-e22612b18ce7",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum dolor s",
+      "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor",
+      "session_title": "lorem ipsum dolor sit amet"
+    }
+  },
+  "notify": false,
+  "created_at": "2026-11-30T18:46:30.355063Z",
+  "payload": {
+    "artifact": {
+      "id": "0cf3d751-2107-4252-8f94-b606ee940710",
+      "kind": "doc",
+      "name": "lorem ipsum dolor sit amet ",
+      "slug": "lorem ipsum dolor sit amet ",
+      "primary": false,
+      "project": "ACME",
+      "ref_key": "lorem ipsum dolor sit amet lorem ipsum",
+      "versions": [
+        {
+          "size": 14952,
+          "named": false,
+          "number": 1,
+          "authors": [
+            {
+              "id": "01a22415-2958-731b-a66d-e22612b18ce7",
+              "kind": "session",
+              "origin": {
+                "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor",
+                "host": "lor",
+                "machine": "lorem ipsum dolor s",
+                "session_title": "lorem ipsum dolor sit amet"
+              }
+            }
+          ],
+          "summary": null,
+          "created_at": "2026-11-30T18:46:30.355063Z"
+        }
+      ],
+      "issue_key": "ACME-1",
+      "created_at": "2026-11-30T18:46:30.55764Z",
+      "created_by": {
+        "id": "01a22415-2958-731b-a66d-e22612b18ce7",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor",
+          "host": "lor",
+          "machine": "lorem ipsum dolor s",
+          "session_title": "lorem ipsum dolor sit amet"
+        }
+      },
+      "session_id": null
+    },
+    "references_changed": [
+      {
+        "id": "ACME-1",
+        "kind": "issue"
+      },
+      {
+        "id": "4ddb11e6-9396-483f-b878-5251f5722d0c",
+        "ref": "dispatch://ACME-1",
+        "kind": "artifact"
+      },
+      {
+        "id": "5b7fa6de-aeb4-4d88-b3bd-5c23d8b578a6",
+        "ref": "dispatch://ACME-1",
+        "kind": "artifact"
+      },
+      {
+        "id": "a15c2819-085e-45cb-a29c-0ac05ea297e2",
+        "ref": "dispatch://ACME-1",
+        "kind": "artifact"
+      }
+    ]
+  }
+}

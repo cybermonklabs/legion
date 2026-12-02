@@ -174,6 +174,9 @@ export const artifactVersionEventPayloadFields = {
   artifact_id: z.string(),
   name: z.string(),
   version: VersionSchema,
+  /** The unified diff from the version before a named version, cut at 4 KiB. Only an event written
+   *  before Dispatch stopped storing it carries one (dispatch://INFRA-7337): a new named version's
+   *  event names its version alone, and a reader that needs the change reads the two versions. */
   diff: z.string().optional(),
 };
 

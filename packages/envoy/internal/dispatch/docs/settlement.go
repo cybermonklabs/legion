@@ -914,7 +914,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			IssueKey: st.owner.IssueKey,
 			Type:     "artifact.version",
 			Actor:    st.credit.versionActor(),
-			Payload:  ArtifactVersionEventPayload(room, st.owner.Name, result.version, nil, result.changes),
+			Payload:  ArtifactVersionEventPayload(room, st.owner.Name, result.version, result.changes),
 		}
 		if st.owner.IssueKey == nil {
 			versionEvent.ArtifactID = &room

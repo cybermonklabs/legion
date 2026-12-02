@@ -2676,8 +2676,8 @@ typing_plan_step() {
 
 # The jq program over a replay bundle's window.jsonl (typing_docs_replay): each document's agent
 # writes in the sub-window, the artifact.version events that the replay sends as an edit or an
-# upload (not a person's, which a browser made, and not a named version with no diff, a
-# settlement), at $from <= created_at - state.json at < $to seconds; the documents of state.json
+# upload (not a person's, which a browser made; a named version is one with or without a diff,
+# since a build since INFRA-7337 stores none), at $from <= created_at - state.json at < $to seconds; the documents of state.json
 # (kind doc) that public.loadtest_replay_ids maps ($ids: "<logged id>|<local id>" lines), most writes
 # first (ties by logged id), the first $k as their local ids.
 # shellcheck disable=SC2016 # jq's variables
@@ -2689,7 +2689,7 @@ TYPING_REPLAY_JQ='def secs: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[
   | ([$ids | split("\n")[] | select(. != "") | split("|") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries) as $local
   | [inputs | select(.type == "artifact.version" and .actor.kind != "user")
       | select((.created_at | secs) - $at | . >= $from and . < $to)
-      | .payload | select((.version.named == true and .diff == null) | not) | .artifact_id
+      | .payload | .artifact_id
       | select(type == "string" and $docs[.] == true and $local[.] != null)]
   | group_by(.) | map({id: .[0], n: length}) | sort_by(-.n, .id) | .[:$k][] | $local[.id]'
 

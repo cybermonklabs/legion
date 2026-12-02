@@ -2076,6 +2076,11 @@ test("a project.access_changed refreshes none of this page's reads, which hold n
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
+  "access_group.changed": event(
+    "access_group.changed",
+    { change: "updated", name: "reviewers" },
+    { issue_key: null, project: undefined }
+  ),
   "architecture.sync_failed": event("architecture.sync_failed", {}, { issue_key: null }),
   "architecture.synced": event("architecture.synced", {}, { issue_key: null }),
   "artifact.approved": event("artifact.approved", { artifact_id: "artifact-3", ask_id: null }),

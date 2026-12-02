@@ -1719,6 +1719,27 @@ describe("renderInbound dispatch events", () => {
           diff: "@@ -1 +1 @@\n-MCP\n+JSON",
         },
       },
+      // A named version's event written since Dispatch stopped storing its diff
+      // (dispatch://INFRA-7337) renders with no diff.
+      {
+        type: "artifact.version",
+        payload: {
+          artifact_id: "artifact-1",
+          name: "spec.md",
+          version: {
+            number: 4,
+            named: true,
+            summary: "Name the transport",
+            authors: [actor],
+            created_at: "2026-12-02T00:00:00Z",
+          },
+        },
+        expectedPayload: {
+          artifact_id: "artifact-1",
+          name: "spec.md",
+          version: { number: 4, summary: "Name the transport" },
+        },
+      },
       {
         type: "comment.resolved",
         payload: { ...comment, resolved: true },

@@ -91,6 +91,8 @@ function describe(
       return "kept a decision";
     case "priority.updated":
       return `${event.payload.change} priority ${event.payload.id}`;
+    case "access_group.changed":
+      return `${event.payload.change} access group ${event.payload.name}`;
     case "project.access_changed":
       return `changed access: ${event.payload.change.replace("_", " ")}`;
     case "issue.created":

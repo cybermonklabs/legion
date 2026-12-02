@@ -942,9 +942,10 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			}
 			return act, "", nil
 		}
-		if v.Version.Named && v.Diff == nil {
-			return nil, "settlement:artifact.version", nil
-		}
+		// A named version is a named edit whether or not its event carries a diff: a build since
+		// dispatch://INFRA-7337 stores none, and the server's settlement writes an unnamed
+		// version (docs/settlement.go), so no named version is a settlement's. One with no diff
+		// is planned from its size change, as an unnamed edit is.
 		if d == nil {
 			return nil, "unknown_document:artifact.version", nil
 		}
@@ -962,7 +963,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			summary = *v.Version.Summary
 		}
 		act.ContentSub = !fromDiff
-		upload := v.Version.Named && v.Diff != nil && replayUnit(pl.o.rngSeed, "upload", eid) < pl.o.uploads
+		upload := v.Version.Named && replayUnit(pl.o.rngSeed, "upload", eid) < pl.o.uploads
 		switch {
 		case upload:
 			act.Kind = rkUpload

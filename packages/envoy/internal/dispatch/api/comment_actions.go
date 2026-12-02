@@ -657,12 +657,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		diff, err := s.namedVersionDiff(r.Context(), tx, ledger, comment.Anchor.ArtifactID, named.Version)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, named, diff)
+		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, named)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

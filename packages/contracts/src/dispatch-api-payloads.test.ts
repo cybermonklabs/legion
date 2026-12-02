@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { AskAnsweredEventPayloadSchema } from "./dispatch-api";
+import {
+  AccessGroupChangedEventPayloadSchema,
+  ArtifactVersionEventPayloadSchema,
+  AskAnsweredEventPayloadSchema,
+  WrittenArtifactVersionEventPayloadSchema,
+} from "./dispatch-api";
 
 /**
  * Every event payload is written once. Before this, each lived twice in `dispatch-api.ts` - a
@@ -23,6 +28,7 @@ const SOURCE = import.meta.dir;
  *  `DERIVED_TYPES` below reads that same set out of the sources, and the two must agree: a
  *  member added to the union with a payload nobody listed here fails. */
 const PAYLOAD_TYPES = [
+  "AccessGroupChangedEventPayload",
   "ArchitectureSourceUpdatedEventPayload",
   "ArchitectureSyncFailedEventPayload",
   "ArchitectureSyncedEventPayload",
@@ -119,7 +125,7 @@ const CONSTANT_LIST_TYPES = [
  * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
  * a thirteenth is added by passing that assertion rather than by being written here.
  */
-const SCHEMA_DERIVATIONS = 71;
+const SCHEMA_DERIVATIONS = 72;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a
@@ -354,5 +360,32 @@ describe("a client already deployed reads an answered event that names its parti
     });
     expect(read.data).not.toHaveProperty("named_targets");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
+  });
+});
+
+describe("an artifact.version event with and without its diff", () => {
+  const version = {
+    number: 4,
+    named: true,
+    summary: "Name the transport",
+    authors: [{ kind: "session", id: "session-1" }],
+    created_at: "2026-12-02T00:00:00Z",
+  };
+
+  test("a named version's event written with no diff validates, and one written before with a diff still does", () => {
+    const written = { artifact_id: "artifact-1", name: "spec.md", version };
+    expect(WrittenArtifactVersionEventPayloadSchema.safeParse(written).error).toBeUndefined();
+    const older = { ...written, diff: "--- previous\n+++ current\n@@ -1 +1 @@\n-MCP\n+JSON\n" };
+    expect(WrittenArtifactVersionEventPayloadSchema.parse(older).diff).toBe(older.diff);
+    expect(ArtifactVersionEventPayloadSchema.parse(written)).not.toHaveProperty("diff");
+  });
+
+  test("an access group's event validates by its name and its change", () => {
+    expect(
+      AccessGroupChangedEventPayloadSchema.safeParse({ name: "reviewers", change: "updated" }).error,
+    ).toBeUndefined();
+    expect(
+      AccessGroupChangedEventPayloadSchema.safeParse({ name: "reviewers", change: "renamed" }).error,
+    ).toBeDefined();
   });
 });

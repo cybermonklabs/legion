@@ -1,0 +1,64 @@
+{
+  "id": 1740801,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 182,
+  "type": "message.deleted",
+  "actor": {
+    "kind": "session",
+    "id": "01a22cbf-bbff-772d-a367-a801e9112889",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum dolor",
+      "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
+      "session_title": "lorem ipsum dolor sit amet lo"
+    }
+  },
+  "notify": false,
+  "created_at": "2026-12-01T16:48:36.811358Z",
+  "payload": {
+    "id": "b8e942a9-499f-42ef-84d8-fd5aaa79f779",
+    "body": "",
+    "author": {
+      "id": "01a22cbf-bbff-772d-a367-a801e9112889",
+      "kind": "session",
+      "origin": {
+        "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
+        "host": "lor",
+        "machine": "lorem ipsum dolor",
+        "session_title": "lorem ipsum dolor sit amet lo"
+      }
+    },
+    "target": null,
+    "edited_at": null,
+    "issue_key": "ACME-1",
+    "created_at": "2026-12-01T16:47:57.649926Z",
+    "deleted_at": "2026-12-01T16:48:36.811358Z",
+    "deleted_by": {
+      "id": "01a22cbf-bbff-772d-a367-a801e9112889",
+      "kind": "session",
+      "origin": {
+        "cwd": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
+        "host": "lor",
+        "machine": "lorem ipsum dolor",
+        "session_title": "lorem ipsum dolor sit amet lo"
+      }
+    },
+    "deliveries": [],
+    "in_reply_to": null,
+    "reply_block": null,
+    "broadcast_id": null,
+    "thread_logins": [],
+    "references_changed": [
+      {
+        "id": "ACME-2",
+        "kind": "issue"
+      },
+      {
+        "id": "ACME-1",
+        "kind": "issue"
+      }
+    ]
+  }
+}

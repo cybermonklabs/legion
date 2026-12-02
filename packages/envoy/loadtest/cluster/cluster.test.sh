@@ -1568,9 +1568,9 @@ line_of() {
 
 # The replay fixture for browser typing: a bundle state of one issue with four documents and a
 # file, its window's events, and public.loadtest_replay_ids's artifact rows. In 0-5m after the state's
-# 22:55: doc-1 has 3 agent writes (one at a fractional second, one with a +00:00 offset), doc-2 2
-# (and 2 by a person and a settlement, which do not count), doc-3 2 (and 3 more after 5m and one
-# before 22:55); doc-4 4 but no replay_ids row; file-1 5 but a file; doc-5 5 but not in the state
+# 22:55: doc-1 has 3 agent writes (one at a fractional second, one with a +00:00 offset), doc-2 3
+# (one a named version with no diff, which counts, and 2 by a person, which do not), doc-3 3 (and
+# 3 more after 5m and one before 22:55); doc-4 4 but no replay_ids row; file-1 5 but a file; doc-5 5 but not in the state
 # (a document the window creates); and comment events on doc-3, which are no document writes.
 readonly typing_l1=10000000-0000-4000-8000-000000000001 typing_l2=10000000-0000-4000-8000-000000000002
 readonly typing_l3=10000000-0000-4000-8000-000000000003
@@ -1599,6 +1599,7 @@ write_typing_bundle() {
     typing_event "$v" session 2026-10-26T22:59:00Z doc-2 true null
     typing_event "$v" session 2026-10-26T22:54:00Z doc-3
     typing_event "$v" session 2026-10-26T22:56:30Z doc-3
+    typing_event "$v" session 2026-10-26T22:59:30Z doc-3
     typing_event "$v" session 2026-10-26T22:59:59.999Z doc-3
     for t in 23:01:00 23:02:00 23:03:00; do typing_event "$v" session "2026-10-26T${t}Z" doc-3; done
     for t in 22:55:01 22:55:02 22:55:03; do typing_event comment.created session "2026-10-26T${t}Z" doc-3; done
@@ -3443,8 +3444,9 @@ pass "the evidence export reads the start-* tables from the template the step wa
   source "$cluster"
   dir=$tmp/typing-docs
   write_typing_bundle "$dir/bundle" "$dir/ids"
-  # 0-5m: doc-1 (3 writes), then doc-2 and doc-3 (2 each, doc-2 first by logged id); doc-4 has no
-  # replay_ids row, file-1 is a file, doc-5 is not in the state.
+  # 0-5m: doc-1, doc-2 and doc-3, 3 writes each, by logged id: doc-2's named version with no diff
+  # is a write, and without it doc-3 would come before doc-2; doc-4 has no replay_ids row, file-1
+  # is a file, doc-5 is not in the state.
   [ "$(typing_docs_replay "$dir/bundle" 0 300 2 "$dir/ids" | tr '\n' ' ')" = "$typing_l1 $typing_l2 " ] ||
     fail "the replay's 2 typing documents in 0-5m are not doc-1 and doc-2's copy ids: $(typing_docs_replay "$dir/bundle" 0 300 2 "$dir/ids" | tr '\n' ' ')"
   [ "$(typing_docs_replay "$dir/bundle" 0 300 20 "$dir/ids" | tr '\n' ' ')" = "$typing_l1 $typing_l2 $typing_l3 " ] ||

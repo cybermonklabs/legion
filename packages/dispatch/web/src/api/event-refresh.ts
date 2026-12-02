@@ -1059,11 +1059,13 @@ function priorityWriteTargets(
  *   follower's arrival or departure and a hand-on to another person (`ask.asked_of`), which move
  *   no block - can change the map of its document and of each document whose copied block
  *   carries it.
- * - `access`: a change of who may see a project can change every map the reader holds, and which
- *   document a source's text belongs to for that reader.
+ * - `access`: a change of who may see a project, a project's access list or the members of an
+ *   access group it names, can change every map the reader holds, and which document a source's
+ *   text belongs to for that reader.
  * - `none`: every other event moves no question block.
  */
 export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | "access"> = {
+  "access_group.changed": "access",
   "architecture.sync_failed": "none",
   "architecture.synced": "none",
   "artifact.approved": "none",
