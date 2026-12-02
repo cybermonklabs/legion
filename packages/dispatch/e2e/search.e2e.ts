@@ -9,6 +9,7 @@ import {
   resolveAsk,
 } from "./api";
 import { documentEditor } from "./editor";
+import { commentField, openRefPicker } from "./ref-picker";
 import {
   openSearchFromRail,
   searchPath,
@@ -294,6 +295,74 @@ test("a search hit draws no reference the comment it quotes holds in code, and n
     await expect(worded).toHaveCount(1);
     await expect.soft(worded).not.toContainText("](");
     await expect.soft(worded).not.toContainText(cited.title);
+  } finally {
+    await context.close();
+  }
+});
+
+// A search hit draws a cut of the body it was found in, so the `<!-- legion: … -->` footer an
+// agent appends to a comment, which the body itself draws as nothing, must not come back as
+// literal text in the hit's row either. The comment is short, so the hit's snippet holds the
+// whole body, footer and all, and the row reads the snippet's tree.
+test("a search hit of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Bench work" });
+  await createComment(
+    issue.key,
+    {
+      body: '**Sextant** calibration notes tagfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
+    },
+    searchSession
+  );
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await openSearchFromRail(page, false);
+    const box = page.getByRole("combobox", { name: "Search" });
+    const dialog = page.getByRole("dialog", { name: "Search" });
+
+    await box.fill("tagfooter");
+    const hit = dialog.getByRole("option", { name: /tagfooter/ });
+    await expect(hit).toHaveCount(1);
+    await expect(hit.locator("strong")).toHaveText("Sextant");
+    await expect(hit).toContainText("calibration notes");
+    await expect.soft(hit).not.toContainText("<!--");
+    await expect.soft(hit).not.toContainText("legion:");
+  } finally {
+    await context.close();
+  }
+});
+
+// The reference picker of a writing box lists the same comment hit of the search route, through
+// the `[[` door, which searches every kind (`#` lists issues alone), and its row draws the
+// comment's plain words from snippet_tree with no text of Legion's footer.
+test("a reference picker row of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Bench work" });
+  await createComment(
+    issue.key,
+    {
+      body: '**Sextant** calibration notes pickerfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
+    },
+    searchSession
+  );
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const list = await openRefPicker(commentField(page), "[[pickerfooter");
+    const hit = list.getByRole("option", { name: /pickerfooter/ });
+    await expect(hit).toHaveCount(1);
+    // Wait for PlainText to project snippet_tree (the bold `**` gone), not just the fallback label.
+    await expect(hit).toContainText("Sextant calibration notes pickerfooter");
+    await expect.soft(hit).not.toContainText("<!--");
+    await expect.soft(hit).not.toContainText("legion:");
   } finally {
     await context.close();
   }

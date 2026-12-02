@@ -60,6 +60,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A daemon a test boots in its own process (`packages/daemon/internal/daemon`) takes its API listener from a socket the test holds (`heldListen`, through `overrides.listen`), and a test whose daemons must listen on one port across a restart, as the controller sandbox rig's worker stream must, hands each boot a descriptor of a socket it holds for its whole run (`heldSocketListen`, through `overrides.listen` and `overrides.streamListen`).
   A port a test holds so that another bind of it fails is held at the address that bind names: a wildcard listener from `net.Listen` (`0.0.0.0` or `[::]`, which sets `SO_REUSEADDR`) keeps a bind of one address off its port under Linux but not under gVisor, whose netstack lets a second socket that sets `SO_REUSEADDR` bind that address beside it (`internal/testnats`'s `TestAServerThatLoggedAFatalErrorFailsItsStartEvenOnceReady` holds its server's profiler port at the server's own host for this reason).
 
+- A peer that takes a TLS client's connection and never answers its handshake is `packages/envoy/tlstimeout/tlstimeouttest`'s `Silent(t)`, one body for both modules as `clitest` is: a listener at a loopback address of its own (`testport.ListenLoopback`) that reads and drops what the client sends and writes nothing, until the test ends.
+  A transport's own `TLSHandshakeTimeout` then ends the handshake with net/http's `net/http: TLS handshake timeout`, which no other peer gives without a network, and `curl` waits for its `--max-time`.
+  A test of a TLS handshake timeout's record (`tlstimeout.Recorder`) points the record's probes at it, or at a proxy that is one (`HTTPS_PROXY`), so no probe reaches a host on the network; `cmd/legion`'s TestMain keeps the record of every run that names no stamps directory from probing at all (`testTLSStampsEnv`).
+  It answers no byte, so a test of a handshake that ends, or of an HTTP answer, keeps a server of its own (`httptest.NewTLSServer`), and a test of a dial that is refused takes `testport.Refused`.
+
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()` in `packages/envoy` and on `testnats.ListenLoopback()` in `packages/daemon`: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel or Docker gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
   So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and a container's published client port (the daemon's containers' monitoring port too), so a leftover client cannot reach it, whichever port it gets.
@@ -740,8 +745,9 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
   `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon
   module; the sign-in secret directory of `internal/cipher/config`, the overlay directory of the
   exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate
-  directory of `infra/seed/main_test.go` and the counted build directory of
-  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need
+  directory of `infra/seed/main_test.go`, the counted build directory of
+  `internal/dispatch/pmdoc/heavy_bodies_test.go` and the untouched initdb data directory of
+  `internal/cipher/store/storetest/main_test.go` in the envoy module) bind no socket, so they need
   no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a
   removal in that `TestMain`.
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test
@@ -767,9 +773,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
-  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, and the 20 smaller packages
-  of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, the agent-secrets helper's
+  `internal/cipher/helper`, and the 20 smaller packages of "A test in Dispatch's smaller packages
+  runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -1595,6 +1601,7 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
 
 - A fixture command runs under `fixtureenv.Isolated(home)`: the same variables dropped, a home of the test's with its config and state homes (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`) under it, and an identity.
   The state home is the test's because the leak guard caches public visibility answers there, and a test on the runner's would read answers other tests cached.
+  The guard keeps private and internal answers, and `legion gh` its copies of gh's help, in the role's own volume (`leakguard.RoleStateBase`) instead, so `internal/leakguard`'s and `cmd/legion`'s `TestMain` point that place at a temporary directory, and a test that runs `legion gh` as a child gives it a directory of its own (`LEGION_TEST_ROLE_STATE`): no test reaches a pod's live `/var/run/legion/state`.
   A package whose code under test reads the process's home sets `fixtureenv.Home` on the process and gives its fixtures that same home (`packages/daemon/internal/workspace`'s `setupEnvironment`).
   Isolated keeps no test input either, so a fixture that needs one appends it after.
 
@@ -1740,6 +1747,8 @@ Where a script names the file it reads afterwards, it keeps it there when `RUNNE
 `.github/scripts/ci_filter_coverage.py`'s `reduce_line` and `.github/scripts/go_test_steps.py`'s `GO_WRAPPERS` read a step's `go-test.sh go test <its arguments>` as `go test <its arguments>` for every CI tool that reads a step's go test.
 The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended; it uploads the rerun reports with them, and ci.yaml's ci-ok job reads both to name each test that passed only on its retry (`.github/scripts/ci-ok-retries.sh`).
 A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
+The Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) also keep their CPU record in the artifact's directory `cpu/` (the next section), so their upload finds a file in every job that reaches their step "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), which runs under `if: always()` and saves the record's `cpu/runner/stat-end.txt` whether or not the record's start step ran.
+In those jobs the step "Check the job kept go test events", right before the upload and under the upload's own `if:`, is the one that fails a job that kept no `*.jsonl` file.
 
 A new `go test` step of ci.yaml's run keeps its events in the same way: it runs its go test under go-test.sh, and its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
 No check refuses a step that does not; the reviewer of the pull request holds that line.
@@ -1751,6 +1760,53 @@ Only if the digest matches, extract the `gotestsum` member into a directory on y
 
 Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them: the events hold every test's output, the `t.Log` lines of a passing test among them.
 So a `go test` step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
+
+## The CPU time of each test binary
+
+Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
+The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
+The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
+So a reader of the test events reads only the artifact's top-level `*.jsonl` files, and a reader of the CPU record reads only `cpu/`.
+
+A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
+Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
+`self_user_s` and `self_sys_s` hold the binary's own CPU alone, and `children_user_s` and `children_sys_s` that of its children.
+`go_pid` names the `go` process that started the wrapper, so the rows of one `go test` call share it.
+A test binary's environment carries `GO_CPU_PARENT`, so a wrapper that a test starts below it writes `parent`, the id of the row above it.
+
+A row is in one class, tested in this order:
+
+- `nested`: it has a `parent`; its CPU is already in its parent's;
+
+- `outside`: its `cwd` is outside the workspace, such as the temporary checkout of `packages/envoy/scripts/database-skips.test.sh`;
+
+- `list`: its arguments hold `-test.list`, the listing `packages/envoy/scripts/database-skips.sh` makes;
+
+- `run`: its binary does not end in `.test`: a program that `go run` started;
+
+- `test`: every other row.
+
+A package's CPU seconds in a job are the sum of its `test` rows.
+The job's CPU seconds are the sum over its `test`, `list` and `outside` rows; a `run` row is not in it, since a launcher's row would count its test binaries twice.
+The job's log prints that sum on its `go-cpu job:` line, with the runner's facts on `go-cpu runner:` and the whole machine's CPU between the two steps on `go-cpu usage:`.
+The whole machine's CPU holds the compiles too, which no row counts.
+
+To read one run:
+
+```sh
+python3 .github/scripts/go_cpu_record.py cpu --run <run id>
+python3 .github/scripts/go_cpu_record.py coverage --run <run id>
+```
+
+`cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row.
+`coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
+`python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
+
+The rows hold each binary's arguments, directory, times and exit status, and not its output.
+Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
+The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
+So no binary of these jobs takes a secret in its arguments.
+`.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.
 
 ## A test asserts no count of work a broker may repeat
 

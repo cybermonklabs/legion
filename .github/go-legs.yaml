@@ -86,6 +86,8 @@ packages/daemon:
       - internal/bootprobe
       - internal/testtmp
       - internal/redact
+      - internal/fleetalert
+      - internal/timewords
       - internal/runtime
       - internal/registry
       - internal/store/storetext
@@ -328,6 +330,7 @@ packages/envoy:
       - internal/dispatch/cireconcile           # 183 s
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 88 s
+      - internal/dispatch/legionfacts           # ~70 s
       - internal/dispatch/outbox                # 85 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
       - cmd/dispatch-seed                       # 81 s
@@ -519,6 +522,9 @@ packages/envoy:
       - lockwaittest
       - programfile
       - testexec
+      - internal/dispatch/legionfacts/independent/cmd
+      - internal/dispatch/legion/legionbench
+      - internal/dispatch/legion/legionbench/cmd
       # The leg whose envoy-go step installs the pinned Quint (.github/ci-notes/ci.md#why-envoy-go-leg-6-installs-quint).
       - modelreplay
       - modelreplay/fixturelock
