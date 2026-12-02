@@ -1,12 +1,50 @@
 {
   "through": "2026-10-26T22:55:10Z",
   "writes": [
-    {"key":{"xid":"51","issue":"TEST-1","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commit":"2026-10-26T22:55:01Z"},
-    {"key":{"xid":"53","issue":"TEST-1","hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commit":"2026-10-26T22:55:02Z"},
-    {"key":{"xid":"52","issue":"TEST-1","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commit":"2026-10-26T22:55:03Z"}
+    {
+      "key": {
+        "xid": "51",
+        "issue": "TEST-1",
+        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "baseline": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "commit": "2026-10-26T22:55:01Z"
+    },
+    {
+      "key": {
+        "xid": "53",
+        "issue": "TEST-1",
+        "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "baseline": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "commit": "2026-10-26T22:55:02Z"
+    },
+    {
+      "key": {
+        "xid": "52",
+        "issue": "TEST-1",
+        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "baseline": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "commit": "2026-10-26T22:55:03Z"
+    }
   ],
   "receipts": [
-    {"key":{"xid":"53","issue":"TEST-1","hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"commit":"2026-10-26T22:55:03.25Z"},
-    {"key":{"xid":"51","issue":"TEST-1","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"commit":"2026-10-26T22:55:04Z"}
+    {
+      "key": {
+        "xid": "53",
+        "issue": "TEST-1",
+        "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "commit": "2026-10-26T22:55:03.25Z"
+    },
+    {
+      "key": {
+        "xid": "51",
+        "issue": "TEST-1",
+        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "commit": "2026-10-26T22:55:04Z"
+    }
   ]
 }
