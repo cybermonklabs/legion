@@ -521,6 +521,33 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	}
 }
 
+// A return out of awaiting_children onto a step whose role the deployment no longer defines writes
+// the status of step before it stops the task there, as every return writes the status of the
+// phase it takes the issue to, and the hold keeps that status, since held has none of its own.
+// LEGION-208 waits as in TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask, but its record
+// shows todo, not in_progress, the status of both awaiting_children and step, so the return has a
+// status to write: in_progress over todo, once, and the issue held from step shows in_progress.
+func TestAReturnOntoAStepWhoseRoleTheDeploymentLostWritesTheStatusOfStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	if _, err := pool.Exec(t.Context(), "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", cwParent); err != nil {
+		t.Fatalf("record %s showing todo: %v", cwParent, err)
+	}
+
+	returnsFromChildren(t, pool, engine, cwParent)
+
+	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{record.OrdinaryStatusWrite(PhaseStatus(phase.Step), "todo", "")}; !slices.Equal(got, want) {
+		t.Fatalf("the return's status writes = %+v, want %+v: the status of step over the todo the record shows", got, want)
+	}
+	want := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+	if issue := issueOf(t, pool, engine, cwParent); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want || issue.Status != PhaseStatus(phase.Step) {
+		t.Fatalf("%s after the return stands in %s with hold %+v and status %q, want held %+v with %q", cwParent, issue.Phase, issue.Hold, issue.Status, want, PhaseStatus(phase.Step))
+	}
+}
+
 // The owner's stop_task of a task at a step of a role the deployment defines names that role, the
 // one the plan gives the step (record.Issue.RoleAt), where the phase step names none: at step 2 of
 // `implementer checker`, the issue is held from step, the checker's process is stopped

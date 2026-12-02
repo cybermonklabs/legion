@@ -3136,14 +3136,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	// A move into the step of a role the deployment no longer defines starts no role: the task
 	// stops where it stands, naming the step (stopLostRole), and the step it stood at ends as the
-	// move would have ended it. A move stands in a phase a hold stands in, so a refusal of the
-	// stop is an error.
+	// move would have ended it.
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok {
-		refusal, err := e.stopLostRole(ctx, tx, issue, w, lost, endOfTransition(w, trigger, record.StandsAt(issue), stepSite{}, handoff))
-		if err == nil && refusal != nil {
-			err = fmt.Errorf("stop task %s of %s at its lost role: %s", w.Task, issue.Key, refusal.Message)
-		}
-		return err
+		return e.stopLostRole(ctx, tx, issue, w, lost, endOfTransition(w, trigger, record.StandsAt(issue), stepSite{}, handoff))
 	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
@@ -3592,15 +3587,20 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // its step ending as end says, with the reason that names the step and the role, and the task's
 // owner is told once, in a task-stopped notice that names the lost role. The owner's next version
 // of the plan, or a person who defines the role again and sets the root back to todo, starts the
-// task again. It answers stopTask's refusal of a stop that cannot stand where the issue stands now
-// (stopRefusal: a root that waits on a person before its first step, or a parent that waits on its
-// open children), and writes nothing then.
-func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, lost record.TaskPlace, end StepEnd) (*intake.Refusal, error) {
+// task again. Each caller stops the task where a hold stands: a move (transition) in the phase it
+// leaves, a return out of awaiting_children (ReturnFromChildren) in the phase it takes the issue
+// to, and the boot (stopLostRoles) only where its own read of the stop's refusal (stopRefusal)
+// finds none. So a refusal of the stop is an error, as stopUnreturned's is.
+func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(issue, w, lost)
-	if refusal, err := e.stopTask(ctx, tx, issue, w, why, told.Reason, end); err != nil || refusal != nil {
-		return refusal, err
+	refusal, err := e.stopTask(ctx, tx, issue, w, why, told.Reason, end)
+	if err != nil {
+		return err
 	}
-	return nil, e.notice(ctx, tx, issue.Key, told)
+	if refusal != nil {
+		return fmt.Errorf("stop task %s of %s at its lost role: %s", w.Task, issue.Key, refusal.Message)
+	}
+	return e.notice(ctx, tx, issue.Key, told)
 }
 
 // keepLostStop answers a person's todo on a root held for its stopped task when a step of the task
@@ -3646,11 +3646,11 @@ func lostStop(issue record.Issue, w Walk, lost record.TaskPlace) (string, record
 // boot is where a role leaves the deployment while the store still names it. A task its plan
 // already holds (planHold) has nothing to stop: a todo on its root keeps it stopped while one of
 // its steps names a lost role (keepLostStop). A task whose stop cannot stand where its issue stands
-// now, since no hold is from that phase (stopRefusal), is passed over with one log line: a root
-// that waits on a person before its first step in awaiting_person, and a parent that waits on its
-// open children in awaiting_children. Each stops later, on the move onto its lost step
-// (transition), which for the parent may be its return out of awaiting_children
-// (ReturnFromChildren).
+// now, since no hold is from that phase, is passed over with one log line: the pass reads the
+// stop's refusal first (stopRefusal), as stopTask does, for a root that waits on a person before
+// its first step in awaiting_person and for a parent that waits in awaiting_children. Each stops
+// later, on the move onto its lost step (transition), which for the parent may be its return out
+// of awaiting_children (ReturnFromChildren).
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -3671,13 +3671,13 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 		if !ok {
 			continue
 		}
-		refusal, err := e.stopLostRole(ctx, tx, issue, w, lost, stepStopped)
-		if err != nil {
-			return err
-		}
-		if refusal != nil {
+		if refusal := stopRefusal(issue, w.Task); refusal != nil {
 			e.logOnCommit(ctx, "workflow: a task whose step names a role the deployment no longer defines is not stopped where it stands",
 				"issue", issue.Key, "task", w.Task, "step", lost.Position, "reason", refusal.Message)
+			continue
+		}
+		if err := e.stopLostRole(ctx, tx, issue, w, lost, stepStopped); err != nil {
+			return err
 		}
 	}
 	return nil

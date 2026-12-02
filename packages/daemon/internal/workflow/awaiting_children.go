@@ -30,8 +30,9 @@ import (
 const AwaitingChildrenNoticeKind = record.NoticeKind("awaiting-children")
 
 // waitingOnChildren is the refusal code of request_backward_move, sign_off and stop_task on a
-// parent in awaiting_children (waitingRefusal): each acts on a phase or on the task standing in
-// one, and the parent stands in none (dispatch://INFRA-3320 R11).
+// parent in awaiting_children (waitingRefusal), and of a stop of its task the daemon makes itself
+// there (stopRefusal): each acts on a phase or on the task standing in one, and the parent stands
+// in none (dispatch://INFRA-3320 R11).
 const waitingOnChildren = "WAITING_ON_CHILDREN"
 
 // childrenHold is one move of a parent into awaiting_children (Engine.awaitChildren): the start
@@ -561,13 +562,13 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     its task moved there (record.Issue.RoleAt), gets a task of its own that carries the Handoff
 //     line of the implementer's last handoff and names the held start and its reason (returnTask).
 //   - A return onto a step whose role the engine's deployment no longer defines (Walk.lostAt)
-//     starts no role: the task moves to that step as the return moves it, and stops there as
-//     stop_task stops it, naming the step and the role (stopLostRole), so the issue is held from
-//     step and the task's owner is told once. Only a rebuilt return lands on such a step: a step
-//     that runs as a phase of its own is one of Legion's own roles, which every deployment
-//     defines, and a role of a deployment's own runs as step. Step shows in_progress, the status
-//     awaiting_children shows, so no status is written, and nothing below is made: no task is
-//     built, no handoff cleared and no news queued.
+//     starts no role: the task moves to that step as the return moves it, the status of step is
+//     written as every return writes the status of the phase it takes the issue to, and the task
+//     stops there as stop_task stops it, naming the step and the role (stopLostRole), so the issue
+//     is held from step, keeping that status, and the task's owner is told once. Only a rebuilt
+//     return lands on such a step: a step that runs as a phase of its own is one of Legion's own
+//     roles, which every deployment defines, and a role of a deployment's own runs as step.
+//     Nothing below is made: no task is built, no handoff cleared and no news queued.
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that
 //     merged during it, with its pull request (mergedChildren). The task is composed here, and
 //     its start decorates it once, as every start into a phase does (start, enter): a testing
@@ -648,15 +649,17 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, place, record.TaskRunning); err != nil {
 		return err
 	}
-	// A return onto the step of a role the deployment no longer defines starts no role: the task
-	// stops at that step, where the return moved it (stopLostRole). The issue stands in that step's
-	// phase, which a hold stands in, so a refusal of the stop is an error.
-	if lost, ok := w.lostAt(place, e.cfg.Deployment); ok {
-		refusal, err := e.stopLostRole(ctx, tx, back, w, lost, stepStopped)
-		if err == nil && refusal != nil {
-			err = fmt.Errorf("stop task %s of %s at its lost role on its return from awaiting_children: %s", w.Task, issue.Key, refusal.Message)
-		}
+	status := PhaseStatus(back.Phase)
+	if err := e.status(ctx, tx, issue, status, ""); err != nil {
 		return err
+	}
+	if status != "" {
+		back.Status = status
+	}
+	// A return onto the step of a role the deployment no longer defines starts no role: the task
+	// stops at that step, where the return moved it (stopLostRole).
+	if lost, ok := w.lostAt(place, e.cfg.Deployment); ok {
+		return e.stopLostRole(ctx, tx, back, w, lost, stepStopped)
 	}
 	// The role the return starts is read on the issue moveTask moved (record.Issue.RoleAt).
 	role := back.RoleAt(back.Phase)
@@ -675,13 +678,6 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		if work, err = e.returnTask(ctx, tx, held, back, at, pr, rebuilt); err != nil {
 			return err
 		}
-	}
-	status := PhaseStatus(back.Phase)
-	if err := e.status(ctx, tx, issue, status, ""); err != nil {
-		return err
-	}
-	if status != "" {
-		back.Status = status
 	}
 	if err := e.writeIssueOn(ctx, tx, back, w); err != nil {
 		return err
