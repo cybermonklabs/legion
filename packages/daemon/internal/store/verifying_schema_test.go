@@ -40,11 +40,10 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // The outbox check admits every kind of a lane, project_controller_publish among them, and the
 // three of verifyingOutboxKinds, and refuses merge_holds_changed, on each database shape that
 // TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and upgraded as it
-// does them, and on one more: a database main migrated once it took the removal of the merge holds
-// (20261129041016), the observed step role (20261130141611) and the controller publication
-// (20261201022639 and 20261201022640), which is every deployment running main now. That database
-// lacks 20261201223437_done_by_checks and 20261201223438_merged_new_work, which stand above all of
-// them, so the upgrade applies both after main's lists, as a fresh database does.
+// does them, and on one more: a database with every migration but
+// 20261201223437_done_by_checks and 20261201223438_merged_new_work. That is the shape of a database
+// main migrated, since both stand above every migration of main, so the upgrade applies both after
+// main's lists, as a fresh database does.
 // The merged-new-work migration's 20261201223438 is the last migration that writes
 // outbox_kind_check: it stands above the done-by-checks 20261201223437, the controller
 // publication's 20261201022639, the removal of the merge holds' 20261129041016, the run retros'
@@ -77,7 +76,7 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
 		}},
-		{"a database main migrated through 20261201022640", func(m migrations.Migration) bool {
+		{"a database with every migration but done_by_checks and merged_new_work", func(m migrations.Migration) bool {
 			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion
 		}},
 	} {

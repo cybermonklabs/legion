@@ -88,28 +88,17 @@
 -- An issue on a next change is an ordinary generation, which the release before runs to its merge
 -- and closes there.
 --
--- This migration was numbered 20261125004932 until the forward merge of 2026-11-26 brought in
--- 20261126110259, which stood above it, 20261126223725 until the forward merge of 2026-11-28
--- brought in 20261127193428_claim_left, and 20261130081101 from the forward merge of 2026-11-30,
--- which brought in 20261129041016_drop_merge_holds and
--- 20261129140936_pull_request_conflict_notice, until the forward merge of 2026-12-01, which
--- brought in 20261130141605_deployment_roles and 20261130141611_observed_step_role; at each move
--- the migration after it, merged_new_work, moved with it.
--- Its version stands above every migration main carries at those merges and at the forward merge
--- of 2026-12-02 (which left its number and merged_new_work's as they were),
--- 20261129041016_drop_merge_holds, 20261130114611_claim_start_work,
--- 20261130141605_deployment_roles, 20261130141611_observed_step_role,
--- 20261201022639_project_controller_publish and 20261201022640_controller_publication_revision
--- among them, so each list it writes (together with 20261201223438_merged_new_work above it)
--- applies after main's on a fresh database and on a database main migrated alike: Migrate applies
--- every unrecorded migration in version order, so a migration of main above this one that wrote
--- outbox_kind_check or issues_phase_check would run after this one on a fresh database, and before
--- this one on a database main migrated, leaving the two databases with different schemas.
+-- Its version stands above every migration of main that writes outbox_kind_check or
+-- issues_phase_check, 20261130141605_deployment_roles and
+-- 20261201022639_project_controller_publish among them, so each list it writes (together with
+-- 20261201223438_merged_new_work above it) applies after main's on a fresh database and on a
+-- database main migrated alike: Migrate applies every unrecorded migration in version order, so a
+-- migration of main above this one that wrote outbox_kind_check or issues_phase_check would run
+-- after this one on a fresh database, and before this one on a database main migrated, leaving
+-- the two databases with different schemas.
 -- 20261130141605_deployment_roles writes issues_phase_check with step, so this file's list holds
 -- step too, and 20261201022639_project_controller_publish writes outbox_kind_check with
--- project_controller_publish, so this file's kind list and block B's hold it too. A database a
--- build of this branch migrated before the forward merge of 2026-12-01 records the older version,
--- and it is a test's own, to make again.
+-- project_controller_publish, so this file's kind list and block B's hold it too.
 --
 -- -- Block A: once for each project, with <PROJECT> its key, in any order.
 -- begin;
