@@ -3700,7 +3700,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the roles of a deployment's, entry
-  // 20261125180539's (`deploymentRolesContract`), which serves the state golden's issues at step
+  // 20261202111020's (`deploymentRolesContract`), which serves the state golden's issues at step
   // and its claims of a role of the deployment as a caller below that entry reads them
   // (`belowDeploymentRoles`); the P0 start's, entry 20261125181047's, which serves each issue
   // without its `resolvedPriority` and `priorityFrom` and the admission without its `p0Holders` and

@@ -48,7 +48,6 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 		usingLegion   = "docs/site/src/content/docs/legion/using-legion.md"
 		kubernetes    = "docs/kubernetes.md"
 		routeReadme   = "deploy/kubernetes/operator-route/README.md"
-		routeOverlay  = "deploy/kubernetes/operator-route/overlay.yml"
 		daemonDesign  = ".dispatch/architecture/daemon.md"
 	)
 	type text struct {
@@ -66,10 +65,7 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 					"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.",
 				}},
 				{path: routeReadme, want: []string{
-					"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.",
-				}},
-				{path: routeOverlay, want: []string{
-					"A role of roles that names a model runs on that model in legion.yaml, in place of the default line.",
+					"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line (`docs/deployment.md`, \"Roles the deployment defines\").",
 				}},
 				{
 					path: kubernetes,

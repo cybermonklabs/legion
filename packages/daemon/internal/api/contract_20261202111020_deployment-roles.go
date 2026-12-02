@@ -1,6 +1,6 @@
 package api
 
-// 20261125180539 deployment-roles: the roles a deployment defines run steps of an issue's task. An
+// 20261202111020 deployment-roles: the roles a deployment defines run steps of an issue's task. An
 // issue whose running step is of such a role stands at a new phase, `step`, of `GET
 // /legion/v1/state`'s `phase`, `heldFrom` and a claim view's `pendingTask.phase`, and names that
 // role in a new key, `issues.<key>.stepRole`; a stranded claim, a waiting wake and a pause stop may
@@ -73,7 +73,7 @@ package api
 // counts only claims below shapedAnswersContract (podContracts), so every caller whose strip is
 // below the entry has its restore below it too, and no reader that refuses step or a role of the
 // deployment is served one.
-const deploymentRolesContract = 20261125180539
+const deploymentRolesContract = 20261202111020
 
 func init() {
 	registerEntry(contractEntry{
