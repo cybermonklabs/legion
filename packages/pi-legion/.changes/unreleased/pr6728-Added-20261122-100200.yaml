@@ -11,4 +11,4 @@ body: |-
     caller below that entry sends no such line, and the summary leaves it out.
 time: 2026-11-22T10:02:00.000000000Z
 custom:
-    Issue: pr4771
+    Issue: pr6728

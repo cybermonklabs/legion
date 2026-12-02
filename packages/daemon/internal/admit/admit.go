@@ -3323,9 +3323,9 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 // alone, at every kind of pass. Any other entry that takes a slot is decided by the rule's own
 // half of admission by signals (record.SlotRule.SignalsLet) where the pass was given a snapshot
 // (UseSignals), which holds it at a tick's pass (record.PassedTick), by a signal over its limit
-// (record.PassedSignal) or by the holders the cap counts at the ceiling or the allowance
-// (record.PassedCap); without one it starts while the holders the cap counts leave a row free, as
-// before. It gives no slot back: a holder is never judged here.
+// (record.PassedSignal) or by the holders the cap counts at the ceiling (record.PassedCap);
+// without one it starts while the holders the cap counts leave a row free, as before. It gives no
+// slot back: a holder is never judged here.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
 	if a.cap <= 0 {
 		return record.PassedCap

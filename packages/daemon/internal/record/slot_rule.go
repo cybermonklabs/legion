@@ -43,12 +43,11 @@ type SlotRule struct {
 	StartsNow bool
 	// Signals is the mode in which a pass under the rule admits below P0 by signals, as the
 	// tool's spec R11 gives it (signals.Ceiling: the cap becomes a ceiling, and a start needs
-	// each signal that has a limit under it; signals.Backoff: an allowance replaces the
-	// ceiling), read through SignalsLet by admit's capLets. The pass reads the signals from the
-	// snapshot its caller supplied (admit's UseSignals); with none, or one that is off, the
-	// pass admits under the cap as the daemon's own rule does. signals.Off, the daemon's own, names
-	// no mode, so the pass takes the snapshot's, which no caller supplies in the daemon until it is
-	// turned on.
+	// each signal that has a limit under it), read through SignalsLet by admit's capLets. The pass
+	// reads the signals from the snapshot its caller supplied (admit's UseSignals); with none, or
+	// one that is off, the pass admits under the cap as the daemon's own rule does. signals.Off,
+	// the daemon's own, names no mode, so the pass takes the snapshot's, which no caller supplies
+	// in the daemon until it is turned on.
 	Signals signals.Mode
 }
 

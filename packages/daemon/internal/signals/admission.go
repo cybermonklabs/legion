@@ -20,8 +20,6 @@ const (
 	// Ceiling is admission by signals under the cap as a ceiling: a start takes a slot while no
 	// signal that has a limit binds and the holders below P0 are fewer than the ceiling.
 	Ceiling Mode = "ceiling"
-	// Backoff is Ceiling with an allowance (Allowance) in place of the ceiling.
-	Backoff Mode = "backoff"
 )
 
 // Or is m where it names a mode, and other where it is Off.
@@ -57,22 +55,13 @@ type Reading struct {
 // above the limit (Value.Binds).
 func (r Reading) Holds() bool { return r.Limit != nil && r.Value.Binds(*r.Limit) }
 
-// Setback is each kill of the memory guard the history holds at a moment, the one event the
-// back-off folds: Count of them at At.
-type Setback struct {
-	At    time.Time
-	Count int64
-}
-
 // Snapshot is what a pass reads of the signals, supplied by its caller once for the pass: the mode
-// it admits in where its rule names none, the moment of the pass, each signal's reading by name,
-// and for the back-off the history of setbacks up to the pass, in time order. A signal with no
-// reading holds no start.
+// it admits in where its rule names none, the moment of the pass, and each signal's reading by
+// name. A signal with no reading holds no start.
 type Snapshot struct {
 	Mode     Mode
 	At       time.Time
 	Readings map[string]Reading
-	Setbacks []Setback
 }
 
 // Limit is the limit set on the signal name, and whether one is set.
@@ -103,7 +92,7 @@ const (
 	Starts Verdict = "starts"
 	// HeldByTick holds it because the pass is a tick, which starts nothing below P0 by signals.
 	HeldByTick Verdict = "tick"
-	// HeldByCap holds it because the holders below P0 fill the ceiling or the allowance.
+	// HeldByCap holds it because the holders below P0 fill the ceiling.
 	HeldByCap Verdict = "cap"
 	// HeldBySignal holds it because a signal with a limit binds.
 	HeldBySignal Verdict = "signal"
@@ -116,8 +105,8 @@ func (v Verdict) Lets() bool { return v == Starts }
 // pass of kind, given the snapshot s the pass read, the holders below P0 that the cap counts
 // (capped) and the cap as a ceiling. Under Off it is the cap as it stands today. Otherwise a tick
 // lets nothing start; a pass at an event or a deadline holds the entry where the holders fill the
-// ceiling, or under Backoff the allowance, and where a signal with a limit binds. It is a pure
-// function of its arguments, and it takes no slot from a holder.
+// ceiling, and where a signal with a limit binds. It is a pure function of its arguments, and it
+// takes no slot from a holder.
 func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
 	if mode == Off {
 		if capped < ceiling {
@@ -128,12 +117,8 @@ func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
 	if kind == PassTick {
 		return HeldByTick
 	}
-	limit := ceiling
-	if mode == Backoff {
-		limit = Allowance(ceiling, s.Setbacks, s.At)
-	}
 	switch {
-	case capped >= limit:
+	case capped >= ceiling:
 		return HeldByCap
 	case len(s.Holding()) > 0:
 		return HeldBySignal
@@ -142,50 +127,7 @@ func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
 	}
 }
 
-// Allowance is the back-off's allowance at at: it starts at ceiling, is multiplied by 90% in
-// integers, rounded down and at least 1, at each setback of setbacks up to at, and rises by 1 for
-// each whole hour since the last setback with none between, up to ceiling. setbacks are in time
-// order. A caller that changes its ceiling gets the history folded under the ceiling it gives.
-func Allowance(ceiling int, setbacks []Setback, at time.Time) int {
-	allowance := ceiling
-	var last time.Time
-	for _, setback := range setbacks {
-		if setback.At.After(at) {
-			break
-		}
-		allowance = risen(allowance, ceiling, last, setback.At)
-		for i := int64(0); i < setback.Count && allowance > 1; i++ {
-			allowance = max(allowance*9/10, 1)
-		}
-		last = setback.At
-	}
-	return risen(allowance, ceiling, last, at)
-}
-
-// risen is allowance after the quiet hours from from to to: one more for each whole hour, up to
-// ceiling.
-func risen(allowance, ceiling int, from, to time.Time) int {
-	return min(ceiling, allowance+int(to.Sub(from)/time.Hour))
-}
-
-// NextRise is the next moment after at at which the allowance rises, the setbacks standing as they
-// do at at, and whether one is due: none where the allowance is at the ceiling.
-func NextRise(ceiling int, setbacks []Setback, at time.Time) (time.Time, bool) {
-	if Allowance(ceiling, setbacks, at) >= ceiling {
-		return time.Time{}, false
-	}
-	var last time.Time
-	for _, setback := range setbacks {
-		if setback.At.After(at) {
-			break
-		}
-		last = setback.At
-	}
-	quiet := int64(at.Sub(last) / time.Hour)
-	return last.Add(time.Duration(quiet+1) * time.Hour), true
-}
-
-// Crossing is the moment a signal, or the allowance, would next cross with no event.
+// Crossing is the moment a signal would next cross with no event.
 type Crossing struct {
 	Signal string
 	At     time.Time

@@ -1,6 +1,6 @@
 package api
 
-// 20261125162112 slots-reading: #4771 -- the slots reading. `GET /legion/v1/state` gains
+// 20261125162112 slots-reading: #6728 -- the slots reading. `GET /legion/v1/state` gains
 // `admission.slots`, what the slots in use are spent on (record.SlotsReading): `inUse` and `cap`;
 // `p0`, how many of the holders are P0, the number `admission.p0Holders` gives, counted by the one
 // rule that counts it (record.SlotHolders.Add), so the slots in use can be more than the cap;
