@@ -5791,6 +5791,7 @@ It keeps that split whatever `DISPATCH_SEARCH_HEDGE_AFTER` is: the keyword state
 The keyword statement at a cut reads the keyword table of past text and took 2.9 s on production's data, where a search of the present gives its fallback 1 s.
 While the meaning statement at a cut held the whole 15 s, such a search on production answered `503 SEARCH_TIMEOUT` and found nothing, and a fallback of 1 s after it cannot hold a keyword statement of 2.9 s.
 As at the present, a nonempty fallback page is answered with `degraded: "meaning_timeout"`, and an empty or failed one with `503 SEARCH_TIMEOUT` (`GET /api/v1/search`, [Routes](#routes)).
+That 503's message names the bound that ran out, 9 s for the meaning statement at a cut.
 Before the fill of the keyword table reaches the cut, a search at that cut is `409 AS_OF_SEARCH_NOT_FILLED`, and it reads no row.
 Where the fill has reached a time, its message names that time, and so does the `Dispatch-As-Of-Filled-Through` header (`contracts.DispatchAsOfFilledThroughHeader`).
 Where the fill has reached no time yet, its message says so, and the answer carries no such header.
@@ -6616,11 +6617,9 @@ Each item below names a path with its method and identity, then its purpose.
   `400 INVALID_PROJECT` for a project that is not a project key (none searches every project); `400 INVALID_LIMIT`; `400 INVALID_OFFSET`.
   Each statement has a 15 s limit (9 s for meaning at a cut) and checks for disconnects each second.
   The second search for the rarest words has its own statement limit.
-  If the meaning statement times out, Dispatch logs the error and tries keywords once for at most 1 s, 6 s at a cut ([Reads at a past time](#reads-at-a-past-time)), within the request deadline.
-  `DISPATCH_SEARCH_HEDGE_AFTER` hedges a search of the present instead (Required configuration).
+  If the meaning statement times out, Dispatch logs it and tries keywords once within the request deadline, for at most 1 s (6 s at a cut), or beside it where `DISPATCH_SEARCH_HEDGE_AFTER` hedges.
   It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
   Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically.
-  Its message names the bound that ran out: 9 s for a meaning statement at a cut.
   The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
   A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app and CLI honor that header.
   Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
