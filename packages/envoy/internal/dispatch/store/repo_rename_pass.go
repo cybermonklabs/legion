@@ -74,9 +74,7 @@ const repoRenameLockTimeout = `set local lock_timeout = '5s'`
 // count is one statement over the pass's tables.
 const repoRenamesLeftTimeout = 10 * time.Second
 
-// RepoRenamePass is what one run of RewriteRenamedRepositories did.
 type RepoRenamePass struct {
-	// Pairs is the number of rename pairs the pass was given.
 	Pairs int
 	// Rows is the number of field values the pass wrote: the sum of the rows of each field's
 	// INFO line. Deleted is the number of rows it deleted because the new name already had a
@@ -97,7 +95,6 @@ type RepoRenamesLeft struct {
 	Counted bool
 }
 
-// LogValue is the count, or `unknown` where it is not known.
 func (l RepoRenamesLeft) LogValue() slog.Value {
 	if !l.Counted {
 		return slog.StringValue("unknown")
@@ -105,18 +102,14 @@ func (l RepoRenamesLeft) LogValue() slog.Value {
 	return slog.Int64Value(l.Rows)
 }
 
-// none is true where the count ran and found no row.
 func (l RepoRenamesLeft) none() bool {
 	return l.Counted && l.Rows == 0
 }
 
-// LogArgs are the counts as slog key-value pairs. left is `unknown` where it is not known.
 func (p RepoRenamePass) LogArgs() []any {
 	return []any{"pairs", p.Pairs, "rows", p.Rows, "deleted", p.Deleted, "failures", p.Failures, "left", p.Left}
 }
 
-// Err is nil when the pass failed nowhere and is known to have left no old name, else an error
-// that says how much is left for the next boot.
 func (p RepoRenamePass) Err() error {
 	if p.Failures == 0 && p.Left.none() {
 		return nil
@@ -170,8 +163,6 @@ func RewriteRenamedRepositories(ctx context.Context, pool *Pool, pairs []RepoRen
 	return pass
 }
 
-// countRepoRenamesLeftBounded is countRepoRenamesLeft under repoRenamesLeftTimeout, a bound of
-// its own that the end of ctx does not end.
 func countRepoRenamesLeftBounded(ctx context.Context, pool *Pool, renames []repoRename) (int64, error) {
 	countCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repoRenamesLeftTimeout)
 	defer cancel()
@@ -258,7 +249,6 @@ func deletedKeys(ctx context.Context, tx pgx.Tx, sql string) ([]string, error) {
 // step's table is left where it meets the step's where. A row counts once for its line and pair,
 // however many of that line's steps it meets.
 func countRepoRenamesLeft(ctx context.Context, pool *Pool, renames []repoRename) (int64, error) {
-	// tableRows is one table of a line, with the where of each of the line's steps on it.
 	type tableRows struct {
 		table  string
 		wheres []string
@@ -364,7 +354,6 @@ func nameWrite(r repoRename, table, column string) repoRenameStep {
 	}
 }
 
-// urlWrite rewrites column of table, a URL, wherever it names the old name.
 func urlWrite(r repoRename, table, column string) repoRenameStep {
 	where := r.urlNamed(column)
 	return repoRenameStep{

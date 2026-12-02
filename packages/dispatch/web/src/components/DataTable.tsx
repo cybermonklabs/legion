@@ -27,17 +27,15 @@ import {
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { ViewportAnchor } from "../features/shell/ViewportAnchor";
+import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import {
   borderDefault,
   surfaceBg,
   surfaceMutedBg,
-  tableResizeActive,
-  tableResizeHover,
-  textMutedOnCanvas,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, landNearest, useFocusPlace } from "./focus-place";
