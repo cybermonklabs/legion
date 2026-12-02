@@ -178,6 +178,7 @@ function pendingMachineLogin(): RecordResponse {
     identifiers: ["worker-7.example.com"],
     kind: "launcher_credential",
     lifetime_seconds: 900,
+    machine_account: null,
     reason: "",
     record_id: machineRecord,
     requested_at: "2026-09-27T00:00:00Z",
@@ -185,6 +186,7 @@ function pendingMachineLogin(): RecordResponse {
     session: { enrollment: null, request: null },
     service: null,
     state: "pending",
+    thumbprint: null,
   };
 }
 
