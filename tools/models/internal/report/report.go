@@ -120,10 +120,18 @@ type Run struct {
 	Interrupted bool
 }
 
+func (r Row) consoleTrace() string {
+	if (r.Stage == "go-tests" || r.Stage == "fuzz") && r.Verdict.Status == verdict.Pass {
+		return ""
+	}
+	return r.Verdict.Trace
+}
+
 func (r *Run) Record(stdout io.Writer, row Row) {
 	fmt.Fprintln(stdout, row.Line())
-	if row.Verdict.Trace != "" && (len(r.Rows) == 0 || r.Rows[len(r.Rows)-1].Model != row.Model || r.Rows[len(r.Rows)-1].Verdict.Trace != row.Verdict.Trace) {
-		fmt.Fprintln(stdout, strings.TrimRightFunc(row.Verdict.Trace, unicode.IsSpace))
+	trace := row.consoleTrace()
+	if trace != "" && (len(r.Rows) == 0 || r.Rows[len(r.Rows)-1].Model != row.Model || r.Rows[len(r.Rows)-1].consoleTrace() != trace) {
+		fmt.Fprintln(stdout, strings.TrimRightFunc(trace, unicode.IsSpace))
 	}
 	r.Rows = append(r.Rows, row)
 }
@@ -235,6 +243,7 @@ func (r Run) events(yield func(event) bool) {
 			allPass, failed := true, false
 			hasPass := false
 			var elapsed time.Duration
+			var calls []*time.Duration
 			for _, row := range testRows {
 				// Fault rows are printed later, but still count toward this property's end.
 				if row.Fault == "" && !rowEvents(test, row, yield) {
@@ -246,7 +255,10 @@ func (r Run) events(yield func(event) bool) {
 					hasPass = hasPass || status == verdict.Pass
 					failed = failed || status == verdict.Fail
 				}
-				if row.Elapsed != nil {
+				// The rows of one checker call share its time, as the faults of one fault module call
+				// do, so the property's end counts the call once rather than once per row.
+				if row.Elapsed != nil && !slices.Contains(calls, row.Elapsed) {
+					calls = append(calls, row.Elapsed)
 					elapsed += *row.Elapsed
 				}
 			}

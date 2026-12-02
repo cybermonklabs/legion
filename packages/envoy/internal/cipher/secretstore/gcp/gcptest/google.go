@@ -89,8 +89,8 @@ func WriteServiceAccountFile(t *testing.T, path, email, tokenURI string) {
 	}
 }
 
-// MetadataServer is a fake Compute Engine metadata server, StartMetadataServer's or
-// StartPartialMetadataServer's: it counts the requests to each path.
+// MetadataServer is a fake Compute Engine metadata server, StartMetadataServer's,
+// ServeMetadata's or StartPartialMetadataServer's: it counts the requests to each path.
 type MetadataServer struct {
 	mu       sync.Mutex
 	requests map[string]int
@@ -111,12 +111,22 @@ const MetadataEmailPath = "/computeMetadata/v1/instance/service-accounts/default
 // it.
 const metadataAccessToken = `{"access_token":"metadata-not-a-secret","expires_in":3600,"token_type":"Bearer"}`
 
-// StartMetadataServer serves, at the address GCE_METADATA_HOST names for the rest of t, a
-// metadata server that answers the instance's default service account's access token
-// (metadata-not-a-secret), its email (email), its identity token and the project id, each with the
-// Metadata-Flavor: Google header the real one sends, and answers 404 to any other path and to a
-// request without that header.
+// StartMetadataServer serves ServeMetadata's metadata server for email and sets
+// GCE_METADATA_HOST to its host for the rest of t.
 func StartMetadataServer(t *testing.T, email string) *MetadataServer {
+	t.Helper()
+	m, host := ServeMetadata(t, email)
+	t.Setenv("GCE_METADATA_HOST", host)
+	return m
+}
+
+// ServeMetadata serves a metadata server that answers the instance's default service account's
+// access token (metadata-not-a-secret), its email (email), its identity token and the project id,
+// each with the Metadata-Flavor: Google header the real one sends, and answers 404 to any other
+// path and to a request without that header. It answers its host, the value GCE_METADATA_HOST
+// takes to name it, and sets no variable of the test process, so a test that gives the host to a
+// child process alone can run in parallel.
+func ServeMetadata(t *testing.T, email string) (*MetadataServer, string) {
 	t.Helper()
 	m := &MetadataServer{requests: map[string]int{}}
 	answers := map[string]string{
@@ -136,8 +146,7 @@ func StartMetadataServer(t *testing.T, email string) *MetadataServer {
 		_, _ = w.Write([]byte(answer))
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
-	return m
+	return m, strings.TrimPrefix(server.URL, "http://")
 }
 
 // count notes one request to r's path.

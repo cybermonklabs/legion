@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // agentMessageKindVersion is the version of the migration this file tests, so the test can
@@ -18,7 +19,7 @@ const agentMessageKindVersion = 20261202074000
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
 
 // 20261202074000 writes the outbox's kind check again with agent_message added to the list of
-// 20261201223438, so the check admits exactly the kinds of the outbox lanes and the close wait.
+// 20261202072600, so the check admits exactly the kinds of the outbox lanes and the close wait.
 // The negative controls are an agent_message row before the migration and a retired kind after
 // it; the check refuses both.
 func TestMigrationOutboxKindsWithTheAgentMessage(t *testing.T) {
@@ -56,19 +57,19 @@ func TestMigrationOutboxKindsWithTheAgentMessage(t *testing.T) {
 }
 
 // A rollback past 20261126164240_run_retros starts with the agent-message way back, which removes
-// queued agent_message rows and restores the merged-new-work list. The merged-new-work and
-// done-by-checks ways back remove their own queued kinds, then the controller publication cleanup
-// removes the queued publication, its partial unique index and its version row. The merge-holds
-// and run-retros ways back can then restore their older checks.
+// queued agent_message rows and restores the task copies' list. The task copies, merged-new-work
+// and done-by-checks ways back remove their own queued kinds, then the controller publication
+// cleanup removes the queued publication, its partial unique index and its version row. The
+// merge-holds and run-retros ways back can then restore their older checks.
 //
-// Roll-forward runs all six migrations again. The final check admits each seeded kind and still
+// Roll-forward runs all seven migrations again. The final check admits each seeded kind and still
 // refuses merge_holds_changed. Only the rows removed by the rollback are gone.
 func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	seeded := admittedOutboxKinds(t, store)
-	for _, kind := range []string{"agent_message", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"} {
+	for _, kind := range []string{"agent_message", "task_branch", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"} {
 		if !slices.Contains(seeded, kind) {
 			t.Fatalf("the newest kind check admits %v, want %s among them", seeded, kind)
 		}
@@ -87,13 +88,17 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 	}
 	exec(wayBackOf(t, agentMessageKindVersion, agentMessageKindRelease))
 	ref := emptyStore(t)
-	migrateThrough(t, ref, mergedNewWorkVersion)
+	migrateThrough(t, ref, migrations.TaskCopies)
 	if got, want := admittedOutboxKinds(t, store), admittedOutboxKinds(t, ref); !slices.Equal(got, want) {
-		t.Errorf("the kind check right after %d's way back admits %v, want %d's list, %v", agentMessageKindVersion, got, mergedNewWorkVersion, want)
+		t.Errorf("the kind check right after %d's way back admits %v, want %d's list, %v", agentMessageKindVersion, got, migrations.TaskCopies, want)
 	}
 	if got := rowsAsText(t, store, `select issue from outbox where kind = 'project_controller_publish'`); !slices.Equal(got, []string{"LEGION"}) {
 		t.Errorf("publications right after %d's way back = %v, want the queued LEGION publication kept", agentMessageKindVersion, got)
 	}
+	if got := rowsAsText(t, store, `select issue from outbox where kind = 'task_branch'`); !slices.Equal(got, []string{"LEGION-208"}) {
+		t.Errorf("task branches right after %d's way back = %v, want the queued LEGION-208 task branch kept", agentMessageKindVersion, got)
+	}
+	exec(wayBackOf(t, migrations.TaskCopies, taskCopiesRelease))
 	exec(wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease))
 	blockA, blockB := doneByChecksWayBack(t)
 	exec(strings.ReplaceAll(blockA, "<PROJECT>", "LEGION"))
@@ -113,11 +118,11 @@ commit;`)
 	if err != nil {
 		t.Fatalf("roll forward after the rollback: %v", err)
 	}
-	reapplied := []int{runRetrosVersion, dropMergeHoldsVersion, projectControllerPublishVersion, doneByChecksVersion, mergedNewWorkVersion, agentMessageKindVersion}
+	reapplied := []int{runRetrosVersion, dropMergeHoldsVersion, projectControllerPublishVersion, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion}
 	if applied != len(reapplied) {
 		t.Errorf("the roll forward applied %d migrations, want %d: %v", applied, len(reapplied), reapplied)
 	}
-	removed := []string{"agent_message", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"}
+	removed := []string{"agent_message", "task_branch", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"}
 	kept := rowsAsText(t, store, `select kind from outbox`)
 	slices.Sort(kept)
 	want := slices.DeleteFunc(slices.Clone(seeded), func(kind string) bool {
