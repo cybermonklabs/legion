@@ -24,6 +24,13 @@
    `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
 @custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
 
+/* The touch floor's own condition, for utilities that must switch with it. */
+@custom-variant touch-floor {
+  @media (width < 80rem) and (any-pointer: coarse) {
+    @slot;
+  }
+}
+
 /* The width a decision block's own header switches its layout at (`features/ask-body/AskHeader.tsx`,
    `BlockAskHeader`), a width of the header's own row, which is its `@container`, and never the
    viewport's. Named here once as a container size, so every class reads it by name

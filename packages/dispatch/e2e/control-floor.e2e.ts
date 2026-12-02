@@ -4,7 +4,7 @@
  * With touch the floor holds, and from 1280 px nothing changes.
  *
  * The size checks read a seeded issue's Conversation opened at `?issue_page=new`, the one view
- * that draws the outline and its Contents list. Below 1280 px they also read today's Inbox.
+ * that draws the outline and its Contents list. They also read today's Inbox.
  * The controls they read, with the size their own classes give them:
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
@@ -13,7 +13,9 @@
  *   (`IssuePresets.tsx`): `pageMenuItem`, whose `md:min-h-0` leaves `py-[7px]` and `text-sm` at
  *   20 px, 34 px tall from 768 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
- *   give it, read there.
+ *   give it, read there;
+ * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
+ *   height at 1280 px is the one its classes give it, read there.
  *
  * The touch row reads the view row's menu items, not its one dialog, Keys. The dialog's controls
  * are already 44 px tall by their own `min-h-11`, so measuring them does not test the floor.
@@ -29,7 +31,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { createAsk, createIssue, createProject } from "./api";
-import { inboxRow } from "./inbox-pane";
+import { inboxPane, inboxRow } from "./inbox-pane";
 import {
   contentsPane,
   gotoIssue,
@@ -111,13 +113,23 @@ async function inboxLink(page: Page, askId: string, width: number): Promise<Loca
   return inboxRow(page, askId).locator("a[data-inbox-owner]").first();
 }
 
-// SLOW(>=2s): an issue and a question seeded, and each control read at three widths.
+/** The seeded question's answer box after the reader opens its Inbox row. */
+async function inboxAnswer(page: Page, askId: string): Promise<Locator> {
+  await inboxRow(page, askId).locator("time").first().click();
+  return inboxPane(page).getByTestId(`ask-${askId}`).locator("textarea[data-ask-answer]");
+}
+
+// SLOW(>=2s): seed an issue and a question, then read controls and open the question at three widths.
 test("with a mouse below 1280 px a control takes its 1280 px height", async ({ browser }) => {
   const seed = await seedFloor();
   const context = await asUser(browser, "alice", { hasTouch: false });
   try {
     const page = await context.newPage();
     const atDesktop = await box(await inboxLink(page, seed.askId, 1280), "the Inbox link at 1280");
+    const answerAtDesktop = await box(
+      await inboxAnswer(page, seed.askId),
+      "the answer box at 1280"
+    );
     for (const width of [1024, 1100]) {
       const toggle = await box(
         await focusToggle(page, seed.key, width),
@@ -138,6 +150,11 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
       );
       expect(link.height, `the Inbox link at ${width} px is not its 1280 px height`).toBeCloseTo(
         atDesktop.height,
+        0
+      );
+      const answer = await box(await inboxAnswer(page, seed.askId), `the answer box at ${width}`);
+      expect(answer.height, `the answer box at ${width} px is not its 1280 px height`).toBeCloseTo(
+        answerAtDesktop.height,
         0
       );
     }

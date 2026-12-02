@@ -628,15 +628,15 @@ export const secondaryButtonGroupDisabledText =
   "group-refused:text-slate-400 dark:group-refused:text-slate-600";
 
 /** A text box that grows with its text up to half the height of the window (`field-sizing`), and
- *  past that scrolls. Below `xl` (1280 px at a 16 px default font) it is no less than two of its
- *  lines tall: there the touch floor's `min-height: 44px` (`styles.css`) replaces the box's own
- *  `min-h-24` and is one line, and `field-sizing: content` reads no `rows`, so an empty box, and
- *  in WebKit an empty box even with a placeholder, is drawn one line tall. Tailwind builds
- *  `max-xl:` as `@media (width < 80rem)`, the floor's own query, so the two switch at one width
- *  at every default font size. The minimum is `!important` because the floor is in no cascade
- *  layer, and `1rem + 2px` is `MentionField`'s `py-2` and `border`, so it fits a `MentionField`
- *  box. */
-export const growingField = "field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!";
+ *  past that scrolls. Below `xl` where a pointer is coarse, the touch floor's `min-height: 44px`
+ *  replaces the box's own `min-h-24` and is one line tall. `field-sizing: content` ignores `rows`,
+ *  so an empty box is drawn one line tall, even with a placeholder in WebKit. The two-line
+ *  minimum uses `touch-floor` (`styles.css`), so it and the floor switch together at every
+ *  default font size. The minimum is `!important` because the floor is in no cascade layer,
+ *  and `1rem + 2px` accounts for `MentionField`'s `py-2` and `border`. With a mouse alone the
+ *  box keeps its own `min-h-24`. */
+export const growingField =
+  "field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!";
 
 // ---------------------------------------------------------------------------------------------
 // The navigation rail: a deliberately constant-dark surface (unlike everything else in this
