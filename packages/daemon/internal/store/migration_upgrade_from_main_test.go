@@ -219,8 +219,9 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // 20261201022640, which adds controllers.publication_revision) and the done-by-checks and
 // merged-new-work migrations, whose lists, written after the controller publication's, are the
 // last word of the check. The branch-refusals migration (20261201223439) writes no kind list.
-// Main has recorded none of the eleven, and the upgrade applies all of them whatever main's newest
-// version is: Store.apply asks each migration whether its own version is recorded.
+// A database the release before this one migrated has recorded none of the eleven, and the
+// upgrade applies all of them whatever that release's newest version is: Store.apply asks each
+// migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true, doneByChecksVersion: true, mergedNewWorkVersion: true, branchRefusalsVersion: true,
