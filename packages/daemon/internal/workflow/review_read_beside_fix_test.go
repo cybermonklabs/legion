@@ -135,8 +135,8 @@ func TestAListedReviewOfXDecidesAfterAFailureAtTheFixsHead(t *testing.T) {
 	})
 }
 
-// Until D1 RefusesRound keeps #6589's three-argument form so callers above W4 compile and judge a
-// review against pr.HeadSHA alone, as main does.
+// RefusesRound keeps its three-argument form for the callers that still pass no branch beside a
+// fix: they judge a review against pr.HeadSHA alone, as main does.
 func TestRefusesRoundWithNoBesideFix(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()

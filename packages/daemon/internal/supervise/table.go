@@ -434,9 +434,8 @@ type PodUpdateOpen struct {
 // and no word that has a second reading.
 func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time, pushes ...UpdatePush) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
-	// Until D1 the push is variadic, so a caller that has not been changed yet still compiles;
-	// with none given the task names no push of its own, as it names none before this release
-	// (updatePushStep's zero push).
+	// The push is variadic for the callers that still pass none; with none given the task names
+	// no push of its own, as main's does (updatePushStep's zero push).
 	var push UpdatePush
 	if len(pushes) > 0 {
 		push = pushes[0]
@@ -509,8 +508,8 @@ type UpdatePush struct {
 }
 
 // updatePushStep is step 1 of the update task for push. It receives the push alone and no branch
-// of the issue: the zero push pushes to the issue's branch, as every role did before a fix ran
-// beside the other steps, and every other push names only its own branch.
+// of the issue: the zero push pushes to the issue's branch, as every role does where no fix of
+// the issue reads or runs, and every other push names only its own branch.
 func updatePushStep(push UpdatePush) string {
 	switch {
 	case push.FixReads:

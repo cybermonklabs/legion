@@ -938,8 +938,8 @@ const (
 // reviews (daemon's reviewToApply), which applies only a review this would take - and both ask
 // this one judgement, so neither judges by a narrower rule than the other, and neither asks a
 // second one to learn how long a refusal stands: the answer carries that (RoundRefusal.Lasts).
-// Until D1 the branch beside the fix is variadic, so a caller that has not been changed yet —
-// the daemon's review read, three slices above — still compiles and names no branch.
+// The branch beside the fix is variadic for the callers that still pass none, the daemon's
+// review read among them: they name no branch.
 func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewerSession string, besideFixes ...string) RoundRefusal {
 	besideFix := ""
 	if len(besideFixes) > 0 {
