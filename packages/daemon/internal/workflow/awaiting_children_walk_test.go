@@ -103,17 +103,13 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 	root := cwSeedWaiting(t, pool, cwParent, phase.Planning)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	ctx := engine.OpenFact(t.Context())
-	issue, err := engine.store.Issue(ctx, tx, root.Key)
-	if err != nil || issue == nil {
-		t.Fatalf("read %s: %+v, %v", root.Key, issue, err)
-	}
-	err = engine.ReturnFromChildren(ctx, tx, *issue)
+	err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		return engine.ReturnFromChildren(ctx, tx, *issue)
+	})
 	const want = "move task a of LEGION-208 to planning: its line [implementing reviewing retro merging] holds no such phase"
 	if err == nil || err.Error() != want {
 		t.Fatalf("the return of %s holding planning on `implementer reviewer` = %v, want the error %q", root.Key, err, want)

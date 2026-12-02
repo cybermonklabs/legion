@@ -1111,12 +1111,10 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // returnToOf is the place of the earlier step a failed step's report names as the one its task
 // returns to (fact.ReturnTo), the zero place where it names none, or the refusal of the step it
-// names (returnStep): the place of that step's phase on the walk's line (Walk.PlaceOf), where each
-// phase stands once (oneStepOfStep), and a refusal where the line holds no place of it, which a
-// transition would read as a report that names no step. It is judged before anything is written,
-// so a refusal moves nothing and leaves the handoff record the report names unused
-// (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps the
-// refusal under the report's key (intake.ApplyFact): the same report again is answered
+// names (returnStep): the place of that step on the walk's line, by its position. It is judged
+// before anything is written, so a refusal moves nothing and leaves the handoff record the report
+// names unused (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow
+// keeps the refusal under the report's key (intake.ApplyFact): the same report again is answered
 // HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key.
 func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (record.TaskPlace, *intake.Refusal, error) {
 	if fact.ReturnTo <= 0 {
@@ -1126,12 +1124,7 @@ func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return record.TaskPlace{}, nil, err
 	}
-	target, why := returnStep(issue, w, reported, fact.ReturnTo)
-	place, found := w.PlaceOf(target)
-	if why == "" && !found {
-		why = fmt.Sprintf("returnTo is %d, and the line %v of task %s of %s holds no place of %s, the phase of step %d, so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
-			fact.ReturnTo, w.Line, w.Task, issue.Key, target, fact.ReturnTo)
-	}
+	place, why := returnStep(issue, w, reported, fact.ReturnTo)
 	if why != "" {
 		return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal, nil
 	}

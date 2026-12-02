@@ -245,16 +245,16 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 }
 
 // endStep writes the end of the run of the step at site on w, the walk of that run, before being
-// the issue as it stood in that run. It writes the end of each run a step of its walk holds, and
-// the fact's settle is its one caller (settleRuns), which decides that an open run is over, reads
-// w at the run's own generation and names the run's own place (placeNamed), so the end of a run
-// the fact left names the step of that run's plan; a run no step of that walk holds is ended from
-// its kept start instead (endOffWalk). The record is the one its start wrote: the same generation
-// and the count of starts unchanged, and the agent and the moment that start wrote, so the two
-// writes agree whichever reaches Dispatch first. A run no start of this release counted has an
-// open row from the daemon's boot (OpenUncountedRuns), which wrote the count and the agent its
-// start would have named, so its end is written the same way. endRun writes it. A phase that runs
-// no step writes nothing, and neither does a record key that is no issue key (recordsSteps).
+// the issue as it stood in that run, for a run the caller found over. w is the walk at the run's
+// own generation and site names the run's own place (placeNamed), so the end of a run the fact
+// left names the step of that run's plan. It writes the end of each run a step of that walk holds;
+// a run no step of it holds is ended from its kept start instead (endOffWalk). The record is the
+// one its start wrote: the same generation and the count of starts unchanged, and the agent and
+// the moment that start wrote, so the two writes agree whichever reaches Dispatch first. A run no
+// start of this release counted has an open row from the daemon's boot (OpenUncountedRuns), which
+// wrote the count and the agent its start would have named, so its end is written the same way.
+// endRun writes it. A phase that runs no step writes nothing, and neither does a record key that
+// is no issue key (recordsSteps).
 func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, before record.Issue, w Walk, site stepSite, end StepEnd) error {
 	step, ok := stepAt(w, before, site)
 	if !ok {

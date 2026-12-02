@@ -172,18 +172,14 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 }
 
 // moveTask is the one writer of where a task stands: it moves w's task to place in state
-// (record.Store.MoveTask), the place the caller names for the move into to: the place of to on the
-// line (Walk.placeOfMove) for a move of the table and for the return out of awaiting_children
-// (ReturnFromChildren), the place the task keeps for a move to done, step 1 for the restart of a
-// stopped task (restartTask), and no place, the task at no act, for a move to admitted, where a
-// task waits for its first step (waitForFirstStep). It sets issue.Phase to the phase that place
-// derives (record.PhaseAt), which must be to, and issue.StepRole to the role the plan names for
-// the step at that place (record.StepRoleAt), in the caller's transaction and before the caller's
-// write of issue (WriteIssue), so a caller that reads the issue after the move reads the role a
-// fresh read gives (record.Issue.RoleAt). w then stands where the task does, for whatever the
-// caller reads of it after the move. A run with no plan rows has no task to move, and issue.Phase
-// is to, as it always was. A move to where the task already stands writes nothing. The caller
-// clears or keeps issue.Hold itself.
+// (record.Store.MoveTask), the place the caller names for the move into to, and refuses, writing
+// nothing, a place and state that do not derive to (record.PhaseAt). It sets issue.Phase to to
+// and issue.StepRole to the role the plan names for the step at that place (record.StepRoleAt), in
+// the caller's transaction and before the caller's write of issue (WriteIssue), so a caller that
+// reads the issue after the move reads the role a fresh read gives (record.Issue.RoleAt). w then
+// stands where the task does, for whatever the caller reads of it after the move. A run with no
+// plan rows has no task to move, and issue.Phase is to, as it always was. A move to where the task
+// already stands writes nothing. The caller clears or keeps issue.Hold itself.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	if !w.Stored {
 		issue.Phase = to
@@ -306,30 +302,29 @@ func (w Walk) returnRow(from phase.Phase, trigger TriggerKind, target phase.Phas
 
 // returnTarget is the step the failed step of w's task standing at from returns the work to when
 // the completion names none: the first step before it whose recorded type is implementation
-// (record.PlanStep.Type), as the phase that step runs as. ok is false where no step before it has
-// that type: the task then stops (stopUnreturned). Each failed step a plan of this release can
-// hold comes after its implementer (plan.Supported), so only a stored type that no plan gives
-// reaches that answer.
-func (w Walk) returnTarget(from phase.Phase) (phase.Phase, bool) {
+// (record.PlanStep.Type), as that step's place. ok is false where no step before it has that type:
+// the task then stops (stopUnreturned). Each failed step a plan of this release can hold comes
+// after its implementer (plan.Supported), so only a stored type that no plan gives reaches that
+// answer.
+func (w Walk) returnTarget(from phase.Phase) (record.TaskPlace, bool) {
 	at, _ := w.PlaceOf(from)
 	if at.Kind != record.PlaceStep {
-		return "", false
+		return record.TaskPlace{}, false
 	}
 	for i, step := range w.Steps[:at.Position-1] {
 		if step.Type == plan.TypeImplementation {
-			return w.steps()[i], true
+			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}, true
 		}
 	}
-	return "", false
+	return record.TaskPlace{}, false
 }
 
 // returnOf is the row the failed step of w's task standing where issue stands moves by on trigger
 // when its completion names no step to return to (target the zero place): the return of its work
-// to the step its plan reads from the steps' recorded types (returnTarget), at that step's place
-// on the line (PlaceOf), or stops, where no step before it can take the work and the task stops
-// instead (stopUnreturned). A line that holds no place of that step, or no row of its return, is
-// an error. A run with no plan rows, and every other move, keeps row, whose target for a failed
-// step is implementing, as today's line's.
+// to the step its plan reads from the steps' recorded types (returnTarget), at that step's place,
+// or stops, where no step before it can take the work and the task stops instead
+// (stopUnreturned). A run with no plan rows, and every other move, keeps row, whose target for a
+// failed step is implementing, as today's line's.
 func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target record.TaskPlace, row Row, snapshot Snapshot) (Row, bool, error) {
 	if !w.Stored || !returnsWork(trigger) || target != (record.TaskPlace{}) {
 		return row, false, nil
@@ -338,15 +333,14 @@ func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target record.Ta
 	if !found {
 		return Row{}, true, nil
 	}
-	if place, onLine := w.PlaceOf(to); onLine {
-		if returned, ok := w.row(issue.Phase, trigger, place, snapshot); ok {
-			return returned, false, nil
-		}
+	returned, ok := w.row(issue.Phase, trigger, to, snapshot)
+	if !ok {
+		return Row{}, false, fmt.Errorf("return the work of %s from %s to %s: its line %v holds no such return", issue.Key, issue.Phase, w.steps()[to.Position-1], w.Line)
 	}
-	return Row{}, false, fmt.Errorf("return the work of %s from %s to %s: its line %v holds no such return", issue.Key, issue.Phase, to, w.Line)
+	return returned, false, nil
 }
 
-// returnStep is the phase of step n of w's task, the step that the report of the failed step
+// returnStep is the place of step n of w's task, the step that the report of the failed step
 // standing at failed names as the one its task returns to (returnTo), or why that report is
 // refused, which changes nothing: an issue with no plan rows has no step to name, a failed phase
 // that runs no step of the task's line now names no step to return from, a place past the task's
@@ -356,26 +350,26 @@ func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target record.Ta
 // INVALID_RETURN_TO). The failed phase is off the line where a later version of the plan took its
 // step away while the report was on its way: the report is of a run the daemon ended without it
 // (leftItsPhase), and the route takes returnTo on every tester's fail.
-func returnStep(issue record.Issue, w Walk, failed phase.Phase, n int) (phase.Phase, string) {
+func returnStep(issue record.Issue, w Walk, failed phase.Phase, n int) (record.TaskPlace, string) {
 	if !w.Stored {
-		return "", fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing",
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing",
 			n, issue.Key)
 	}
 	at, _ := w.PlaceOf(failed)
 	if at.Kind != record.PlaceStep {
-		return "", fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
 			n, w.Task, issue.Key, failed, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " "))
 	}
 	role := w.Steps[at.Position-1].Role
 	switch {
 	case n > len(w.Steps):
-		return "", fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose step %d (%s) failed; send the fail again naming an earlier step of that task, or without returnTo; this report moved nothing",
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose step %d (%s) failed; send the fail again naming an earlier step of that task, or without returnTo; this report moved nothing",
 			n, w.Task, issue.Key, len(w.Steps), at.Position, role)
 	case n >= at.Position:
-		return "", fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before step %d (%s), the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing",
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before step %d (%s), the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing",
 			n, n, w.Steps[n-1].Role, w.Task, issue.Key, at.Position, role)
 	}
-	return w.steps()[n-1], ""
+	return record.TaskPlace{Kind: record.PlaceStep, Position: n}, ""
 }
 
 // table is the table of w's line: Table for a run with no plan rows, which is TableOf(phase.Order)
