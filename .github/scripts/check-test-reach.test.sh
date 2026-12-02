@@ -392,6 +392,69 @@ GO
 run_check "$root"
 passes "an if that is itself an assertion about the environment is no gate"
 
+echo "case: 3 - a comparison of one read with a value the test holds asserts on that value, unless it joins another term or skips"
+root=$(fixture value-comparison)
+cat > "$root/packages/envoy/unit/path_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+type command struct {
+	Env map[string]string
+}
+
+func TestHandsOnThePath(t *testing.T) {
+	c := command{Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	if c.Env["PATH"] != os.Getenv("PATH") {
+		t.Fatal(c.Env["PATH"])
+	}
+}
+GO
+run_check "$root"
+passes "value-comparison: a comparison of one read with a value the test holds, whose branch only asserts, is no gate"
+cat > "$root/packages/envoy/unit/joined_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestDrainsInTimeWhereMeasured(t *testing.T) {
+	started := time.Now()
+	elapsed := time.Since(started)
+	if os.Getenv("FIXTURE_X") == "1" && elapsed > time.Second {
+		t.Errorf("drained in %s, want under a second", elapsed)
+	}
+}
+GO
+cat > "$root/packages/envoy/unit/skipped_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+func TestSkipsWhereUnlike(t *testing.T) {
+	want := "on"
+	if os.Getenv("FIXTURE_Y") != want {
+		t.Skip("FIXTURE_Y is not " + want)
+	}
+}
+GO
+run_check "$root"
+check "value-comparison: a read joined with another term by && and a comparison whose branch skips fail" "$(is "$status" 1)"
+check "value-comparison: names the comparison joined by && by its file, line, variable and test" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/joined_test.go:12: FIXTURE_X: TestDrainsInTimeWhereMeasured gates on it')"
+check "value-comparison: names the comparison whose branch skips by its file, line, variable and test" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/skipped_test.go:10: FIXTURE_Y: TestSkipsWhereUnlike gates on it')"
+check "value-comparison: and not the comparison whose branch only asserts" "$(is "$(contains "$out" 'path_test.go')" false)"
+
 echo "case: 3 - a read of a variable its package's TestMain sets for the whole test process"
 root=$(fixture test-main-setting)
 cat > "$root/packages/envoy/unit/own_test.go" <<'GO'
@@ -403,14 +466,9 @@ import (
 )
 
 func TestReadsWhatItsTestMainSet(t *testing.T) {
-	if os.Getenv("FIXTURE_OWN") != ownValue(t) {
-		t.Fatal("FIXTURE_OWN is not what TestMain set")
+	if os.Getenv("FIXTURE_OWN") == "" {
+		t.Skip("FIXTURE_OWN is unset, though its package's TestMain sets it")
 	}
-}
-
-func ownValue(t *testing.T) string {
-	t.Helper()
-	return "from-main"
 }
 GO
 run_check "$root"

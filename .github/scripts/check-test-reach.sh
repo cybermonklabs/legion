@@ -42,7 +42,9 @@
 #      A gate in a tool holds under any row. A variable a test only sets is no gate, and neither
 #      is one its package's own tests pass to a child process (`"NAME=value"`, `NAME + "="`) or a
 #      test that its package's tests start again as a child (`-test.run=^TestXHelper$`) reads:
-#      the value is the test's own;
+#      the value is the test's own. A comparison of one read with one value the test holds,
+#      whose branches only assert (`if c.Env["PATH"] != os.Getenv("PATH") { t.Fatal(…) }`), is
+#      an assertion on that value and no gate;
 #   4. script: a script (a `.sh`, `.bash` or `.py` file, or one that starts with `#!`) whose first
 #      15 lines use the words proof, smoke, check or test, or a `*.test.sh` harness whatever its
 #      words, that no required step runs - directly, through a script, an action or a
@@ -177,9 +179,11 @@
 # call of its own (benchtime.Open and benchtime.Timing skip where the value is empty): what the
 # function returns carries no variable, and an assertion it makes on what it is handed (`if err
 # := op(value); err != nil { t.Fatal(…) }`) is its own check of that value. Two shapes are no
-# gate: an `if` that is itself an assertion about the environment (its condition names nothing
-# but reads, their holders, an error and constants, and its branches only assert: `if _, set :=
-# os.LookupEnv(X); set { t.Fatal(…) }`), and, inside a block a read guards, an `if err != nil` or
+# gate: an `if` that is itself an assertion about the environment or on a value the test holds
+# (its condition names nothing but reads, their holders, an error and constants, or is one
+# comparison, `==` or `!=`, of one read with one value that holds none, and its branches only
+# assert: `if _, set := os.LookupEnv(X); set { t.Fatal(…) }`, `if c.Env["PATH"] !=
+# os.Getenv("PATH") { t.Fatal(…) }`), and, inside a block a read guards, an `if err != nil` or
 # such a check of the value, which is the block's own reading or writing of what the variable
 # names. A read of a variable its package's TestMain sets for the whole test process
 # (`os.Setenv(NAME, …)`) is no gate either: the test binary hands itself that value, from what its
@@ -2007,8 +2011,8 @@ class GoGates:
                     roles = ["skip" if branch_calls & (SKIP_CALLS | {"Require"}) or (ended and ends_before)
                              else "guard" if branch_calls & ASSERT_CALLS else None
                              for branch_calls, ended in zip(each, ends)]
-                    if (self.is_gate(calls, header, branches, tainted, packages, constants) or ends_before) and (
-                            not skips or "skip" in roles):
+                    if (self.is_gate(function, calls, header, branches, tainted, packages, constants)
+                            or ends_before) and (not skips or "skip" in roles):
                         found.append((variables, token.line, "Require" in calls, fails,
                                       self.where_set(function, header, roles, variables)))
             elif token.kind == "ident" and token.text == "switch":
@@ -2019,8 +2023,8 @@ class GoGates:
                 for case_header, case_body in switch_cases(tokens[open_at + 1:match_close(tokens, open_at)]):
                     variables = tag_variables | self.reads_in(function, case_header, tainted)
                     calls = self.branch_calls(function, case_body, packages, tainted)
-                    if variables and self.is_gate(calls, tokens[index + 1:open_at] + case_header, [case_body],
-                                                  tainted, packages, constants) and (
+                    if variables and self.is_gate(function, calls, tokens[index + 1:open_at] + case_header,
+                                                  [case_body], tainted, packages, constants) and (
                             not skips or calls & (SKIP_CALLS | {"Require"})):
                         found.append((variables, token.line, "Require" in calls, fails, frozenset()))
             elif (token.text == "testprereq" and index + 3 < len(tokens) and tokens[index + 1].text == "."
@@ -2191,23 +2195,44 @@ class GoGates:
         variable = next(iter(read[0]))
         return assumed.get(variable) if isinstance(variable, str) else None
 
-    def is_gate(self, calls: set[str], condition: list[Tok], branches: list[list[Tok]], tainted: dict,
-                packages: frozenset, constants: dict) -> bool:
+    def is_gate(self, function: GoFunc, calls: set[str], condition: list[Tok], branches: list[list[Tok]],
+                tainted: dict, packages: frozenset, constants: dict) -> bool:
         """Whether an `if` or a `case` whose condition holds a read gates, by the calls its branches
         make: one skips or calls testprereq.Require, or one asserts and the block is no assertion
-        about the environment (checks_the_environment)."""
+        about the environment or on a value the test holds (checks_the_environment)."""
         return bool(calls & (SKIP_CALLS | {"Require"})) or (
-            bool(calls & ASSERT_CALLS) and not self.checks_the_environment(condition, branches, tainted, packages, constants))
+            bool(calls & ASSERT_CALLS)
+            and not self.checks_the_environment(function, condition, branches, tainted, packages, constants))
 
-    def checks_the_environment(self, condition: list[Tok], branches: list[list[Tok]], tainted: dict,
-                               packages: frozenset, constants: dict) -> bool:
-        """Whether an `if` (or a `case`) is itself an assertion about the environment rather than a
-        gate on one: its condition names nothing but reads, the names that hold them, an error
-        and constants, and its branches do nothing but assert (and return). `if _, set :=
-        os.LookupEnv(X); set { t.Fatal(…) }` checks that X is unset in every run, and `if err !=
-        nil || n < 1 { t.Fatalf(…) }` after `n, err := strconv.Atoi(os.Getenv(X))` that its value
-        is a count; `if os.Getenv(X) == "1" && elapsed > bound { t.Errorf(…) }` asserts on elapsed
-        only where X is set, which is a gate."""
+    def checks_the_environment(self, function: GoFunc, condition: list[Tok], branches: list[list[Tok]],
+                               tainted: dict, packages: frozenset, constants: dict) -> bool:
+        """Whether an `if` (or a `case`) is itself an assertion about the environment, or on a
+        value the test holds, rather than a gate on one: its condition names nothing but reads,
+        the names that hold them, an error and constants (names_only_reads), or is one comparison
+        of one read with one value the test holds (compares_one_read), and its branches do nothing
+        but assert (and return). `if _, set := os.LookupEnv(X); set { t.Fatal(…) }` checks that X
+        is unset in every run, `if err != nil || n < 1 { t.Fatalf(…) }` after `n, err :=
+        strconv.Atoi(os.Getenv(X))` that its value is a count, and `if c.Env["PATH"] !=
+        os.Getenv("PATH") { t.Fatal(…) }` that the environment c holds hands on PATH; `if
+        os.Getenv(X) == "1" && elapsed > bound { t.Errorf(…) }` asserts on elapsed only where X is
+        set, which is a gate, and a branch that skips gates whatever its condition (is_gate)."""
+        if not (self.names_only_reads(condition, tainted, packages, constants)
+                or self.compares_one_read(function, condition, tainted)):
+            return False
+        for branch in branches:
+            for statement in split_statements(branch):
+                if statement[0].text == "return":
+                    continue
+                if not (len(statement) >= 4 and statement[0].kind == "ident" and statement[1].text == "."
+                        and statement[2].text in ASSERT_CALLS and statement[3].text == "("
+                        and match_close(statement, 3) == len(statement) - 1):
+                    return False
+        return True
+
+    @staticmethod
+    def names_only_reads(condition: list[Tok], tainted: dict, packages: frozenset, constants: dict) -> bool:
+        """Whether a condition names nothing but reads, the names that hold them, an error and
+        constants (GO_NEUTRAL_WORDS, a package's qualifier, a constant of the package)."""
         tokens = [t for t in condition if t.kind != "nl"]
         index = 0
         while index < len(tokens):
@@ -2223,22 +2248,39 @@ class GoGates:
                 if token.text not in tainted and token.text not in GO_NEUTRAL_WORDS and token.text not in constants:
                     return False
             index += 1
-        for branch in branches:
-            for statement in split_statements(branch):
-                if statement[0].text == "return":
-                    continue
-                if not (len(statement) >= 4 and statement[0].kind == "ident" and statement[1].text == "."
-                        and statement[2].text in ASSERT_CALLS and statement[3].text == "("
-                        and match_close(statement, 3) == len(statement) - 1):
-                    return False
         return True
+
+    def compares_one_read(self, function: GoFunc, condition: list[Tok], tainted: dict) -> bool:
+        """Whether a condition, after its init statement, is one comparison (`==` or `!=`) of one
+        read, `os.Getenv(X)` whole or a name that holds one (taint), with one value that holds no
+        read (reads_in): a value the test holds, as `c.Env["PATH"]` in `c.Env["PATH"] !=
+        os.Getenv("PATH")`. A condition that joins the comparison with another term (`&&`, `||`,
+        a `case` list's `,`) is none."""
+        parts = split_tokens(condition, ";")
+        tokens = parts[-1] if parts else []
+        if any(len(split_tokens(tokens, joint)) > 1 for joint in ("&&", "||", ",")):
+            return False
+        compared = [sides for sides in (split_tokens(tokens, "=="), split_tokens(tokens, "!=")) if len(sides) > 1]
+        if len(compared) != 1 or len(compared[0]) != 2:
+            return False
+        left, right = compared[0]
+        return any(self.one_read(function, read, tainted) and value and not self.reads_in(function, value, tainted)
+                   for read, value in ((left, right), (right, left)))
+
+    def one_read(self, function: GoFunc, operand: list[Tok], tainted: dict) -> bool:
+        """Whether an operand is one read and nothing else: `os.Getenv(X)`, or a name that holds
+        a read."""
+        if len(operand) == 1:
+            return operand[0].kind == "ident" and operand[0].text in tainted
+        read = self.read(function, operand, 0) if operand else None
+        return read is not None and read[1] == len(operand) and operand[2].text == "Getenv"
 
     def branch_calls(self, function: GoFunc, branch: list[Tok], packages: frozenset, tainted: dict) -> set[str]:
         """The calls a guarded block makes (calls_in), less those of an `if` inside it that only
         checks an operation's error (`if err != nil`, `if err := os.WriteFile(out, …); err != nil`)
-        or checks the variable's own value (checks_the_environment): such a check is the block's own
-        reading or writing of what the variable names, and asserts nothing of what the test
-        proves."""
+        or checks the variable's own value, or a value the test holds against it
+        (checks_the_environment): such a check is the block's own reading or writing of what the
+        variable names, and asserts nothing of what the test proves."""
         constants = self.constants(function.file.directory)
         kept: list[Tok] = []
         index = 0
@@ -2252,7 +2294,7 @@ class GoGates:
                     last = last[len(last) - 1 - last[::-1].index(";") + 1:] if ";" in last else last
                     close = match_close(branch, header_end)
                     if last == ["err", "!=", "nil"] or self.checks_the_environment(
-                            header, [branch[header_end + 1:close]], tainted, packages, constants):
+                            function, header, [branch[header_end + 1:close]], tainted, packages, constants):
                         index = close + 1
                         continue
             kept.append(token)
