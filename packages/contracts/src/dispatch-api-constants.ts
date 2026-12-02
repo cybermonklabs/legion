@@ -902,10 +902,9 @@ export async function retryNoRoute<T>(
 }
 
 /** Each member of `EventType` once: a record over the union, so the compiler refuses a type left
- *  out of it and a key that is no type. The union is `dispatch-api-events.ts`'s, beside its
- *  payloads' schemas; this record, the list and `isEventType` below are here, for the reason the
- *  head of this module gives: the dashboard's event feed reads `isEventType` on every frame, and
- *  from beside the union it would bring the union's payload schemas, and zod, with it. */
+ *  out of it and a key that is no type. The union is `dispatch-api-events.ts`'s; this record, the
+ *  list and `isEventType` are here because the dashboard's event feed reads `isEventType` on every
+ *  frame, and from beside the union it would bring the payload schemas, and zod, with it. */
 const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "access_group.changed": true,
   "architecture.sync_failed": true,
