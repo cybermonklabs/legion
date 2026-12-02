@@ -251,17 +251,6 @@ func writeNATSError(w http.ResponseWriter, err error, status int, message string
 // which envoy-client's isBusUnanswered reads to tell this 503 from any other.
 const busUnansweredPrefix = contracts.BusUnansweredPrefix
 
-// publishDeniedPrefix opens the body of every answer this listener gives a publish the NATS server
-// refused under its connection's own publish permissions, so one string matches in a test, in a
-// deployed log filter and in the Legion daemon, whose notify.HTTPPublisher finishes a notice on a
-// 403 whose error opens with its copy of this string (publishDeniedPrefix,
-// packages/daemon/internal/fault/envoy.go). Rewording it turns that denial back into a notice the
-// daemon retries without a cap, holding the architect's later notices behind it. It is
-// deliberately not busUnansweredPrefix: the bus answered this publish, and answered it with a
-// denial, so "the message bus did not answer" would be false of it, and the operator reading it
-// would go looking for an outage instead of for the grant that forbids the subject.
-const publishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
-
 // streamFullPrefix opens the body of every answer this listener gives a send or publish the stream
 // refused because it holds its byte limit (bus.ErrStreamFull: ENVOY_STREAM_MAX_BYTES with
 // DiscardNew), so one string matches in a test and in a deployed log filter. It is deliberately not
@@ -389,7 +378,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
 	if errors.Is(err, bus.ErrPublishDenied) {
-		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", publishDeniedPrefix, err))
+		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
 	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)

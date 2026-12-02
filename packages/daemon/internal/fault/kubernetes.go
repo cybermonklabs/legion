@@ -109,7 +109,6 @@ var kubeOperations = [...]ruleRow[error]{
 		{input: string(metav1.StatusReasonExpired), class: Transient, matches: apierrors.IsResourceExpired},
 		kubeForbidden,
 	}},
-	{KubeResend, Architect, nil},
 	// A resourceNames grant can report a missing installation piece as forbidden.
 	{KubeGetCRD, Log, []rule[error]{kubeNotFound, kubeForbidden}},
 	{KubeGetControllerDeployment, Log, []rule[error]{kubeNotFound, kubeForbidden}},
@@ -126,6 +125,44 @@ var kubeOperations = [...]ruleRow[error]{
 	{KubeProbePodLog, Log, kubeProbeRefusals},
 }
 
+// A resend handles temporary API answers after client-go's own retries. A refusal
+// needs a fresh decision instead, such as rereading the Sandbox after a conflict.
+var kubeResendOperations = [...]ruleRow[metav1.Status]{
+	{KubeResend, Architect, []rule[metav1.Status]{
+		// An admission denial is a refusal regardless of the reason or code.
+		{input: "admission_denied", class: Permanent, matches: func(s metav1.Status) bool {
+			return strings.Contains(s.Message, "denied the request")
+		}},
+		{input: "408, 429 or 500 and above without a reason", class: Transient, matches: func(s metav1.Status) bool {
+			return s.Reason == metav1.StatusReasonUnknown && httpoutage.Is(int(s.Code))
+		}, codeFrom: func(s metav1.Status) string { return strconv.Itoa(int(s.Code)) }},
+		kubeResendReason(metav1.StatusReasonTooManyRequests, Transient, 0),
+		kubeResendReason(metav1.StatusReasonInternalError, Transient, 0),
+		kubeResendReason(metav1.StatusReasonServerTimeout, Transient, 0),
+		kubeResendReason(metav1.StatusReasonTimeout, Transient, 0),
+		kubeResendReason(metav1.StatusReasonServiceUnavailable, Transient, 0),
+		kubeResendReason(metav1.StatusReasonForbidden, Permanent, http.StatusForbidden),
+		kubeResendReason(metav1.StatusReasonNotFound, Gone, http.StatusNotFound),
+		kubeResendReason(metav1.StatusReasonConflict, Permanent, http.StatusConflict),
+		kubeResendReason(metav1.StatusReasonAlreadyExists, Permanent, 0),
+		kubeResendReason(metav1.StatusReasonInvalid, CallerFault, http.StatusUnprocessableEntity),
+	}},
+}
+
+// A reasonless status can use an HTTP fallback, but a named reason takes precedence.
+func kubeResendReason(reason metav1.StatusReason, class Class, fallback int32) rule[metav1.Status] {
+	input := string(reason)
+	if fallback != 0 {
+		input = strconv.Itoa(int(fallback)) + " " + input
+	}
+	return rule[metav1.Status]{
+		input: input, class: class, code: string(reason),
+		matches: func(s metav1.Status) bool {
+			return s.Reason == reason || (fallback != 0 && s.Reason == metav1.StatusReasonUnknown && s.Code == fallback)
+		},
+	}
+}
+
 // Kubernetes sorts an API error for op. A nil error has no class. The caller
 // keeps the API's original error and acts only on classes its operation uses.
 func Kubernetes(op Op, err error) Error {
@@ -133,8 +170,11 @@ func Kubernetes(op Op, err error) Error {
 		return Error{Boundary: KubernetesBoundary, Op: op}
 	}
 	if op == KubeResend {
-		class, code := kubernetesResend(err)
-		return Error{Boundary: KubernetesBoundary, Op: op, Class: class, Code: code, Err: err}
+		var status apierrors.APIStatus
+		if errors.As(err, &status) {
+			return *classifyRules(KubernetesBoundary, op, err, kubeResendOperations[:], status.Status())
+		}
+		return *Unknown(KubernetesBoundary, op, err)
 	}
 	if failure := classifyRules(KubernetesBoundary, op, err, kubeOperations[:], err); failure != nil {
 		return *failure
@@ -142,72 +182,6 @@ func Kubernetes(op Op, err error) Error {
 	return Error{Boundary: KubernetesBoundary, Op: op}
 }
 
-// kubernetesResend distinguishes a failed or overloaded API server from a
-// refusal and from no answer at all. Client-go supplies a status for an API
-// answer, but not for its own deadline or a connection that never reached it.
-// APF's TooManyRequests is what reaches us after client-go's Retry-After
-// retries. An internal error can come from etcd's throttle. If the answer
-// names no reason, 408, 429, and 500 and above count as outages. A proxy's
-// 408 can reach client-go without a reason. The launch does not resend a
-// 403 (Forbidden), 404 (NotFound), 409 (Conflict or AlreadyExists), or
-// 422 (Invalid). The caller can decide from a fresh read, for example
-// after a create finds the name taken or a patch fails its fence.
-// An admission webhook denial is a refusal regardless of the reason or code.
-func kubernetesResend(err error) (Class, string) {
-	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
-		return Transient, UnknownCode
-	}
-	s := status.Status()
-	if strings.Contains(s.Message, "denied the request") {
-		return Permanent, "admission_denied"
-	}
-	reason := s.Reason
-	if reason == metav1.StatusReasonUnknown {
-		if httpoutage.Is(int(s.Code)) {
-			return Transient, strconv.Itoa(int(s.Code))
-		}
-		switch s.Code {
-		case http.StatusForbidden:
-			reason = metav1.StatusReasonForbidden
-		case http.StatusNotFound:
-			reason = metav1.StatusReasonNotFound
-		case http.StatusConflict:
-			reason = metav1.StatusReasonConflict
-		case http.StatusUnprocessableEntity:
-			reason = metav1.StatusReasonInvalid
-		}
-	}
-	switch reason {
-	case metav1.StatusReasonTooManyRequests, metav1.StatusReasonInternalError,
-		metav1.StatusReasonServerTimeout, metav1.StatusReasonTimeout, metav1.StatusReasonServiceUnavailable:
-		return Transient, string(reason)
-	case metav1.StatusReasonForbidden, metav1.StatusReasonConflict, metav1.StatusReasonAlreadyExists:
-		return Permanent, string(reason)
-	case metav1.StatusReasonNotFound:
-		return Gone, string(reason)
-	case metav1.StatusReasonInvalid:
-		return CallerFault, string(reason)
-	}
-	return Transient, UnknownCode
-}
-
 func kubernetesOperations() []Operation {
-	ops := ruleOperations(KubernetesBoundary, kubeOperations[:])
-	for i := range ops {
-		if ops[i].Op == KubeResend {
-			ops[i].Known = []KnownError{
-				{"admission_denied", Permanent},
-				{"TooManyRequests, InternalError, ServerTimeout, Timeout, ServiceUnavailable", Transient},
-				{"408, 429 or 500 and above without a reason", Transient},
-				{"403 Forbidden", Permanent},
-				{"404 NotFound", Gone},
-				{"409 Conflict", Permanent},
-				{"409 AlreadyExists", Permanent},
-				{"422 Invalid", CallerFault},
-			}
-			break
-		}
-	}
-	return ops
+	return append(ruleOperations(KubernetesBoundary, kubeOperations[:]), ruleOperations(KubernetesBoundary, kubeResendOperations[:])...)
 }

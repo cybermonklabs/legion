@@ -148,13 +148,24 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 			seen[row.Input] = true
 		}
 		if operation.Op == fault.KubeResend {
-			for _, row := range []fault.KnownError{
+			rows := []fault.KnownError{
+				{Input: "admission_denied", Class: fault.Permanent},
+				{Input: "408, 429 or 500 and above without a reason", Class: fault.Transient},
+				{Input: "TooManyRequests", Class: fault.Transient},
+				{Input: "InternalError", Class: fault.Transient},
+				{Input: "ServerTimeout", Class: fault.Transient},
+				{Input: "Timeout", Class: fault.Transient},
+				{Input: "ServiceUnavailable", Class: fault.Transient},
 				{Input: "403 Forbidden", Class: fault.Permanent},
 				{Input: "404 NotFound", Class: fault.Gone},
 				{Input: "409 Conflict", Class: fault.Permanent},
-				{Input: "409 AlreadyExists", Class: fault.Permanent},
+				{Input: "AlreadyExists", Class: fault.Permanent},
 				{Input: "422 Invalid", Class: fault.CallerFault},
-			} {
+			}
+			if len(operation.Known) != len(rows) {
+				t.Errorf("operation %s lists %d errors, want %d", operation.Op, len(operation.Known), len(rows))
+			}
+			for _, row := range rows {
 				if !slices.Contains(operation.Known, row) {
 					t.Errorf("operation %s does not list %s as %s", operation.Op, row.Input, row.Class)
 				}

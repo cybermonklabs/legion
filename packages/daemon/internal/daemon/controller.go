@@ -201,20 +201,18 @@ func (k *controllerKeeper) keep() error {
 		request = supervise.RequestRetry{Claim: token, FreshSession: true}
 		err = m.Handle(ctx, request)
 	}
-	// A retry in a new session the hold refuses is no fault of the keeper's, and its own backoff
-	// asks again, so it returns nothing its loop logs at Error; the keeper says why once per
-	// episode, at the level the cause asks for. A role held under the recorded session by another
-	// claim's live process waits for an operator's suspend of that claim, which the reason names,
-	// with the bound: Warn (supervise.ErrForgetWaitsForRole). A lookup the listener refuses the
-	// same way every time is a fault no suspend fixes: Error, with the listener's status
-	// (notify.RoleLookupRefused). Each later retry's Warn carries the reason. Any other answer, an
-	// admitted request among them, ends the episode.
+	// The keeper's backoff asks again without returning anything its loop would log at Error.
+	// A held role or a lookup without an answer logs at Warn. An unreadable 404 or a lookup
+	// the listener refuses logs at Error with the status so an operator can see why the retry
+	// is held. Each later retry's Warn carries the reason until the episode ends.
 	var refusedLookup *notify.RoleLookupRefused
+	var unreadableLookup *notify.UnreadableRoleLookup
 	switch {
+	case errors.As(err, &unreadableLookup):
+		k.held(slog.LevelError, "controller: the retry of the daemon's controller waits for a readable Envoy role lookup answer", token, err,
+			"status", unreadableLookup.Status)
+		return nil
 	case err != nil && errors.Is(err, supervise.ErrForgetWaitsForRole):
-		// The wait covers both of forgetWait's causes, a role held under the recorded session and
-		// a lookup the listener did not answer; the reason says which (review round 16 of #4220,
-		// #63).
 		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits for the Envoy listener to free its role, or to answer who holds it", token, err)
 		return nil
 	case err != nil && errors.As(err, &refusedLookup):

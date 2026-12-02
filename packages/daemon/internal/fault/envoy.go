@@ -107,10 +107,6 @@ const (
 	EnvoyMessageRefusedCode = "message_refused"
 )
 
-// EnvoyPublishDeniedPrefix is the listener's error text the policy matches
-// when the listener's own NATS grant denies a publish.
-const EnvoyPublishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
-
 // EnvoyDelivery carries the fields the listener returned about a failed role
 // delivery. Class and Code distinguish the cases the caller acts on.
 type EnvoyDelivery struct {
@@ -146,7 +142,7 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 			break
 		}
 		var denied listenerwire.APIError
-		if json.Unmarshal(body, &denied) == nil && strings.HasPrefix(denied.Error, EnvoyPublishDeniedPrefix) {
+		if json.Unmarshal(body, &denied) == nil && strings.HasPrefix(denied.Error, listenerwire.PublishDeniedPrefix) {
 			result.Class, result.Code, result.Message = Permanent, EnvoyPublishDeniedCode, denied.Error
 		}
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:

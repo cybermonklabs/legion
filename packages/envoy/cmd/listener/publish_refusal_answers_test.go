@@ -270,7 +270,7 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 				err:         denied,
 				wantStatus:  http.StatusForbidden,
 				wantRetry:   "",
-				wantBody:    publishDeniedPrefix + ": " + denied.Error(),
+				wantBody:    listenerwire.PublishDeniedPrefix + ": " + denied.Error(),
 				wantOutcome: "publish_denied",
 			},
 			{
