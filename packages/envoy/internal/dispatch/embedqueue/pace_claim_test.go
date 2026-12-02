@@ -177,13 +177,9 @@ func TestAWaitWhoseRenewalsAreSlowStillEnds(t *testing.T) {
 				started := time.Now()
 				renewal := newClaimRenewal(Deps{}, []pendingRow{{kind: "issue", id: "slow", text: "slow"}}, started.Add(-renewClaimInterval))
 				renewed := []time.Time{renewal.last}
-				renewal.extend = func(ctx context.Context, _ []pendingRow) error {
+				renewal.extend = func(context.Context, []pendingRow) error {
 					renewed = append(renewed, time.Now())
-					// The stand-in renewal's simulated work: took on the clock waitOutDebt reads
-					// (clock.Real, which in the bubble is the bubble's clock), a span that is the
-					// row's subject and not a wait for a fact. It ends early only once ctx, the
-					// hour the row gives the wait, ends.
-					_ = clock.Real().Sleep(ctx, took)
+					time.Sleep(took)
 					return nil
 				}
 				waitOutDebt(ctx, clock.Real(), 3*renewClaimInterval, renewal)
