@@ -154,7 +154,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	for {
 		next, err := s.eventRelay.subscribe(ctx, liveEventsBuffer)
 		if err != nil {
-			endEventsAfterFailure(ctx, stream, sub, "subscribe to the event stream relay", err)
+			s.endEventsAfterFailure(ctx, stream, sub, "subscribe to the event stream relay", err)
 			return
 		}
 		if subscribed {
@@ -169,7 +169,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		// than twice; any other viewer's gap is counted under it (countedSince, replayThrough).
 		var cursorAt *time.Time
 		if head, cursorAt, behind, err = eventSubscriptionCheck(ctx, s.deps.System.Pool, subscription.head, sight.countedSince(ctx, since)); err != nil {
-			endEventsAfterFailure(ctx, stream, sub, "read the event log's head", err)
+			s.endEventsAfterFailure(ctx, stream, sub, "read the event log's head", err)
 			return
 		}
 		if !events.EventLogWasReset(subscription.head, subscription.headAt, head, cursorAt) {
@@ -177,7 +177,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 		if since == nil && replacedFrom < 0 {
 			if replacedFrom, err = s.eventLogUnbrokenThrough(ctx); err != nil {
-				endEventsAfterFailure(ctx, stream, sub, "read the event log's unbroken ids", err)
+				s.endEventsAfterFailure(ctx, stream, sub, "read the event log's unbroken ids", err)
 				return
 			}
 		}
@@ -195,7 +195,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 
 	replay, err := s.resolveEventReplay(sight.Viewing(ctx), since, subscription.head, head, replacedFrom, behind)
 	if err != nil {
-		endEventsAfterFailure(ctx, stream, sub, "read the event log", err)
+		s.endEventsAfterFailure(ctx, stream, sub, "read the event log", err)
 		return
 	}
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
@@ -358,7 +358,7 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 	viewing := sight.Viewing(ctx)
 	readable, err := s.readableEventIDs(viewing, run)
 	if err != nil {
-		endEventsAfterFailure(ctx, stream, sub, "read which events the caller may read", err)
+		s.endEventsAfterFailure(ctx, stream, sub, "read which events the caller may read", err)
 		return false
 	}
 	sent := make([]relayedEvent, 0, len(readable))
@@ -374,7 +374,7 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 	}
 	sent, err = s.maskRelayedEvents(viewing, sent)
 	if err != nil {
-		endEventsAfterFailure(ctx, stream, sub, "read which delivery sessions the caller sees", err)
+		s.endEventsAfterFailure(ctx, stream, sub, "read which delivery sessions the caller sees", err)
 		return false
 	}
 	for _, event := range sent {
@@ -587,19 +587,19 @@ func eventSubscriptionCheck(ctx context.Context, q queryer, cursor int64, since 
 }
 
 // endEventsAfterFailure ends a subscription whose read failed, with an ended frame (behind), so its
-// page subscribes again from the last id it applied. It waits the relay's own retry first: a page
-// answers the end of a feed that had started by subscribing again at once, and a read that keeps
-// failing (a database that does not answer) would otherwise have the page and the subscription take
-// turns as fast as the failure comes back. An end that comes before the feed's events_start, as
-// every end does while the head cannot be read, the page answers after its own doubling backoff. A
-// subscription whose own context ended (stopped, or its socket closed) sends nothing: that is why
-// its read failed.
-func endEventsAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
+// page subscribes again from the last id it applied. It waits the relay's own retry on the server's
+// clock first: a page answers the end of a feed that had started by subscribing again at once, and
+// a read that keeps failing (a database that does not answer) would otherwise have the page and
+// the subscription take turns as fast as the failure comes back. An end that comes before the
+// feed's events_start, as every end does while the head cannot be read, the page answers after its
+// own doubling backoff. A subscription whose own context ended (stopped, or its socket closed)
+// sends nothing: that is why its read failed.
+func (s *server) endEventsAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	slog.Warn("dispatch: an events subscription could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if !waitFor(ctx, eventRelayRetry) {
+	if s.clock().Sleep(ctx, eventRelayRetry) != nil {
 		return
 	}
 	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))

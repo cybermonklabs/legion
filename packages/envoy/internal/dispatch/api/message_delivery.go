@@ -321,7 +321,7 @@ type pendingMessageDelivery struct {
 	// which createStoredMessage writes from the request that stored the message, and attempt 1's
 	// again for every later one (insertMessageDeliveryAttempt). Every send of the attempt asks the
 	// listener for a session that is running now when it is set or the send is a model or thinking
-	// switch the session runs as its own turn (deliverMessageWith, isSessionSwitch): a person's
+	// switch the session runs as its own turn (deliverMessageWith, model.IsSessionSwitch): a person's
 	// own issue-less Send or Aside (not one an agent wrote for them), no broadcast's copy, whose
 	// body is one switch line. The listener then refuses a stopped target rather than storing the
 	// message for it: attempt 1's own send, the delivery sweep's resume, a Retry and a mode change
@@ -366,7 +366,7 @@ func (s *server) messageDeliveryRoute(ctx context.Context, message model.Message
 		`, message.ID, resumeAttempt).Scan(&pinned)
 	} else {
 		err = s.deps.Store.Pool.QueryRow(ctx, `
-			select session_id, `+model.DeliveryClaimFreeSQL+`
+			select session_id, `+s.messageClaimFreeSQL()+`
 			from message_deliveries
 			where message_id = $1 and state = 'pending'
 			order by attempt
@@ -458,7 +458,7 @@ func (s *server) recordPendingMessageDelivery(
 		var bound model.MessageDelivery
 		var free bool
 		err = tx.QueryRow(ctx, `
-			select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`
+			select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+s.messageClaimFreeSQL()+`
 			from message_deliveries
 			where message_id = $1 and attempt = $2 and state = 'pending'
 			for update
@@ -510,7 +510,7 @@ func (s *server) recordPendingMessageDelivery(
 	var strandedUrgency *string
 	var lapsed bool
 	err = tx.QueryRow(ctx, `
-		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`
+		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+s.messageClaimFreeSQL()+`
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
 		order by attempt
@@ -611,7 +611,7 @@ func (s *server) recordPendingMessageDelivery(
 // lock, which tx holds, makes whichever claims first open the attempt; the other then finds it
 // taken and sends nothing. No request's connected_only was recorded for a message that reaches
 // here, so the attempt it opens records none, and its send asks for a session running now only
-// when it is a switch the session runs as its own turn (deliverMessageWith, isSessionSwitch).
+// when it is a switch the session runs as its own turn (deliverMessageWith, model.IsSessionSwitch).
 func (s *server) openFirstMessageDeliveryAttempt(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -705,7 +705,7 @@ const supersededByModeChangeText = "superseded by a retry in another mode; it ma
 // is the only one that says whether it asks for a session running now (createStoredMessage), so a
 // Retry or a mode change of a message that asked it asks it again, and the listener stores nothing
 // for a stopped session. The switch rule is no row's (pendingMessageDelivery.connectedOnly): each
-// send judges it in its own mode (deliverMessageWith, isSessionSwitch), so a Retry or a Use
+// send judges it in its own mode (deliverMessageWith, model.IsSessionSwitch), so a Retry or a Use
 // Aside instead of a switch whose request asked nothing is refused for a stopped session and a
 // Use BTW instead of it is queued, whether this release wrote its attempt 1, an earlier release
 // wrote it with no column to write, or it has none and this opens it
@@ -912,8 +912,8 @@ func (s *server) deliverMessageWith(
 	key := message.ID + ":" + pending.resolved.Delivery
 	// A model or thinking switch the session runs as its own turn asks for a session running now
 	// on every send of it, whatever its row holds, judged in the mode this attempt is sent in
-	// (isSessionSwitch, pendingMessageDelivery.connectedOnly).
-	connectedOnly := pending.connectedOnly || isSessionSwitch(message, pending.resolved.Delivery)
+	// (model.IsSessionSwitch, pendingMessageDelivery.connectedOnly).
+	connectedOnly := pending.connectedOnly || model.IsSessionSwitch(message, pending.resolved.Delivery)
 	// A direct message is written to the session it names and invites its answer; nothing about
 	// one says a reply is unwanted. A copy Dispatch queues for its session says the same.
 	wanted := contracts.ExpectsReplyOptional

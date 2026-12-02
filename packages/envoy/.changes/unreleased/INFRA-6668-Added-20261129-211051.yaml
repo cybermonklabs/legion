@@ -15,7 +15,11 @@ body: |-
   the delivery routes and in every event read and live-event frame, as those of a session id that
   does not exist, naming no title, mode or pin of it, while the send and the stored attempt keep
   their true state; a broadcast leaves such a session out, unsent, as it leaves out such an id,
-  and `GET /api/v1|v2/agents/{session_id}/answers` answers its id as such an id's.
+  and `GET /api/v1|v2/agents/{session_id}/answers` answers its id as such an id's. A mention of or
+  a message to a role whose holder the reader does not see reads as one to a role nobody holds. The
+  event bus carries the same: the issue's topic, which many sessions read, carries such a session
+  as a missing one wherever one of its readers does not see it, and a session's own subject carries
+  what that session sees.
   Every later send of a mention or a message to such a session, by its lane, a Retry, the delivery
   sweep or the copy Dispatch queues for a session no listener knows, settles failed under
   `withheld:`, and a send whose sight Dispatch could not read sends nothing and is tried again. A

@@ -1,9 +1,9 @@
 package api
 
 // route_sweep_requests_v1_write_test.go is the /api/v1 write family of the sweep's request
-// builders (sweepRequests, plan A2): the 69 /api/v1 writes reused from sessionActorWrites, the
-// remaining 40 /api/v1 writes (reusing w.tour helpers, the fake secrets broker and the CI results
-// token), for all 109 mutating /api/v1 mounts.
+// builders (sweepRequests, plan A2): the 71 /api/v1 writes reused from sessionActorWrites, the
+// remaining 41 /api/v1 writes (reusing w.tour helpers, the fake secrets broker and the CI results
+// token), for all 112 mutating /api/v1 mounts.
 
 import (
 	"cmp"
@@ -153,7 +153,7 @@ func sweepV1BodyTarget(mount string, body any, twin bool) (any, string) {
 	}
 }
 
-// sweepV1ExtraWrites builds the request builders for the 39 /api/v1 write mounts outside
+// sweepV1ExtraWrites builds the request builders for the 40 /api/v1 write mounts outside
 // sessionActorWrites and sweepBothVersionWrites.
 func sweepV1ExtraWrites() map[string]sweepRequest {
 	req := map[string]sweepRequest{}
@@ -286,7 +286,7 @@ func sweepV1ExtraWrites() map[string]sweepRequest {
 			}
 		})
 
-	// Deploys, going requests, markdown round-trips.
+	// Deploys, going requests, markdown round-trips and an opened search hit.
 	simple("POST /api/v1/deploys", http.MethodPost, http.StatusCreated,
 		func(_ *testing.T, _ *sweepWorld, twin bool) sweepSend {
 			repo := sweepTargetRepo
@@ -318,6 +318,20 @@ func sweepV1ExtraWrites() map[string]sweepRequest {
 	simple("POST /api/v1/markdown/file-round-trip", http.MethodPost, http.StatusOK,
 		func(*testing.T, *sweepWorld, bool) sweepSend {
 			return sweepSend{target: "/api/v1/markdown/file-round-trip", body: map[string]any{"file": []byte("1. one\n1. two\n")}}
+		})
+	// An opened hit of alice's own search, the first hit it answered at rank 1, once its record is
+	// stored (routeTour.searchRecord), as the /api/v2 tour's step sends it.
+	simple("POST /api/v1/search-records/{id}/opened-hits", http.MethodPost, http.StatusCreated,
+		func(t *testing.T, w *sweepWorld, twin bool) sweepSend {
+			search, hit := w.tour.searchRecord(t)
+			if twin {
+				search = missingUUID()
+			}
+			return sweepSend{
+				target: "/api/v1/search-records/" + search + "/opened-hits",
+				id:     search,
+				body:   map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1},
+			}
 		})
 
 	// Caller's own tokens, marks and Inbox bulk writes.

@@ -143,6 +143,8 @@ var sweepClassRules = map[store.RowSecurityClass]sweepClassRule{
 	store.RowSecurityBroadcasts:   {own: "the broadcast's sender and recipients (access.BroadcastClause)"},
 	store.RowSecuritySessions:     {own: "the session's own projects and its viewer (access.SessionClause)"},
 	store.RowSecurityRepositories: {own: "the repository: one only the issues of projects the reader does not see resolve to (dispatch_repo_visible)"},
+	store.RowSecuritySearchRecords: {own: "the search's caller: a record passes the viewer who made it alone, within the projects its " +
+		"filters name (dispatch_search_record_made_by_viewer, dispatch_search_record_visible)"},
 
 	store.RowSecurityIssue: {none: "the issue, document or ask the row names, each another class's rule, or the repository rule " +
 		"(R-repo) where it names no issue"},
@@ -156,9 +158,10 @@ var sweepClassRules = map[store.RowSecurityClass]sweepClassRule{
 	store.RowSecurityThroughEvent: {none: "through its event (E)"},
 	store.RowSecurityWorkflow: {none: "through the issue its node is part of: the insert that makes a node writes its issue " +
 		"(workflowstore's putNode), so no stored node is judged by its maker alone"},
-	store.RowSecurityGoingRequests: {none: "through its going request (P)"},
-	store.RowSecurityCheckResults:  {none: "through its check result (I)"},
-	store.RowSecurityEmbeddings:    {none: "its project, else its owning row by kind and id, each another class's rule"},
+	store.RowSecurityGoingRequests:       {none: "through its going request (P)"},
+	store.RowSecurityThroughSearchRecord: {none: "through its search record (SR)"},
+	store.RowSecurityCheckResults:        {none: "through its check result (I)"},
+	store.RowSecurityEmbeddings:          {none: "its project, else its owning row by kind and id, each another class's rule"},
 	store.RowSecurityListenerAnswer: {none: "the listener's answer, which every open viewer reads and the rule functions read as the owner: " +
 		"it holds no item of its own"},
 	store.RowSecurityProjectCounters: {none: "counts of items, no item: a row of project '' passes every open reader, and only a " +

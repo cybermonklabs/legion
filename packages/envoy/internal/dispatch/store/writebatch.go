@@ -54,9 +54,12 @@ type ownerSection struct{ to, back int }
 // tuples of its blocks' links, and the facts it states of the party it is made in the name of
 // (graphstore.UncausedTuple.ToActor) - the person node and answered_by and decided_by tuples of an
 // answer it settles, given in the name of a person the caller may not see (the approval carry's
-// approver), and the node of the session its route accepted as its actor, with that session's
+// approver), the node of the session its route accepted as its actor, with that session's
 // authored_by, alias_of and followed_by, which no viewer but the session's own sees while a project
-// is private when a shared-token request names it in its body. No statement of a section returns a
+// is private when a shared-token request names it in its body, and the node of the session a
+// delivery attempt's stored row names, written once a settle reached it or its answer flips the
+// attempt to sent, with that answer's delivered_to, since a session nothing ties to a project is
+// seen by no viewer but its own while a project is private. No statement of a section returns a
 // row the request reads: what it writes is the hidden end's record of the caller's own write, and
 // nothing of that end comes back.
 //
@@ -168,9 +171,6 @@ func (q Queued) Exec(fn func(pgconn.CommandTag) error) {
 	}
 }
 
-// QueryRow hands the statement's first row to scan once it has run, as tx.QueryRow would: Scan
-// answers pgx.ErrNoRows when it returned none, and the statement's own failure wrapped as what
-// failed. scan's error stops the batch's reading and is what Send returns, unchanged.
 func (q Queued) QueryRow(scan func(pgx.Row) error) {
 	q.Query(func(rows pgx.Rows) error {
 		return scan(batchRow{rows: rows, queued: q})
@@ -195,7 +195,6 @@ func (q Queued) Query(read func(pgx.Rows) error) {
 	}
 }
 
-// batchRow is a queued statement's first row, read as pgx's own row of tx.QueryRow reads it.
 type batchRow struct {
 	rows   pgx.Rows
 	queued Queued
@@ -406,7 +405,6 @@ func argumentBytes(argument any) int {
 // elementLengthBytes is the length the wire carries before each element of an array.
 const elementLengthBytes = 4
 
-// valueBytes is argumentBytes of a value of a kind knownArgumentBytes does not name.
 func valueBytes(value reflect.Value) int {
 	switch value.Kind() {
 	case reflect.Invalid:

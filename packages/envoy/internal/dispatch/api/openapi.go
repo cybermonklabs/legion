@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"maps"
 	"net/http"
 	"reflect"
@@ -486,7 +487,7 @@ func openAPIReach(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect
 		return
 	}
 	into[t] = true
-	openAPIReachFields(t, t, into, carried)
+	openAPIReachFields(t, into, carried)
 	if union, named := itemUnions[t]; named {
 		for _, value := range slices.Sorted(maps.Keys(union.Arms)) {
 			arm := reflect.TypeOf(union.Arms[value])
@@ -498,13 +499,39 @@ func openAPIReach(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect
 	}
 }
 
-// openAPIReachFields walks the fields one object's JSON holds: owner's own, and those an
-// embedded struct with no json name of its own carries into it. Such a struct is no object of
-// its own — the reflector writes its fields where they stand, as it writes an unnamed struct's,
-// and the document declares no schema for it — so it is walked here rather than reached as a
-// type, and a rawFieldSchemas row naming one of its fields is keyed by the object that carries
-// it, which is how the emitter reads the row back (propertyKey).
-func openAPIReachFields(owner, t reflect.Type, into map[reflect.Type]bool, carried *[]reflect.Type) {
+// openAPIReachFields reaches what each field of one object's JSON carries (openAPIObjectFields):
+// the Go type named by the rawFieldSchemas row of the struct that declares the field, where that
+// row names one, and the field's own Go type otherwise.
+func openAPIReachFields(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect.Type) {
+	for key, field := range openAPIObjectFields(t) {
+		if row, named := rawFieldSchemas[key]; named && row.GoType != nil {
+			held := reflect.TypeOf(row.GoType)
+			if carried != nil {
+				*carried = append(*carried, held)
+			}
+			openAPIReach(held, into, carried)
+			continue
+		}
+		openAPIReach(field.Type, into, carried)
+	}
+}
+
+// openAPIObjectFields yields every field one object's JSON holds, each beside its rawFieldKeyOf:
+// the struct that declares the field and the field's json name. Those are t's own fields and the
+// fields an embedded struct with no json name of its own carries into t, through the pointers
+// around it. Such a struct is no object of its own — the reflector writes its fields where they
+// stand, as it writes an unnamed struct's, and the document declares no schema for it — so its
+// fields are walked here, in the order the reflector walks them, rather than reached as a type,
+// and a rawFieldSchemas row keyed by that struct serves every object that embeds it.
+func openAPIObjectFields(t reflect.Type) iter.Seq2[rawFieldKeyOf, reflect.StructField] {
+	return func(yield func(rawFieldKeyOf, reflect.StructField) bool) {
+		openAPIYieldObjectFields(t, yield)
+	}
+}
+
+// openAPIYieldObjectFields is openAPIObjectFields' walk of the struct t, and answers false once
+// yield has asked it to stop.
+func openAPIYieldObjectFields(t reflect.Type, yield func(rawFieldKeyOf, reflect.StructField) bool) bool {
 	for index := range t.NumField() {
 		field := t.Field(index)
 		if field.PkgPath != "" && !field.Anonymous {
@@ -516,23 +543,20 @@ func openAPIReachFields(owner, t reflect.Type, into map[reflect.Type]bool, carri
 		}
 		if field.Anonymous && name == "" {
 			if embedded := openAPIStructOf(field.Type); embedded != nil {
-				openAPIReachFields(owner, embedded, into, carried)
+				if !openAPIYieldObjectFields(embedded, yield) {
+					return false
+				}
 				continue
 			}
 		}
 		if name == "" {
 			name = field.Name
 		}
-		if row, named := rawFieldSchemas[rawFieldKeyOf{Owner: owner, Field: name}]; named && row.GoType != nil {
-			held := reflect.TypeOf(row.GoType)
-			if carried != nil {
-				*carried = append(*carried, held)
-			}
-			openAPIReach(held, into, carried)
-			continue
+		if !yield(rawFieldKeyOf{Owner: t, Field: name}, field) {
+			return false
 		}
-		openAPIReach(field.Type, into, carried)
 	}
+	return true
 }
 
 // openAPIStructOf is the struct one Go type carries its JSON object in, through the pointers,
@@ -572,14 +596,15 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !p.Processed {
 		return nil
 	}
-	key, keyed := e.propertyKey(p)
 	// A field no answer carries is no property of the object: the document leaves it out, so no
 	// client is told of a member it will never read (unservedFields).
-	if _, unserved := unservedFields[key]; keyed && unserved {
-		e.unservedSeen[key] = true
-		return jsonschema.ErrSkipProperty
+	if key, carried := carrierKey(p); carried {
+		if _, unserved := unservedFields[key]; unserved {
+			e.unservedSeen[key] = true
+			return jsonschema.ErrSkipProperty
+		}
 	}
-	if _, named := rawFieldSchemas[key]; keyed && named {
+	if named, key := e.rawFieldKey(p); named {
 		e.rawFieldsSeen[key] = true
 		if p.Field.Type != reflect.TypeOf(json.RawMessage{}) {
 			return fmt.Errorf("rawFieldSchemas row %s names a %s field: the table is for the "+
@@ -743,28 +768,90 @@ func openAPIAllowNullEnum(schema *jsonschema.Schema) {
 	schema.Enum = append(schema.Enum, nil)
 }
 
-// propertyKey is the rawFieldKeyOf of one property, the owning struct's reflect.Type and the
-// property's json name, and false where the reflector names no owning struct.
-func (e *openAPIEmitter) propertyKey(p jsonschema.InterceptPropParams) (rawFieldKeyOf, bool) {
+// carrierKey is the unservedFields key of one property: the struct that carries it, the one that
+// declares the field or one that embeds it, and the property's json name, so one row leaves out a
+// field and the embedded one it shadows alike; false where the reflector names no such struct.
+func carrierKey(p jsonschema.InterceptPropParams) (rawFieldKeyOf, bool) {
 	if p.ParentSchema == nil || p.ParentSchema.ReflectType == nil {
 		return rawFieldKeyOf{}, false
 	}
-	owner := openAPIStructOf(p.ParentSchema.ReflectType)
-	if owner == nil {
+	carrier := openAPIStructOf(p.ParentSchema.ReflectType)
+	if carrier == nil {
 		return rawFieldKeyOf{}, false
 	}
-	return rawFieldKeyOf{Owner: owner, Field: p.Name}, true
+	return rawFieldKeyOf{Owner: carrier, Field: p.Name}, true
+}
+
+// rawFieldKey answers the rawFieldSchemas key of one property, the rawFieldKeyOf of the struct
+// that declares its field and the property's json name, and whether that table names it. The
+// property's parent is the object that carries the field: the declaring struct itself, or one
+// that embeds it, whose fields are walked as openAPIObjectFields walks them. So one row serves
+// every body that embeds the struct it names. A property rawFieldMatch cannot tell the row of
+// fails the emit.
+func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, rawFieldKeyOf) {
+	if p.ParentSchema == nil || p.ParentSchema.ReflectType == nil {
+		return false, rawFieldKeyOf{}
+	}
+	carrier := openAPIStructOf(p.ParentSchema.ReflectType)
+	if carrier == nil {
+		return false, rawFieldKeyOf{}
+	}
+	key, named, err := rawFieldMatch(carrier, p.Name, p.Field, rawFieldSchemas)
+	if err != nil {
+		e.fail("%v", err)
+		return false, rawFieldKeyOf{}
+	}
+	return named, key
+}
+
+// rawFieldMatch answers the key of rows that serves the property name of carrier, whose reflected
+// field is field, and whether rows names it.
+//
+// A reflect.StructField names no struct of its own, so the field is matched by its json name, Go
+// name, type, tag and index against each field openAPIObjectFields walks, and each distinct key
+// that matches counts once: a struct carrier reaches twice by embedding yields its field twice
+// under one key. A field the carrier declares shadows one of the
+// same name that a struct it embeds declares, and the reflector reaches both (interceptProp);
+// where the two also share their type, tag and index, the reflected field matches two keys, and
+// the match cannot tell which struct declares it. Where rows names neither key, the property takes no row
+// whichever it is; where rows names either, rawFieldMatch answers an error naming both, rather
+// than give one field the row of the other.
+func rawFieldMatch(carrier reflect.Type, name string, field reflect.StructField, rows map[rawFieldKeyOf]rawField) (rawFieldKeyOf, bool, error) {
+	var matched []rawFieldKeyOf
+	for key, walked := range openAPIObjectFields(carrier) {
+		if key.Field == name && walked.Name == field.Name && walked.Type == field.Type &&
+			walked.Tag == field.Tag && slices.Equal(walked.Index, field.Index) &&
+			!slices.Contains(matched, key) {
+			matched = append(matched, key)
+		}
+	}
+	switch len(matched) {
+	case 0:
+		return rawFieldKeyOf{}, false, nil
+	case 1:
+		_, named := rows[matched[0]]
+		return matched[0], named, nil
+	}
+	for _, key := range matched {
+		if _, named := rows[key]; named {
+			return rawFieldKeyOf{}, false, fmt.Errorf("%s's property %s is declared alike by %v, and "+
+				"the rawFieldSchemas row of %v cannot be told to its field: rename one of the fields "+
+				"or give one another json name", carrier, name, matched, key)
+		}
+	}
+	return rawFieldKeyOf{}, false, nil
 }
 
 // resolveRawFields turns every rawFieldSchemas row into the schema its field carries, before any
 // route is walked: a row naming a Go type is reflected here, so the schema it refers to is
 // declared and nothing refers to a schema the document does not hold. The /api/v2 document
-// resolves only the rows of the objects its routes reach, so it declares no schema a row of the
-// /api/v1 types alone names; the /api/v1 document resolves every row, as it always has.
+// resolves only the rows of the structs whose fields its routes' JSON holds
+// (openAPIDeclarersOf), so it declares no schema a row of the /api/v1 types alone names; the
+// /api/v1 document resolves every row, as it always has.
 func (e *openAPIEmitter) resolveRawFields(routes []apiRoute) error {
-	var reached map[reflect.Type]bool
+	var declarers map[reflect.Type]bool
 	if e.version == apiV2 {
-		reached = openAPIReachOf(routes)
+		declarers = openAPIDeclarersOf(routes)
 	}
 	keys := openAPISortedRawFieldKeys()
 	// The written-out rows first: a row naming a Go type is reflected, and that type's own
@@ -772,7 +859,7 @@ func (e *openAPIEmitter) resolveRawFields(routes []apiRoute) error {
 	for _, pass := range []bool{false, true} {
 		for _, key := range keys {
 			row := rawFieldSchemas[key]
-			if (row.GoType != nil) != pass || (reached != nil && !reached[key.Owner]) {
+			if (row.GoType != nil) != pass || (declarers != nil && !declarers[key.Owner]) {
 				continue
 			}
 			schema := row.Fragment
@@ -795,9 +882,10 @@ func (e *openAPIEmitter) resolveRawFields(routes []apiRoute) error {
 	return nil
 }
 
-// openAPIReachOf is every struct the JSON of routes' requests and answers reaches
-// (openAPIReach).
-func openAPIReachOf(routes []apiRoute) map[reflect.Type]bool {
+// openAPIDeclarersOf is every struct that declares a field the JSON of routes' requests and
+// answers holds: each object that JSON reaches (openAPIReach), and each struct such an object
+// embeds, which declares fields the object carries (openAPIObjectFields).
+func openAPIDeclarersOf(routes []apiRoute) map[reflect.Type]bool {
 	reached := map[reflect.Type]bool{}
 	for _, route := range routes {
 		shape := route.shape()
@@ -814,7 +902,13 @@ func openAPIReachOf(routes []apiRoute) map[reflect.Type]bool {
 			}
 		}
 	}
-	return reached
+	declarers := map[reflect.Type]bool{}
+	for object := range reached {
+		for key := range openAPIObjectFields(object) {
+			declarers[key.Owner] = true
+		}
+	}
+	return declarers
 }
 
 // openAPISortedRawFieldKeys is rawFieldSchemas' keys in one order, so a failure of the resolver
@@ -1619,12 +1713,13 @@ type openAPIAnswer struct {
 // responses are every answer the row gives: its success with the shapes that ride it, each of the
 // row's other answers, each refusal richer than errorBody, and the default answer every other
 // refusal writes. The operation of a route the decoder reads, at /api/v2 or at a both-version
-// row's /api/v1 path, also answers its refusal of an undeclared query key at 400. A status a row
-// gives a richer refusal at (routeShape.Refusals) answers errorBody beside it in both documents,
-// since its handler writes plain refusals at that status too. Each refusal status of a /api/v2
-// row's operation answers errorBody beside the richer bodies it declares, since other refusals
-// share that status: the v2 document's schemas are closed (closeObject), so a status that named
-// the richer body alone would refuse every errorBody answered at it.
+// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, one more refusal
+// richer than errorBody. A status a row gives a richer refusal at (routeShape.Refusals, and that
+// 400) answers errorBody beside it in both documents, since its handler writes plain refusals at
+// that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
+// of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
+// refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
+// named the richer body alone would refuse every errorBody answered at it.
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
 	answers := map[int]*openAPIAnswer{}
 	var order []int
@@ -1695,18 +1790,19 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	if err != nil {
 		return nil, err
 	}
-	for _, refusal := range shape.Refusals {
+	// The decoder's refusal of an undeclared query key is one more refusal of a route it reads,
+	// appended to a clipped copy so that the shape's own slice is never written.
+	refusals := shape.Refusals
+	if route.decoded() {
+		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
+	}
+	for _, refusal := range refusals {
 		if err := add(refusal.Status, refusal.Body); err != nil {
 			return nil, err
 		}
 		at := answer(refusal.Status)
 		at.anyOf = true
 		if err := at.hold(plain); err != nil {
-			return nil, err
-		}
-	}
-	if route.decoded() {
-		if err := add(http.StatusBadRequest, queryKeyUnknownBody{}); err != nil {
 			return nil, err
 		}
 	}

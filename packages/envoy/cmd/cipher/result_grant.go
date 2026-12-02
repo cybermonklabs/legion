@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/tlstimeout"
 )
 
 // cmdResultGrant proves a GitHub workflow run at the broker's token endpoint and runs COMMAND
@@ -82,7 +84,11 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	subject := &runIdentity{Source: source}
-	client, err := cipherclient.New(cipherclient.Config{BrokerURL: base, Key: key, Subject: subject, NoLauncherCredential: true})
+	// The trade sends over http.DefaultTransport with a record of each TLS handshake timeout it
+	// meets (tlsTimeouts), on a client with no bound of its own, as http.DefaultClient has
+	// none: ctx below bounds the call.
+	recorded := &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)}
+	client, err := cipherclient.New(cipherclient.Config{BrokerURL: base, Key: key, Subject: subject, NoLauncherCredential: true, HTTP: recorded})
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
 		return 1

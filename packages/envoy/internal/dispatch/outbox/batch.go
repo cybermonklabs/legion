@@ -74,7 +74,6 @@ type destination struct {
 	forward       *roleForward
 }
 
-// ownerTopicKey is the destination key of an owner's topic family (destinationKey).
 const ownerTopicKey = "owner"
 
 // destinationKey names the subject family a session receives subject on, which is what the order
@@ -109,8 +108,6 @@ func (d destination) key() string {
 	return destinationKey(d.subject)
 }
 
-// batchEvent is one event of a batch with what the batch made of it: its envelope and
-// destinations, its sends, the blockers that held a destination of it back, and its outcome.
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
@@ -169,14 +166,12 @@ type blocker struct {
 	until *time.Time
 }
 
-// sendState is what one send of a chain came to.
 type sendState int
 
 const (
 	// unsent: the send was never made, because the batch stopped first (NATS unreachable, the
 	// publisher hold's deadline passed, the process stopping).
 	unsent sendState = iota
-	// reached: NATS accepted the envelope.
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
 	// refused its stand-in too. The chain goes on past it, and the event records the subject in
@@ -219,14 +214,25 @@ type chainSend struct {
 	// (standInEnvelope): the same event with its payload left out. It is set once, so a
 	// stand-in NATS refuses too settles the send refused.
 	standIn *contracts.Envelope
+	// masked is the event's envelope as this send's reader reads it, where the event names a
+	// delivery to a session that reader may not learn of, and nil where the reader reads the
+	// event's own (maskChains); skip is a copy that is none at all, answered reached with nothing
+	// published (delivery_subjects.go).
+	masked *contracts.Envelope
+	skip   bool
 }
 
-// sent reports whether the send counts as one the batch made: its answer is in, it was not refused
-// for the hold's deadline, and it is not a role route reached with nothing to send
-// (roleForward.skip), which delivers nothing to anyone.
+// envelope is the envelope this send's reader reads (masked), before any stand-in.
+func (s *chainSend) envelope() contracts.Envelope {
+	if s.masked != nil {
+		return *s.masked
+	}
+	return s.event.item
+}
+
 func (s *chainSend) sent() bool {
 	skipped := s.dest.forward != nil && s.dest.forward.skip != ""
-	return s.state != unsent && s.state != held && !s.fenced && !skipped
+	return s.state != unsent && s.state != held && !s.fenced && !skipped && !s.skip
 }
 
 // heldByHolder is the hold behind a send that sent nothing and failed nothing: a role forward its
@@ -355,9 +361,6 @@ type chain struct {
 // An event with no owner has no destination and forms no chain; an event that cannot be read has
 // none either, and holds nothing back.
 func planChains(events []*batchEvent) []*chain {
-	// unknownSessions is an incomplete event's hold: the keys of the destinations its list names
-	// and it has not reached, and of the subjects it recorded reached (named), and what holds the
-	// owner's later events back from every other session key.
 	type unknownSessions struct {
 		named map[string]struct{}
 		by    blocker
@@ -509,8 +512,6 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			settled(c.owner)
 		}
 	}
-	// holdRest ends c with the sends it has not made held back by the event whose failed send
-	// stopped them (held, chainSend.heldBy).
 	holdRest := func(c *chain, by *batchEvent) {
 		for _, rest := range c.sends[c.next:] {
 			rest.state, rest.heldBy = held, by
@@ -528,7 +529,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			parked = append(parked, c)
 			return
 		}
-		routed := send.event.item
+		routed := send.envelope()
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
@@ -537,6 +538,8 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			routed.DedupeKey = send.dest.dedupeKey
 		}
 		switch forward := send.dest.forward; {
+		case send.skip:
+			send.answer = failedAnswer(nil)
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)
 		case forward.err != nil:
@@ -612,7 +615,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			standIn := standInEnvelope(send.envelope())
 			send.standIn = &standIn
 			issue(c)
 			return

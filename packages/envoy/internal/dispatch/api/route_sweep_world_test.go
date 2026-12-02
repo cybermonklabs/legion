@@ -178,9 +178,10 @@ type sweepHiddenRows struct {
 	// check result recorded on TGT-1; image and file TGT-1's two uploads.
 	guide, notes, comment, reply, cite, message, ask, check, image, file string
 	// direct is rlsOwner's message on no issue to sweepTargetSession, conversationFile a file of
-	// sweepTargetSession's conversation, broadcast rlsOwner's broadcast to it, and going
-	// rlsOwner's going request about every project.
-	direct, conversationFile, broadcast, going string
+	// sweepTargetSession's conversation, broadcast rlsOwner's broadcast to it, going rlsOwner's
+	// going request about every project, and search the record of rlsOwner's search of every
+	// project.
+	direct, conversationFile, broadcast, going, search string
 	// agentEvent is the event of no owner the direct message wrote (agent:<session>), tuple a
 	// graph tuple joining a node of TGT to a person's node, which every open reader reads, and run
 	// a deploy run of sweepTargetRepo.
@@ -565,9 +566,10 @@ func (w *sweepWorld) targetItems() map[string]sweepItem {
 // ownRuleItems is, for each row-security class whose rule has a part of the item's own beside
 // its project's (sweepClassRules), an item outside LIST's own rows that this part hides from every
 // reader: an item of no project (a conversation's file and message, its event and node, a
-// broadcast, a going request about every project), a session that works TGT alone, a delivery run
-// of TGT's repository, or a row a readable LIST item holds whose other end is TGT's (a link, a
-// tuple, a backlink, a priority's advance). A world of sweep-visible names none of them.
+// broadcast, a going request about every project, a search's record), a session that works TGT
+// alone, a delivery run of TGT's repository, or a row a readable LIST item holds whose other end
+// is TGT's (a link, a tuple, a backlink, a priority's advance). A world of sweep-visible names
+// none of them.
 func (w *sweepWorld) ownRuleItems() map[store.RowSecurityClass]sweepItem {
 	rows, target := w.hidden, w.targetItems()
 	first, listed := "", w.visible.listIssues[0]
@@ -596,6 +598,8 @@ func (w *sweepWorld) ownRuleItems() map[store.RowSecurityClass]sweepItem {
 		store.RowSecuritySessions: target["session working a TGT issue"],
 		store.RowSecurityRepositories: {"a deploy run of " + sweepTargetRepo + ", which only TGT's issues resolve to", sweepTargetRepo,
 			`select exists (select 1 from delivery_runs where repo = $1 and run_id = $2)`, []any{sweepTargetRepo, rows.run}},
+		store.RowSecuritySearchRecords: {"the record of rlsOwner's search of every project", rows.search,
+			sweepRowByID("search_records", "id", "::uuid"), []any{rows.search}},
 	}
 }
 
@@ -1009,13 +1013,15 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	s.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/messages/"+rows.message, map[string]any{"body": "A " + word("message") + " message, corrected."}, http.StatusOK)
 	rows.nearCopy = s.text(t, `select id::text from near_copy_checks where project_key = $1 order by created_at limit 1`, sweepTarget)
 
-	// The items whose rule has a part of their own: sweepTargetSession's conversation, a
-	// broadcast to it and a going request about every project. While a project is private a
-	// conversation passes a viewer by its session party's content rule (access.SessionContentClause),
-	// which reads the projects the session acted in and the people it is tied to: the session's
-	// acts above, under the shared token, record no pair until the backfill runs (actsFill), and tie
-	// it to nobody, so both are written first, as the session's own broker token acting for
-	// rlsOwner ties it (access.TieSession). rlsOwner then reads the conversation she writes.
+	// The items whose rule has a part of their own: sweepTargetSession's conversation, a broadcast
+	// to it, a going request about every project and the record of rlsOwner's search of every
+	// project, which the server stores once the search has answered (settle waits for it). While a
+	// project is private a conversation passes a viewer by its session party's content rule
+	// (access.SessionContentClause), which reads the projects the session acted in and the people
+	// it is tied to: the session's acts above, under the shared token, record no pair until the
+	// backfill runs (actsFill), and tie it to nobody, so both are written first, as the session's
+	// own broker token acting for rlsOwner ties it (access.TieSession). rlsOwner then reads the
+	// conversation she writes.
 	s.tieSession(t, sweepTargetSession, rlsOwner)
 	s.fillSessionProjects(t)
 	direct := postAgentMessage(t, s.handler, sweepTargetSession, map[string]any{"body": "A " + word("direct") + " note.", "delivery": "btw"}, rlsOwner)
@@ -1033,6 +1039,7 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	}
 	rows.broadcast = idOf(t, "broadcast", broadcast)
 	rows.going = sweepGoingRequest(t, s.rlsServer, "", "What does the "+word("going")+" hold?", time.Now())
+	rows.search = s.searchRecord(t, "The "+word("search")+" search")
 	rows.aliceToken = sweepPersonalToken(t, s.database, rlsOwner, sweepTarget, model.ScopePerson)
 
 	makeRLSPrivate(t, s.database, s.deps.Events, sweepTarget)
@@ -1113,6 +1120,20 @@ func sweepGoingRequest(t *testing.T, server *rlsServer, project, words string, a
 		t.Fatalf("store %s's going request: %v", rlsOwner, err)
 	}
 	return going
+}
+
+// searchRecord is rlsOwner's search of every project for words through GET
+// /api/v2/search-results, and answers the id of its record, which the answer carries as
+// search_id. The server stores the record once the search has answered, on its background work
+// (storeSearchRecord), which settle waits for.
+func (s sweepSeeder) searchRecord(t *testing.T, words string) string {
+	t.Helper()
+	answered := s.asOK(t, rlsOwner, http.MethodGet, "/api/v2/search-results?"+url.Values{"q": {words}}.Encode(), nil, http.StatusOK)
+	search := decodeBody[searchResultsV2](t, answered).SearchID
+	if search == "" {
+		t.Fatalf("%s's search of %q answered no search_id: %s", rlsOwner, words, answered.Body.String())
+	}
+	return search
 }
 
 // sweepGitHub is the GitHub a server of the sweep reads through: the read drive's (driveGitHub),

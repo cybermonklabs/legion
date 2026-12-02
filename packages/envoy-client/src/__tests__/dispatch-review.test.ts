@@ -50,6 +50,7 @@ const ISSUE = {
   components: [],
   repo: null,
   resolved_repo: null,
+  due_date: null,
   closed_at: null,
   external_links: [],
   primary_artifact_id: "artifact-spec",

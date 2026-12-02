@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/store_read_words_test.go
-//
-// Two failures of a form's read through a store's own Store, held to the words main printed for
-// them before the forms read through it: a list whose read of one secret's current version fails,
-// and a retag whose value read finds a value that is not text. Each want is main's stderr, as
-// main's code printed it for the same rig (recorded on 8ce4195034e2).
 package main
 
 import (
@@ -18,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// binaryValue is a awstest.Local whose every GetSecretValue answers a value held as SecretBinary,
-// which is no text.
 type binaryValue struct{ *awstest.Local }
 
 func (b binaryValue) GetSecretValue(context.Context, *secretsmanager.GetSecretValueInput, ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {

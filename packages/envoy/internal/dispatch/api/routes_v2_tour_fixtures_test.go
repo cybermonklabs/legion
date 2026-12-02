@@ -234,16 +234,41 @@ func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 	return count
 }
 
-// tourRecipient is the one session the tour's listener delivers to (tourDeliveryListener): live,
+// tourRecipient is the session the tour's fixtures deliver to (tourDeliveryListener): live,
 // advertising every mode, so a message, a mention or a broadcast sent to it settles sent, and the
 // replies and the accept it writes as a bearer answer the attempts it was sent.
 const tourRecipient = "session-tour-recipient"
 
+// tourTakenSessions, tourFailedSessions and tourRetriedSessions begin the ids of the other sessions
+// the tour's listener holds live, as many as a test names, each advertising every mode: every send
+// to the first is taken; every send to the second fails with the listener's 500, which settles its
+// attempt failed at once (retryableDeliveryFailure); the first send to each of the third fails so,
+// and every later one is taken. A test names a session of its own under one of them, which no
+// write names before the test's own: the store holds no node of it, and nothing ties it to a
+// project.
+const (
+	tourTakenSessions   = "session-tour-taken-"
+	tourFailedSessions  = "session-tour-failed-"
+	tourRetriedSessions = "session-tour-retried-"
+)
+
+// tourHeldSession reports whether session is one of the listener's sessions under
+// tourTakenSessions, tourFailedSessions or tourRetriedSessions.
+func tourHeldSession(session string) bool {
+	for _, prefix := range []string{tourTakenSessions, tourFailedSessions, tourRetriedSessions} {
+		if strings.HasPrefix(session, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // tourDeliveryListener is the Envoy listener the tour's server is pointed at: the fake listener at
 // upstream (newFakeListener), which answers the interests and the session list, with the
 // routes a delivery takes answered in front of it - GET /v1/registry/<id>, which holds
-// tourRecipient alone and answers every other session 404 "no live session", and POST
-// /v1/messages/send, which takes every send.
+// tourRecipient and the sessions tourHeldSession names and answers every other session 404 "no
+// live session", and POST /v1/messages/send, which takes every send but those the held sessions'
+// names fail.
 func tourDeliveryListener(t *testing.T, upstream string) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
@@ -251,14 +276,44 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 		t.Fatalf("read the fake listener's URL: %v", err)
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
-	recipients := `[{"session_id":"` + tourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
-		`"roles":[],"capabilities":["aside","btw","steer"]}]`
+	record := func(session string) string {
+		return `[{"session_id":"` + session + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
+			`"roles":[],"capabilities":["aside","btw","steer"]}]`
+	}
+	var retried sync.Map
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+			held := record(tourRecipient)
+			if tourHeldSession(session) {
+				held = record(session)
+			}
+			writeSessionRecord(t, w, held, session)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": tourRecipient})
+			var send struct {
+				TargetSession string `json:"target_session"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+				t.Errorf("decode a send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fails := strings.HasPrefix(send.TargetSession, tourFailedSessions)
+			if strings.HasPrefix(send.TargetSession, tourRetriedSessions) {
+				_, again := retried.LoadOrStore(send.TargetSession, true)
+				fails = !again
+			}
+			if fails {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"the listener fell over before it took the message"}`))
+				return
+			}
+			recipient := tourRecipient
+			if tourHeldSession(send.TargetSession) {
+				recipient = send.TargetSession
+			}
+			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": recipient})
 		default:
 			forward.ServeHTTP(w, r)
 		}

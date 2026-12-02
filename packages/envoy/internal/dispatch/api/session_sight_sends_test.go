@@ -111,7 +111,7 @@ func newSendsWorld(t *testing.T, sessions string, system func(*store.Store) *sto
 			listener.mu.Unlock()
 			if holder == "" {
 				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no session holds role ` + role + `","reason":"unclaimed"}`))
+				_, _ = w.Write([]byte(`{"error":"no holder for role ` + role + `","reason":"unclaimed","claim_revision":0}`))
 				return true
 			}
 			_, _ = w.Write([]byte(`{"role":"` + role + `","holder":"` + holder + `","title":"Bob's agent","capabilities":["btw","steer"]}`))

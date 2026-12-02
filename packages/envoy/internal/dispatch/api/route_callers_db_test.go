@@ -842,7 +842,7 @@ func (run *callerRun) take(t *testing.T, got callerAnswer) {
 // (callerMount.writes). One world a lane for the writes too, each write's target made fresh, was
 // measured and is slower: the world grows with every write, and its issue creates and searches
 // slow until their statements time out. The mounts are dealt to as many lanes as go test runs
-// tests at once (driveWorldsFor), and each lane sends its mounts one after another.
+// tests at once (callerLanesFor), and each lane sends its mounts one after another.
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
@@ -857,7 +857,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			run.want[row.row()] = row
 		}
 	}
-	lanes := driveWorldsFor(len(mounts))
+	lanes := callerLanesFor(len(mounts))
 	// The lanes run inside one subtest, which ends only once every lane has, so the test's time
 	// is the run's (TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter).
 	t.Run("lanes", func(t *testing.T) {
@@ -896,6 +896,14 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 	requireTheBaseRows(t, rows)
 	t.Logf("%s", callerTally(rows, lanes, time.Since(began), run.rig))
+}
+
+// callerLanesFor is how many lanes TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit deals its
+// mounts to: one for each test go test runs at once (-parallel), and never more than there are
+// mounts.
+func callerLanesFor(mounts int) int {
+	parallel, _ := flag.Lookup("test.parallel").Value.(flag.Getter).Get().(int)
+	return max(1, min(mounts, parallel))
 }
 
 // callerEntries is each kind of caller as the table names it.

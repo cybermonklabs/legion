@@ -98,6 +98,8 @@ func sweepControlFor(w *sweepWorld, mount string) sweepCredential {
 		"PUT /api/v2/issues/{key}/steps/{id}/rating",
 		"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 		"PUT /api/v2/issues/{key}/steps/{id}/experiment",
+		"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
+		"PUT /api/v2/issues/{key}/steps/{id}/commit-set",
 		"PUT /api/v1/issues/{key}/plans/{id}",
 		"PUT /api/v2/issues/{key}/plans/{id}",
 		"PUT /api/v1/issues/{key}/role-holders",
@@ -127,7 +129,7 @@ func sweepExpandPath(t *testing.T, pattern string, values map[string]string, que
 	return target
 }
 
-// sweepV2WriteRequests builds the request builder of every mutating /api/v2 mount: the 74 v2
+// sweepV2WriteRequests builds the request builder of every mutating /api/v2 mount: the 77 v2
 // writes from tourSteps plus the 3 INFRA-979 writes mounted at both versions.
 func sweepV2WriteRequests() map[string]sweepRequest {
 	requests := map[string]sweepRequest{}
