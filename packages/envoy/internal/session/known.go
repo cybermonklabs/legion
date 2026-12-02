@@ -24,7 +24,10 @@ import (
 // change or clean stop: the envoy_known_sessions bucket's TTL, and the window a record's own
 // last_seen is read against (KnownSessions.Get). It is well past the 72 hours Envoy keeps a
 // session's messages, so a suspended Legion session that resumes under the same id is still known
-// when its queued messages are delivered.
+// when its queued messages are delivered. It is the same retention interval the interest reaper
+// uses for a stopped session's subscriptions (store.StoppedInterestRetention), and the bucket's
+// TTL is bus.KnownSessionBucketMaxAge, which the copied bucket's configuration reads
+// (bus.CopiedBucketConfig), since no store creates the bucket.
 const KnownSessionRetention = bus.KnownSessionBucketMaxAge
 
 // KnownSessionRefreshAge is how young a stored record must be for a write of the same content to
