@@ -34,6 +34,7 @@ on:
       - 'packages/dispatch/**'
       - 'packages/envoy-client/src/**'
       - 'packages/envoy/internal/dispatch/delivery/**'
+      - 'packages/envoy/internal/dispatch/deliverymask/**'
       - 'packages/envoy/internal/dispatch/pmdoc/**'
       - 'packages/proof-editor/proof-sdk-*.tgz'
       - 'packages/proof-editor/src/**'
