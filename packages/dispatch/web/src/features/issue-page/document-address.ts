@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { primarySpec } from "../../api/issue-cache";
 import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
@@ -13,13 +14,17 @@ import {
   markedLinks,
   useFollowRecord,
 } from "./chip-return";
-import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
+import {
+  DOCUMENT_OPEN_ATTRIBUTE,
+  DOCUMENTS_LIST_ATTRIBUTE,
+  type ListWayBack,
+  listWayBack,
+} from "./DocumentsList";
 import { type IssueAddress, issueAddress, presetPath } from "./issue-address";
 import { NODE_TYPES } from "./page-words";
 import { abortOnReaderAct } from "./reader-acts";
 import { stateString } from "./slots/following";
 import { nodeRowSelectorOf, rowSelectorOf } from "./tree-focus";
-import { useIssueDetail } from "./useIssueDetail";
 import { treeDocumentIds } from "./useIssueTree";
 
 /** The document an address opens in place of the outline: the route it is drawn at, and the
@@ -76,8 +81,15 @@ export function useOpenedDocument(
   route: IssueRoute
 ): OpenedAddress | undefined {
   const { hash, search } = useLocation();
-  const { artifactRoute, primaryArtifact, selectedArtifact } = useIssueDetail(issue, route);
-  const address = issueAddress(route, search, hash, primaryArtifact?.slug);
+  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  // The document or file the address names, the spec among them: its own address is where every
+  // document of the issue is opened.
+  const artifactRoute = route.kind === "artifact" ? route : undefined;
+  const artifactSlug = artifactRoute?.slug;
+  const selectedArtifact =
+    artifactSlug === undefined
+      ? undefined
+      : issue.artifacts?.find(({ slug }) => slug === artifactSlug);
   const documentRoute = address.preset === "conversation" ? artifactRoute : undefined;
   const outlined =
     selectedArtifact !== undefined && treeDocumentIds(issue).includes(selectedArtifact.id);
@@ -94,14 +106,6 @@ export function useOpenedDocument(
  *  hands it on to the location it writes. */
 export function useOutlineAddress(key: string): string {
   return stateString(useLocation().state, "outline") ?? presetPath(key, "conversation");
-}
-
-/** The address Documents' list was opened from, which a document the list opened carries
- *  (`listFrom`, `DocumentsList.tsx`) so that the way back to the list writes it again, if the
- *  location carries one. */
-function listFromOf(state: unknown): string | undefined {
-  if (typeof state !== "object" || state === null || !("listFrom" in state)) return undefined;
-  return typeof state.listFrom === "string" ? state.listFrom : undefined;
 }
 
 /**
@@ -124,14 +128,10 @@ export function useWayBack(issueKey: string): string {
 /** The state a location keeps where an in-page navigation opens a document in place of what the
  *  page draws, or writes a document's address again: the address the document goes back to
  *  through Documents' list (`useWayBack`), and, where a document the list opened is left, the
- *  address the list was opened from (`listFrom`). */
-export function useDocumentState(issueKey: string): {
-  readonly listFrom?: string;
-  readonly outline: string;
-} {
-  const listFrom = listFromOf(useLocation().state);
-  const outline = useWayBack(issueKey);
-  return listFrom === undefined ? { outline } : { listFrom, outline };
+ *  address the list was opened from (`listFrom`, `DocumentsList.tsx`). */
+export function useDocumentState(issueKey: string): ListWayBack {
+  const listFrom = stateString(useLocation().state, "listFrom");
+  return listWayBack(useWayBack(issueKey), listFrom);
 }
 
 /**
@@ -228,7 +228,7 @@ export function escapeWayBack(
  *  Documents' list, the address the list goes back to (`outline`). */
 export function useFollowWayBack(): (way: WayBack) => void {
   const navigate = useNavigate();
-  const listFrom = listFromOf(useLocation().state);
+  const listFrom = stateString(useLocation().state, "listFrom");
   return (way) => {
     // A way to the list that names no address of its own for it - "Back to Documents", Escape
     // from a document the list opened - hands the list the address it was opened from, which

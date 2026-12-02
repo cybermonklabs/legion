@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { parsePath, useLocation, useNavigate } from "react-router-dom";
 
+import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Artifact } from "../../api/types";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { useFollowRecord } from "./chip-return";
@@ -17,7 +18,6 @@ import { drawsOutline } from "./presets";
 import type { SlotProps } from "./slot-props";
 import { useFollowing } from "./slots/following";
 import { useDocumentToolbars } from "./useDocumentToolbars";
-import { useIssueDetail } from "./useIssueDetail";
 import { VersionControl } from "./VersionControl";
 
 /** What part N hands the view row's `IssuePresets` beside part D's props (its R3, R4). */
@@ -88,8 +88,8 @@ export function useViewRowTools(
   const { issue, route } = props;
   const navigate = useNavigate();
   const { hash, pathname, search } = useLocation();
-  const { planArtifact, primaryArtifact, verificationArtifact } = useIssueDetail(issue, route);
-  const address = issueAddress(route, search, hash, primaryArtifact?.slug);
+  const spec = primarySpec(issue);
+  const address = issueAddress(route, search, hash, spec?.slug);
   const opened = useOpenedDocument(issue, route);
   const { record } = useFollowRecord();
   const openedFromDocuments = useOpenedFromDocuments();
@@ -101,7 +101,7 @@ export function useViewRowTools(
     address.preset === "documents" || (opened !== undefined && openedFromDocuments);
   const chipView =
     opened !== undefined && record?.row !== undefined
-      ? chipPreset(record.address, primaryArtifact?.slug)
+      ? chipPreset(record.address, spec?.slug)
       : undefined;
   const activePreset = documentsOn
     ? "documents"
@@ -126,18 +126,21 @@ export function useViewRowTools(
       dashboard: undefined,
       decisions: undefined,
       documents: undefined,
-      plan: planArtifact,
-      spec: primaryArtifact,
+      plan: roleDocument(issue, "plan"),
+      spec,
       threads: undefined,
-      verification: verificationArtifact,
+      verification: roleDocument(issue, "verification"),
     } as const
   )[address.preset];
   const openedDocument = opened?.artifact?.kind === "doc" ? opened.artifact : undefined;
+  // Each document's control is its own (`key`), so a version list opened, a copy's line or a
+  // naming of one document does not stand over the next one the reader moves to.
   const toolbar =
     openedDocument !== undefined ? (
       <VersionControl
         artifact={openedDocument}
         isClosed={isClosed}
+        key={openedDocument.id}
         onShowDiffChange={(next) => showDiff(openedDocument.id, next)}
         onVersionChange={(version) => {
           showDiff(openedDocument.id, false);
@@ -151,6 +154,7 @@ export function useViewRowTools(
       <VersionControl
         artifact={viewDocument}
         isClosed={isClosed}
+        key={viewDocument.id}
         // Nothing in the view is the document's text to draw a comparison over, so the
         // comparison opens the document at the pinned version with its changes drawn.
         onShowDiffChange={(next) => {

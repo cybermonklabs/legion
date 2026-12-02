@@ -123,8 +123,8 @@ export function DocumentsList({
     () =>
       [...artifacts].sort((left, right) => {
         if (left.primary !== right.primary) return left.primary ? -1 : 1;
-        const leftUpdated = (left.versions ?? []).at(-1)?.created_at ?? left.created_at;
-        const rightUpdated = (right.versions ?? []).at(-1)?.created_at ?? right.created_at;
+        const leftUpdated = latestVersion(left.versions)?.created_at ?? left.created_at;
+        const rightUpdated = latestVersion(right.versions)?.created_at ?? right.created_at;
         return compareTimestamps(rightUpdated, leftUpdated) || left.id.localeCompare(right.id);
       }),
     [artifacts]
@@ -293,12 +293,18 @@ export function DocumentsList({
   );
 }
 
-/** What a document opened from the list carries in its location's state: the list's own address,
- *  which it goes back to (`outline`, `document-address.ts`), and the address the list was opened
- *  from, which the list it goes back to then returns to (`listFrom`). */
-interface ListWayBack {
+/** What a document's location keeps for its way back through Documents' list: the address it
+ *  goes back to (`outline`, `document-address.ts`), for a document opened from the list the
+ *  list's own, and the address the list was opened from, which the list it goes back to then
+ *  returns to (`listFrom`). */
+export interface ListWayBack {
   readonly listFrom?: string;
   readonly outline: string;
+}
+
+/** The way back of `outline`, with `listFrom` where the location has one. */
+export function listWayBack(outline: string, listFrom: string | undefined): ListWayBack {
+  return listFrom === undefined ? { outline } : { listFrom, outline };
 }
 
 /** The rows of the list, 20 at a time, with the control that draws the next 20 under them. */
@@ -312,10 +318,12 @@ function DocumentRows({
   listed: readonly Artifact[];
 }): ReactNode {
   const pages = useListPages<HTMLUListElement>();
-  // The address the list was opened from: its own location's `outline`, none on a cold load.
-  const listFrom = stateString(useLocation().state, "outline");
-  const outline = presetPath(issueKey, "documents");
-  const back: ListWayBack = listFrom === undefined ? { outline } : { listFrom, outline };
+  // Each row's way back: the list, and the address the list was opened from, its own location's
+  // `outline`, none on a cold load.
+  const back = listWayBack(
+    presetPath(issueKey, "documents"),
+    stateString(useLocation().state, "outline")
+  );
   if (listed.length === 0) return null;
   return (
     <div className="flex min-w-0 flex-col gap-2">

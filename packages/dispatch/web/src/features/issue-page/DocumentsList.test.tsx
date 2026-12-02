@@ -12,7 +12,7 @@ import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { CLOSED_ISSUE_DOCUMENT_REFUSAL } from "../artifacts/CreateDocument";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { DocumentsList } from "./DocumentsList";
+import { DOCUMENT_OPEN_ATTRIBUTE, DocumentsList } from "./DocumentsList";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { CONTROL_LABELS, EMPTY_STATE_LINES, FILE_WORDS } from "./page-words";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
@@ -615,6 +615,43 @@ test("each row names its version and its last change", () => {
     const row = rowOf("Background");
     expect(row).toHaveTextContent(`${FILE_WORDS.version} 2 · 12 Nov`);
     expect(row).not.toHaveTextContent("2 Mar");
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A document whose versions arrive newest first, its second version made in November after its
+ *  first in March, and a document with one version, made in June between the two. */
+const newestFirst = {
+  ...background,
+  id: "artifact-newest-first",
+  name: "Newest first",
+  ref_key: "CORE-1/newest-first",
+  slug: "newest-first",
+  versions: [
+    { ...background.versions[0], created_at: "2026-11-20T12:00:00Z", number: 2 },
+    { ...background.versions[0], created_at: "2026-03-02T12:00:00Z" },
+  ],
+} satisfies Artifact;
+const june = {
+  ...background,
+  id: "artifact-june",
+  name: "June",
+  ref_key: "CORE-1/june",
+  slug: "june",
+  versions: [{ ...background.versions[0], created_at: "2026-06-01T12:00:00Z" }],
+} satisfies Artifact;
+
+// R2: the list orders the rows by the version each names, its newest by number, whatever order
+// the versions arrive in: the document whose version 2 came in November stands above the one
+// made in June, though its last version by position came in March.
+test("the list orders the rows by each row's newest version by number", () => {
+  const view = renderList(false, [june, newestFirst]);
+  try {
+    expect(
+      rows().map((row) => row.querySelector(`[${DOCUMENT_OPEN_ATTRIBUTE}]`)?.textContent)
+    ).toEqual(["Newest first", "June"]);
+    expect(rowOf("Newest first")).toHaveTextContent(`${FILE_WORDS.version} 2 · 20 Nov`);
   } finally {
     view.unmount();
   }

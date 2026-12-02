@@ -23,9 +23,13 @@ export function useFollowing(): string {
 
 /** The string the location's `state` holds under `field`, or undefined where it holds none: the
  *  following a write of the filter by words marked its entry with (`words`, none for an entry the
- *  box did not write), and the address Documents' list or a document was opened from (`outline`,
- *  `document-address.ts`). */
-export function stateString(state: unknown, field: "outline" | "words"): string | undefined {
+ *  box did not write), the address Documents' list or a document was opened from (`outline`,
+ *  `document-address.ts`), and the address the list was opened from, which a document the list
+ *  opened carries (`listFrom`, `DocumentsList.tsx`). */
+export function stateString(
+  state: unknown,
+  field: "listFrom" | "outline" | "words"
+): string | undefined {
   if (typeof state !== "object" || state === null || !(field in state)) return undefined;
   const value: unknown = Reflect.get(state, field);
   return typeof value === "string" ? value : undefined;

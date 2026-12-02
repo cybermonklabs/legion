@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
-import { pick } from "../../__tests__/list-picks";
+import { openList, pick, pickNamed } from "../../__tests__/list-picks";
 import type { Artifact, IssueDetails, Version } from "../../api/types";
 import { parseIssuePath } from "../refs/page-routes";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
@@ -48,20 +48,30 @@ function version(number: number, summary?: string): Version {
   };
 }
 
-/** The issue's spec and a document of no role, each with two versions. */
+/** The issue's spec, its plan and a document of no role, each with two versions. */
 const SPEC = {
   ...artifact("artifact-spec", "spec", true),
   versions: [version(1), version(2, "Settled the scope")],
 } as unknown as Artifact;
+const PLAN = {
+  ...artifact("artifact-plan", "plan-md"),
+  versions: [version(1), version(2, "Split the work")],
+};
 const NOTES = {
   ...artifact("artifact-notes", "notes-md"),
   versions: [version(1, "First notes"), version(2)],
 };
-const ISSUE: IssueDetails = { ...issueDetails(), artifacts: [SPEC, NOTES] };
+const ISSUE: IssueDetails = {
+  ...issueDetails(),
+  artifacts: [SPEC, PLAN, NOTES],
+  plan_artifact_id: PLAN.id,
+};
 
-/** The notes' own address, the Spec view's and Documents' list's. */
+/** The notes' own address, the spec's, the Spec view's, the Plan view's and Documents' list's. */
 const NOTES_ADDRESS = "/issues/CORE-1/artifacts/notes-md";
+const SPEC_ADDRESS = "/issues/CORE-1/artifacts/spec";
 const SPEC_VIEW = presetPath("CORE-1", "spec");
+const PLAN_VIEW = presetPath("CORE-1", "plan");
 const DOCUMENTS = presetPath("CORE-1", "documents");
 
 /** The view row's version control for the slot's props. */
@@ -80,8 +90,9 @@ function RowTools(props: SlotProps): ReactNode {
 }
 
 /** The row's version control at the address the router holds, under the page's providers, as
- *  the page's root draws them; where the router is, with the location's state; and a link to the
- *  notes in Details, as Details' links to a document are drawn there, outside every row. */
+ *  the page's root draws them; where the router is, with the location's state; a link to the
+ *  notes in Details, as Details' links to a document are drawn there, outside every row; and
+ *  links to the Plan view and to the spec's own address. */
 function Page(): ReactNode {
   const { pathname, search, state } = useLocation();
   const route = parseIssuePath(pathname, search);
@@ -100,6 +111,10 @@ function Page(): ReactNode {
           The notes, in a row
         </Link>
       </div>
+      <nav>
+        <Link to={PLAN_VIEW}>The Plan view</Link>
+        <Link to={SPEC_ADDRESS}>The spec, opened</Link>
+      </nav>
     </ProvidersSlot>
   );
 }
@@ -183,6 +198,38 @@ test("a chip's document keeps the pressed view's active control and filter rule"
       const tools = screen.getByTestId("row-tools");
       expect(tools.dataset.active, `active control from ${from}`).toBe(active);
       expect(tools.dataset.filterable, `filterable from ${from}`).toBe(filterable);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// The version control is each document's own: a version list the reader opened on one document
+// is not open on the next, from one view to another and from one opened document to another.
+test("a move to another document draws that document's version control fresh", async () => {
+  const user = userEvent.setup();
+  for (const [from, link, to] of [
+    [SPEC_VIEW, "The Plan view", PLAN_VIEW],
+    [NOTES_ADDRESS, "The spec, opened", SPEC_ADDRESS],
+  ] as const) {
+    const view = drawPage(from);
+    try {
+      await screen.findByTestId("issue-version-control");
+      await openList(user, "Version");
+      // The link's own press moves no focus, so nothing but the move closes the list.
+      const follow = screen.getByRole("link", { name: link });
+      act(() => follow.click());
+      await waitFor(() => expect(where().textContent).toBe(to));
+      expect(
+        screen.queryByRole("listbox", { name: "Version options" }),
+        `the version list after the move from ${from}`
+      ).toBeNull();
+      expect(
+        within(screen.getByTestId("issue-version-control")).getByRole("button", {
+          name: pickNamed("Version"),
+        }),
+        `the version picker after the move from ${from}`
+      ).toHaveAttribute("aria-expanded", "false");
     } finally {
       view.unmount();
     }

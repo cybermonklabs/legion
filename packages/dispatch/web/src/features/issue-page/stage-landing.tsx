@@ -11,9 +11,11 @@ import {
 } from "react";
 import { Navigate, useLocation, useNavigationType } from "react-router-dom";
 
+import { primarySpec } from "../../api/issue-cache";
 import { useAddressedItem } from "../artifacts/ArtifactDocument";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH, useWholeRouteRead } from "../refs/reference-target";
+import { firstHighlightTerm } from "../search/search-model";
 import { useFollowRecord } from "./chip-return";
 import { ENTRY_CONTROLS } from "./details-leaves";
 import {
@@ -36,7 +38,6 @@ import { useFollowing } from "./slots/following";
 import { blockNodeId } from "./statement-rules";
 import { nodeRowSelectorOf } from "./tree-focus";
 import { useDocumentToolbars } from "./useDocumentToolbars";
-import { useIssueDetail } from "./useIssueDetail";
 import { issueCommentsQuery } from "./useIssueTree";
 import { type ItemLanding, isItemRoute, useItemLanding } from "./useItemLanding";
 
@@ -65,8 +66,7 @@ export function useStageLanding({ issue, route }: SlotProps): {
   readonly outline?: IssueRoute;
 } {
   const { hash, search, state } = useLocation();
-  const { highlightTerm, primaryArtifact } = useIssueDetail(issue, route);
-  const address = issueAddress(route, search, hash, primaryArtifact?.slug);
+  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const landing = useItemLanding(route);
   const opened = useOpenedDocument(issue, route);
   // A rewrite of a document's address writes a later location of it, which keeps the document's
@@ -173,7 +173,8 @@ export function useStageLanding({ issue, route }: SlotProps): {
       <OpenedDocumentSlot
         artifact={opened.artifact}
         artifactRoute={opened.route}
-        highlightTerm={highlightTerm}
+        // The first word `?q=` marks in the document.
+        highlightTerm={firstHighlightTerm(new URLSearchParams(search).get("q") ?? "")}
         isClosed={issue.closed_at !== null}
         issueKey={issue.key}
         item={documentItem}
