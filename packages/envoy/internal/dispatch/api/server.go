@@ -633,6 +633,9 @@ type server struct {
 	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
 	unguardedReplacements     *metrics.Counter
 	unguardedFileReplacements *metrics.Counter
+	// authSeconds is each request's time on authentication (auth_series.go); nil, which times
+	// nothing, where Deps.Metrics is nil.
+	authSeconds *metrics.Histogram
 	// resultRolesNamed counts the result writes whose body named a role (noteResultRoleNamed); nil,
 	// which counts nothing, where Deps.Metrics is nil.
 	resultRolesNamed *metrics.Counter
@@ -1197,6 +1200,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
+	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -1261,9 +1265,13 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its check
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
+		// The upgrade's time on authentication is the document service's Login, which
+		// cmd/dispatch times (DocumentSocketIdentity) on the request timeAuth marks just inside
+		// whileCallerResolves, whose checks resolve on a copy of the request taken outside it and
+		// so add nothing.
 		const pattern = "/ws/doc/{room}"
 		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+			s.timeAuth(trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP)))), s.clock()))
 	}
 	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1405,16 +1413,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the mount and, on /api/v1, the Link writer
-	// (linkSuccessor), which answers nothing itself, so it records what every layer
-	// answered - a keyed replay, a refused login, an early answer the drain held - and the
-	// caller the first of them resolved. Compression sits just inside it, with nothing between
-	// them but the answers read's timing below, so every one of those answers is compressed for a
-	// caller that takes gzip and the line counts the bytes that went on the wire. The two
-	// websockets register mounts beside the table carry no compressed answer: the upgrade is not
-	// a body, and the frames after it are the socket's (compressAnswers). The route and its
-	// version are put on the request before any of them, so every layer that refuses answers for
-	// the version, and the code behind reads the route rather than the path (withMountedRoute).
+	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
+	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
+	// records what every layer answered - a keyed replay, a refused login, an early answer the
+	// drain held - and the caller the first of them resolved. Compression sits just inside it,
+	// with nothing between them but the answers read's timing below, so every one of those answers
+	// is compressed for a caller that takes gzip and the line counts the bytes that went on the
+	// wire. The two websockets register mounts beside the table carry no compressed answer: the
+	// upgrade is not a body, and the frames after it are the socket's (compressAnswers). The route
+	// and its version are put on the request before any of them, so every layer that refuses
+	// answers for the version, and the code behind reads the route rather than the path
+	// (withMountedRoute).
 	served := compressAnswers(handler)
 	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
 		// Just inside the access-log line, so the time of an answers read the keyword fill
@@ -1424,6 +1433,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
+	// Just outside the access-log line, so the request's time on authentication is observed as
+	// its line is written, once, however many layers inside resolved its caller (timeAuth).
+	served = s.timeAuth(served)
 	if route.Version == apiV1 {
 		// Outermost of the writers, so the Link it sets when the status is written follows every
 		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
@@ -1451,10 +1463,15 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
 // its check resolves that same credential again (callerStillResolves).
+//
+// The upgrade's time on authentication is marked just inside whileCallerResolves, so no check,
+// which resolves on a copy of the request taken outside it, adds to it, and is observed when the
+// upgrade's resolution returns (serveLiveSocket), since the upgraded request runs for the socket's
+// whole life (timeAuth).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
+	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.timeAuth(s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock())
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -1575,12 +1592,12 @@ func (credentialExpired) CloseCode() (int, string) {
 // still resolves - the sign-in cookie, or under IAP identity the upgrade's IAP assertion - which
 // is what whileCallerResolves asks at each of that socket's checks. The document service admits a
 // socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
-// asks the API's Identity the same question; cmd/dispatch hands the API and the document service
-// one Identity, so the two read one credential the same way. It reads no Authorization header. A
-// bearer or a broker-issued token sent beside the cookie admitted nothing, so it keeps nothing open
-// either: resolved here, it would hold the socket open for the token's whole life after the cookie
-// ended, a read-only token's included, which may read a document through the API's reads and
-// never through this socket.
+// asks the API's Identity the same question; cmd/dispatch hands the document service the API's
+// Identity, timed as the socket's upgrade (DocumentSocketIdentity), so the two read one credential
+// the same way. It reads no Authorization header. A bearer or a broker-issued token sent beside
+// the cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold the
+// socket open for the token's whole life after the cookie ended, a read-only token's included,
+// which may read a document through the API's reads and never through this socket.
 func (s *server) signInStillResolves(r *http.Request) error {
 	if s.deps.Identity == nil {
 		return errorf(apicode.IdentityError, "identity service unavailable")
@@ -1716,7 +1733,9 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 // presentation is never retried as another kind. Which credential a request presents is
 // credentialOf's to say, which the read-only gate reads too (resolvePersonalToken). Each branch
 // names that caller on the request's access-log line (accesslog.Note), which costs the line what
-// the authentication already resolved and never a lookup of its own.
+// the authentication already resolved and never a lookup of its own. Its time, the read of what
+// the request presents included, is the request's time on authentication, under the credential the
+// first resolution read (authTime); a caller already decided costs a context read and adds none.
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// The caller may already be decided: a keyed write resolves before its handler
 	// (keyedWrites), and a DPoP presentation is decided once a request however many layers
@@ -1725,7 +1744,11 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}
+	timed := authTimeOf(r.Context())
+	timed.start()
+	defer timed.stop()
 	presented, token := s.credentialOf(r)
+	timed.name(presented, s.deps.Identity, r)
 	switch presented {
 	case credentialBrokerToken:
 		return s.brokerTokenActor(r)
@@ -2055,19 +2078,32 @@ func missingScopeError(scope, message string) *apiError {
 //
 // The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
 // same bearer twice or presents the same DPoP proof twice.
+//
+// The gate's work, the resolution it makes included, is the request's time on authentication
+// (authTime), which ends before anything is answered or the handler runs.
 func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		timed := authTimeOf(r.Context())
+		timed.start()
 		actor, human, err := s.optionalActor(r)
+		lacked := -1
+		if err == nil {
+			for index, scope := range scopes {
+				if !actor.Credential.Holds(scope) {
+					lacked = index
+					break
+				}
+			}
+		}
+		timed.stop()
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		for _, scope := range scopes {
-			if !actor.Credential.Holds(scope) {
-				refuseMissingScope(w, r, scope, fmt.Sprintf(
-					"this request's credential does not hold the %s scope, which this route requires", scope))
-				return
-			}
+		if lacked >= 0 {
+			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+			return
 		}
 		handler(w, r.WithContext(context.WithValue(
 			r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})))
@@ -2128,6 +2164,9 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // and no scope makes such a route the token's to call. Their codes are the contract a client
 // reads, and the results and approve refusals' messages are the routes each list names, in words
 // (resultsOnlyRefusal, and server.approveRefusal, which names both versions' routes).
+//
+// The gate's work, the personal token's resolution included, is the request's time on
+// authentication (authTime), which ends before anything is answered or next runs.
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
@@ -2140,32 +2179,42 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
 	return func(w http.ResponseWriter, r *http.Request) {
+		timed := authTimeOf(r.Context())
+		timed.start()
 		r = s.resolvePersonalToken(r)
 		// Before any answer, so a refusal here or by any layer behind carries it too.
 		nameTokenExpiry(w, r)
-		if !route.ResultsScope && resultsOnlyRequest(r) {
-			writeError(w, r, apicode.ResultsOnlyToken, resultsOnlyRefusal())
-			return
-		}
-		if !route.ApproveOnly && approveOnlyRequest(r) {
-			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
-			return
-		}
-		credential := readOnlyCredential(r.Context())
-		if credential == nil {
-			next(w, r)
-			return
-		}
-		if refusesACut && !credential.Cut.IsZero() {
-			writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+noPastAnswer)
-			return
-		}
-		if !read {
-			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
+		code, message, refused := s.limitedTokenRefusal(r, route, read, refusesACut, noPastAnswer)
+		timed.stop()
+		if refused {
+			writeError(w, r, code, message)
 			return
 		}
 		next(w, r)
 	}
+}
+
+// limitedTokenRefusal is the code and message refuseLimitedToken answers r with on route, and
+// whether it refuses r at all, in the gate's order: a results token, an approve-only token, then a
+// read-only token's cut and its call of a row that is no read. read and refusesACut are the
+// route's, and noPastAnswer the end of a cut's refusal, as the gate reads them once at mount.
+func (s *server) limitedTokenRefusal(r *http.Request, route apiRoute, read, refusesACut bool, noPastAnswer string) (apicode.Code, string, bool) {
+	if !route.ResultsScope && resultsOnlyRequest(r) {
+		return apicode.ResultsOnlyToken, resultsOnlyRefusal(), true
+	}
+	if !route.ApproveOnly && approveOnlyRequest(r) {
+		return apicode.ApproveOnlyToken, s.approveRefusal, true
+	}
+	credential := readOnlyCredential(r.Context())
+	switch {
+	case credential == nil:
+		return apicode.Code{}, "", false
+	case refusesACut && !credential.Cut.IsZero():
+		return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + cutText(credential.Cut) + noPastAnswer, true
+	case !read:
+		return apicode.ReadOnlyToken, readOnlyRefusal, true
+	}
+	return apicode.Code{}, "", false
 }
 
 // resultsOnlyRequest reports whether decideBrokerToken resolved r's caller to a results

@@ -689,10 +689,14 @@ func main() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
+	// The document service reads the request identity through the API's timing of a document
+	// socket's upgrade (api.DocumentSocketIdentity): its Login is that upgrade's one resolution of
+	// its caller, and the time it takes is served on /metrics as the API's own resolutions are
+	// (envoy_dispatch_auth_duration_seconds). The API, built below, reads requestIdentity itself.
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
-		Identity:    requestIdentity,
+		Identity:    api.DocumentSocketIdentity(requestIdentity),
 		BuildCommit: buildCommit,
 	})
 	// The restoration below schedules settlements, whose version writes carry approvals, before

@@ -43,13 +43,20 @@ import (
 // results list does not name, and an approve-only token on every route the approve list does not
 // name. A personal token is the gate's own to resolve, and the gate carries that result, its
 // refusal included, as this carries its decision.
+//
+// The decision, the broker's introspection and the proof's spend among it, is the request's
+// time on authentication (authTime), labelled as a broker-issued token's.
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
 			handler(w, r)
 			return
 		}
+		timed := authTimeOf(r.Context())
+		timed.start()
+		timed.name(credentialBrokerToken, nil, r)
 		actor, human, err := s.brokerTokenActor(r)
+		timed.stop()
 		decided := resolvedCaller{actor: actor, human: human, err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, decided)))
 	}
