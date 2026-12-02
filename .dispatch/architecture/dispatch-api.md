@@ -25,7 +25,7 @@ A frame that names no issue, or that names a project, a window, an at or a query
 The state's `waiting_on` is Dispatch's own type, `legionIssueWaitingOn`: `{kind, ask, artifact_id, gate_version, since, answered_at, answered_by}`, each but `kind` absent where the daemon wrote none.
 `legionIssueWaitOf` decodes the daemon's stored `waitingOn` through the daemon's own names, so a member the daemon writes that Dispatch does not name is not passed on.
 A stored object where any of those seven members does not decode, or that names no `kind`, answers `null` and logs one warning that names the issue and holds no value of the object: the daemon chooses those values, and the page checks each id before it links one.
-The board's card reads three of the members (`legionBoardWaitOf`), so such an object can still give a card its wait.
+The board's card reads three of the members (`legion.ParseWait`), so such an object can still give a card its wait.
 
 `GET /api/v2/issues/{key}?exclude=artifacts` answers the issue's own row alone, the fields `PATCH /api/v1/issues/{key}` answers, with no `artifacts` member: `readIssueParts` then queues only the row statement and the external links' statement (`issueReadParts.artifacts` unset), so the read runs no statement on the issue's documents and their versions.
 Beside them it reads only what every `/api/v2` read of an issue reads: for a request with `Dispatch-Trees: 1`, on an issue whose components attachment gives a reason for touching none, the stored display tree of that reason (`components_reason_tree`).

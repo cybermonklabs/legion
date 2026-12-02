@@ -294,12 +294,16 @@ type Deps struct {
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
-	// streamGoingAnswer), and the time each access-log line records (accesslog.HandlerOn), which a
-	// test hands AnswersLatency's clock too. This clock also runs the keyed run bound
-	// (keyedHandlerLimit), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
-	// and the slow-write hook's delay (waitSlowWrite). It runs the related-item check's meaning
-	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record and
-	// retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
+	// streamGoingAnswer), the moment each agent-state cutoff is judged against
+	// (parseAgentStateCutoff refuses a cutoff that stands more than agentStateCutoffSkew ahead of
+	// this clock's reading) and the time each access-log line records (accesslog.HandlerOn), which
+	// a test hands AnswersLatency's clock too. A test that hands the server a fake standing at
+	// another moment than the wall clock therefore sends its marks from that fake. This clock also
+	// runs the keyed run bound (keyedHandlerLimit), the ticker for lease renewals
+	// (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay (waitSlowWrite).
+	// It runs the related-item check's meaning deadline (relatedMeaningAllowance) and
+	// cross-project grace (crossProjectGrace), its record and retry bounds (relatedRecordTimeout,
+	// relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
@@ -671,6 +675,20 @@ type server struct {
 	// moment the dismissal queues never ends a correct run however long a loaded machine takes over
 	// those steps (INFRA-3904).
 	inboxStatementBound time.Duration
+	// claimWalkStatement replaces legionManagedStatusSQL as the statement the claim's
+	// Legion-managed walk runs (claimLegionManagedStatus); empty, which every server the
+	// deployment builds leaves it, runs legionManagedStatusSQL. Only a test sets it
+	// (testServerOptions' claimWalkStatement): it stands a statement Postgres refuses, or one that
+	// hangs, in for the walk on that test's own server, so the test runs beside the others rather
+	// than swapping a statement every server reads.
+	claimWalkStatement string
+	// claimWalkBound overrides the statement_timeout the claim's Legion-managed walk runs under
+	// (boundClaimWalk); zero, which every server the deployment builds leaves it, means
+	// claimWalkTimeout. Only a test sets it (testServerOptions' claimWalkBound): a case that reads
+	// the walk's answer gives it a bound past any run, so whether a loaded machine met 500 ms is
+	// not what it measures, and a case whose walk hangs gives it a short one, which the hanging
+	// statement never finishes inside.
+	claimWalkBound time.Duration
 	// beforeDuplicateRead runs at the head of the near-copy gate's read, inside its bound, and its
 	// error stands in for the read failing. Only a test sets it: it is how a case holds the read
 	// until the bound ends it, so the bound and nothing else decides that case.
