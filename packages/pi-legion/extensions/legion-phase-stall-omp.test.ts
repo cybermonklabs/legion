@@ -597,9 +597,9 @@ async function stallPane(
       issue: "STALL-2",
       prompt: stepsOf(options.prompt ?? "Implement STALL-2."),
       dispatch: true,
-      legion: options.legion,
-      settledWhen: options.settledWhen,
-      selfCheck: options.selfCheck,
+      ...(options.legion === undefined ? {} : { legion: options.legion }),
+      ...(options.settledWhen === undefined ? {} : { settledWhen: options.settledWhen }),
+      ...(options.selfCheck === undefined ? {} : { selfCheck: options.selfCheck }),
       // The record's module first, so it holds every timer the plugins arm.
       extensions:
         options.timerRecord === undefined

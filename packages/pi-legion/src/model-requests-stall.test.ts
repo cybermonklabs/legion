@@ -122,9 +122,11 @@ test("a report the daemon never answers is aborted at its timeout and goes again
 
   // Each call left as the schedule says, two at each deadline after the first, one at the run's end
   // while the last deadline's calls were open, and one again only once the put-back hold ended.
+  const [firstDeadline, ...laterDeadlines] = deadlines;
+  if (firstDeadline === undefined) throw new Error("expected at least one deadline");
   expect(calls.map(({ sent }) => sent)).toEqual([
-    deadlines[0],
-    ...deadlines.slice(1).flatMap((deadline) => [deadline, deadline]),
+    firstDeadline,
+    ...laterDeadlines.flatMap((deadline) => [deadline, deadline]),
     whileOpen,
     retryAfterAbort,
   ]);

@@ -237,12 +237,14 @@ async function randomRun(seed: number): Promise<RunRecord> {
   const carries = (call: RunCall, ids: readonly string[]): void => {
     const putBack = new Set(current?.putBack);
     call.ids = ids;
-    call.owner = requests.get(ids[0] ?? "")?.owner;
+    const owner = requests.get(ids[0] ?? "")?.owner;
+    if (owner !== undefined) call.owner = owner;
     call.retry = ids.length > 0 && ids.every((id) => putBack.has(id));
     if (call.retry) {
-      call.retryOpen = open().find(
+      const retryOpen = open().find(
         (other) => other !== call && other.retry === true && other.owner === call.owner
       );
+      if (retryOpen !== undefined) call.retryOpen = retryOpen;
     }
   };
   const pick = (choices: readonly number[]): number =>

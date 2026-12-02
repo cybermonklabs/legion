@@ -1,13 +1,11 @@
 package admit
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -151,25 +149,6 @@ func definitionRows() []definitionRow {
 	return []definitionRow{idle, queue, provider, kills, approvals}
 }
 
-// liveSeries is the series name of the live signals' reading at at, through a transaction of pool.
-func liveSeries(t *testing.T, pool *pgxpool.Pool, lt *liveTest, name string, at time.Time) SeriesReading {
-	t.Helper()
-	var reading LiveReading
-	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if reading, err = lt.live.Reading(context.Background(), tx, at); err != nil {
-			t.Fatalf("read the live signals at %s: %v", at.Format(time.TimeOnly), err)
-		}
-	})
-	for _, series := range reading.Series {
-		if series.Name == name {
-			return series
-		}
-	}
-	t.Fatalf("the live signals read no %s series: %+v", name, reading.Series)
-	return SeriesReading{}
-}
-
 // c-one-definition (dispatch://INFRA-5899's Verification): each of the five signals the daemon
 // computes is its definition in internal/signals, taken as data from signals.Names(). For each
 // signal the daemon is told its row's facts one by one, as it is told them in production (the
@@ -206,7 +185,7 @@ func TestEachSignalTheDaemonComputesIsItsDefinitionOverTheSameFacts(t *testing.T
 			values := map[signals.Value]bool{}
 			compare := func(n int, at time.Time, moment string) {
 				t.Helper()
-				got := liveSeries(t, pool, lt, row.name, at)
+				got := lt.series(t, pool, row.name, at)
 				value, next, due := row.define(n, at)
 				values[value] = true
 				if got.Value != value {

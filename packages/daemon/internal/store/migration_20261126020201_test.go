@@ -99,7 +99,7 @@ func TestTheQueueEventsArriveWith20261126020201AndTheirWayBackLetsThemComeAgain(
 	if err := exec(`insert into signal_inputs (project, input, kept_since, read_error) values ('LEGION', 'queue', '2026-11-26T01:00:00Z', 'boot read failed')`); err != nil {
 		t.Fatalf("insert signal_inputs with read_error: %v", err)
 	}
-	if err := exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')`, string(record.OutboxKindQueueTimelineRead)); err != nil {
+	if err := queueRowOfKind(store, string(record.OutboxKindQueueTimelineRead)); err != nil {
 		t.Fatalf("queue queue_timeline_read after migration: %v", err)
 	}
 	const timelineReads = `select count(*)::text from outbox where kind = 'queue_timeline_read'`
@@ -111,7 +111,7 @@ func TestTheQueueEventsArriveWith20261126020201AndTheirWayBackLetsThemComeAgain(
 	if got := append(append(rowsAsText(t, store, tables), rowsAsText(t, store, version)...), rowsAsText(t, store, timelineReads)...); !reflect.DeepEqual(got, []string{"0", "0", "0"}) {
 		t.Fatalf("after the way back queue_events and queue_progress, version row and queue_timeline_read rows = %v, want none of them", got)
 	}
-	if err := exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')`, string(record.OutboxKindRetroBound)); err != nil {
+	if err := queueRowOfKind(store, string(record.OutboxKindRetroBound)); err != nil {
 		t.Fatalf("queue the earlier release's retro_bound row after the way back: %v", err)
 	}
 	if _, err := store.Migrate(ctx); err != nil {

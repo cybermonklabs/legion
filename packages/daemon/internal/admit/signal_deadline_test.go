@@ -111,13 +111,7 @@ func TestSignalDeadline(t *testing.T) {
 		lt.resume(t, pool, "resume")
 		next := func(at time.Time) (map[string]string, string) {
 			t.Helper()
-			var reading LiveReading
-			inTx(t, pool, func(tx pgx.Tx) {
-				var err error
-				if reading, err = lt.live.Reading(context.Background(), tx, at); err != nil {
-					t.Fatalf("read the live signals at %s: %v", at, err)
-				}
-			})
+			reading := lt.readingAt(t, pool, at)
 			got := map[string]string{}
 			for _, series := range reading.Series {
 				if series.Due {
@@ -476,21 +470,19 @@ func processedMarks(t *testing.T, pool *pgxpool.Pool) int {
 	return marks
 }
 
-// newestIdleValue is the idle share's newest value entry in acmeProject's record of changes, nil
-// for none or for one the daemon could not compute.
-func newestIdleValue(t *testing.T, pool *pgxpool.Pool) *float64 {
+// newestIdleEntries is the idle share's newest value and hold entries in acmeProject's record of
+// changes.
+func newestIdleEntries(t *testing.T, pool *pgxpool.Pool) store.SeriesEntries {
 	t.Helper()
-	var value *float64
+	var entries store.SeriesEntries
 	inTx(t, pool, func(tx pgx.Tx) {
 		newest, err := store.NewestSeriesEntriesTx(context.Background(), tx, acmeProject)
 		if err != nil {
 			t.Fatalf("read the newest entries: %v", err)
 		}
-		if entry := newest[signals.Idle].Value; entry != nil {
-			value = entry.Value
-		}
+		entries = newest[signals.Idle]
 	})
-	return value
+	return entries
 }
 
 // idleHolderTest is a live test of acmeProject under sw whose store counts its reads
@@ -504,8 +496,8 @@ func idleHolderTest(t *testing.T, pool *pgxpool.Pool, sw SignalSwitch, holder st
 	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
 	holderAt(t, pool, holder, clockAt(10, 0, 0), clockAt(10, 30, 0), false)
 	lt.resume(t, pool, "resume")
-	if got := newestIdleValue(t, pool); got == nil || *got != 1 {
-		t.Fatalf("after the resume's pass the idle share's newest value is %v, want 1: its one holder is idle since 10:30", got)
+	if got := newestIdleEntries(t, pool).Value; got == nil || got.Value == nil || *got.Value != 1 {
+		t.Fatalf("after the resume's pass the idle share's newest value is %+v, want 1: its one holder is idle since 10:30", got)
 	}
 	return lt, counted
 }
@@ -544,8 +536,8 @@ func TestASignalFactKeepsNoMarkAndReadsOnlyWhatItCanMove(t *testing.T) {
 	if got := lt.passCount(); got != passes+1 {
 		t.Errorf("the turn's start ran %d passes, want 1: it moved the idle share by its step", got-passes)
 	}
-	if got := newestIdleValue(t, pool); got == nil || *got != 0 {
-		t.Errorf("after the turn's start the idle share's newest value is %v, want 0, written by the pass it ran", got)
+	if got := newestIdleEntries(t, pool).Value; got == nil || got.Value == nil || *got.Value != 0 {
+		t.Errorf("after the turn's start the idle share's newest value is %+v, want 0, written by the pass it ran", got)
 	}
 	counted.reads()
 

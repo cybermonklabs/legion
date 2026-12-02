@@ -264,8 +264,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	kinds := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes",
 		"phase_ended", "pending_basis_seed", "reparent_seed"}
 	for _, kind := range kinds {
-		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind); err != nil {
+		if err := queueRowOfKind(store, kind); err != nil {
 			t.Fatalf("queue the %s row main's daemon writes: %v", kind, err)
 		}
 	}
@@ -281,8 +280,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
 		}
 	}
-	if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('merge_holds_changed', 'LEGION-208', '{}', 0, now(), '')`); err == nil {
+	if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
 		t.Fatal("the upgraded constraint took a merge_holds_changed row, want it refused: 20261129041016 removes the merge holds")
 	}
 }

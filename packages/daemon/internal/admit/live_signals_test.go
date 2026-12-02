@@ -107,6 +107,32 @@ func (lt *liveTest) lastArmed() (record.SignalDeadline, bool) {
 	return lt.armed[len(lt.armed)-1], true
 }
 
+// readingAt is the live signals' reading at at, through a transaction of pool.
+func (lt *liveTest) readingAt(t *testing.T, pool *pgxpool.Pool, at time.Time) LiveReading {
+	t.Helper()
+	var reading LiveReading
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if reading, err = lt.live.Reading(context.Background(), tx, at); err != nil {
+			t.Fatalf("read the live signals at %s: %v", at.Format(time.TimeOnly), err)
+		}
+	})
+	return reading
+}
+
+// series is the series name of the live signals' reading at at, through a transaction of pool.
+func (lt *liveTest) series(t *testing.T, pool *pgxpool.Pool, name string, at time.Time) SeriesReading {
+	t.Helper()
+	reading := lt.readingAt(t, pool, at)
+	for _, series := range reading.Series {
+		if series.Name == name {
+			return series
+		}
+	}
+	t.Fatalf("the live signals read no %s series: %+v", name, reading.Series)
+	return SeriesReading{}
+}
+
 // boot is the daemon's boot at since, which records that it keeps every input from then on, and
 // the boot's read of Dispatch, which gives defaultAssignee ("" for none) as the project's default
 // assignee and asks, each open and waiting on a person, on its own issue with no assignee. The
@@ -586,23 +612,6 @@ func TestLiveSignalGate(t *testing.T) {
 // reason that names such requests and their count, never as the tokens of the minute's other
 // requests (S2). A request of a model the project does not count leaves it as it is.
 func TestProviderHeadroomNamesTheRequestsOfNoTokenCount(t *testing.T) {
-	headroom := func(t *testing.T, pool *pgxpool.Pool, lt *liveTest) SeriesReading {
-		t.Helper()
-		var reading LiveReading
-		inTx(t, pool, func(tx pgx.Tx) {
-			var err error
-			if reading, err = lt.live.Reading(context.Background(), tx, fixedNow); err != nil {
-				t.Fatalf("read the live signals: %v", err)
-			}
-		})
-		for _, series := range reading.Series {
-			if series.Name == signals.Provider {
-				return series
-			}
-		}
-		t.Fatalf("the live signals read no %s series: %+v", signals.Provider, reading.Series)
-		return SeriesReading{}
-	}
 	for _, tc := range []struct {
 		name   string
 		untold []string
@@ -626,7 +635,7 @@ func TestProviderHeadroomNamesTheRequestsOfNoTokenCount(t *testing.T) {
 			for i, id := range tc.untold {
 				lt.untold(t, pool, id, tc.model, fixedNow.Add(time.Duration(i-20)*time.Second))
 			}
-			got := headroom(t, pool, lt)
+			got := lt.series(t, pool, signals.Provider, fixedNow)
 			value := "not recorded"
 			if got.Value.Recorded {
 				value = fmt.Sprint(got.Value.Value)
@@ -674,20 +683,14 @@ func TestAPassWhoseHolderClaimsReadFailsLeavesTheIdleShareUnrecordedAndStarts(t 
 	if got, want := openedWord(t, pool, gateQueued), "the trees open of [ACME-301] are [ACME-301]"; got != want {
 		t.Errorf("after the event's pass: %s, want %s: the kills under their limit and the cap let the waiting root start", got, want)
 	}
-	var newest map[string]store.SeriesEntries
-	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if newest, err = store.NewestSeriesEntriesTx(ctx, tx, acmeProject); err != nil {
-			t.Fatalf("read the newest entries of the record of changes: %v", err)
-		}
-	})
-	idle := newest[signals.Idle].Value
+	newest := newestIdleEntries(t, pool)
+	idle := newest.Value
 	if idle == nil || !idle.At.Equal(fixedNow) || idle.Value != nil || idle.Absent == nil ||
 		!strings.Contains(*idle.Absent, "slot holders' claims") || !strings.Contains(*idle.Absent, "division by zero") {
 		t.Fatalf("the idle share's newest value entry = %+v, want the event's pass at %s writing it unrecorded, "+
 			"its reason the failed read of the slot holders' claims", idle, fixedNow)
 	}
-	if holds := newest[signals.Idle].Holds; holds != nil && holds.Value != nil && *holds.Value == 1 {
+	if holds := newest.Holds; holds != nil && holds.Value != nil && *holds.Value == 1 {
 		t.Errorf("the idle share's newest hold entry = %+v, want none that holds: a value the daemon cannot compute holds no start", holds)
 	}
 }

@@ -322,7 +322,7 @@ export function rig(
     clock,
     options.daemon === undefined ? { fetch: stub } : { daemon: options.daemon },
     {
-      credential: options.credential,
+      ...(options.credential === undefined ? {} : { credential: options.credential }),
       log: {
         debug: () => undefined,
         warn: (message, context) => {
