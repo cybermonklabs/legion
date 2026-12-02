@@ -8,6 +8,7 @@ import {
   clockSpecPattern,
   stubProjectNames,
   tagged,
+  toolSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { harnessProcessCount } from "./harness-processes";
@@ -79,26 +80,6 @@ const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 // database before every row and signs the default context in: a stubbed row left among them would
 // pay that fixture for nothing (packages/dispatch/README.md, "The stubbed layer").
 const stubSpecs = /\.stub\.e2e\.ts$/;
-// The one tool among these specs, `reference-picker-speed.e2e.ts`, which times a signed-in
-// deployed Dispatch that the person running it hands it, so no project a CI job runs may list it.
-// This config's own `testIgnore` holds the pattern, so do the four projects that name a
-// `testIgnore` of their own, and the `picker-speed` project at the end of this file runs it alone.
-const toolSpecs = /\/reference-picker-speed\.e2e\.ts$/;
-// That project is declared only when DISPATCH_SEARCH_ISSUE, the issue the row types on, is set,
-// where the visual and stub projects below are declared in every run so that the listing of
-// e2e/__tests__/row-configurations.test.ts, whose environment is cut, holds their rows. A tool's
-// row belongs in no such listing, and every other project ignores its file, so it runs in one
-// configuration alone.
-const toolProjects = process.env.DISPATCH_SEARCH_ISSUE
-  ? [
-      {
-        name: "picker-speed",
-        testMatch: toolSpecs,
-        testIgnore: [],
-        use: { ...devices["Desktop Chrome"] },
-      },
-    ]
-  : [];
 // The one spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign people in
 // through the dev OIDC issuer alone: it runs only then, and every other multiprocess spec, which
 // signs in through dev sign-in, runs only without it.
@@ -327,7 +308,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       stubSpecs,
-      toolSpecs,
+      toolSpecPattern,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
@@ -341,7 +322,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       stubSpecs,
-      toolSpecs,
+      toolSpecPattern,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -451,7 +432,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       stubSpecs,
-      toolSpecs,
+      toolSpecPattern,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -561,7 +542,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       stubSpecs,
-      toolSpecs,
+      toolSpecPattern,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -721,6 +702,25 @@ const busProjects = [
     use: { ...devices["Desktop Chrome"] },
     workers: 1,
     retries: 0,
+  },
+] satisfies Project[];
+
+/**
+ * The project of the tools among these specs (`toolProjectNames`, e2e/configurations.ts):
+ * `reference-picker-speed.e2e.ts`, whose one row times the reference picker of a signed-in
+ * deployed Dispatch that the person running it hands it, so no project a CI job runs may list it.
+ * `default: false`, so a run that names no project holds no row of it, and every project above
+ * that would otherwise see its file ignores it (`toolSpecPattern`); a person runs it with
+ * `--project=picker-speed` and the variables its row's first lines name. `testIgnore: []`,
+ * because this config's own `testIgnore` holds the pattern too, and a project's replaces it.
+ */
+const toolProjects = [
+  {
+    name: "picker-speed",
+    default: false,
+    testMatch: toolSpecPattern,
+    testIgnore: [],
+    use: { ...devices["Desktop Chrome"] },
   },
 ] satisfies Project[];
 
@@ -886,10 +886,12 @@ export default defineConfig({
   testMatch: /.*\.e2e\.ts/,
   // The projects below that name no `testIgnore` of their own inherit this one. `stubSpecs` is
   // here so that a project which names neither selector never picks a stubbed row up: the `stub`
-  // project names `testIgnore: []`, which is what lets those rows reach it. `toolSpecs` is here
-  // for the same reason, and `picker-speed` names `testIgnore: []` too.
+  // project names `testIgnore: []`, which is what lets those rows reach it. `toolSpecPattern` is
+  // here for the same reason, and `picker-speed` names `testIgnore: []` too.
   testIgnore:
-    harnessProcessCount === 1 ? [multiprocessSpecs, stubSpecs, toolSpecs] : [stubSpecs, toolSpecs],
+    harnessProcessCount === 1
+      ? [multiprocessSpecs, stubSpecs, toolSpecPattern]
+      : [stubSpecs, toolSpecPattern],
   outputDir: "test-results",
   // Every row is independent: it empties its stack's database and fake listeners itself
   // (e2e/seed.ts), and a worker never runs two rows at once, so rows of one file may run in
@@ -1003,9 +1005,9 @@ export default defineConfig({
           ...parallelProjects,
           ...aloneProjects,
           ...busProjects,
+          ...toolProjects,
           // Both are declared in every run, as their comment says.
           ...visualProjects,
           ...(stub.declared ? stubProjects : []),
-          ...toolProjects,
         ],
 });

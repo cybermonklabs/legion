@@ -336,7 +336,7 @@ export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\
  *  e2e:clock`. The accountings that read the projects out of the default selection - the
  *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
  *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
- *  (`e2e/tools/row-map.ts`) - name both lists in one listing. */
+ *  (`e2e/tools/row-map.ts`) - name these lists and `toolProjectNames` below in one listing. */
 export const busProjectNames: readonly string[] = ["chromium-bus"];
 
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
@@ -353,6 +353,23 @@ const busSpecNames: readonly string[] = ["answer-parties.bus"];
 export const busSpecPattern = new RegExp(
   `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
 );
+
+/** The projects of the tools among these specs: rows that time a deployment the person running
+ *  them hands them, which no project a CI job runs may list. They carry `default: false`, as the
+ *  wall-clock and bus projects do, so a run that names no project holds no row of theirs, and a
+ *  person names the project to run one. A list of their own, beside `busProjectNames`, because
+ *  the accountings above read every spec file's rows, a tool's among them. */
+export const toolProjectNames: readonly string[] = ["picker-speed"];
+
+/** The specs the tool projects run, each by the part of its file name that is its own:
+ *  `reference-picker-speed.e2e.ts`, whose one row times the reference picker of a signed-in
+ *  deployed Dispatch. */
+const toolSpecNames: readonly string[] = ["reference-picker-speed"];
+
+/** The files no project but a tool project may run: the `testIgnore` of the config and of
+ *  `chromium`, `iphone`, `webkit` and `firefox`, which would otherwise see them, and the
+ *  `testMatch` of `picker-speed`, both this one value built from `toolSpecNames`. */
+export const toolSpecPattern = new RegExp(`(${toolSpecNames.join("|")})\\.e2e\\.ts`);
 
 /** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
  *  projects the run selected - is a bus run: true when every one of them is a bus project

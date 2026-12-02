@@ -902,10 +902,10 @@ it, never by copying it over the directory: a copy keeps every recording no row 
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs, the
+The suite has seventeen projects. `chromium` runs every spec except the two plain-HTTP specs, the
 four the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
-`chromium-bus` takes (below) and the stubbed layer's own ("The stubbed layer" above), which the
-last two projects of the list run.
+`chromium-bus` takes (below), the one `picker-speed` takes (below) and the stubbed layer's own
+("The stubbed layer" above), which the last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -917,9 +917,10 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
-`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
-names no project, and the three wall-clock projects are out of the default selection. A deployed
+same projects but the two stubbed ones, the three `-alone` ones, `chromium-bus` and
+`picker-speed`, so its `iphone` project also runs only the `@phone` tests, and it holds no
+wall-clock row: that command names no project, and the three wall-clock projects are out of the
+default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
 the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
@@ -993,6 +994,11 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`picker-speed` runs `e2e/reference-picker-speed.e2e.ts`, a tool and no test: its one row times
+the reference picker of a signed-in deployed Dispatch that the person running it hands it, with
+the variables the row's first lines name. It sets `default: false`, every other project ignores
+its file (`toolSpecPattern`, `e2e/configurations.ts`), and no CI job names it:
+`bunx playwright test --config e2e/playwright.config.ts --project=picker-speed` runs it.
 `bun run e2e:install` installs all three browsers.
 
 ## Accessibility and visual review

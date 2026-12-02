@@ -43,6 +43,7 @@ import {
   clockProjectNames,
   rowsOfListing,
   stubProjectNames,
+  toolProjectNames,
 } from "../configurations";
 import { movedRowNotes, newInTheStubbedLayer, unchangedByTheMove } from "../stub/moved-row-notes";
 import { realStackReasons } from "../stub/real-stack-reasons";
@@ -93,9 +94,9 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
-// the bus project (`busProjectNames`, the same module), in one listing.
-// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
+// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
+// the bus project (`busProjectNames`, the same module) and the tool project (`toolProjectNames`,
+// the same module), in one listing. They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
 // project holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
 // `nested-directive.e2e.ts` or `answer-parties.bus.e2e.ts` - 51 rows of the first three files in
 // this head's wall-clock listing - and with the default listing alone this generation refused
@@ -109,7 +110,7 @@ const [defaultListing, clockListing] = await Promise.all([
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
+    projectArguments([...clockProjectNames, ...busProjectNames, ...toolProjectNames])
   ),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];

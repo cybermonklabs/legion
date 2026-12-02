@@ -13,6 +13,7 @@ import {
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
+  toolProjectNames,
 } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
 import realConfig from "../playwright.config";
@@ -39,13 +40,14 @@ const ambientProcessCount: Record<string, string> =
 // two-core runner.
 //
 // The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
-// (`busProjectNames`, the same module), which carries it too. A listing that names no project
-// holds no row of theirs, so without this one the accounting below would read the suite with
-// `agent-workspace-timing.e2e.ts`, `failed-room.e2e.ts`, `heavy-bodies.e2e.ts`,
-// `nested-directive.e2e.ts` and `answer-parties.bus.e2e.ts` missing: the 52 rows this head's
-// wall-clock listing holds, and the bus project's. One listing for both lists rather than one
-// each, since a listing of the full config is a `node` of 300 to 500 MiB
+// which carry `default: false` since dispatch://INFRA-1280, and the bus and tool projects beside
+// them (`busProjectNames` and `toolProjectNames`, the same module), which carry it too. A listing
+// that names no project holds no row of theirs, so without this one the accounting below would
+// read the suite with `agent-workspace-timing.e2e.ts`, `failed-room.e2e.ts`,
+// `heavy-bodies.e2e.ts`, `nested-directive.e2e.ts`, `answer-parties.bus.e2e.ts` and
+// `reference-picker-speed.e2e.ts` missing: the 52 rows this head's wall-clock listing holds, the
+// bus project's and the tool project's. One listing for the three lists rather than one each,
+// since a listing of the full config is a `node` of 300 to 500 MiB
 // (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
@@ -69,7 +71,7 @@ const outOfDefaultListing =
           import.meta.url,
           "e2e/playwright.config.ts",
           ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames])
+          projectArguments([...clockProjectNames, ...busProjectNames, ...toolProjectNames])
         )
       )
     : undefined;
@@ -151,7 +153,8 @@ test(
       "These projects of the configuration own no row of the listings this file reads, so " +
         "nothing here accounts for what they run. A project out of the default selection " +
         "(`default: false`) is listed only where a command names it, and the names this file " +
-        "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
+        "passes are `clockProjectNames`', `busProjectNames`' and `toolProjectNames`' " +
+        "(e2e/configurations.ts): write " +
         "the project's name in the one its rows belong to. Otherwise its selectors match no file."
     ).toEqual([]);
 

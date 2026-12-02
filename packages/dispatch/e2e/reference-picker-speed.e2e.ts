@@ -1,11 +1,11 @@
 /** Its one row times a signed-in deployed Dispatch: the time from a keystroke to a selectable
  *  picker row, which the server's keyword search answers from that deployment's own data. The
- *  row depends on what the server decides and on a clock, and a recording cannot answer either.
- *  legion: tool - times the reference picker of a deployed Dispatch, from a keystroke to a selectable keyword result, for a person who changes keyword search or the picker and hands it a deployment, a sign-in and an issue
- *  It runs in the `picker-speed` project alone, which e2e/playwright.config.ts declares only when
- *  DISPATCH_SEARCH_ISSUE is set:
- *  `bunx playwright test --config e2e/playwright.config.ts --project=picker-speed`, with the
- *  variables the row's first lines name. */
+ *  row depends on what the server decides and on a clock, and a recording cannot answer either. */
+// legion: tool - times the reference picker of a deployed Dispatch, from a keystroke to a selectable keyword result, for a person who changes keyword search or the picker and hands it a deployment, a sign-in and an issue
+// It runs in the `picker-speed` project alone, which no run that names no project selects and no
+// CI job names (`toolProjectNames`, e2e/configurations.ts):
+// `bunx playwright test --config e2e/playwright.config.ts --project=picker-speed`, with the
+// variables the row's first lines name.
 import { expect, test } from "@playwright/test";
 import { p95, readSearchQueries, searchQueryClasses } from "../scripts/search-speed-input";
 import type { SearchResponse } from "../web/src/api/types";
