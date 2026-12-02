@@ -3777,7 +3777,7 @@ An index on `(repo, due_at)` serves the window's selection of due reads.
 A new table and sequence: nothing existing is read, locked or rewritten, and the release before this one neither reads nor writes them, so both builds can run together; a link a process of that release writes owes the window no read, and the delivery reconcile's pass reads that pull request's head row.
 Its census answers `0`.
 
-Migration `20261130222910_pull_request_window_facts_closed_head` adds the nullable `closed_head` column.
+Migration `20261202010920_pull_request_window_facts_closed_head` adds the nullable `closed_head` column.
 The window records the head of a pull request it reads as closed or merged under the same write fence as its other facts.
 The stack does not include that pull request while the observation applies.
 The migration adds no default or check and rewrites no rows.

@@ -1,4 +1,4 @@
--- 20261130141802_pull_request_link_reads.up.sql
+-- 20261202010918_pull_request_link_reads.up.sql
 --
 -- The reads of pull requests that changes of issue links owe the merge window.
 --
