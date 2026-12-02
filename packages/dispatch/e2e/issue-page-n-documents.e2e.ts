@@ -20,6 +20,7 @@ import type {
   IssueDecisions,
   MyRepliesResponse,
 } from "../web/src/api/types";
+import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -47,7 +48,9 @@ import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-mor
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import {
+  answerAsk,
   baseUrl,
+  createAsk,
   createComment,
   createHandoff,
   createIssue,
@@ -1872,6 +1875,61 @@ function linesWithKey(value: unknown, key: string): string[] {
   return Object.values(value).flatMap((child) => linesWithKey(child, key));
 }
 
+/** The text the issue page and the Outline sheet draw now, as `innerText` reads it, less one kind
+ *  of element: a refused button's own reason, which the screen does not draw. A refused
+ *  `RefusableButton` (`aria-disabled="true"`) carries its reason as its accessible description
+ *  from the load on, in a line of its own that its `aria-describedby` names and `sr-only` clips
+ *  to 1 px (`components/RefusableButton.tsx`); the answer area draws the reason on screen, under
+ *  its box, only once the reader presses the button (`inbox/AskAnswerArea.tsx`). A screen reader
+ *  hears that description and the screen draws none of it, but `innerText` reads the text of an
+ *  element clipped to 1 px all the same. So each element whose id a button with
+ *  `aria-disabled="true"` names in `aria-describedby`, and whose box is at most 1 px wide and
+ *  1 px high, is left out of the reading. Nothing else is: a reason drawn on screen, and hidden
+ *  text that describes no refused button, are read. The elements are hidden, the texts read and
+ *  each element's inline `display` put back in one call in the page, so no drawing in between is
+ *  read with them half hidden. */
+async function drawnText(page: Page): Promise<string> {
+  return await issuePage(page)
+    .or(outlineSheet(page))
+    .evaluateAll((roots: HTMLElement[]) => {
+      const descriptions = new Set(
+        [...document.querySelectorAll('button[aria-disabled="true"][aria-describedby]')]
+          .flatMap((button) => button.getAttribute("aria-describedby")?.split(/\s+/u) ?? [])
+          .map((id) => document.getElementById(id))
+          .filter((element): element is HTMLElement => {
+            if (element === null) return false;
+            const box = element.getBoundingClientRect();
+            return box.width <= 1 && box.height <= 1;
+          })
+      );
+      const kept = [...descriptions].map((element) => ({
+        display: element.style.display,
+        element,
+      }));
+      try {
+        for (const { element } of kept) element.style.display = "none";
+        return roots.map((root) => root.innerText).join("\n");
+      } finally {
+        for (const { display, element } of kept) element.style.display = display;
+      }
+    });
+}
+
+/** Shows Dashboard's next five items until it draws `item` or none is left. Dashboard draws what
+ *  waits on the reader five items at a time, newest first
+ *  (`dashboard/WaitingList.tsx:225-231,256`), so an item written before others can stand past
+ *  the five it draws first. */
+async function showDashboardItem(page: Page, item: Locator): Promise<void> {
+  const nextFive = dashboardWaiting(page).getByRole("button", {
+    name: new RegExp(`^${DASHBOARD_WORDS.next_five}\\b`, "u"),
+  });
+  // Each press is waited out for two frames, so each count reads what the last press drew.
+  while ((await item.count()) === 0 && (await nextFive.isVisible())) {
+    await nextFive.click();
+    await nextFrames(page);
+  }
+}
+
 // c-plain-words, and part N's R9 over INV-2's word states (`WORD_STATES`): each control of the
 // view row on, Documents' list among them, and a document open, at 1440 px and at 390 px.
 test("the page draws no internal word and no helper text @phone", async ({ browser }) => {
@@ -1882,7 +1940,9 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
   // offender it finds and names them in one assertion, which reads the same strength and says
   // more: a state that draws three internal words names all three rather than the first.
   // Measured in the issue pod, alone, over every state but the document's two loads: 28.5 s on
-  // chromium and 26.2 s on iphone; the bound is about six times that, for a slow leg.
+  // chromium and 26.2 s on iphone; the bound is about six times that, for a slow leg. Dashboard's
+  // two loads with their presses, at the row's end, are two loads more of the kind each state
+  // makes, which the bound holds.
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     // The page's one declared list of what it draws unasked holds names, states, labels and
@@ -1961,11 +2021,10 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       await readChrome(where);
       // A fresh load of the page is no act of the reader's: nothing the page says in answer to
       // one - a refusal, a key's report, a write's line, a box's description - is drawn, in the
-      // page or in the Outline sheet an address opened.
-      const loaded = [
-        await issuePage(page).innerText(),
-        ...(await outlineSheet(page).allInnerTexts()),
-      ].join("\n");
+      // page or in the Outline sheet an address opened. A refused button's reason is its
+      // description from the load on, heard and not drawn, and it is all the reading leaves out
+      // (`drawnText`).
+      const loaded = await drawnText(page);
       expect(
         answers.filter((answer) => loaded.includes(answer)),
         `${where} draws on load what the page says only in answer to the reader`
@@ -2057,6 +2116,115 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
         `${where}: the References list draws no entry`
       ).toBeVisible();
       await readChrome(where);
+    }
+
+    // c-documents (4) at the press, on Dashboard at 1440 px and at 390 px, over three refused
+    // sends. The open question's item holds two over one box: Answer, which refuses while no
+    // option is picked and no words are written, and Ask back, which sends the box to the asker
+    // as a reply and refuses an empty box (`inbox/draft-store.ts`). The thread of a question the
+    // planner asked, the reader answered and the planner replied under holds the third: the
+    // Reply of its reply box (`inbox/AskThread.tsx`'s `AskReplyComposer`), which refuses an empty
+    // box with the same reason. The seed writes no thread Dashboard lists, so the row writes one
+    // here, after the walk, whose count of the seed's rows it would change. Before any act each
+    // send carries its reason as its description, and the screen draws it nowhere; a press draws
+    // it on a line under the box, and the description still holds it. The reading leaves out a
+    // hidden description only, so once the lines are drawn it reads all three.
+    const asked = await createAsk(seeded.key, { question: "Which runs did it pass?" }, asPlanner);
+    await answerAsk(asked.id, { expected_edited_at: null, selected: [], text: "The phone runs." });
+    await createComment(seeded.key, { ask_id: asked.id, body: "And on a laptop?" }, asPlanner);
+    for (const width of [DESKTOP.width, PHONE.width]) {
+      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
+      const dashboard = { kind: "view", preset: "dashboard" } as const;
+      await openPageState(page, seeded.key, dashboard);
+      const where = `${stateName(dashboard)} at ${width} px`;
+      const question = dashboardWaiting(page).getByTestId(
+        `dashboard-item-question-${seeded.openQuestion.askId}`
+      );
+      const thread = dashboardWaiting(page).getByTestId(`dashboard-item-thread-${asked.id}`);
+      // The thread is the newest item and the question one of the oldest, which can stand past
+      // the five Dashboard draws first.
+      await showDashboardItem(page, question);
+      await expect(question, `${where} draws no item for the open question`).toBeVisible();
+      await expect(thread, `${where} draws no item for the reader's thread`).toBeVisible();
+      const answerBox = question.getByRole("textbox", {
+        exact: true,
+        name: ASK_FORM_WORDS.your_answer,
+      });
+      // The reply box and its send are named in `AskReplyComposer`'s own words: both "Reply".
+      const replyBox = thread.getByRole("textbox", { exact: true, name: "Reply" });
+      const send = (item: Locator, box: Locator, name: string, reason: string) => ({
+        box,
+        button: item.getByRole("button", { exact: true, name }),
+        item,
+        name,
+        reason,
+      });
+      const sends = [
+        send(question, answerBox, ASK_FORM_WORDS.answer, ASK_FORM_WORDS.refused.answer),
+        send(question, answerBox, ASK_FORM_WORDS.ask_back, ASK_FORM_WORDS.refused.empty),
+        send(thread, replyBox, "Reply", ASK_FORM_WORDS.refused.empty),
+      ];
+      for (const { button, name, reason } of sends) {
+        await expect(button, `${where}: ${name} is not refused before any act`).toHaveAttribute(
+          "aria-disabled",
+          "true"
+        );
+        await expect(
+          button,
+          `${where}: ${name}'s description does not hold its reason at load`
+        ).toHaveAccessibleDescription(reason);
+      }
+      const atLoad = await drawnText(page);
+      for (const { name, reason } of sends) {
+        expect(
+          atLoad,
+          `${where} draws ${name}'s reason before the reader presses it`
+        ).not.toContain(reason);
+      }
+      for (const { box, button, item, name, reason } of sends) {
+        // The press is made with the focus on the button and the button at the middle of the
+        // screen, and the focus says where it landed: a refused button takes no unforced press
+        // (`aria-disabled` is Playwright's "not enabled"), and a forced one lands on whatever is
+        // drawn at that point, which on a phone can be the box pinned at the page's foot.
+        await button.focus();
+        await expect(button, `${where}: ${name} takes no focus`).toBeFocused();
+        await button.evaluate((element) => {
+          element.scrollIntoView({ block: "center" });
+        });
+        await button.click({ force: true });
+        await expect(button, `${where}: the press did not land on ${name}`).toBeFocused();
+        const line = item.getByText(reason, { exact: true });
+        await expect(
+          line,
+          `${where}: a press on ${name} draws no line with its reason`
+        ).toBeVisible();
+        // The line is read where it stands: wider and taller than the 1 px a hidden description
+        // is clipped to, and its top at or below the bottom of the box the send sends.
+        await expect
+          .poll(
+            async () => {
+              const lineBox = await line.boundingBox();
+              const fieldBox = await box.boundingBox();
+              if (lineBox === null || fieldBox === null) return "not drawn";
+              if (lineBox.width <= 1 || lineBox.height <= 1) return "clipped to 1 px";
+              const under = lineBox.y >= fieldBox.y + fieldBox.height;
+              return under ? "drawn under the box" : "drawn above the box's bottom";
+            },
+            { message: `${where}: where a press on ${name} draws its reason` }
+          )
+          .toBe("drawn under the box");
+        await expect(
+          button,
+          `${where}: ${name}'s description does not hold its reason after the press`
+        ).toHaveAccessibleDescription(reason);
+      }
+      const afterPress = await drawnText(page);
+      for (const { name, reason } of sends) {
+        expect(
+          afterPress,
+          `${where}: the reading leaves out ${name}'s reason drawn on screen`
+        ).toContain(reason);
+      }
     }
   });
 });
@@ -2902,22 +3070,12 @@ async function openStoredText(
       await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
       await unfoldUntilDrawn(page, place.locate(page), `${place.what}: the outline never draws it`);
       return;
-    case "dashboard": {
+    case "dashboard":
       await openPageState(page, seeded.key, { kind: "view", preset: "dashboard" });
-      // Dashboard draws what waits on the reader five items at a time, newest first
-      // (`dashboard/WaitingList.tsx:225-231,256`), and the seed writes some places' items before
-      // others, so the reader shows the next five until the place's item is among those drawn or
-      // none is left. Each press is waited out, so the next reading sees what it drew.
-      const nextFive = dashboardWaiting(page).getByRole("button", {
-        name: new RegExp(`^${DASHBOARD_WORDS.next_five}\\b`, "u"),
-      });
-      // Each press is waited out for two frames, so each count reads what the last press drew.
-      while ((await place.locate(page).count()) === 0 && (await nextFive.isVisible())) {
-        await nextFive.click();
-        await nextFrames(page);
-      }
+      // The seed writes some places' items before others, so the place's item can stand past
+      // the five Dashboard draws first.
+      await showDashboardItem(page, place.locate(page));
       return;
-    }
     case "decisions":
     case "plan":
     case "spec":
