@@ -25,10 +25,13 @@ import (
 // the node says whether the acting person may see it (visibleWhere) - so an entry carries no
 // rule of its own: being a key of the registry is what makes a read of the kind bind that rule
 // rather than answer false. The one thing kinds differ in is how the from side of an edge spells
-// an artifact, which VisibleEnd rewrites (artifactStoreAddress).
+// an artifact, which VisibleEnd rewrites (artifactStoreAddress). The references reads alone - the
+// closure's out and in statements and readEdgeRows' statement - bind the same rule in a second
+// rendering, VisibleKindReserved and VisibleEndReserved, which probes only the nodes reserved for
+// their author (visibleReservedWhere).
 // TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
 // store resolves, in both directions, and holds every read's own SQL to predicates this file
-// rendered.
+// rendered, each statement to one of the two renderings.
 
 // nodeLoader loads the nodes of one kind whose ids are ids into nodes, for the person or
 // session who the read acts for: a loader binds its kind's visibility predicate into its own
@@ -163,11 +166,40 @@ func VisibleKind(kind, address, param string) string {
 // its edge anyway (resolveNodes), and refusing here would refuse the whole read for one row a
 // newer build wrote.
 func VisibleEnd(kindExpr, idExpr string, byRefKey bool, param string) string {
-	address := idExpr
-	if !byRefKey {
-		address = `case ` + kindExpr + ` when 'artifact' then ` + artifactStoreAddress(idExpr) + ` else ` + idExpr + ` end`
+	return VisibilityMarker + `every kind */` + visibleWhere(kindExpr, endAddress(kindExpr, idExpr, byRefKey), param)
+}
+
+// endAddress is the id an end of an edge names as `graph_nodes` keys its node: idExpr itself on
+// the to side (byRefKey), and on the from side the artifact's address rewrite where kindExpr says
+// artifact (VisibleEnd).
+func endAddress(kindExpr, idExpr string, byRefKey bool) string {
+	if byRefKey {
+		return idExpr
 	}
-	return VisibilityMarker + `every kind */` + visibleWhere(kindExpr, address, param)
+	return `case ` + kindExpr + ` when 'artifact' then ` + artifactStoreAddress(idExpr) + ` else ` + idExpr + ` end`
+}
+
+// reservedProbe follows the kind in the marker of every predicate of the second rendering
+// (VisibleKindReserved, VisibleEndReserved), so the census reads off a statement's markers which
+// rendering each predicate it binds is.
+const reservedProbe = ", the reserved nodes alone"
+
+// VisibleKindReserved is VisibleKind's predicate of one node kind in the second rendering of the
+// rule, the probe of the reserved nodes alone (visibleReservedWhere), with the same arguments. A
+// kind the registry does not hold answers false, as VisibleKind answers it.
+func VisibleKindReserved(kind, address, param string) string {
+	if _, held := nodeRegistry[kind]; !held {
+		return "false"
+	}
+	return VisibilityMarker + kind + reservedProbe + ` */` + visibleReservedWhere(`'`+kind+`'`, address, param)
+}
+
+// VisibleEndReserved is VisibleEnd's predicate over an end of an edge in the second rendering of
+// the rule, the probe of the reserved nodes alone (visibleReservedWhere), with the same arguments
+// and the same address rewrite (endAddress). A kind the registry does not hold passes, as it
+// passes VisibleEnd.
+func VisibleEndReserved(kindExpr, idExpr string, byRefKey bool, param string) string {
+	return VisibilityMarker + `every kind` + reservedProbe + ` */` + visibleReservedWhere(kindExpr, endAddress(kindExpr, idExpr, byRefKey), param)
 }
 
 // VisibleRow is the predicate over a `graph_nodes` row a read already holds, for the one read
@@ -213,4 +245,37 @@ func visibleWhere(kindExpr, address, param string) string {
 	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor +
 		`' or ` + graphstore.AuthorIsSQL(`visible_node.made_by`, param) + `
 		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
+}
+
+// visibleReservedWhere is the second rendering of the rule visibleWhere renders: true unless the
+// store holds the node as a row reserved for its author (`visibility = 'author'`) and the acting
+// person is not that author, by the one author test both renderings share (graphstore.AuthorIsSQL,
+// which is never null).
+//
+// It exists because no writer outside tests sets `author`: `project` is every node Dispatch
+// writes today, so each probe visibleWhere makes of `graph_nodes` for each link finds a node every
+// reader sees, and a covering index could not remove that probe, because the scalar form must
+// still read the row of a visible node to answer it. This form asks only whether a reserved row
+// stands in the reader's way.
+//
+// It is worth binding only because the partial index graph_nodes_reserved (migration
+// 20261202103750) covers the `visibility = 'author'` rows on (kind, id), with made_by included:
+// the planner proves that index's predicate from the probe's own `visibility = 'author'` and reads
+// it, so the probe of a node no author reserved reads an index that holds no `project` node, and
+// the author test of a reserved node reads made_by from the index. It answers what
+// visibleWhere answers in every case: a node with no reserved row is visible, which is the answer
+// visibleWhere gives for a project node and for a node with no row, and a reserved node is visible
+// to its author alone (TestBothRenderingsOfTheVisibilityRuleAnswerAlike). Where the planner
+// flattens the `not exists` into an anti-join, its inner side is the reserved rows alone, which
+// the partial index holds, and not the whole table visibleWhere's comment warns of.
+//
+// The references reads alone bind it: the closure's out and in statements (linksOutQuery,
+// linksInQuery) and readEdgeRows' statement, with the arms only that statement renders
+// (keyedBlockArm, asksCitingTheDocument). Every other read binds visibleWhere: the backlink counts,
+// the node loaders (resolveNodes and each load*Nodes), Node, TargetNames, TargetNodes and search.
+// TestEveryNodeKindAnswersAVisibilityPredicate holds each statement it records to one of the two.
+func visibleReservedWhere(kindExpr, address, param string) string {
+	return `not exists (select 1 from graph_nodes reserved_node where reserved_node.kind = ` + kindExpr +
+		` and reserved_node.id = ` + address + ` and reserved_node.visibility = '` + graphstore.VisibilityAuthor +
+		`' and not ` + graphstore.AuthorIsSQL(`reserved_node.made_by`, param) + `)`
 }

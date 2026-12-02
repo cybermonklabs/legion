@@ -110,10 +110,11 @@ func oneRowPerNode(own string) string {
 // ownDocuments is the issue's own documents both statements of the read start from: those of the
 // issue whose key is $1 that the acting person, whose credential is $2, may see. A document
 // reserved for another author is no source of the out statement and no target of the in
-// statement, so it is neither a link's via nor reached through one (VisibleKind).
+// statement, so it is neither a link's via nor reached through one (VisibleKindReserved, the
+// rendering both statements bind: visibleReservedWhere).
 func ownDocuments() string {
 	return `own_documents as (
-			select a.id, a.ref_key from artifacts a where a.issue_key = $1 and ` + VisibleKind("artifact", "a.ref_key", "$2") + `
+			select a.id, a.ref_key from artifacts a where a.issue_key = $1 and ` + VisibleKindReserved("artifact", "a.ref_key", "$2") + `
 		)`
 }
 
@@ -157,12 +158,12 @@ func ownDocuments() string {
 // A link is read only where the acting person may see both its ends. Its source is content of
 // the issue they may see (ownDocuments, and each item kind's items by that kind's predicate), and
 // a link a block holds counts only while they may see that block too; its target, as the link
-// spells it, is held to the predicate of its kind (VisibleEnd), so a link into a block they may
-// not see adds neither a kind nor a via to its document's row. The node the target counts as is
-// held to its predicate by the loader that names it (Closure, resolveNodes). The statement is
-// rendered at its first use and not as the variable is initialized, because the predicates it
-// binds read the registry, which init fills after every variable of the package (nodeRegistry):
-// rendered before that, every predicate would be `false` and the read empty.
+// spells it, is held to the predicate of its kind (VisibleEndReserved), so a link into a block
+// they may not see adds neither a kind nor a via to its document's row. The node the target
+// counts as is held to its predicate by the loader that names it (Closure, resolveNodes). The
+// statement is rendered at its first use and not as the variable is initialized, because the
+// predicates it binds read the registry, which init fills after every variable of the package
+// (nodeRegistry): rendered before that, every predicate would be `false` and the read empty.
 var linksOutQuery = sync.OnceValue(func() string {
 	ownItems := make([]string, 0, len(itemKinds))
 	sources := []string{`select 'artifact', o.id::text from own_documents o`}
@@ -174,14 +175,14 @@ var linksOutQuery = sync.OnceValue(func() string {
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id from block_refs r
 				where r.artifact_id = o.id and ` + blockRefListed("r") + `
-				  and ` + VisibleKind("block", "r.from_node", "$2") + `
+				  and ` + VisibleKindReserved("block", "r.from_node", "$2") + `
 				offset 0
 			) r`}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		own := `own_` + tables.items
 		ownItems = append(ownItems, own+` as (
-			select x.id from `+tables.items+` x where x.issue_key = $1 and `+VisibleKind(string(item), "x.id::text", "$2")+`
+			select x.id from `+tables.items+` x where x.issue_key = $1 and `+VisibleKindReserved(string(item), "x.id::text", "$2")+`
 		)`)
 		sources = append(sources, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		if item.refsHoldBlockLinks() {
@@ -193,7 +194,7 @@ var linksOutQuery = sync.OnceValue(func() string {
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id from `+itemBlockLinks(item)+`
 				where r.`+tables.item+` = o.id and `+itemBlockCurrent+`
-				  and `+VisibleKind(item.BlockKind(), "r.from_node", "$2")+`
+				  and `+VisibleKindReserved(item.BlockKind(), "r.from_node", "$2")+`
 				offset 0
 			) r`)
 	}
@@ -231,7 +232,7 @@ var linksOutQuery = sync.OnceValue(func() string {
 			` + itemBlockHeld + `
 			where (` + documentTarget + ` or r.to_kind not in ('artifact', 'block'))
 			  and (r.to_kind not in ` + itemBlockKinds + ` or item_block.id is not null)
-			  and ` + VisibleEnd("r.to_kind", "r.to_id", true, "$2") + `
+			  and ` + VisibleEndReserved("r.to_kind", "r.to_id", true, "$2") + `
 		)` + oneRowPerNode(`own`)
 })
 
@@ -260,24 +261,24 @@ var linksOutQuery = sync.OnceValue(func() string {
 // A link is read only where the acting person may see both its ends. Its target is one of the
 // targets they may see, each held to the predicate of its kind, so a node that links into content
 // of the issue reserved for another author is not listed through it; its source is held to the
-// predicate of the node it counts as (VisibleEnd), and a link a block holds counts only while
-// they may see that block too. It is rendered at its first use, as linksOutQuery is.
+// predicate of the node it counts as (VisibleEndReserved), and a link a block holds counts only
+// while they may see that block too. It is rendered at its first use, as linksOutQuery is.
 var linksInQuery = sync.OnceValue(func() string {
 	targets := []string{
-		`select 'issue', $1::text where ` + VisibleKind("issue", "$1::text", "$2"),
+		`select 'issue', $1::text where ` + VisibleKindReserved("issue", "$1::text", "$2"),
 		`select 'artifact', o.ref_key from own_documents o`,
 		`select 'block', d.node_id from own_documents o join document_blocks d on d.artifact_id = o.id
-			where ` + VisibleKind("block", "d.node_id", "$2"),
+			where ` + VisibleKindReserved("block", "d.node_id", "$2"),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		visibleItem := VisibleKind(string(item), "x.id::text", "$2")
+		visibleItem := VisibleKindReserved(string(item), "x.id::text", "$2")
 		targets = append(targets,
 			`select '`+string(item)+`', x.id::text from `+tables.items+` x where x.issue_key = $1 and `+visibleItem,
 			`select '`+item.BlockKind()+`', b.node_id
 			from `+tables.items+` x join `+tables.blocks+` b on b.`+tables.item+` = x.id
 			where x.issue_key = $1 and `+itemBlockCurrent+` and `+visibleItem+`
-			  and `+VisibleKind(item.BlockKind(), "b.node_id", "$2"))
+			  and `+VisibleKindReserved(item.BlockKind(), "b.node_id", "$2"))
 	}
 	// byTarget reads the links of from, its link table aliased r, that end at a target of each
 	// kind of keys and meet condition, as rows of their source node (columns), their kind and
@@ -302,12 +303,12 @@ var linksInQuery = sync.OnceValue(func() string {
 		byTarget(`'artifact', src.ref_key, r.kind, r.to_kind, r.to_id`,
 			`block_refs r
 				cross join lateral (select a.ref_key from artifacts a where a.id = r.artifact_id limit 1) src`,
-			blockRefListed("r")+` and `+VisibleKind("block", "r.from_node", "$2")),
+			blockRefListed("r")+` and `+VisibleKindReserved("block", "r.from_node", "$2")),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		links = append(links, byTarget(`'`+string(item)+`', r.`+tables.item+`::text, r.kind, r.to_kind, r.to_id`,
-			itemBlockLinks(item), itemBlockCurrent+` and `+VisibleKind(item.BlockKind(), "r.from_node", "$2")))
+			itemBlockLinks(item), itemBlockCurrent+` and `+VisibleKindReserved(item.BlockKind(), "r.from_node", "$2")))
 	}
 	return `
 		with ` + ownDocuments() + `,
@@ -329,7 +330,7 @@ var linksInQuery = sync.OnceValue(func() string {
 			from links r
 			` + itemBlockHeld + `
 			where r.node_id is not null
-			  and ` + VisibleEnd("r.node_kind", "r.node_id", true, "$2") + `
+			  and ` + VisibleEndReserved("r.node_kind", "r.node_id", true, "$2") + `
 		)` + oneRowPerNode(`targets`)
 })
 
@@ -371,8 +372,9 @@ type linkRow struct {
 //
 // It answers for who: a link whose source or target who may not see is no link of the read, so a
 // node is never listed through, or named as the via of, a node reserved for another author, and
-// such a node is never listed itself, since resolveNodes names only the nodes who may see
-// (VisibleKind, VisibleEnd).
+// such a node is never listed itself, since resolveNodes names only the nodes who may see. The
+// out and in statements bind the probe of the reserved nodes alone (VisibleKindReserved,
+// VisibleEndReserved), and resolveNodes' loaders the registry's other rendering (VisibleKind).
 func Closure(ctx context.Context, q Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	tagged := taggedQueryer{q}
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), who, issueKey)

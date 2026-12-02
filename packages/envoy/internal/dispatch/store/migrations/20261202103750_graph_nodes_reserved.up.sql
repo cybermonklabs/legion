@@ -1,0 +1,30 @@
+-- pgmigrate:non-transactional
+-- 20261202103750_graph_nodes_reserved.up.sql
+--
+-- The index of the nodes reserved for their author (dispatch://INFRA-7284, the architect's
+-- decision D10). The references reads - the closure's out and in statements and the graph's edge
+-- read (refs' linksOutQuery, linksInQuery and readEdgeRows) - test each end of each link they
+-- read with the probe of the reserved nodes alone (refs' visibleReservedWhere): `not exists` a
+-- row of graph_nodes keyed on the node's (kind, id) with `visibility = 'author'` whose made_by is
+-- not the reader. No writer outside tests sets `author`, so `project` is every node Dispatch
+-- writes today, and the probe the other rendering makes (refs' visibleWhere) of graph_nodes'
+-- primary key finds, for each link, a node every reader sees and reads its row to say so.
+--
+-- The predicate is the probe's own `visibility = 'author'`, written into each statement as a
+-- literal, so the planner proves the index from it under a generic plan too, and the key is the
+-- probe's (kind, id). It holds one row for each node an author reserved, which no writer outside
+-- tests makes today, so the probe of a node no author reserved reads an empty range of it; made_by
+-- is included so the author test of a reserved node is answered from the index as well. A node
+-- enters it only when a write reserves it, which costs a write to this index on those writes
+-- alone.
+--
+-- It is built `concurrently`, outside the runner's transaction, because graph_nodes is written
+-- by every write that states a node, and a table past the census limit takes a new index only
+-- this way (store/README.md, "A table past the census limit still takes a new index"). A plain
+-- build holds SHARE on it for one read of the table, which blocks every one of those writes until
+-- it ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits
+-- on, at the cost of two passes over the table and a wait for the transactions already open. A
+-- failed build leaves an INVALID index of this name on graph_nodes, which the runner drops with
+-- DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+create index concurrently if not exists graph_nodes_reserved on graph_nodes (kind, id)
+    include (made_by) where visibility = 'author';
