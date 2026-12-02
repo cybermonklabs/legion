@@ -10,8 +10,9 @@ import (
 )
 
 // passMoves is what one admission pass did with the cap's slots, gathered across the whole of
-// promoteHolds — its releases, its grants and every round of its promotion loop — for the one
-// record line the pass writes once its fact commits (logPassMoves; the line's types are
+// promoteHolds — its releases, its grants and every round of its promotion loop — or across the
+// releases of a re-admitted root's tree during a pause (releaseTreeSlots), for the one record line
+// the pass writes once its fact commits (logPassMoves; the line's types are
 // record/pass_record.go's). The per-slot lines (logSlot) say which slots moved, and only this one
 // says why and which candidates of the line the pass went past.
 type passMoves struct {

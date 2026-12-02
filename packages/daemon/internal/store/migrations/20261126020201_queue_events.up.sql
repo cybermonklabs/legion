@@ -31,8 +31,9 @@
 --
 -- The outbox kind that reads a pull request's timeline after a queue move, queue_timeline_read,
 -- is admitted by 20261126190955_outbox_kinds_with_the_queue_timeline_read and then, after
--- 20261129041016_drop_merge_holds and 20261201022639_project_controller_publish, by
--- 20261201195152_outbox_kinds_with_the_queue_timeline_read_again, whose list is the last on every
+-- 20261129041016_drop_merge_holds, 20261201022639_project_controller_publish,
+-- 20261201223437_done_by_checks and 20261201223438_merged_new_work, by
+-- 20261202091500_outbox_kinds_with_the_queue_timeline_read_again, whose list is the last on every
 -- database. This migration writes no list, so its way back and its roll forward leave the kind
 -- check as it stands.
 --

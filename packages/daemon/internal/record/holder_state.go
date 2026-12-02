@@ -149,10 +149,9 @@ func KnownTime(at time.Time) *time.Time {
 // HolderClaim is one role of a slot holder as the holder's state reads it: whose claim it is, the
 // state it stands in, the times that state is dated by, and when a start of the role that is on
 // its way was queued. The admission pass reads these from the store's own narrow read
-// (Store.HolderClaims) for the tick notice, and the state's projection builds them from the
-// claims it already holds (HolderClaimsOf) unless its caller read them through that same
-// statement, so the two read a holder from one shape. A time the record does not hold is the
-// zero time.
+// (Store.HolderClaims) for the tick notice, and the state's caller reads them through that same
+// statement for the state's projection (projection.Inputs.HolderClaims), so the two read a holder
+// from one shape. A time the record does not hold is the zero time.
 //
 // A role the outbox holds a start of and the record holds no claim of yet is one too: a first
 // start no lane has run, or one waiting behind its issue's branch, on its backoff or under a
@@ -200,8 +199,8 @@ type HolderClaim struct {
 	StoppedAt time.Time
 }
 
-// HolderClaimsOf is claims as a slot holder's state reads them, for a caller that already holds
-// whole claims: the state's projection, given every claim of its snapshot (projection.Project).
+// HolderClaimsOf is claims as a slot holder's state reads them, for a caller that holds only
+// whole claims: a test that hands a projection its holders' claims (projection.Inputs.HolderClaims).
 // A claim on no issue, the project's controller's, is read too and matches no holder. It reads no
 // outbox row and no resume, so each claim's StartQueuedAt and WakeAt are the zero time and no role
 // without a claim is read: a claim not yet ready is dated by its QueuedAt alone.

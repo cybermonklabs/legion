@@ -11,8 +11,8 @@ import (
 )
 
 // A confirmed conflict in testing or reviewing, on a base whose ruleset requires a current head,
-// leaves the tester's and the reviewer's round to go on at the head, as the daemon does since
-// cybermonklabs/legion#6233: nothing is asked and nothing moves (classify.ConflictDefersForRound).
+// leaves the tester's and the reviewer's round to go on at the head: nothing is asked and nothing
+// moves (classify.ConflictDefersForRound).
 func TestAConflictInTheRoundIsLeftToTheRound(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Testing, phase.Reviewing} {
@@ -67,8 +67,8 @@ func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	}
 }
 
-// The daemon since cybermonklabs/legion#6233 excuses from the pair's count, its hooks and
-// review_round_cap only a move with an open ask of a merge forward (workflow's openMergeForHead).
+// The daemon excuses from the pair's count, its hooks and review_round_cap only a move with an
+// open ask of a merge forward (workflow's openMergeForHead).
 // The record holds the conflict confirmed from implementing with no ask (marksConflicting), then
 // the tester fails the head and, at it again, the review App requests changes: the fail counts
 // its pair and fires the hook, and the round counts toward the cap, which tells the architect once.

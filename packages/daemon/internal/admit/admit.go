@@ -305,9 +305,9 @@ func (a *Admission) recordP0BoundChange(ctx context.Context, tx pgx.Tx, change s
 	return nil
 }
 
-// The lines of R10's starts: each start outside the cap (P0StartLine), and each issue that would
-// start outside the cap held at the P0 bound (P0BoundRefusalLine), each with the P0 holders, the
-// other holders, the cap and the bound (boundWords).
+// The lines of the starts of P0 issues outside the cap: each such start (P0StartLine), and each
+// issue that would start outside the cap held at the P0 bound (P0BoundRefusalLine), each with the
+// P0 holders, the other holders, the cap and the bound (boundWords).
 const (
 	P0StartLine        = "admission starts a P0 issue outside the cap"
 	P0BoundRefusalLine = "admission holds a P0 issue at the P0 bound"
@@ -2319,7 +2319,9 @@ func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate
 // held there (Waiting's queued-root loop), so only the tree's own root coming back reaches this.
 // Each release is logged with the slots the project holds after it, lowered in slot order, as
 // releaseSlots logs its own; the count is read here, where every caller of logSlot counts, and
-// only when something was released.
+// only when something was released. The releases are a pass's moves of their own, so they also
+// write the record line of a pass that took slots back (logPassMoves), each slot taken back for
+// the re-admission (record.TakenRootReadmitted): the paused project's own pass moves nothing.
 func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) error {
 	released, err := a.store.ReleaseTreeSlots(ctx, tx, tree)
 	if err != nil || len(released) == 0 {
@@ -2329,9 +2331,13 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 	if err != nil {
 		return err
 	}
+	var moves passMoves
 	for i, key := range released {
-		a.logSlot(ctx, "released", key, len(own)+len(released)-1-i)
+		inUse := len(own) + len(released) - 1 - i
+		a.logSlot(ctx, "released", key, inUse)
+		moves.take(key, record.TakenRootReadmitted, inUse)
 	}
+	a.logPassMoves(ctx, &moves)
 	return nil
 }
 
@@ -2779,12 +2785,13 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // whose worker has lost its task, and at every tree a step that left gates.design released
 // (record.Waiting's LineFirstPhase).
 //
-// It is also every path that moves one of the cap's slots, so it writes the record of the pass
-// (passMoves): each slot the releases take back and the promotion gives out, and each candidate
-// the promotion passes over, in one line once the fact commits where any slot moved
-// (logPassMoves), whichever return ends the pass. A pass that ends with no error tells the
-// admission's pass observer of its kind once its fact commits (observePass), a test seam the
-// daemon registers none of.
+// It is also every path but one that moves one of the cap's slots, so it writes the record of the
+// pass (passMoves): each slot the releases take back and the promotion gives out, and each
+// candidate the promotion passes over, in one line once the fact commits where any slot moved
+// (logPassMoves), whichever return ends the pass. The one other path is the release of a
+// re-admitted root's tree while its project is paused, which writes a line of its own
+// (releaseTreeSlots). A pass that ends with no error tells the admission's pass observer of its
+// kind once its fact commits (observePass), a test seam the daemon registers none of.
 func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind, firing time.Time) (int, []string, error) {
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
@@ -3417,15 +3424,15 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 
 // capHold is why the cap's half holds entry, the word the pass's record gives for it, and "" where
 // the cap lets it through (capLets). A cap that admits nothing holds every entry. An entry that
-// takes no slot is never held. An entry that starts outside the cap is held by the P0 bound
-// alone, at every kind of pass. Any other entry below P0 that takes a slot is decided by the rule's
-// own half of admission by signals (record.SlotRule.SignalsLet) where the pass was given a snapshot
-// (UseSignals), which holds it at a tick's pass (record.PassedTick), by a signal over its limit
-// (record.PassedSignal) or by the holders the cap counts at the ceiling or the allowance
+// takes no slot is never held. An entry that starts outside the cap is held by the P0 bound alone
+// (record.PassedP0Bound), at every kind of pass. Any other entry below P0 that takes a slot is
+// decided by the rule's own half of admission by signals (record.SlotRule.SignalsLet) where the
+// pass was given a snapshot (UseSignals), which holds it at a tick's pass (record.PassedTick), by
+// a signal over its limit (record.PassedSignal) or by the holders the cap counts at the ceiling
 // (record.PassedCap); without one, and for a P0 entry the cap counts under a rule that starts none
-// outside it (record.BelowP0), it starts while the holders the cap counts leave a row free, as
-// before (S4: a P0 issue starts as it does with the rule off). It gives no slot back: a holder is
-// never judged here.
+// outside it (record.BelowP0), it starts while the holders the cap counts leave a row free (S4: a
+// P0 issue starts as it does with the rule off). It gives no slot back: a holder is never judged
+// here.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
 	if a.cap <= 0 {
 		return record.PassedCap
@@ -3438,7 +3445,7 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 		if gate.p0Bound == nil || held.P0 < *gate.p0Bound {
 			return ""
 		}
-		return record.PassedCap
+		return record.PassedP0Bound
 	}
 	capped := rule.CapCounted(held)
 	if gate.bySignals && record.BelowP0(entry.Issue) {

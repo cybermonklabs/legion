@@ -1,6 +1,6 @@
 // The slots reading reads a holder as working while a start or a task of one of its roles is on
 // its way, from the moment that start was queued, and as stopped only where nothing will wake it
-// (#4771's spec, R6: "`working`: a role of the issue is in a turn, or a start or a
+// (the spec: "`working`: a role of the issue is in a turn, or a start or a
 // task of one of its roles is on its way. Its time is the start of the oldest open turn, or the
 // time the start was queued", "`stopped`: ... nothing will wake it" and "`idle`: each other holder:
 // no turn, nothing on its way and no named wait"). Each row is one place the daemon keeps a start

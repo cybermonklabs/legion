@@ -108,7 +108,7 @@ func TestDecodeSignalInputs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode pr-merged: %v", err)
 		}
-		want := PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured"}
+		want := PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured", Base: "main"}
 		if !reflect.DeepEqual(got.Fact, want) {
 			t.Fatalf("fact = %#v, want %#v", got.Fact, want)
 		}

@@ -31,8 +31,10 @@ body: |-
   counts of the entries and the exits kept of it, which the six-hour delete of its events does not
   remove, and `signal_inputs.read_error`, and its header carries the way back; a second migration
   adds the `queue_timeline_read` outbox kind to the outbox's kind check, and a third,
-  `20261201195152`, above every other list of that check, writes it again after the list of
-  `20261129041016_drop_merge_holds`, which names no `queue_timeline_read`, with the kind added.
+  `20261202091500`, above every other list of that check, writes it again after the lists of
+  `20261129041016_drop_merge_holds`, `20261201022639_project_controller_publish`,
+  `20261201223437_done_by_checks` and `20261201223438_merged_new_work`, none of which names
+  `queue_timeline_read`, with the kind added.
   Each of those two carries a way back in its header too, which deletes its version row so that
   the roll forward writes its list again. The first one's way back deletes that kind's rows.
 

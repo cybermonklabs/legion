@@ -1,5 +1,5 @@
 // The booted-daemon proofs that the slots reading reads a holder whose architect's start is on its
-// way as working, dated from the moment its start was queued (#4771's spec, R6:
+// way as working, dated from the moment its start was queued (the spec:
 // "`working`: a role of the issue is in a turn, or a start or a task of one of its roles is on its
 // way. Its time is the start of the oldest open turn, or the time the start was queued", and
 // "`idle`: each other holder: no turn, nothing on its way and no named wait"). A Sandbox launch

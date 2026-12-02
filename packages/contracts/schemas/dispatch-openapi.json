@@ -8756,7 +8756,7 @@
     },
     "/api/v1/issues/{key}/steps": {
       "get": {
-        "description": "The tasks of the issue's workflow and every run of their steps: {issue, tasks: [{task, needs, planned?, steps}]}. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not: needs is the ids of the tasks of that plan the task needs, as the plan's node records them ([] for a task that needs none), and null where the node recorded none: a daemon of the release before wrote that plan, or a Dispatch of the release before took the write and dropped its needs, which no later write at the same version puts back; planned is each step the plan gives it, {step, name, state}: its place from 1, its role or role:key, and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. Then each other task with a run, in the order of its first run, with null needs and no planned. The read takes the plan node and the runs alone, and reads no document. Each task's runs come in the order they ran, each step {id, issue, task, step, kind, role, type, agent, session, model, set_model, answers, generation, attempt, started_at, ended_at, result, returned_to, report, rating, rating_reason, experiment, variant}, its attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, and experiment and variant the experiment a draw put the issue in and the variant it drew there, each null where the run holds none. model is the model that answered the agent last, and set_model the model its role set, \"\" for none. answers lists each model that answered, each {model, calls}, null where the record does not know them, and [] for a run with no call. A closed issue's read too, an issue with no plan and no run reads with tasks [], and a key no issue carries is 404 NOT_FOUND, as the issue's own read answers it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The tasks of the issue's workflow and every run of their steps: {issue, tasks: [{task, needs, planned?, steps}]}. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not: needs is the ids of the tasks of that plan the task needs, as the plan's node records them ([] for a task that needs none), and null where the node recorded none: a daemon of the release before wrote that plan, or a Dispatch of the release before took the write and dropped its needs, which no later write at the same version puts back; planned is each step the plan gives it, {step, name, state}: its place from 1, its role or role:key, and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. Then each other task with a run, in the order of its first run, with null needs and no planned. The read takes the plan node and the runs alone, and reads no document. Each task's runs come in the order they ran, each step {id, issue, task, step, kind, role, type, agent, session, model, set_model, answers, generation, attempt, started_at, ended_at, result, returned_to, report, rating, rating_reason, experiment, variant, start_commit, end_commit, fix_check}, its attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, start_commit and end_commit the commits the task's head was at when the run started and when it ended, and fix_check, a step's alone, the block id of the CI check a fix run fixes, each null where the record holds none. model is the model that answered the agent last, and set_model the model its role set, \"\" for none. answers lists each model that answered, each {model, calls}, null where the record does not know them, and [] for a run with no call. A closed issue's read too, an issue with no plan and no run reads with tasks [], and a key no issue carries is 404 NOT_FOUND, as the issue's own read answers it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1IssuesByKeySteps",
         "parameters": [
           {
@@ -8858,6 +8858,89 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StepRecord"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v1/issues/{key}/steps/{id}/commit-set": {
+      "put": {
+        "description": "Write the commits of one run of one step {actor, start_commit?, end_commit?, fix_check?, task?, step?, kind?, role?, type?, agent?, generation?}, one declaration that /api/v1 and /api/v2 serve and answer alike: start_commit and end_commit are the commits the run's task's head was at when the run started and when it ended, each 40 lowercase hexadecimal digits, and fix_check is the block id of the CI check a fix run fixes, which only a run of kind step names. The Legion daemon writes them under the id of the run, with the fields of its identity PUT /issues/{key}/steps/{id} takes, which make the record where the run's start and end have not landed yet; each field the record does not hold yet is set and every field it holds is left, so each is written once and lands before or after the run's start and end, and a field left out, null or empty states nothing. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before the airlock a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes it too, and no write appends an issue event. Answers 200 the record as it stands after the write, attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, and start_commit, end_commit and fix_check the commits the run's task's head was at when it started and when it ended and the block id of the CI check a fix run fixes, each null where the run holds none; a body every field of which the record holds as sent answers the record and writes nothing. A commit outside its form and a fix_check of a record of kind retro or merge, by the kind the body names or the kind the record holds, are 400 STEP_INPUT naming the field, and a fix_check holding U+0000 is 400 NUL_CHARACTER; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, a write that names no identity to an id no record has 404 STEP_NOT_FOUND, and an issue that does not exist 404 ISSUE_NOT_FOUND.",
+        "operationId": "putApiV1IssuesByKeyStepsByIdCommitSet",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepCommitsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
                 }
               }
             }
@@ -12622,7 +12705,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
                 }
               }
             }
@@ -12687,7 +12777,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
                 }
               }
             }
@@ -13072,7 +13169,7 @@
     },
     "/api/v1/projects/{key}/plans": {
       "get": {
-        "description": "Each finished issue of the project, one whose status is done and whose closed_at is set, newest close first, its close within [since, until) where ?since= and ?until= (RFC 3339) name either bound: {project, issues: [{issue, title, closed_at, plan, ratings, started_at, ended_at, duration_seconds, failed_steps, experiment, variant, set_model_steps}]}. ?planned_or_rated=true keeps only an issue with a plan or at least one rating, and false, or an absent or blank one, keeps every issue. ?limit= (1 to 100) answers at most that many, the newest close first of the issues the window and planned_or_rated keep, and an absent or blank one bounds nothing; the read keeps and bounds them in its statement, so it answers no row of an issue it does not list. With a limit the answer also carries total, every issue the window and planned_or_rated keep, those the limit leaves out among them, and finished_total, every finished issue of the window; without one the answer carries neither. plan is the plan of the issue's newest run as the Legion daemon wrote it {id, issue, generation, source, artifact_id, version, tasks: [{id, steps, needs}]}, each task's needs null where the write recorded none, and plan null for an issue with none; ratings is the rating of each of its retros, in the order they ran, {rating, reason, step_id, ended_at}; started_at is the earliest start of its step records, ended_at the latest end and duration_seconds the whole seconds between them, each null where no record holds one, and duration_seconds null too where that end is before that start, a time Dispatch cannot count; failed_steps counts its step records of kind step that failed; experiment and variant are the experiment a draw put the issue in and the variant it drew there, as the step records of its newest run name them, each null where they name none. set_model_steps {on, off, unknown} counts its step records that name an agent, each record in one count. on counts those that name a set model, know their counts and name no other model. off counts those that name a set model, know their counts and name another model. unknown counts every other one. It writes nothing. 404 PROJECT_NOT_FOUND for a project Dispatch does not hold, 400 INVALID_QUERY for a bound that is no RFC 3339 time or a since not before its until, a planned_or_rated other than true or false, or a limit that is neither blank nor a whole number from 1 to 100. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Each finished issue of the project, one whose status is done and whose closed_at is set, newest close first, its close within [since, until) where ?since= and ?until= (RFC 3339) name either bound: {project, issues: [{issue, title, closed_at, plan, ratings, started_at, ended_at, duration_seconds, failed_steps, experiment, variant, set_model_steps, fixes}]}. ?planned_or_rated=true keeps only an issue with a plan or at least one rating, and false, or an absent or blank one, keeps every issue. ?limit= (1 to 100) answers at most that many, the newest close first of the issues the window and planned_or_rated keep, and an absent or blank one bounds nothing; the read keeps and bounds them in its statement, so it answers no row of an issue it does not list. With a limit the answer also carries total, every issue the window and planned_or_rated keep, those the limit leaves out among them, and finished_total, every finished issue of the window; without one the answer carries neither. plan is the plan of the issue's newest run as the Legion daemon wrote it {id, issue, generation, source, artifact_id, version, tasks: [{id, steps, needs}]}, each task's needs null where the write recorded none, and plan null for an issue with none; ratings is the rating of each of its retros, in the order they ran, {rating, reason, step_id, ended_at}; started_at is the earliest start of its step records, ended_at the latest end and duration_seconds the whole seconds between them, each null where no record holds one, and duration_seconds null too where that end is before that start, a time Dispatch cannot count; failed_steps counts its step records of kind step that failed, and fixes its step records that name a fix_check, the runs that fixed a failed CI check; experiment and variant are the experiment a draw put the issue in and the variant it drew there, as the step records of its newest run name them, each null where they name none. set_model_steps {on, off, unknown} counts its step records that name an agent, each record in one count. on counts those that name a set model, know their counts and name no other model. off counts those that name a set model, know their counts and name another model. unknown counts every other one. It writes nothing. 404 PROJECT_NOT_FOUND for a project Dispatch does not hold, 400 INVALID_QUERY for a bound that is no RFC 3339 time or a since not before its until, a planned_or_rated other than true or false, or a limit that is neither blank nor a whole number from 1 to 100. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ProjectsByKeyPlans",
         "parameters": [
           {
@@ -14094,6 +14191,264 @@
           }
         },
         "x-auth": "any"
+      }
+    },
+    "/api/v1/search-records": {
+      "get": {
+        "description": "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET /api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, or answerer); a record is kept 90 days after its search. from and to are required and at most 24 hours apart: a request without both, or with a wider window, is 400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS. Each item names the search's id (the search_id its answer carried), searched_at, source, the caller as the request's access-log line names it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking request's), the words (their first 1000 UTF-16 units) and words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, page_limit and page_offset, total (null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, whether that read found hits or none; null where its meaning half did not fall back), the vector set its meaning statement read (embedder and text_version, both null where it read none or fell back), each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, null where none ran), less_embed_us (total_us less embed_us), status (ok, failed, timed_out or canceled), http_status (the status the route answered, 499 where the request's access-log line names 499, a failure that was its client's own close, null for an answerer search), pipeline_version, real_caller, its results by rank (each result's 1-based place in the answer's results plus its offset), and the hits a person opened from it, oldest first, each with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), owner {project, issue_key} and title; any other, and one gone since the search, a post its author deleted among them, names its rank alone. A record is listed, and counted in total, only where the caller may see it as it may see every other record: a record whose filters name projects only to a caller who sees each of them, and one whose search named more projects than the record keeps only to a caller who sees every project; a record that names none only to a caller that is not a restricted member; and a record of a person (a browser, a personal token, or a broker token acting for a person) or of a session only to a caller who may see that person or session; a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person (caller_kind user) or of a client that starts with dispatch/, pi-envoy/, claude-envoy/, codex-envoy/, Bun/, and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, compared as written), source, keywords_only, fallback_reason (none keeps the searches that did not fall back) and status each keep the records they name. Position: searched_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the searched_at and id of an item a page answered: after keeps the records searched after that item, oldest first, and before those searched before it, newest first where no after is given; with neither, the records come oldest first. An after or a before that is no time and id, and an after above the newest record the caller may see, are 400 POSITION_INVALID naming the parameter and searched_at,id (400 INVALID_QUERY at /api/v1). limit 1 to 500 (default 100) and offset; total the exact count of the records the window and the filters keep, whatever the position. searched_at is when the search began, and its record is stored once it has answered, up to 30s after that answer, so a read that pages to the end of a window should end that window at least the search's own time plus that long before now.",
+        "operationId": "getApiV1SearchRecords",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "caller_kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "user",
+                "session",
+                "token",
+                "service",
+                "broker-token",
+                "shared-token",
+                "anonymous"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "/api/v1/search",
+                "/api/v1/search/results",
+                "/api/v2/search-results",
+                "answerer"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "keywords_only",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "fallback_reason",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "no_embedder",
+                "embed_timeout",
+                "embed_cancelled",
+                "embed_failed",
+                "meaning_timeout",
+                "none"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "ok",
+                "failed",
+                "timed_out",
+                "canceled"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "real_callers",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfSearchRecordRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
+    "/api/v1/search-records/{id}/opened-hits": {
+      "post": {
+        "description": "Record a hit the caller opened from one of its own searches, the search whose answer carried search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row for each request it takes; the command bar sends one for each result a person opens. 404 SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; each refusal stores nothing.",
+        "operationId": "postApiV1SearchRecordsByIdOpenedHits",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchOpenedHitInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchOpenedHit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "session"
       }
     },
     "/api/v1/search/coverage": {
@@ -23592,6 +23947,9 @@
           "failed_steps": {
             "type": "integer"
           },
+          "fixes": {
+            "type": "integer"
+          },
           "issue": {
             "type": "string"
           },
@@ -23646,7 +24004,8 @@
           "failed_steps",
           "experiment",
           "variant",
-          "set_model_steps"
+          "set_model_steps",
+          "fixes"
         ],
         "type": "object"
       },
@@ -28888,6 +29247,35 @@
         ],
         "type": "object"
       },
+      "PageOfSearchRecordRead": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
       "ParentStatusConflictBody": {
         "properties": {
           "code": {
@@ -31498,6 +31886,53 @@
         ],
         "type": "object"
       },
+      "SearchOpenedHit": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "search_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "search_id",
+          "rank",
+          "kind",
+          "id",
+          "opened_at"
+        ],
+        "type": "object"
+      },
+      "SearchOpenedHitInput": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "rank"
+        ],
+        "type": "object"
+      },
       "SearchOwner": {
         "properties": {
           "artifact_id": {
@@ -31555,6 +31990,277 @@
         ],
         "type": "object"
       },
+      "SearchRecordFilters": {
+        "properties": {
+          "as_of": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "number_project": {
+            "type": "string"
+          },
+          "project_count": {
+            "type": "integer"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SearchRecordOpening": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/SearchRecordOwner"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rank",
+          "opened_at"
+        ],
+        "type": "object"
+      },
+      "SearchRecordOwner": {
+        "properties": {
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "issue_key"
+        ],
+        "type": "object"
+      },
+      "SearchRecordRead": {
+        "properties": {
+          "broadened": {
+            "type": "boolean"
+          },
+          "caller_id": {
+            "type": "string"
+          },
+          "caller_kind": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "embed_us": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "embedder": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "fallback_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "filters": {
+            "$ref": "#/components/schemas/SearchRecordFilters"
+          },
+          "http_status": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "keywords_only": {
+            "type": "boolean"
+          },
+          "less_embed_us": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "opened_hits": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordOpening"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "page_limit": {
+            "type": "integer"
+          },
+          "page_offset": {
+            "type": "integer"
+          },
+          "pipeline_version": {
+            "type": "string"
+          },
+          "real_caller": {
+            "type": "boolean"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "searched_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "shape": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/SearchStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "total_us": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "words": {
+            "type": "string"
+          },
+          "words_cut": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "searched_at",
+          "source",
+          "caller_kind",
+          "caller_id",
+          "client",
+          "words",
+          "words_cut",
+          "filters",
+          "keywords_only",
+          "page_limit",
+          "page_offset",
+          "total",
+          "broadened",
+          "shape",
+          "fallback_reason",
+          "embedder",
+          "text_version",
+          "steps",
+          "total_us",
+          "embed_us",
+          "less_embed_us",
+          "status",
+          "http_status",
+          "pipeline_version",
+          "real_caller",
+          "results",
+          "opened_hits"
+        ],
+        "type": "object"
+      },
+      "SearchRecordResult": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/SearchRecordOwner"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rank"
+        ],
+        "type": "object"
+      },
       "SearchResponse": {
         "properties": {
           "degraded": {
@@ -31583,6 +32289,9 @@
               "array",
               "null"
             ]
+          },
+          "search_id": {
+            "type": "string"
           },
           "took_ms": {
             "format": "int64",
@@ -31672,6 +32381,26 @@
           "snippet",
           "rank",
           "href"
+        ],
+        "type": "object"
+      },
+      "SearchStep": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "us": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "us",
+          "outcome"
         ],
         "type": "object"
       },
@@ -32587,6 +33316,87 @@
         ],
         "type": "object"
       },
+      "StepCommitsInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "end_commit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "fix_check": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "generation": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "step",
+              "retro",
+              "merge",
+              null
+            ],
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "role": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "start_commit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "step": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "task": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "StepExperimentInput": {
         "properties": {
           "actor": {
@@ -32892,6 +33702,12 @@
           "attempt": {
             "type": "integer"
           },
+          "end_commit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "ended_at": {
             "format": "date-time",
             "type": [
@@ -32900,6 +33716,12 @@
             ]
           },
           "experiment": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "fix_check": {
             "type": [
               "null",
               "string"
@@ -32968,6 +33790,12 @@
           "set_model": {
             "type": "string"
           },
+          "start_commit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "started_at": {
             "format": "date-time",
             "type": [
@@ -33014,7 +33842,10 @@
           "rating",
           "rating_reason",
           "experiment",
-          "variant"
+          "variant",
+          "start_commit",
+          "end_commit",
+          "fix_check"
         ],
         "type": "object"
       },

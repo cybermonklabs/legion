@@ -11,20 +11,19 @@ import (
 )
 
 // UseSignals registers read, which answers the signals this pass admits below P0 by at the moment
-// of the pass (R11 and R12 of #4771's spec): the snapshot of each signal's reading and limit
-// and, for the back-off, the history of the memory guard's kills (signals.Snapshot), and whether
+// of the pass: the snapshot of each signal's reading and limit (signals.Snapshot), and whether
 // admission by signals is on. Each pass asks it once, before it judges the line (promoteHolds), so
 // a change is in force from the next pass on. The snapshot's At is the moment of the pass. read
 // reads through the pass's own transaction tx, so it sees what the fact that started the pass
 // wrote, and an error it answers ends the pass with that error, which rolls the fact back.
 //
 // Where it answers false, or no function is registered, which is the daemon's own until a person
-// turns admission by signals on, the pass admits below P0 under the cap as it always did, whatever
-// rule it judges by. Where it answers true, the pass decides each entry below P0 that takes a slot
-// of the cap by the rule's own half (record.SlotRule.SignalsLet), in the mode the rule gives for
-// the snapshot (record.SlotRule.SignalsMode). R10's start of a P0 issue outside the cap is decided
-// by the P0 bound alone, and no pass takes a slot from a holder because a signal is over its
-// limit. It is a setter rather than a parameter of New for the reason UseExperiments is.
+// turns admission by signals on, the pass admits below P0 under the cap, whatever rule it judges
+// by. Where it answers true, the pass decides each entry below P0 that takes a slot of the cap by
+// the rule's own half (record.SlotRule.SignalsLet), in the mode the rule gives for the snapshot
+// (record.SlotRule.SignalsMode). The start of a P0 issue outside the cap is decided by the P0
+// bound alone, and no pass takes a slot from a holder because a signal is over its limit. It is a
+// setter rather than a parameter of New for the reason UseExperiments is.
 func (a *Admission) UseSignals(read func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)) {
 	a.signalRead = read
 }

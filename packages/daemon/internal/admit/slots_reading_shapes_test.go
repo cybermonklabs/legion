@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The slots reading (spec R6) names the shapes a deployment reported where they stand. A tree root
+// The slots reading names the shapes a deployment reported where they stand. A tree root
 // in implementing whose implementer is idle with no pending task, holding its slot while its
 // children run and one more child is open, stops its phase and waits on its children in
 // awaiting_children with no slot. A root in awaiting_person, on an ask or on its design gate,
@@ -27,7 +27,7 @@ import (
 // before, and ACME-6, a root in awaiting_person on its design gate's version 1 since two hours
 // before, hold slots and have no claim in a turn.
 //
-// An open Dispatch child stops the phase under way (cybermonklabs/legion#4592): ACME-4, open, holds
+// An open Dispatch child stops the phase under way: ACME-4, open, holds
 // ACME-1's next start, so the tick's pass moves ACME-1 into awaiting_children (admit's
 // childrenWaits) and the release frees its slot, awaiting_children keeping none: 4 of 5 in use,
 // ACME-2 and ACME-3 working and ACME-5 and ACME-6 person. ACME-1 holds no slot and stands in no

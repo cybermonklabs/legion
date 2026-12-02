@@ -30,11 +30,12 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // which admission by signals adds, and project_controller_publish, which the later publication
 // migration 20261201022639 admits: no other kind this release queues is refused, and no kind it
 // cannot run is admitted. After 20261201022639 the check admits the lanes' kinds but
-// queue_timeline_read, and after 20261201195152, which writes the list of 20261201022639 with
-// queue_timeline_read added, exactly the lanes' kinds. Its way back, the last paragraph of the
-// migration's header (migrations.WayBack), writes the check again with merge_holds_changed, which
-// the release before queues at each change of the document, and deletes the migration's version
-// row, so the roll-forward applies the file again and deletes what that release queued.
+// queue_timeline_read, and after 20261202091500, which writes the list of 20261201223438 with
+// queue_timeline_read added, the lanes' kinds plus the three of verifyingOutboxKinds. Its way
+// back, the last paragraph of the migration's header (migrations.WayBack), writes the check again
+// with merge_holds_changed, which the release before queues at each change of the document, and
+// deletes the migration's version row, so the roll-forward applies the file again and deletes what
+// that release queued.
 func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -126,7 +127,12 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	migrateThrough(t, store, projectControllerPublishVersion)
 	requireAdmittedKinds("after the project controller publication migration", lanesBut(record.OutboxKindQueueTimelineRead))
 	migrateThrough(t, store, queueTimelineReadAgainVersion)
-	requireAdmittedKinds("after 20261201195152", lanesBut())
+	head := lanesBut()
+	for _, kind := range verifyingOutboxKinds {
+		head = append(head, string(kind))
+	}
+	slices.Sort(head)
+	requireAdmittedKinds("after 20261202091500", head)
 }
 
 // admittedOutboxKinds is each kind the outbox's kind check names, in the order

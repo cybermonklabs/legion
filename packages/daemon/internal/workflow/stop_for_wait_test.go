@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// R2: an open Dispatch child of a started parent stops the phase under way
-// (cybermonklabs/legion#4592). It holds the start the tester's pass raises, and the parent moves
-// into awaiting_children holding it, and the admission pass's stop of a parent in the middle of
-// its phase moves it too. At admitted, the architect's own phase, the stop moves no parent, since
-// an open child holds no first phase of a started parent (record.OpenChildHolds).
+// An open Dispatch child of a started parent stops the phase under way. It holds the start the
+// tester's pass raises, and the parent moves into awaiting_children holding it, and the admission
+// pass's stop of a parent in the middle of its phase moves it too. At admitted, the architect's
+// own phase, the stop moves no parent, since an open child holds no first phase of a started
+// parent (record.OpenChildHolds).
 func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

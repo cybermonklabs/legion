@@ -76,8 +76,7 @@ type LiveReading struct {
 }
 
 // Snapshot is the reading as a pass admits by it: the mode signals.Ceiling while admission by
-// signals is on and signals.Off while it is off, never signals.Backoff, and each series' value and
-// limit.
+// signals is on and signals.Off while it is off, and each series' value and limit.
 func (r LiveReading) Snapshot() signals.Snapshot {
 	snapshot := signals.Snapshot{At: r.At, Readings: make(map[string]signals.Reading, len(r.Series))}
 	if r.On {

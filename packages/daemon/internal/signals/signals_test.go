@@ -38,7 +38,7 @@ func TestAValueBindsOnlyWhereRecordedAndAtOrAboveItsLimit(t *testing.T) {
 }
 
 // A signal that is not recorded and a signal with no limit hold no start, and the ones that do are
-// named in R11's order.
+// named in the order Names gives them.
 func TestASignalWithNoRecordOrNoLimitHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	s := Snapshot{Readings: map[string]Reading{
@@ -61,8 +61,8 @@ func TestASignalWithNoRecordOrNoLimitHoldsNoStart(t *testing.T) {
 	}
 }
 
-// Names is R11's five signals in its order, a fresh list each time: the provider's signal is its
-// headroom alone, and its refusals are none.
+// Names is the spec's five signals in its order, a fresh list each time: the provider's signal is
+// its headroom alone, and its refusals are none.
 func TestNamesAreR11sSignalsInItsOrder(t *testing.T) {
 	t.Parallel()
 	want := []string{"idle", "queue", "provider", "kills", "approvals"}
@@ -76,10 +76,10 @@ func TestNamesAreR11sSignalsInItsOrder(t *testing.T) {
 	}
 }
 
-// The provider's refusals hold no start (spec R11, v52): a reading a caller names "refusals", far
+// The provider's refusals hold no start: a reading a caller names "refusals", far
 // above any limit the refusals ever had, holds nothing at any kind of pass that admits by signals,
-// under the cap as a ceiling or under the back-off, beside kills under their limit; the kills at
-// their limit still hold the start.
+// under the cap as a ceiling, beside kills under their limit; the kills at their limit still hold
+// the start.
 func TestRecordedRefusalsHoldNoStart(t *testing.T) {
 	t.Parallel()
 	snapshot := func(kills float64) Snapshot {
@@ -91,7 +91,7 @@ func TestRecordedRefusalsHoldNoStart(t *testing.T) {
 	if held := snapshot(1).Holding(); len(held) != 0 {
 		t.Errorf("the signals that hold a start = %v, want none: the refusals are no signal, and the kills are under their limit", held)
 	}
-	for _, mode := range []Mode{Ceiling, Backoff} {
+	for _, mode := range []Mode{Ceiling} {
 		for _, kind := range []PassKind{PassEvent, PassDeadline} {
 			if got := Decide(mode, kind, snapshot(1), 1, 3); got != Starts {
 				t.Errorf("under %q at a pass of %q, a million refusals and kills under their limit decide %q, want %q", mode, kind, got, Starts)
@@ -325,60 +325,9 @@ func TestAnAskCountsWhereItWaitsOnTheDefaultAssignee(t *testing.T) {
 	}
 }
 
-// The back-off folds each setback, a kill, at 90% in integers, rounded down and at least 1, and the
-// allowance rises by 1 for each whole quiet hour since the last, up to the ceiling.
-func TestTheBackoffAllowanceFoldsEachSetbackAndRisesOnQuietHours(t *testing.T) {
-	t.Parallel()
-	setback := func(hour, minute int, count int64) Setback { return Setback{At: clock(hour, minute), Count: count} }
-	for _, tc := range []struct {
-		name     string
-		ceiling  int
-		setbacks []Setback
-		now      time.Time
-		want     int
-	}{
-		{"no setback: the ceiling", 3, nil, clock(10, 0), 3},
-		{"allowance 3 and a kill gives 2", 3, []Setback{setback(10, 0, 1)}, clock(10, 0), 2},
-		{"allowance 2 and another gives 1", 3, []Setback{setback(10, 0, 1), setback(10, 5, 1)}, clock(10, 5), 1},
-		{"allowance 1 and a third kill stays 1", 3, []Setback{setback(10, 0, 2), setback(10, 1, 1)}, clock(10, 1), 1},
-		{"a count is that many setbacks at one moment", 3, []Setback{setback(10, 0, 2)}, clock(10, 0), 1},
-		{"90% rounded down: 10 gives 9", 10, []Setback{setback(10, 0, 1)}, clock(10, 0), 9},
-		{"90% rounded down: 9 gives 8", 10, []Setback{setback(10, 0, 2)}, clock(10, 0), 8},
-		{"90% rounded down: 8 gives 7", 10, []Setback{setback(10, 0, 3)}, clock(10, 0), 7},
-		{"allowance 2 below a ceiling of 3, an hour of quiet gives 3", 3, []Setback{setback(10, 0, 1)}, clock(11, 0), 3},
-		{"a second short of the hour", 3, []Setback{setback(10, 0, 1)}, clock(11, 0).Add(-time.Second), 2},
-		{"a rise stops at the ceiling", 3, []Setback{setback(10, 0, 1)}, clock(20, 0), 3},
-		{"the rises between two setbacks count", 3, []Setback{setback(10, 0, 1), setback(11, 30, 1)}, clock(11, 30), 2},
-		{"each quiet hour after the last raises it by one", 5, []Setback{setback(10, 0, 2)}, clock(12, 0), 5},
-		{"a setback after the pass is not yet known", 3, []Setback{setback(10, 0, 1), setback(12, 0, 1)}, clock(10, 30), 2},
-	} {
-		if got := Allowance(tc.ceiling, tc.setbacks, tc.now); got != tc.want {
-			t.Errorf("%s: the allowance is %d, want %d", tc.name, got, tc.want)
-		}
-	}
-	for _, tc := range []struct {
-		name     string
-		ceiling  int
-		setbacks []Setback
-		now      time.Time
-		want     time.Time
-	}{
-		{"the next hour after the last setback", 3, []Setback{setback(10, 0, 1)}, clock(10, 30), clock(11, 0)},
-		{"the moment of the setback itself", 3, []Setback{setback(10, 0, 1)}, clock(10, 0), clock(11, 0)},
-		{"on the hour, the hour after", 5, []Setback{setback(10, 0, 2)}, clock(11, 0), clock(12, 0)},
-		{"none at the ceiling", 3, []Setback{setback(10, 0, 1)}, clock(11, 0), time.Time{}},
-		{"none with no setback", 3, nil, clock(11, 0), time.Time{}},
-	} {
-		got, due := NextRise(tc.ceiling, tc.setbacks, tc.now)
-		if due != !tc.want.IsZero() || !got.Equal(tc.want) {
-			t.Errorf("%s: the next rise is %v, %t, want %v", tc.name, got, due, tc.want)
-		}
-	}
-}
-
 // The decision for one entry below P0: a tick lets none start under a mode, an event and a deadline
-// do while no signal that has a limit binds and the holders fill neither the ceiling nor the
-// allowance, a signal binds at its limit and not below it, and under Off every pass is the cap.
+// do while no signal that has a limit binds and the holders do not fill the ceiling, a signal binds
+// at its limit and not below it, and under Off every pass is the cap.
 func TestTheDecisionForAnEntryBelowP0ByModeAndPassKind(t *testing.T) {
 	t.Parallel()
 	killsRead := func(value Value, limit *float64) Snapshot {
@@ -389,11 +338,6 @@ func TestTheDecisionForAnEntryBelowP0ByModeAndPassKind(t *testing.T) {
 	unrecorded := killsRead(Value{Value: 9}, new(2.0))
 	unlimited := killsRead(Value{Recorded: true, Value: 9}, nil)
 	zero := killsRead(Value{Recorded: true}, new(0.0))
-	backed := func(s Snapshot, setbacks ...Setback) Snapshot {
-		s.Setbacks = setbacks
-		return s
-	}
-	kill := Setback{At: clock(10, 0), Count: 1}
 	for _, tc := range []struct {
 		name   string
 		mode   Mode
@@ -416,11 +360,6 @@ func TestTheDecisionForAnEntryBelowP0ByModeAndPassKind(t *testing.T) {
 		{"a signal with no limit", Ceiling, PassEvent, unlimited, 2, Starts},
 		{"a limit of zero on a recorded signal", Ceiling, PassEvent, zero, 0, HeldBySignal},
 		{"a snapshot with no reading", Ceiling, PassEvent, Snapshot{}, 2, Starts},
-		{"back-off after a kill, the holders at the allowance of 2", Backoff, PassEvent, backed(under, kill), 2, HeldByCap},
-		{"back-off after a kill, one holder below the allowance", Backoff, PassEvent, backed(under, kill), 1, Starts},
-		{"back-off a quiet hour later, the allowance back at 3", Backoff, PassDeadline, backed(under, Setback{At: clock(9, 30), Count: 1}), 2, Starts},
-		{"back-off with a signal over its limit", Backoff, PassEvent, binding, 0, HeldBySignal},
-		{"back-off at a tick", Backoff, PassTick, under, 0, HeldByTick},
 	} {
 		if got := Decide(tc.mode, tc.kind, tc.s, tc.capped, 3); got != tc.want {
 			t.Errorf("%s: the decision is %q, want %q", tc.name, got, tc.want)
@@ -429,7 +368,7 @@ func TestTheDecisionForAnEntryBelowP0ByModeAndPassKind(t *testing.T) {
 	if !Starts.Lets() || HeldBySignal.Lets() || HeldByTick.Lets() || HeldByCap.Lets() {
 		t.Error("only Starts lets an entry take a slot")
 	}
-	if Off.Or(Ceiling) != Ceiling || Backoff.Or(Ceiling) != Backoff || Off.Or(Off) != Off {
+	if Off.Or(Ceiling) != Ceiling || Ceiling.Or(Off) != Ceiling || Off.Or(Off) != Off {
 		t.Error("a mode a rule names wins over the snapshot's, and Off names none")
 	}
 }

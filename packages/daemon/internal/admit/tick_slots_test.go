@@ -34,7 +34,7 @@ func slotsReadingSaid(t *testing.T, reading record.SlotsReading) string {
 	return string(encoded)
 }
 
-// The controller's tick notice carries the project's slots reading (spec R6): a tick applied
+// The controller's tick notice carries the project's slots reading: a tick applied
 // through intake.ApplyFact queues a tick notice whose `slots` counts the five holders by what each
 // is doing — one at work, one held, one waiting on a person's answer to an ask, one that took its
 // slot and has had no turn yet, and one that starts outside the cap because Dispatch resolves it
@@ -127,7 +127,8 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 			t.Fatalf("read the claims: %v", err)
 		}
 		state, err := projection.Project(context.Background(), projection.Inputs{
-			Tx: tx, Store: record.NewStore(), Project: acmeProject, Steps: steps, Claims: claims, Now: fixedNow, Cap: slotCap,
+			Tx: tx, Store: record.NewStore(), Project: acmeProject, Steps: steps, Claims: claims,
+			HolderClaims: record.HolderClaimsOf(claims), Now: fixedNow, Cap: slotCap,
 		})
 		if err != nil {
 			t.Fatalf("project the state: %v", err)
