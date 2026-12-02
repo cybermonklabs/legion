@@ -986,9 +986,12 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     await expect(outlineControl(page), "the sheet left the focus off Outline").toBeFocused();
     await stays("closing the Outline sheet");
 
-    // Each control the row holds takes the margin. The menu's choices stand outside the row, in
-    // the shared panel, drawn in the body and fixed over the page, and the focus the menu takes
-    // as it opens leaves the page where it is (`stays`, above and below).
+    // Each control the row holds takes the margin. The menu's choices are no longer controls of
+    // the row: they are radios of the shared panel (`DisplayMenu`), which draws them in the body,
+    // outside the row, so the row's margin, a rule on what the row holds, does not reach them, and
+    // the panel is fixed over the page. So the page itself is read for them: each of the seven
+    // takes the focus in turn, by a focus rather than a click, which would first scroll it into
+    // view, and the page stays where it is at each (`stays`).
     await pressChooser();
     await expect(openMenu(page)).toHaveCount(1);
     const margins = await filterRow(page).evaluate((row) =>
@@ -1002,6 +1005,15 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       "a control of the view row takes no top scroll margin of minus the padding"
     ).toEqual(new Set([`-${padding}`]));
     await stays("opening the view menu again");
+    await expect(
+      presetMenu(page).getByRole("radio"),
+      "the view menu does not hold every view"
+    ).toHaveCount(PRESET_ORDER.length);
+    for (const preset of PRESET_ORDER) {
+      await presetMenuItem(page, preset).focus();
+      await expect(presetMenuItem(page, preset)).toBeFocused();
+      await stays(`a focus on ${PRESET_NAMES[preset]} in the view menu`);
+    }
   });
 });
 

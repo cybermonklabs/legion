@@ -247,6 +247,34 @@ test("inside NoTooltips a pressed page's pill with a Blocking tone keeps its sha
   }
 });
 
+// The page's pill that warns, unselected and given no tone, inside `NoTooltips`: it keeps the
+// pill's shape and its resting hairline and paper, and draws its words in the page's failed red,
+// the colours `Chip`'s own shape takes there when it warns (`pageChipColours.warning`).
+test("inside NoTooltips an unselected page's pill that warns keeps its shape and resting border and fill, its words in the failed red, as Chip's own shape does", () => {
+  const view = render(
+    <NoTooltips>
+      <Chip onClick={() => {}} pageShape="pill" selected={false} warns>
+        Planner
+      </Chip>
+      <Chip onClick={() => {}} selected={false} warns>
+        Reviewer
+      </Chip>
+    </NoTooltips>
+  );
+  try {
+    const pill = screen.getByRole("button", { name: "Planner", pressed: false });
+    expect(tokens(pill.className).sort()).toEqual(
+      tokens(`${PAGE_PILL_SHAPE} border-page-hair bg-page-paper text-page-failed`).sort()
+    );
+    const own = screen.getByRole("button", { name: "Reviewer", pressed: false });
+    expect(pageColours(own.className), "Chip's own shape's colours where it warns").toEqual(
+      pageColours(pill.className)
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 // The margin composer's Urgency row, and every chip whose host names no page shape: inside
 // `NoTooltips` it keeps `Chip`'s own shape and the size its host gives it, as outside, so the
 // row keeps its 44 px touch target, and a compact chip its 32 px from 768 px up. Only its

@@ -3061,6 +3061,7 @@ test("a reply composer remounted while its send is out shows the draft held and 
     await act(async () => sent.resolve(reply({ body: "hello" })));
     await waitFor(() => expect(field.value).toBe(""));
     await waitFor(() => expect(field.readOnly).toBe(false));
+    expect(field.disabled).toBe(false);
     expect(bodies).toEqual(["hello"]);
   } finally {
     second.unmount();
