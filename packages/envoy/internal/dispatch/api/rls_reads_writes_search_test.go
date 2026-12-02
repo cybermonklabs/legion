@@ -441,6 +441,124 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		requireNothingHidden(t, "bob's backlinks of "+open.issue, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK).Body.String(), hidden)
 		requireHolds(t, "alice's backlinks of "+open.issue, w.asOK(t, rlsOwner, http.MethodGet, target, nil, http.StatusOK).Body.String(), hush.cite)
 	})
+	t.Run("backlink_counts_held_mentions_hold_no_hidden_edge", func(t *testing.T) {
+		// BacklinkCounts' heldMentionsArm reads refs and block_refs directly under row security
+		// (countHeldByABlock) and filters surviving refs rows by VisibleEnd: a viewer who cannot
+		// see a held mention's target counts no backlink from it (bob on HUSH-1, cited by OPEN's
+		// spec and its block), a viewer who cannot see a held mention's source counts none (bob
+		// on OPEN-1 from HUSH's spec, and lena on HUSH-1 from OPEN's spec), a viewer who sees
+		// both ends counts the block link once rather than twice (alice on both), and an
+		// author-only source in a visible project (authorDoc in OPEN) is counted only by its
+		// author (alice, not bob). Both single-address and array-address shapes are checked.
+		ctx := context.Background()
+		var openSpecRef, hushSpecRef string
+		if err := w.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, open.spec).Scan(&openSpecRef); err != nil {
+			t.Fatalf("read OPEN's spec ref_key: %v", err)
+		}
+		if err := w.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, hush.spec).Scan(&hushSpecRef); err != nil {
+			t.Fatalf("read HUSH's spec ref_key: %v", err)
+		}
+		const (
+			authorDocID = "00000000-0000-4000-a200-000000000001"
+			heldHushBlk = "b-held-hush"
+			heldOpenBlk = "b-held-open"
+		)
+		openBlockNode := openSpecRef + "#" + heldHushBlk
+		hushBlockNode := hushSpecRef + "#" + heldOpenBlk
+		authorDocRef := rlsOpen + "/author-only-held-test"
+		writes := []string{
+			// Held mention with a visible source (OPEN's spec) and hidden target (HUSH-1).
+			fmt.Sprintf(`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				values ('%s', '%s', '%s', 'paragraph', 'sha', 'excerpt', 1, now())`, open.spec, heldHushBlk, openBlockNode),
+			fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+				values ('block', '%s', 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, '%s')`, openBlockNode, rlsOpen),
+			fmt.Sprintf(`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+				values ('%s', '%s', '%s', 'issue', '%s', 'mentions', 1, 'block', '%s')`, open.spec, heldHushBlk, openBlockNode, hush.issue, openBlockNode),
+			fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				values ('block', '%s', 'mentions', 'issue', '%s', now(), '{"kind":"user","id":"alice"}', 0, true)`, openBlockNode, hush.issue),
+			fmt.Sprintf(`insert into refs (from_kind, from_id, to_kind, to_id, kind)
+				values ('artifact', '%s', 'issue', '%s', 'mentions')`, open.spec, hush.issue),
+			// Held mention with a hidden source (HUSH's spec) and visible target (OPEN-1).
+			fmt.Sprintf(`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				values ('%s', '%s', '%s', 'paragraph', 'sha', 'excerpt', 1, now())`, hush.spec, heldOpenBlk, hushBlockNode),
+			fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+				values ('block', '%s', 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, '%s')`, hushBlockNode, rlsHush),
+			fmt.Sprintf(`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+				values ('%s', '%s', '%s', 'issue', '%s', 'mentions', 1, 'block', '%s')`, hush.spec, heldOpenBlk, hushBlockNode, open.issue, hushBlockNode),
+			fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				values ('block', '%s', 'mentions', 'issue', '%s', now(), '{"kind":"user","id":"alice"}', 0, true)`, hushBlockNode, open.issue),
+			fmt.Sprintf(`insert into refs (from_kind, from_id, to_kind, to_id, kind)
+				values ('artifact', '%s', 'issue', '%s', 'mentions')`, hush.spec, open.issue),
+			// Author-only unheld project document in OPEN citing OPEN-1 (guards VisibleEnd).
+			fmt.Sprintf(`insert into artifacts (id, project_key, slug, name, kind, created_by)
+				values ('%s'::uuid, '%s', 'author-only-held-test', 'Author only.md', 'doc', '{"kind":"user","id":"alice"}')`, authorDocID, rlsOpen),
+			fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+				values ('artifact', '%s', 'artifact', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0, '%s')`, authorDocRef, rlsOpen),
+			fmt.Sprintf(`insert into refs (from_kind, from_id, to_kind, to_id, kind)
+				values ('artifact', '%s', 'issue', '%s', 'mentions')`, authorDocID, open.issue),
+		}
+		for _, reader := range []struct {
+			who       string
+			actor     model.Actor
+			viewer    model.Viewer
+			hushDelta int
+			openDelta int
+		}{
+			{"alice, who sees OPEN and HUSH", model.Actor{Kind: "user", ID: rlsOwner},
+				model.Viewer{Person: rlsOwner, Open: true, Sees: []string{rlsOpen, rlsHush}, AnyPrivate: true}, 1, 2},
+			{"bob, who sees OPEN and not HUSH", model.Actor{Kind: "user", ID: rlsMember},
+				model.Viewer{Person: rlsMember, Open: true, Sees: []string{rlsOpen}, AnyPrivate: true}, 0, 0},
+			{"lena, a limited member seeing HUSH alone", model.Actor{Kind: "user", ID: rlsGrouped},
+				model.Viewer{Person: rlsGrouped, Open: false, Sees: []string{rlsHush}, AnyPrivate: true}, 0, 0},
+		} {
+			tx, err := w.deps.Store.Pool.Begin(store.WithViewer(ctx, reader.viewer))
+			if err != nil {
+				t.Fatalf("begin %s's transaction for held-mention backlink counts: %v", reader.who, err)
+			}
+			setLocalRole(t, tx, store.RequestRole)
+			before, err := refs.BacklinkCounts(ctx, tx, reader.actor, "issue", []string{hush.issue, open.issue}, nil)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("%s before-seed backlink counts: %v", reader.who, err)
+			}
+			setLocalRole(t, tx, "none")
+			for _, write := range writes {
+				if _, err := tx.Exec(ctx, write); err != nil {
+					_ = tx.Rollback(ctx)
+					t.Fatalf("seed held-mention backlinks (%s): %v", write, err)
+				}
+			}
+			setLocalRole(t, tx, store.RequestRole)
+			for _, shape := range []struct {
+				name string
+				ids  []string
+			}{
+				{"one address (HUSH)", []string{hush.issue}},
+				{"one address (OPEN)", []string{open.issue}},
+				{"array of addresses", []string{hush.issue, open.issue}},
+			} {
+				got, err := refs.BacklinkCounts(ctx, tx, reader.actor, "issue", shape.ids, nil)
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					t.Fatalf("%s backlink counts (%s): %v", reader.who, shape.name, err)
+				}
+				for _, id := range shape.ids {
+					want := before[id]
+					if id == hush.issue {
+						want += reader.hushDelta
+					} else {
+						want += reader.openDelta
+					}
+					if got[id] != want {
+						t.Errorf("%s (%s): %s backlink count = %d (before %d), want %d", reader.who, shape.name, id, got[id], before[id], want)
+					}
+				}
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatalf("roll back %s's transaction: %v", reader.who, err)
+			}
+		}
+	})
 	t.Run("references_hold_no_hidden_source", func(t *testing.T) {
 		target := "/api/v1/issues/" + open.issue + "/references"
 		requireNothingHidden(t, "bob's references of "+open.issue, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK).Body.String(), hidden)
