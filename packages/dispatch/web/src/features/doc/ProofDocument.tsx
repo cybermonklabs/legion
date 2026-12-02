@@ -55,6 +55,7 @@ import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -981,13 +982,15 @@ export function ProofDocument({
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
                 // yCursor's edge widget disrupts the mobile browser's post-update text selection.
-                // A pane publishes no presence at all: the reader is skimming a document from a
-                // list, not working in it, and the width rule would read the window rather than
-                // the column and send it.
+                // The rule follows the compact layout's own query, COMPACT_VIEWPORT_QUERY, not the
+                // window's pixels: that query is in rem, so the layout and the rule switch at one
+                // width at any default font size. A pane publishes no presence at all: the reader
+                // is skimming a document from a list, not working in it, and the width rule would
+                // read the window rather than the column and send it.
                 awareness:
                   !page ||
                   (globalThis.document.documentElement.clientWidth > 0 &&
-                    globalThis.document.documentElement.clientWidth < 1280)
+                    window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)
                     ? null
                     : connection.awareness,
                 askStateOf: (blockId) => askStates.current.get(blockId),

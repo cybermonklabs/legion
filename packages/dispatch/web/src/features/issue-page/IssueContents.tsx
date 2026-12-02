@@ -468,8 +468,6 @@ export function ContentsList({
               >
                 {drawnWords}
               </span>
-              {/* An entry whose question waits on the reader carries the waiting dot, and says so
-                  in words to a reader who cannot see it (the prototype's `.mrow .dot`). */}
               {node.waiting ? (
                 <span className="inline-flex shrink-0 items-center" data-contents-waiting="">
                   <i aria-hidden="true" className={`size-2 rounded-full ${pageWaitingBg}`} />
