@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -740,25 +741,45 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 }
 
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
-// moved once the test's give-up (testwait.GiveUpAt) has come: a function on the real clock reads
-// what is armed on fake then and moves it, on a goroutine of its own (StartMove), to the last of
-// those deadlines, or to its present when that is later, so every bound armed on it fires; with
-// nothing armed it moves nothing. A fake fires no timer by itself, so without the move a start's
-// hang guard armed on it, the time left to the give-up that answered gives it, would never fire.
-// The clock stays exactly as the row holds it until the give-up, so no verdict changes. At the
-// give-up the row has already failed, and the move only ends a call that would otherwise hold the
-// test until the binary's -timeout, such as a start whose server never answers, which then ends
-// with the guard's error naming what it waited for. The moment is read once, here, and a cleanup
-// stops the function, so a row that ends before it moves nothing. Nobody joins the move: a timer's
-// function that never returns holds only the move's own goroutine. Under -timeout 0, whose waits
-// have no end, it arms nothing.
+// moved once the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
+// then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming
+// the move and those deadlines, and only then moves fake, on a goroutine of its own (StartMove),
+// to the last of those deadlines, or to its present when that is later, so every bound armed on
+// it fires; with nothing armed it fails the test all the same, saying so, and moves nothing. A
+// fake fires no timer by itself, so without the move a start's hang guard armed on it, the time
+// left to the give-up that answered gives it, would never fire. The clock stays exactly as the
+// row holds it until the give-up, so the verdict of a row that ends before then does not change,
+// and a row still running then fails. The failure comes before the move so that nothing the move
+// makes happen can turn into a pass: a row's own waits (testwait) give up at the same moment and
+// read their condition once more, and a bound that the move fires must not be read as the answer
+// the row waited for. The move only ends a call that would otherwise hold the test until the
+// binary's -timeout, such as a start whose server never answers, which then ends with the guard's
+// error naming what it waited for. The moment is read once, here, and a cleanup stops the
+// function, so a row that ends before it is neither failed nor moved by it: the function runs
+// under a lock it shares with the cleanup and does nothing once the cleanup has run, so it never
+// calls t after the row has ended, and it fails the test with Errorf, since it runs off the test
+// goroutine. Nobody joins the move: a timer's function that never returns holds only the move's
+// own goroutine. Under -timeout 0, whose waits have no end, it arms nothing.
 func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return fake
 	}
+	// mu orders the function against the cleanup, and done is whether the cleanup has run.
+	var mu sync.Mutex
+	done := false
 	move := time.AfterFunc(time.Until(end), func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if done {
+			return
+		}
 		armed := fake.Armed()
+		past := "none is armed on it now, so it moves nothing"
+		if len(armed) > 0 {
+			past = fmt.Sprintf("the deadlines armed on it now: %v", armed)
+		}
+		t.Errorf("the test's give-up passed with the client's clock still held: movedAtTheGiveUp moves that clock past every bound armed on it, so a call that waits on one, such as a start's hang guard, ends with that bound's error and not at the test binary's -timeout, and nothing the move makes happen is an answer this test waited for; %s", past)
 		if len(armed) == 0 {
 			return
 		}
@@ -768,7 +789,12 @@ func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 		}
 		fake.StartMove("the move of the client's clock at the test's give-up", target)
 	})
-	t.Cleanup(func() { move.Stop() })
+	t.Cleanup(func() {
+		move.Stop()
+		mu.Lock()
+		defer mu.Unlock()
+		done = true
+	})
 	return fake
 }
 

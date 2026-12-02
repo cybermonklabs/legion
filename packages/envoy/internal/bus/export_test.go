@@ -77,9 +77,14 @@ func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 }
 
 // MovedAtTheGiveUp is movedAtTheGiveUp, for a test outside the package: fake, held as the row holds
-// it until the test's give-up and then moved past every deadline armed on it, so a call that waits
-// on a bound armed there, such as a start's hang guard, ends at the give-up with that bound's error
-// rather than at the test binary's -timeout. Under -timeout 0 it arms nothing.
+// it until the test's give-up. At the give-up it first fails the test, naming the move and the
+// deadlines armed on fake, and only then moves fake past every one of them, so a call that waits
+// on a bound armed there, such as a start's hang guard, ends at the give-up with that bound's
+// error rather than at the test binary's -timeout. The failure comes first so that nothing the
+// move makes happen can turn into a pass: a row's own waits give up at the same moment and read
+// their condition once more, and a bound that the move fires must not be read as the answer the
+// row waited for. A row that has ended by the give-up is neither failed nor moved. Under
+// -timeout 0 it arms nothing.
 func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	return movedAtTheGiveUp(t, fake)
 }
