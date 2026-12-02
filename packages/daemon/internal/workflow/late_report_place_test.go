@@ -23,8 +23,10 @@ import (
 //
 // (b) The linter's report of its step 2, a run that ended before the stop, is no report of the
 // stopped step, though its step runs as step too: it is not refused TASK_STOPPED, and it moves
-// nothing, the issue held for its stopped task as before. This piece answers it as a report of no
-// phase the issue stands in (HANDOFF_NOT_CURRENT_PHASE).
+// nothing, the issue held for its stopped task as before. The linter works no step of the held
+// phase (record.WorkingRoles names the checker, whose step the stop ended), and its step 2 ran
+// unreported (ranUnreported), so its report is taken as the late report of a run the daemon moved
+// the issue on from: no refusal, and nothing moves.
 //
 // (c) lateReport itself, asked of each role as a report of the step the stop ended
 // (stoppedStepReported), refuses the checker's and answers nil for the linter's: the linter's own
@@ -74,8 +76,8 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 
 	t.Run("b: the linter's report of its step 2 is no report of the stopped step", func(t *testing.T) {
 		issue, task := issueOf(t, pool, engine, root.Key), taskOf(t, pool, engine, root.Key)
-		if result := apply("linter-late", reportOf("linter", linter, "lint-1")); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-			t.Fatalf("the linter's report of its step 2 = %+v, want HANDOFF_NOT_CURRENT_PHASE: the stop ended step 3, the checker's", result.Refusal)
+		if result := apply("linter-late", reportOf("linter", linter, "lint-1")); result.Refusal != nil {
+			t.Fatalf("the linter's report of its step 2 = %+v, want it taken: the stop ended step 3, the checker's, so it is no report of the stopped step", result.Refusal)
 		}
 		if after := issueOf(t, pool, engine, root.Key); after.Phase != issue.Phase || !reflect.DeepEqual(after.Hold, issue.Hold) || !reflect.DeepEqual(after.Running, issue.Running) {
 			t.Fatalf("the linter's report moved %s to %s with hold %+v and running steps %+v, want it as it stood: %s with hold %+v and running steps %+v",
