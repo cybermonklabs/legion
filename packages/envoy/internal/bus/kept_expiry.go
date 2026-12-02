@@ -233,11 +233,12 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 // the copy back, the Unix-millisecond times the stream stored it (KeptAt) and the walk dropped it
 // (DroppedAt), ForwardUnconfirmed, whether a walk claimed the copy to forward it and no walk
 // confirmed that forward, so the copy may have reached the session that held the role then, and
-// Cause, why the walk dropped it (KeptExpiryCauseExpired, KeptExpiryCauseDeliveryMode,
-// KeptExpiryCauseKeyConflict), with Mode, the delivery mode the role's holder does not advertise,
-// for a delivery mode drop where the walk could read it. A notice from a listener of an earlier
-// release carries neither key, and a reader takes its empty Cause as the end of the copy's hour;
-// a reader of an earlier release ignores both keys.
+// Cause, why the walk dropped it (listenerwire.KeptExpiryCauseExpired,
+// listenerwire.KeptExpiryCauseDeliveryMode, listenerwire.KeptExpiryCauseKeyConflict), with Mode,
+// the delivery mode the role's holder does not advertise, for a delivery mode drop where the walk
+// could read it. A notice from a listener of an earlier release carries neither key, and a reader
+// takes its empty Cause as the end of the copy's hour; a reader of an earlier release ignores both
+// keys.
 //
 // It lives here, as KeptRoleCursor does, because the listener writes it and Dispatch's outbox
 // reads it: a body each spelled out for itself would decode a drifted tag as zero.
@@ -254,18 +255,6 @@ type KeptCopyExpiry struct {
 	Cause              string `json:"cause,omitempty"`
 	Mode               string `json:"mode,omitempty"`
 }
-
-// The causes an expiry notice names (KeptCopyExpiry.Cause): the copy's hour ended with no live
-// session holding the role (KeptExpiryCauseExpired); the session that holds the role does not
-// advertise the copy's delivery mode (KeptExpiryCauseDeliveryMode, with KeptCopyExpiry.Mode); or
-// the stream already holds a forward frame for another role under the copy's id
-// (KeptExpiryCauseKeyConflict). They are the reasons a walk drops a copy with a dead letter
-// (deadLetterReason in cmd/listener), spelled the same.
-const (
-	KeptExpiryCauseExpired      = "expired"
-	KeptExpiryCauseDeliveryMode = "delivery_mode"
-	KeptExpiryCauseKeyConflict  = "key_conflict"
-)
 
 // CopyKind is the kind of copy n names, by the one rule ClassifyKeptCopy applies to a dispatch
 // copy (dispatchCopyKind): KeptCopyOutbox or KeptCopyDispatchDelivery when n's dedupe key and

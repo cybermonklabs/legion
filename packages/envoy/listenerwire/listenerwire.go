@@ -5,7 +5,9 @@
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, the hand-off the listener publishes for a
 // stopped Legion agent's daemon (LegionHandoff) and the subject it publishes it on
-// (LegionHandoffSubject), and the envelope and the states they carry. The
+// (LegionHandoffSubject), the causes the listener's expiry notice of a kept copy names, a bus body
+// the listener writes and Dispatch reads (KeptExpiryCauseExpired, KeptExpiryCauseDeliveryMode and
+// KeptExpiryCauseKeyConflict), and the envelope and the states they carry. The
 // listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
 // broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
 // harness's listener client (loadtest/listenerclient), the refill rig
@@ -967,3 +969,19 @@ type LegionHandoff struct {
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }
+
+// The causes the listener's expiry notice of a kept copy names (bus.KeptCopyExpiry.Cause), which
+// the listener writes on the bus and Dispatch reads: the copy's hour ended with no live session
+// holding the role (KeptExpiryCauseExpired); the session that holds the role does not advertise
+// the copy's delivery mode (KeptExpiryCauseDeliveryMode, with bus.KeptCopyExpiry.Mode); or the
+// stream already holds a forward frame for another role under the copy's id
+// (KeptExpiryCauseKeyConflict). They are the reasons a walk drops a copy with a dead letter
+// (deadLetterReason in cmd/listener), spelled the same. They are declared here rather than beside
+// the notice in internal/bus so that Dispatch's model, which words the failure each one names
+// (internal/dispatch/model, KeptDeliveryFailure) and which the Legion daemon links, links nothing
+// of the bus.
+const (
+	KeptExpiryCauseExpired      = "expired"
+	KeptExpiryCauseDeliveryMode = "delivery_mode"
+	KeptExpiryCauseKeyConflict  = "key_conflict"
+)

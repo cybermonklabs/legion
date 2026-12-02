@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // roleKeepWindow is a kept copy's hour: how old it may be, counted from the time the stream stored
@@ -2372,7 +2373,7 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		ForwardUnconfirmed: drop.forwarded,
 		Cause:              drop.expiryCause(),
 	}
-	if notice.Cause == bus.KeptExpiryCauseDeliveryMode {
+	if notice.Cause == listenerwire.KeptExpiryCauseDeliveryMode {
 		notice.Mode = drop.mode
 	}
 	return notice
@@ -2385,11 +2386,11 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 func (d keptRoleDrop) expiryCause() string {
 	switch d.reason {
 	case deadLetterDeliveryMode:
-		return bus.KeptExpiryCauseDeliveryMode
+		return listenerwire.KeptExpiryCauseDeliveryMode
 	case deadLetterKeyConflict:
-		return bus.KeptExpiryCauseKeyConflict
+		return listenerwire.KeptExpiryCauseKeyConflict
 	}
-	return bus.KeptExpiryCauseExpired
+	return listenerwire.KeptExpiryCauseExpired
 }
 
 // tellDispatchForwarded stores the forward notice of item, the copy stored at stored on role's

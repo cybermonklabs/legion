@@ -1,8 +1,8 @@
 package model
 
 import (
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // KeptDeliveryFailure is the error an attempt of Dispatch's delivery of a post to role is settled
@@ -27,10 +27,10 @@ func KeptDeliveryFailure(role string, forwardUnconfirmed bool, cause, mode strin
 	}
 	address := "role:" + role
 	switch cause {
-	case bus.KeptExpiryCauseDeliveryMode:
+	case listenerwire.KeptExpiryCauseDeliveryMode:
 		return "The listener deferred the message, and the session that is now the holder of " + address +
 			" does not advertise the delivery mode " + mode + "."
-	case bus.KeptExpiryCauseKeyConflict:
+	case listenerwire.KeptExpiryCauseKeyConflict:
 		return "The listener deferred the message, and did not forward it to the holder of " + address +
 			": the Envoy hub already stores a message for another role under its id."
 	}

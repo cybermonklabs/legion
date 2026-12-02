@@ -7,7 +7,9 @@
  * constant of the contract is here: others that the dashboard does not read stay in the area
  * modules, most of those in `dispatch-api-limits.ts` (among them the codes and header names of a
  * read at a past time and the bounds of a spec check's observed text) and
- * `BROKER_REQUEST_REASON_MAX` in `dispatch-api-core.ts`.
+ * `BROKER_REQUEST_REASON_MAX` in `dispatch-api-core.ts`. The causes a delivery attempt records
+ * are in `dispatch-api-causes.ts`, which builds no schema and imports nothing, and this module
+ * re-exports it whole.
  *
  * Why they are a module of their own rather than beside the schemas of their area. The area
  * modules `dispatch-api.ts` re-exports build about two hundred zod schemas at their top level,
@@ -31,6 +33,8 @@ import type { DispatchScope } from "./dispatch-api-core";
 import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
+
+export * from "./dispatch-api-causes";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
  *  `model.ScopeApprove` and `model.ScopeP0` and the `agent_tokens.scopes` check that stores them.
@@ -572,76 +576,6 @@ export const DELIVERY_DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
 
 /** `DELIVERY_DUPLICATE_WINDOW_MS` in whole hours, for text that names the window. */
 export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_600_000;
-
-/**
- * The cause a delivery attempt records when the listener never answered its send. The listener
- * publishes before it answers, so a send whose answer missed the window may already have reached
- * the recipient — which is what makes re-sending in another mode a genuine second delivery, and
- * what the dashboard keys that wording on (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
- * `contracts.ReceiptTimeoutCause`, so the string the server writes and the string the dashboard
- * recognises are one literal.
- *
- * It is the CAUSE only: the advice that follows from it expires with
- * `DELIVERY_DUPLICATE_WINDOW_MS`, so it is composed at render time and never stored.
- */
-export const RECEIPT_TIMEOUT_CAUSE =
-  "The listener didn't answer within the send window; the message may already have been delivered.";
-
-/**
- * The error a delete settles each send of its post still pending with: the post's delete ended
- * the attempt, and nothing more - not whether its frame had already reached the session. Each
- * such attempt also gets a failed receipt carrying it. Generated into Go as
- * `contracts.DeletedPostDeliveryError`, so the string the server writes and the string the
- * dashboard reads a delete's receipts and attempts by are one literal.
- */
-export const DELETED_POST_DELIVERY_ERROR = "ended by the post's delete";
-
-/**
- * The cause a delivery attempt records when the listener answered its send 503 with the code that
- * says the message may be stored (`maybe_stored`): the listener published it and the message bus
- * never acknowledged the publish, so it may already have reached the recipient, as a receipt
- * timeout may. It is a cause of its own so the attempt's record names what happened - the listener
- * answered, and could not confirm the store - and the dashboard words it as such while giving it
- * the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated
- * into Go as `contracts.StoreUnconfirmedCause`.
- *
- * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
- */
-export const STORE_UNCONFIRMED_CAUSE =
-  "The listener sent the message but could not confirm it was stored; the message may already have been delivered.";
-
-/**
- * The cause a delivery attempt of a post to a role records when the copy the Envoy listener kept
- * for the role ended after a forward of it to the role's holder began and was never confirmed
- * (the expiry notice's `forward_unconfirmed`): the stream may hold that forward, so the holder may
- * already have the message, as a receipt timeout's recipient may. Dispatch settles such an
- * attempt `failed` with it (`model.KeptDeliveryExpiredError` in
- * packages/envoy/internal/dispatch/model), and the dashboard gives it the receipt timeout's
- * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
- * `contracts.KeptForwardUnconfirmedCause`.
- *
- * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
- */
-export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
-  "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
-
-/**
- * The last sentence of each failure Dispatch records, without publishing anything, for a send to a
- * Legion role whose agent the daemon suspended at a person's or at the controller's request: the
- * Dispatch server sent nothing, so no copy of the message is anywhere. The dashboard gives an
- * attempt whose cause ends in it no line about a second delivery and keeps its Retry, which
- * delivers once the daemon resumes the agent. Generated into Go as `contracts.SentNothingCause`,
- * which the server ends each such failure with.
- */
-export const SENT_NOTHING_CAUSE = "The Dispatch server sent nothing.";
-
-/** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. */
-export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
-  RECEIPT_TIMEOUT_CAUSE,
-  STORE_UNCONFIRMED_CAUSE,
-  KEPT_FORWARD_UNCONFIRMED_CAUSE,
-];
 
 /** The kinds a search result and a write suggestion are one of. The route table carries `kind`
  *  as a plain string, and this is the closed list it means. */

@@ -587,7 +587,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	// A delivery mode drop the listener could not read the mode of names none, so the sentence
 	// takes the attempts' own delivery mode: every attempt the copy carried was sent in it.
 	mode := notice.Mode
-	if notice.Cause == bus.KeptExpiryCauseDeliveryMode && mode == "" {
+	if notice.Cause == listenerwire.KeptExpiryCauseDeliveryMode && mode == "" {
 		if mode, err = attempts.queuedMode(ctx, tx, notice.EventID); err != nil {
 			return nil, false, fmt.Errorf("read the delivery mode of %s %s's attempts to role %s: %w", post.Kind, post.ID, notice.Role, err)
 		}

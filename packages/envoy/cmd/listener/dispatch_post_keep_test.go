@@ -416,7 +416,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
-		assertNoticeCause(t, rig.expiryNotices(role), bus.KeptExpiryCauseExpired, "")
+		assertNoticeCause(t, rig.expiryNotices(role), listenerwire.KeptExpiryCauseExpired, "")
 		if letters := rig.envoyLetters(); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
@@ -451,7 +451,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
-		assertNoticeCause(t, rig.expiryNotices(role), bus.KeptExpiryCauseExpired, "")
+		assertNoticeCause(t, rig.expiryNotices(role), listenerwire.KeptExpiryCauseExpired, "")
 		if letters := rig.envoyLetters(); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
@@ -475,7 +475,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
-		assertNoticeCause(t, rig.expiryNotices(role), bus.KeptExpiryCauseDeliveryMode, "steer")
+		assertNoticeCause(t, rig.expiryNotices(role), listenerwire.KeptExpiryCauseDeliveryMode, "steer")
 		if lines := rig.lines(hourModeLine, map[string]any{"role": role, "event_id": held.item.EventID}); len(lines) != 1 {
 			t.Fatalf("the copy's refusal for its delivery mode is logged %d times, want once: %v", len(lines), lines)
 		}
@@ -926,12 +926,12 @@ func TestEachExpiryNoticeNamesWhyItsCopyEnded(t *testing.T) {
 		drop        keptRoleDrop
 		cause, mode string
 	}{
-		{"the copy's hour ended", keptRoleDrop{reason: deadLetterExpired}, bus.KeptExpiryCauseExpired, ""},
+		{"the copy's hour ended", keptRoleDrop{reason: deadLetterExpired}, listenerwire.KeptExpiryCauseExpired, ""},
 		{"the holder does not advertise the copy's mode", keptRoleDrop{reason: deadLetterDeliveryMode, holder: "ses_h", mode: "steer"},
-			bus.KeptExpiryCauseDeliveryMode, "steer"},
-		{"a walk took over the claim of a delivery mode drop", keptRoleDrop{reason: deadLetterDeliveryMode}, bus.KeptExpiryCauseDeliveryMode, ""},
+			listenerwire.KeptExpiryCauseDeliveryMode, "steer"},
+		{"a walk took over the claim of a delivery mode drop", keptRoleDrop{reason: deadLetterDeliveryMode}, listenerwire.KeptExpiryCauseDeliveryMode, ""},
 		{"the hub holds a message for another role under the copy's id", keptRoleDrop{reason: deadLetterKeyConflict, forwarded: true},
-			bus.KeptExpiryCauseKeyConflict, ""},
+			listenerwire.KeptExpiryCauseKeyConflict, ""},
 	} {
 		notice := keptCopyExpiry("cause-role", stored, item, stored.Time.Add(time.Minute), tc.drop)
 		if notice.Cause != tc.cause || notice.Mode != tc.mode || notice.ForwardUnconfirmed != tc.drop.forwarded {

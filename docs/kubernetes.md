@@ -11053,7 +11053,8 @@ A tree root's architect that its own exit suspended (`suspendedBy: exit`) is wok
 The listener's report queues one start of the architect, through the released claim's gate: its issue is in the workflow and its tree does not linger, a start already queued takes the wake, and a pause of the project holds the start (`listenerWakeExited`, `internal/workflow/wake.go`).
 A notice resumes the claim by rule and waits until the woken session holds its role (`exitWake`, `internal/daemon/wake.go`), except while a pause of the project stands.
 No such wake records a pod resume, and the woken architect's task says its own exit stopped its session.
-The suspension of an operator, of the controller and of the daemon still holds. The stranded report still names such an architect, as every suspended tree architect, once no admission start of it is queued, because no later message, notice or task is certain to come for it.
+The suspension of an operator, of the controller and of the daemon still holds.
+The stranded report still names such an architect, as every suspended tree architect, once no admission start of it is queued, because no later message, notice or task is certain to come for it.
 
 The merge-queue removal message tells a merger that GitHub took its pull request out of the merge queue at the head the record holds, and that the daemon's read of the pull request found no merge, or that no read of it succeeded.
 While the root's design gate is closed, that message wakes no released merger, and it waits for the gate to open.
