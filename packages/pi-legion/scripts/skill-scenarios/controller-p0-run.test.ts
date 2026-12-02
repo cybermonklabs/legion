@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { writtenLines } from "@legion/test-fixtures/transcript-lines";
+import { splitDatabaseUrl } from "../../../dispatch/e2e/pg-url";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import {
   ControllerP0Captured,
@@ -68,9 +70,9 @@ function runShell(work: string, args: string[], input?: string) {
 function dropRunDatabases(work: string) {
   const runs = path.join(work, "runs");
   if (!podServices || !postgres || !existsSync(runs)) return;
-  const login = new URL(postgres);
-  const password = decodeURIComponent(login.password);
-  login.password = "";
+  const { url, password } = splitDatabaseUrl(postgres);
+  const env: NodeJS.ProcessEnv = { ...process.env, PGCONNECT_TIMEOUT: "5" };
+  if (password !== undefined) env.PGPASSWORD = password;
   for (const id of readdirSync(runs)) {
     if (!/^[0-9a-f]{16}$/.test(id)) continue;
     const result = Bun.spawnSync(
@@ -83,14 +85,14 @@ function dropRunDatabases(work: string) {
         "-u",
         "PGSERVICEFILE",
         "psql",
-        login.href,
+        url,
         "-v",
         "ON_ERROR_STOP=1",
         "-qc",
         `DROP DATABASE IF EXISTS "run_${id}" WITH (FORCE)`,
       ],
       {
-        env: { ...process.env, PGPASSWORD: password, PGCONNECT_TIMEOUT: "5" },
+        env,
         stdout: "ignore",
         stderr: "ignore",
         timeout: 10_000,
@@ -101,10 +103,7 @@ function dropRunDatabases(work: string) {
 }
 
 function readJsonLines<T>(file: string): T[] {
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as T);
+  return writtenLines(readFileSync(file, "utf8"), "gone").map((line) => JSON.parse(line) as T);
 }
 
 interface TranscriptEntry {

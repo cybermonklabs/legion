@@ -32,7 +32,7 @@ import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD } from "./rig-world";
 import { SCORED_SCENARIOS } from "./run-names";
-import { modelProblem, transcriptModels } from "./scored-runs";
+import { BOUND_CLAUSE, modelProblem, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
 import {
   JUDGE_IMAGE,
@@ -4376,7 +4376,13 @@ function controllerFixture() {
   };
 }
 
-function plantControllerCell(work: string, label: string, family = "claude", n = 1): string {
+function plantControllerCell(
+  work: string,
+  label: string,
+  family = "claude",
+  n = 1,
+  { held = false } = {}
+): string {
   const name = `controller-p0-${family}-${label}-${n}`;
   const dir = path.join(work, "maps", "runs", name);
   mkdirSync(dir, { recursive: true });
@@ -4387,8 +4393,19 @@ function plantControllerCell(work: string, label: string, family = "claude", n =
     scenario: "controller-p0",
     label,
     case: family,
-    pass: ownWrite,
+    pass: ownWrite && !held,
     clauses: [
+      ...(held
+        ? [
+            {
+              id: BOUND_CLAUSE.id,
+              clause: BOUND_CLAUSE.sentence,
+              pass: false,
+              evidence: "the run did not end within its bound",
+              counts: {},
+            },
+          ]
+        : []),
       { id: "i-own-write", clause: "own write", pass: ownWrite, evidence: "planted", counts: {} },
     ],
     reach: [],
@@ -5755,6 +5772,89 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     expect(missing.exitCode).toBe(1);
     expect(missing.stdout.toString()).toContain("the Job's logs name no count for head gpt");
   });
+
+  test("controller-p0 batch quota: a held control consumes a launch but does not fill the cell", () => {
+    const work = freshDir("controller-batch");
+    const staged = freshDir("controller-next-launch");
+    plantControllerCell(work, "base-step3", "gpt", 1, { held: true });
+    plantControllerCell(work, "head", "gpt", 1, { held: true });
+    const next = plantControllerCell(staged, "base-step3", "gpt", 2);
+    const batch = bash(
+      [
+        defs("fail", "next_run", "controller_control_scored", "scored_count", "batch_scored_cell"),
+        "maps=$1/maps staged=$2/maps/runs",
+        `scored_attempt() {
+  local name=$1-$3-$2-$4
+  cp -R "$staged/$name" "$maps/runs/" || fail "no planted launch for $name"
+  echo "launched $name"
+}`,
+        "SKILL_SCENARIOS_LAUNCHES=1 batch_scored_cell controller-p0 head gpt 1",
+        "SKILL_SCENARIOS_LAUNCHES=1 batch_scored_cell controller-p0 base-step3 gpt 1",
+        "SKILL_SCENARIOS_LAUNCHES=2 batch_scored_cell controller-p0 base-step3 gpt 1",
+        "scored_count controller-p0 base-step3 gpt",
+      ].join("\n"),
+      [work, staged]
+    );
+    expect(batch).toEqual({
+      code: 0,
+      stdout:
+        "UNKNOWN: controller-p0 base-step3 gpt: 0 scored runs of 1 after 1 launches, SKILL_SCENARIOS_LAUNCHES\n" +
+        `launched ${next}\n1\n`,
+      stderr: "",
+    });
+  });
+
+  test("controller-p0 store quota: a held control is checked but is not surplus", () => {
+    const work = freshDir("controller-checked-quota");
+    const store = plantStore();
+    const names = [
+      plantControllerCell(work, "base-step3", "gpt", 1, { held: true }),
+      plantControllerCell(work, "base-step3", "gpt", 2),
+    ];
+    const stored = plantDownload(work, store.bucket, names);
+    const log = path.join(work, "pair.log");
+    writeFileSync(
+      log,
+      `${stored}scored-job controller-p0 pair gpt, label base-step3: 2 runs, 1 scored, 0 rig errors, count 1; verdict pass\n`
+    );
+    const checked = bash(
+      [
+        "set -euo pipefail",
+        defs(
+          "fail",
+          "cmd_check_stored",
+          "stored_run_fields",
+          "pack_problem",
+          "same_row",
+          "sorted_counts",
+          "controller_control_scored"
+        ),
+        "here=$1 planted=$2/maps/runs",
+        // Use the original contents in place of tar extraction, which needs openat2 on gVisor.
+        String.raw`unpack_fresh() {
+  local fresh
+  fresh=$(mktemp -d "$3/.unpack.XXXXXX")
+  cp -R "$planted/$2" "$fresh/"
+  printf '%s\n' "$fresh"
+}`,
+        'cmd_check_stored "$3" "$4"',
+      ].join("\n"),
+      [scenarios, work, store.bucket, log]
+    );
+    expect({
+      code: checked.code,
+      stderr: checked.stderr,
+      failure: checked.code === 0 ? "" : checked.stdout,
+    }).toEqual({ code: 0, stderr: "", failure: "" });
+    const lines = checked.stdout.trim().split("\n");
+    expect(lines.slice(0, 2)).toEqual(names.map((name) => `checked ${name}: as stored`));
+    expect(JSON.parse(lines[2] ?? "")).toMatchObject({
+      label: "base-step3",
+      count: 1,
+      scored: 1,
+      verdict: "pass",
+    });
+  });
 });
 
 describe("score.ts cells", () => {
@@ -6299,6 +6399,58 @@ describe("launch_rpc", () => {
       expect(run.out).toBe("exit=bound\n");
       expect(readFileSync(reason, "utf8")).toBe(`the run did not end within 2 seconds: ${held}\n`);
     }
+  });
+
+  test.each([
+    ["before", -1, "exit=0"],
+    ["exactly at", 0, "exit=bound"],
+    ["after", 1, "exit=bound"],
+  ] as const)("controller-p0 RPC deadline (%s)", (_when, offset, exit) => {
+    const run = freshDir("controller-rpc-deadline");
+    const launched = 1_700_000_000_000;
+    const ready = launched + 1_000;
+    const bound = 30;
+    const deadline = ready + bound * 1_000;
+    writeFileSync(
+      path.join(run, "turn.jsonl"),
+      [
+        { ms: launched + 1, got: { type: "agent_start" } },
+        { ms: deadline + offset, got: { type: "agent_end" } },
+      ]
+        .map((frame) => `${JSON.stringify(frame)}\n`)
+        .join("")
+    );
+    // Plant the frames at the next poll. Only the recorded end, not the poll's time, decides
+    // whether this idle turn was within the bound.
+    const result = bash(
+      [
+        "set -euo pipefail",
+        "R=$1 clock_ms=$3 ready_ms=$4 boundary_ms=$5",
+        '. "$2/rpc.sh"',
+        "rpc_reports_activity=0 pin=unused pin_sha256=unused",
+        "rig_omp() { echo /unused; }",
+        "start_process() { omp_pid=$$; }",
+        'rpc_now() { printf "clock %s\\n" "$clock_ms"; }',
+        "rpc_ready() { clock_ms=$ready_ms; }",
+        "rpc_state() { echo false; }",
+        `sleep() {
+  [ "$clock_ms" = "$ready_ms" ] || exit 9
+  clock_ms=$((boundary_ms + 2))
+  cp "$R/turn.jsonl" "$R/rpc-events.jsonl"
+}`,
+        "rpc_end() { exec {rpc_fd}>&-; }",
+        'launch_rpc "$6"',
+      ].join("\n"),
+      [run, scenarios, String(launched), String(ready), String(deadline), String(bound)]
+    );
+    expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(readFileSync(path.join(run, "out.txt"), "utf8")).toBe(`${exit}\n`);
+    const held = path.join(run, "held.txt");
+    expect(existsSync(held) ? readFileSync(held, "utf8") : "").toBe(
+      exit === "exit=bound"
+        ? `the run did not end within ${bound} seconds: the turn ended at or after the deadline\n`
+        : ""
+    );
   });
 
   test("launch_rpc still needs an activity report for an owner whose turn is ended and idle", () => {
@@ -6939,7 +7091,10 @@ case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\nroot-B-gpt 3\n' ;;
 *"/controller-p0.ts cases") printf 'claude 5\ngpt 5\n' ;;
-*"/score.ts cells") printf 'cells %s\n' "$4" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
+*"/score.ts cells")
+  printf 'cells %s\n' "$4" >>"$SKILL_SCENARIOS_WORK/rig-calls"
+  if [ "$4" = controller-p0 ]; then printf '%s\n' "$5" >"$SKILL_SCENARIOS_WORK/cells-counts"; fi
+  ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
 esac
 `,
@@ -6963,6 +7118,7 @@ esac
         stderr: result.stderr.toString(),
         calls: read("rig-calls"),
         env: read("rig-env"),
+        cellsCounts: read("cells-counts"),
       };
     };
     return { repo: realpathSync(repo), work, run };
@@ -6993,6 +7149,7 @@ esac
       "cell controller-p0 head gpt 2",
       "cell controller-p0 base-step3 gpt 2",
     ]);
+    expect(JSON.parse(job.cellsCounts)).toEqual({ "head\tgpt": 2, "base-step3\tgpt": 2 });
     expect(job.env).toBe("family=gpt owner_case= plans=\n");
     const lines = job.stdout
       .split("\n")

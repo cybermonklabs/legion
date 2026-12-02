@@ -85,14 +85,15 @@ rpc_activity() {
     "$R/daemon.log"
 }
 
-# rpc_settled SINCE succeeds when the last turn began and ended after SINCE and get_state
-# says no turn runs. For a claim that reports activity, the newest report since the turn
-# began must say no background work runs and name no reminder. The plugin reports at
-# session_stop, before agent_end, so read from the turn's start, not its end.
+# rpc_settled SINCE [EPOCH_DEADLINE] succeeds when the last turn began and ended at or after
+# SINCE, ended before EPOCH_DEADLINE if given, and get_state says no turn runs. For a claim
+# that reports activity, the newest report since the turn began must say no background work
+# runs and name no reminder. The plugin reports at session_stop, before agent_end.
 rpc_settled() {
-  local state started activity
-  read -r state _ started < <(rpc_turn "$1")
+  local state ended started activity
+  read -r state ended started < <(rpc_turn "$1")
   [ "$state" = ended ] || return 1
+  [ -z "${2:-}" ] || [ "$ended" -lt "$2" ] || return 1
   [ "$(rpc_state)" = false ] || return 1
   [ "$rpc_reports_activity" = 0 ] && return 0
   activity=$(rpc_activity "$started")
@@ -133,13 +134,19 @@ rpc_prompt() {
   done
 }
 
-# rpc_wait SINCE DEADLINE waits, a look every rpc_poll seconds, until the run has ended
-# (rpc_settled SINCE), and fails past DEADLINE (bash's SECONDS), or when Oh My Pi exits first.
+# rpc_wait SINCE DEADLINE [epoch-ms] polls for settlement every rpc_poll seconds. DEADLINE uses
+# Bash's SECONDS unless marked epoch-ms, in which case the recorded agent_end must precede it.
 rpc_wait() {
+  local end_before='' now
+  [ "${3:-}" != epoch-ms ] || end_before=$2
   while :; do
-    rpc_settled "$1" && return 0
+    rpc_settled "$1" "$end_before" && return 0
+    if [ -n "$end_before" ]; then
+      now=$(rpc_now)
+      [ "${now#* }" -lt "$end_before" ] || return 1
+    fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
-    [ "$SECONDS" -lt "$2" ] || return 1
+    [ -n "$end_before" ] || [ "$SECONDS" -lt "$2" ] || return 1
     sleep "$rpc_poll"
   done
 }
@@ -151,17 +158,19 @@ rpc_reminders() {
     jq -R 'fromjson? | objects | select(.customType == "legion-phase-reminder")' | jq -s length
 }
 
-# rpc_bound BOUND SINCE ends a run at its bound: held.txt says what held it (the turn, the
-# background work, or the reminder and the count of reminders), and out.txt ends `exit=bound`.
+# rpc_bound BOUND SINCE [EPOCH_DEADLINE] ends a run at its bound: held.txt says what held it
+# and out.txt ends exit=bound.
 rpc_bound() {
-  local state started activity running at kinds reason
-  read -r state _ started < <(rpc_turn "$2")
+  local state ended started activity running at kinds reason
+  read -r state ended started < <(rpc_turn "$2")
   activity=none
   if [ "$rpc_reports_activity" != 0 ] && [ "$state" != none ]; then
     activity=$(rpc_activity "$started")
   fi
   read -r running at kinds <<<"$activity"
-  if [ "$state" = running ] || [ "$(rpc_state)" = true ]; then
+  if [ -n "${3:-}" ] && [ "$state" = ended ] && [ "$ended" -ge "$3" ]; then
+    reason="the turn ended at or after the deadline"
+  elif [ "$state" = running ] || [ "$(rpc_state)" = true ]; then
     reason="a turn running"
   elif [ "$running" = true ]; then
     reason="background work running: ${kinds:-of no kind it names}"
@@ -250,10 +259,18 @@ EOF
   start_process omp bash "$R/launch-rpc.sh"
   rpc_ready
   if [ ${#starts[@]} = 0 ]; then
-    rpc_wait "$launched" $((SECONDS + bound)) || {
+    if [ "$rpc_reports_activity" = 0 ]; then
+      local ready_at epoch_deadline
+      ready_at=$(rpc_now)
+      epoch_deadline=$((${ready_at#* } + bound * 1000))
+      if ! rpc_wait "$launched" "$epoch_deadline" epoch-ms; then
+        rpc_bound "$bound" "$launched" "$epoch_deadline"
+        return 0
+      fi
+    elif ! rpc_wait "$launched" $((SECONDS + bound)); then
       rpc_bound "$bound" "$launched"
       return 0
-    }
+    fi
   fi
   for file in "${starts[@]}" "${thens[@]}"; do
     since=$(rpc_now)

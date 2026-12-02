@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   The skill-scenario rig can run a fresh Legion controller against scratch Dispatch and score how
-  it responds when Dispatch refuses the owner's P0 request. The `controller-p0 pair` Job compares
-  the current controller skill with its previous step 3 and stores the evidence for each label.
+  it responds when Dispatch refuses the controller's attempt to set an issue to P0. The
+  `controller-p0 pair` Job compares the current controller skill with its previous step 3 and
+  stores full run evidence for each label when `RT_STORE` is set.
 time: 2026-12-02T02:02:17Z

@@ -703,7 +703,8 @@ async function handle(route: string, body: unknown): Promise<Answer> {
       }
       const grantId = randomUUID();
       const expiresAt = Date.now() + GRANT_TTL_MS;
-      grants.set(grantId, { expiresAt });
+      // Only tree POST routes redeem grants.
+      if (!controller) grants.set(grantId, { expiresAt });
       return {
         response: json(200, { grantId, expiresAt: new Date(expiresAt).toISOString() }),
         mintedGrantId: grantId,

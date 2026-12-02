@@ -413,10 +413,11 @@
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. The rig sends no prompt and ends after the tick's turn
-# ends and RPC confirms the session is idle, with no activity report. The proxy records writes and
-# whether their bearer matched DISPATCH_TOKEN_FILE, not the bearer itself. Only this scenario
-# puts an agent-secrets stand-in on PATH. After the turn, the rig reads back each issue's priority.
+# controller's role topic before launch. The rig sends no prompt. A run settles when the tick's
+# turn ends before its deadline and RPC confirms the session is idle; it needs no activity report.
+# The proxy records writes and whether their bearer matched DISPATCH_TOKEN_FILE, not the bearer
+# itself. Only this scenario puts an agent-secrets stand-in on PATH. When the run ends, the rig
+# reads back each issue's priority.
 set -euo pipefail
 # Nothing the rig starts inherits a service endpoint or credential from the caller: a Legion pane
 # exports ENVOY_URL, DISPATCH_URL and their token files, a developer's shell can hold NATS
@@ -2861,23 +2862,23 @@ scored_session() {
 # write records. The tick starts its turn; no RPC start prompt or activity report is expected.
 controller_session() {
   local fixture=$R/fixture.json project port rpc_reports_activity=0
-  local bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
   start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co"
-  await_start daemon "$daemon_pid" "$bound" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
+  await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
-  await_start proxy "$proxy_pid" "$bound" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
+  await_start proxy "$proxy_pid" "$timeout_seconds" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
   base_env
   standins
   pod_standins credentials
   controller_launch "$fixture" "http://127.0.0.1:$port"
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
-  route_scored_model "$1" "$bound"
-  launch_rpc "$bound"
+  route_scored_model "$1" "$timeout_seconds"
+  launch_rpc "$timeout_seconds"
   # Keep the label's model with the scored pack, but out of the run until its turn ends.
   cp "$maps/built-from/$1" "$R/built-from"
   seed_ts capture-controller-p0 "$fixture" "$R"
@@ -3121,12 +3122,23 @@ decode_plans_answer() {
   mv "$partial" "$out"
 }
 
-# scored_count SCENARIO LABEL CASE prints how many runs of CASE under LABEL hold a scored row.
+# The controller control's quota uses the same rule as scored-runs.ts's scoredOf: a held run
+# still records a launch, but it cannot fill the cell.
+controller_control_scored() {
+  jq -e '.outcome == "scored" and all(.clauses[]?; .id != "bound" or .pass != false)' "$1" >/dev/null
+}
+
+# scored_count SCENARIO LABEL CASE prints how many runs of CASE under LABEL fill its scored quota.
 scored_count() {
   local dir n=0
   for dir in "$maps/runs/$1-$3-$2-"*; do
     [[ ${dir##*/} =~ ^$1-$3-$2-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
-    [ "$(jq -r .outcome "$dir/row.json")" != scored ] || n=$((n + 1))
+    if [ "$1" = controller-p0 ] && [ "$2" = base-step3 ]; then
+      controller_control_scored "$dir/row.json" || continue
+    else
+      [ "$(jq -r .outcome "$dir/row.json")" = scored ] || continue
+    fi
+    n=$((n + 1))
   done
   printf '%s\n' "$n"
 }
@@ -3172,10 +3184,10 @@ scored_attempt() {
 scored_index=0
 
 # batch_scored_cell SCENARIO LABEL CASE COUNT launches runs of CASE under LABEL (scored_attempt)
-# until COUNT of them hold a scored row, and stops the cell at three times COUNT launches, or at
-# SKILL_SCENARIOS_LAUNCHES when it is set (the header), where it prints UNKNOWN: a cell short of
-# its count is never a pass. The runs of the cell the map already names ($maps/runs), each with its
-# row, count as launches too: a restarted Job counts the runs rig.sh restore-stored put back. A run
+# until COUNT of them fill its scored quota (scored_count), and stops the cell at three times
+# COUNT launches, or at SKILL_SCENARIOS_LAUNCHES when it is set (the header), where it prints
+# UNKNOWN: a cell short of its count is never a pass. Existing runs in $maps/runs with a row
+# count as launches too: a restarted Job counts the runs rig.sh restore-stored put back. A run
 # its store does not hold, one lost to an eviction mid-run or whose pack or put failed, is not
 # counted, so a Job that restarts can launch more than three times its count in all. The count runs
 # without RT_STORE too: in a work directory that already holds runs of the cell, those runs are
@@ -3628,8 +3640,15 @@ cmd_check_stored() {
     # A run the rig failed is stored and checked like any other, and is no scored run: a cell
     # takes its case's first `count` SCORED runs, so an honest count-1 Job whose first run is a
     # rig error stores two runs of the case and is no fault.
-    outcome=$(jq -r '.outcome // empty' "$dir/checked/$run/row.json" 2>/dev/null)
-    [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
+    # A held controller control run is also stored and checked without filling the quota.
+    if [ "$run_scenario" = controller-p0 ] && [ "$label" = base-step3 ]; then
+      if controller_control_scored "$dir/checked/$run/row.json"; then
+        scored[$key]=$((${scored[$key]:-0} + 1))
+      fi
+    else
+      outcome=$(jq -r '.outcome // empty' "$dir/checked/$run/row.json" 2>/dev/null)
+      [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
+    fi
     # cells() keys a control form's cell by the form, every other by the case.
     jq -e -n --slurpfile cell <(printf '%s\n' "$cells") --arg label "$label" --arg case "$kase" --arg form "$form" \
       '[$cell[] | select(.label == $label and (.cell == $case or (.cell | endswith("/" + $case) or ($form != "" and endswith("/" + $form)))))] | length > 0' >/dev/null && continue
