@@ -979,6 +979,20 @@ type Notice struct {
 	MergedIssue        string `json:"merged_issue,omitempty"`
 	MergeCommit        string `json:"merge_commit,omitempty"`
 	StackedPullRequest string `json:"stacked_pull_request,omitempty"`
+	// A pull request merged into a branch that is not the default branch (pr-merged-into-base,
+	// texts.PRMergedIntoBaseRecord): the branch it merged into and the default branch, that the
+	// issue was done before the merge, how the change reaches the default branch (a texts.Reach
+	// word) through the pull request Through names or a later merge of the branch WaitsFor names,
+	// whether the production check follows that path, and that the issue is a root. The merged
+	// pull request is PullRequest above.
+	Base            string `json:"base,omitempty"`
+	DefaultBranch   string `json:"default_branch,omitempty"`
+	AlreadyDone     bool   `json:"already_done,omitempty"`
+	Reaches         string `json:"reaches,omitempty"`
+	Through         string `json:"through,omitempty"`
+	WaitsFor        string `json:"waits_for,omitempty"`
+	ProductionCheck bool   `json:"production_check,omitempty"`
+	RootIssue       bool   `json:"root_issue,omitempty"`
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the

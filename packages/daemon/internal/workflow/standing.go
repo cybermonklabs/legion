@@ -319,7 +319,9 @@ func ownersText(w Walk) *texts.Words {
 // later version of the plan changed while the task ran (plan.RunningChange takes such a version): a
 // task a claim holds, rewritten at its send (the daemon's send-time read of a held task,
 // supervise's Deps.TaskText), which every start task sent after the version passes, the stored task
-// of an owed entry (record.PhaseRow.EntryTask) among them. A task a record drew carries the text in
+// of an owed entry (record.PhaseRow.EntryTask) among them; and the task of the owner's acceptance
+// an owner-step notice carries as its reason (tellOwner), rewritten at the outbox's publish of the
+// notice. A task a record drew carries the text in
 // its task_text block (taskTextBlock), added after its last block where the task was composed on
 // text no owner gave (carriedTaskWords) and holds none, as every task of a phase worker's plan task
 // does (carriesTaskText), and drawn with the giver and the time of the version that gives it

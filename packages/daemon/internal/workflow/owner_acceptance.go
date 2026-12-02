@@ -89,10 +89,13 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, issue reco
 // tellOwner queues the one notice owner-step of step, the owner's acceptance of issue, to the
 // owner (record.OwnerStepNotice, texts.OwnerStepRecord): the step's role, the phase the issue
 // stands in, task, the text the owner is told to work (a task record as it is written, in a block
-// of its own by the daemon), and the run it tells, the step's place and starts, the count of
-// starts that began its run (record.Notice.OwnerStep), which the daemon's executor holds the
-// notice to, so a notice of a run that ended is never delivered. It is the one writer of the
-// notice.
+// of its own by the daemon), as its reason, and the run it tells, the step's place and starts, the
+// count of starts that began its run (record.Notice.OwnerStep), which the daemon's executor holds
+// the notice to, so a notice of a run that ended is never delivered. A later version of the plan
+// can change the text of the task's block while the notice waits, so the executor publishes the
+// reason with the text the plan in force gives at the publish in its task_text block
+// (WithTaskText, the daemon's deliverNotice), as the daemon's send of a held task does. It is the
+// one writer of the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	run := texts.OwnerStepRun(stepRun(step.place, starts))
 	return e.notice(ctx, tx, issue.Key, texts.OwnerStepRecord{
@@ -389,8 +392,8 @@ const (
 	// acceptance runs, and nothing starts its owner.
 	ownerLeft ownerRestart = iota
 	// ownerStopped is an issue whose task was stopped at its acceptance (stoppedAtAcceptance):
-	// that stop is how the architect above, or the controller for a root, stops an owner that
-	// fails at each start.
+	// that stop is how the architect above a child stops an owner that fails at each start; a
+	// root's owner is parked on a person's word, which the controller asks for.
 	ownerStopped
 	// ownerElsewhere is an issue at no acceptance of its owner's: the next phase start of a child
 	// starts its failed architect again (reviveArchitect).
@@ -415,11 +418,11 @@ const (
 // the step's run reached (claimReady's owedOwnersStep and toldThisSession).
 //
 // No count of restarts stops it: the claim reaches failed only after supervise's own attempts, so
-// each restart is one more set of those attempts, and whoever is told of each failure stops a
-// failing owner: the architect above a child by stopping its task (stop_task), which holds the
-// issue, or, where stop_task answers PLAN_NOT_TAKEN, by its status write backlog, which takes the
-// issue out of the workflow; the controller a root by its backlog write. Either leaves the issue at
-// no acceptance, so a later failure starts nothing. A caller reads noStartOfItsOwn first: a
+// each restart is one more set of those attempts, and whoever is told of each failure stops an
+// owner that fails at each start for a cause that stays: the architect above a child by stopping
+// its task (stop_task), which holds the issue, or, where stop_task answers PLAN_NOT_TAKEN, by
+// asking a person whether to park the child; the controller a root by asking whether to park it.
+// A stopped task, or a park, leaves the issue at no acceptance, so a later failure starts nothing. A caller reads noStartOfItsOwn first: a
 // failure whose cause starts nothing by itself is not restarted.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
@@ -474,8 +477,8 @@ func ownerRestartWord(restart ownerRestart) string {
 }
 
 // stoppedAtAcceptance is whether issue's task was stopped at its acceptance (stop_task), which is
-// how the architect above, or the controller for a root, stops an owner that fails at each start:
-// a later failure of the owner's claim starts nothing.
+// how the architect above a child stops an owner that fails at each start: a later failure of the
+// owner's claim starts nothing.
 func stoppedAtAcceptance(issue record.Issue) bool {
 	hold := issue.Hold
 	return hold != nil && hold.Reason == record.HoldTaskStopped && hold.From == phase.Accepting

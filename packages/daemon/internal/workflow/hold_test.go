@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -963,11 +964,12 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
-		name  string
-		key   string
-		at    phase.Phase
-		child bool
-		want  []record.OutboxPayload
+		name     string
+		key      string
+		at       phase.Phase
+		child    bool
+		failures int
+		want     []record.OutboxPayload
 	}{
 		{
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
@@ -980,6 +982,17 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Issue: "LEGION-209", Role: claim.RoleArchitect, Phase: phase.Accepting,
 				OwnerRestart: texts.OwnerRestartNow}},
+		},
+		{
+			// The second failure finds the start the first queued still queued, and its notice says
+			// so (owner_restart).
+			name: "a child's sub-architect that fails again while its start is queued", key: "LEGION-209", at: phase.Accepting, child: true, failures: 2,
+			want: []record.OutboxPayload{
+				record.Notice{Kind: "worker-died", Issue: "LEGION-209", Role: claim.RoleArchitect, Phase: phase.Accepting,
+					OwnerRestart: texts.OwnerRestartNow},
+				record.Notice{Kind: "worker-died", Issue: "LEGION-209", Role: claim.RoleArchitect, Phase: phase.Accepting,
+					OwnerRestart: texts.OwnerRestartQueued},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -997,9 +1010,11 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 					Parent: &parent, Project: "LEGION", Title: "child", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "V"})
 			}
 
-			if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed", intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
+			for n := 0; n < max(tc.failures, 1); n++ {
+				if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed-"+strconv.Itoa(n), intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
+					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+					t.Fatalf("ApplyFact the architect's failed claim %d: %v", n, err)
+				}
 			}
 
 			var gotPhase phase.Phase

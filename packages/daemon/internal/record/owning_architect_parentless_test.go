@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // A child-closed or a child-status notice is about the child, and the architect above it decides
@@ -58,5 +59,35 @@ func TestEveryPhaseFinishedStartsAtItsIssue(t *testing.T) {
 	}
 	if got := OwningIssue("legion", tree, tree[root], NoticeStartsAtParent("phase-finished", ""), runs); got != root {
 		t.Errorf("the phase-finished of the gate's opening of the root %s goes to the architect of %s, want the root's own", root, got)
+	}
+}
+
+func TestMergeNoticesStartAtDifferentIssues(t *testing.T) {
+	t.Parallel()
+	root, child := "LEGION-1", "LEGION-2"
+	tree := map[string]Issue{
+		root:  {Key: root, Tree: root},
+		child: {Key: child, Tree: root, Parent: &root},
+	}
+	rootArchitect, childArchitect := architectToken(t, root), architectToken(t, child)
+	runs := func(token claim.Token) bool {
+		return token == rootArchitect || token == childArchitect
+	}
+	for _, tc := range []struct {
+		issue, want string
+		kind        NoticeKind
+		fromParent  bool
+	}{
+		{child, child, "pr-merged", false},
+		{child, root, texts.PRMergedIntoBase, true},
+		{root, root, texts.PRMergedIntoBase, true},
+	} {
+		fromParent := NoticeStartsAtParent(tc.kind, claim.RoleArchitect)
+		if fromParent != tc.fromParent {
+			t.Errorf("%s on %s: starts at parent = %t, want %t", tc.kind, tc.issue, fromParent, tc.fromParent)
+		}
+		if got := OwningIssue("legion", tree, tree[tc.issue], fromParent, runs); got != tc.want {
+			t.Errorf("%s on %s: architect owns %s, want %s", tc.kind, tc.issue, got, tc.want)
+		}
 	}
 }

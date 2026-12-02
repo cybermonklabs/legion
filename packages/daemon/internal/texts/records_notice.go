@@ -265,6 +265,57 @@ type PRMergedRecord struct {
 	EndChildRule      string      `json:"end_child_rule,omitempty"`
 }
 
+// PRMergedIntoBaseRecord is the notice that an issue's pull request merged into a known branch
+// that is not the repository's default branch (workflow's merged, which writes it through
+// PRMergedIntoBaseNotice): the pull request, the branch it merged into (Base) and the default
+// branch (DefaultBranch). It closes no issue and moves no phase. The notice tells the architect
+// above a child, or a root's own architect, what the merge means for the issue and its production
+// check (record.NoticeStartsAtParent). An issue that was done before the merge (AlreadyDone) says
+// only that the change reaches the default branch if Base carries it there, and no more. Any other
+// says how the change reaches the default branch (Reaches, a Reach word): through the merge of the
+// pull request Through names, or through a later merge of the branch WaitsFor names; and whether
+// the project's production check follows that path (ProductionCheck). A child's notice tells the
+// architect to end a child, so it keeps, word for word as main's notice gave them, the two texts
+// dispatch://INFRA-3178's R6 has such a notice say, which R8 of dispatch://INFRA-3686 keeps:
+// record.StatusNotTakenYet (StatusNotTakenYet) and the eight things of record.EndChildRule
+// (EndChildRule). A root's notice says that the issue is a root (RootIssue), which a person closes,
+// and carries neither. Earlier releases decode outbox payloads strictly and refuse this kind, so
+// the way back of migration 20261130100000 deletes its unsent rows before rollback. A row of this
+// kind that an earlier release queued, with its facts in sentences and no record, is published
+// once as it is.
+// Its builder is workflow's PRMergedIntoBaseNotice.
+type PRMergedIntoBaseRecord struct {
+	NoticeHead
+	PullRequest       string `json:"pull_request"`
+	Base              string `json:"base"`
+	DefaultBranch     string `json:"default_branch"`
+	AlreadyDone       bool   `json:"already_done,omitempty"`
+	Reaches           string `json:"reaches,omitempty"`
+	Through           string `json:"through,omitempty"`
+	WaitsFor          string `json:"waits_for,omitempty"`
+	ProductionCheck   bool   `json:"production_check,omitempty"`
+	RootIssue         bool   `json:"root_issue,omitempty"`
+	StatusNotTakenYet string `json:"status_not_taken_yet,omitempty"`
+	EndChildRule      string `json:"end_child_rule,omitempty"`
+}
+
+// The words of how the change of a pull request merged into another branch reaches the default
+// branch (PRMergedIntoBaseRecord.Reaches): the merge of the pull request Through names carried it
+// there (ReachReached); it reaches it through a later merge of the branch WaitsFor names, directly
+// or through later base merges (ReachLater); the recorded merge of WaitsFor came before that
+// branch received the change, so it does not carry it there (ReachOlder); Legion cannot tell
+// whether the recorded merge of WaitsFor came before or after this merge, both having merged in
+// the same second or no merge time being recorded, and does not count it as carrying the change
+// (ReachUnordered); or the recorded merges do not confirm that the change reaches it
+// (ReachUnconfirmed).
+const (
+	ReachReached     = "reached"
+	ReachLater       = "later"
+	ReachOlder       = "older"
+	ReachUnordered   = "unordered"
+	ReachUnconfirmed = "unconfirmed"
+)
+
 // PRClosedUnmergedRecord is the notice that an issue's pull request closed without merging
 // (workflow's closed): the pull request and the issue's phase.
 // Its builder is workflow's PRClosedUnmergedNotice.

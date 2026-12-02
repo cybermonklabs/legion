@@ -39,6 +39,7 @@ const (
 	Held                    Kind = "held"
 	PRBlocked               Kind = "pr-blocked"
 	PRMerged                Kind = "pr-merged"
+	PRMergedIntoBase        Kind = "pr-merged-into-base"
 	PRClosedUnmerged        Kind = "pr-closed-unmerged"
 	PullRequestMissing      Kind = "pull-request-missing"
 	MessageRefused          Kind = "message-refused"
@@ -139,6 +140,7 @@ var list = []Entry{
 	{Kind: Held, Form: Notice, Record: HeldRecord{}, Readers: toArchitectAndController, Urgency: heldUrgency},
 	{Kind: PRBlocked, Form: Notice, Record: PRBlockedRecord{}, Readers: toArchitect},
 	{Kind: PRMerged, Form: Notice, Record: PRMergedRecord{}, Readers: toArchitect, Urgency: lowToArchitect},
+	{Kind: PRMergedIntoBase, Form: Notice, Record: PRMergedIntoBaseRecord{}, Readers: toArchitect},
 	{Kind: PRClosedUnmerged, Form: Notice, Record: PRClosedUnmergedRecord{}, Readers: toArchitect},
 	{Kind: PullRequestMissing, Form: Notice, Record: PullRequestMissingRecord{}, Readers: toArchitect},
 	{Kind: MessageRefused, Form: Notice, Record: MessageRefusedRecord{}, Readers: toArchitect},

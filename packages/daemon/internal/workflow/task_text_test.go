@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -719,6 +720,104 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Rows a to f, beside the rows of TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: what
+// follows the task_text block of a start task is the daemon's, whatever its words, and the rewrite
+// keeps it as it stands. A parent's implementer start holds "Text one", composed by the daemon's
+// own code. (a) A worker stopped in its phase twice comes back on the task its first return gave
+// it, so what follows its block holds two children-merged records (returnTask twice); it takes the
+// later text. (b) A line after the block that holds a base-merge sentence in other words, as
+// another release wrote it, takes the later text and stays as it is. (c) Two lines after the block
+// take the later text and stay as they are. (d) A parent's testing task with no plan rows, which
+// ends with the base-merge sentence (withBaseMergeRun), holds no task text and is answered as it
+// is. (e) The return's task as a testing start sends it, a children-merged record then the
+// base-merge sentence after its block, given the text it holds, is the same string, no copy made.
+// (f) The same task given a later text that holds a run of three backticks takes it whole in its
+// block, what follows the block kept.
+func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
+	t.Parallel()
+	const one, two = "Text one", "Text two"
+	const fenced = "Text two:\n```\nwidget --help\n```"
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "version 1", apply(planID(key, gen, 1),
+		ownersPlan(t, key, gen, 1, givenTask(t, one, "implementer", "tester", "reviewer"))))
+	mirrorChild(t, pool, cwChild, key, "done", 1)
+	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	start := lastStart(t, pool, key, claim.RoleImplementer)
+	if block, held := taskTextBlock(start); !held || block.Words != one || start[block.End:] != "" {
+		t.Fatalf("the implementer's start = %q, want it to end with its task_text block holding %q", start, one)
+	}
+	stepChild(t, pool, cwChild, phase.Done, nil)
+	seedChildPR(t, pool, record.PullRequestMerged)
+	var twice, sent, unplanned string
+	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
+		once, err := engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false)
+		if err != nil {
+			return err
+		}
+		held.Task = once
+		if twice, err = engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false); err != nil {
+			return err
+		}
+		inTesting := issue
+		inTesting.Phase = phase.Testing
+		if sent, err = engine.withBaseMergeRun(ctx, tx, inTesting, once); err != nil {
+			return err
+		}
+		bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
+		unplanned, err = engine.withBaseMergeRun(ctx, tx, inTesting,
+			task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, nil, PhaseMove{BackFrom: phase.Reviewing, Reason: "the reviewer asked again", At: stepClock}))
+		return err
+	})
+	// The version in force is the owner's version 1, whose giver and time the block names, so a
+	// rewrite changes the words alone.
+	version := planStandingOf(t, pool, engine, key, gen).plan.Version
+	merged := "\n\n" + taskText(texts.ChildrenMergedRecord{TaskHead: texts.TaskHead{Kind: texts.ChildrenMerged, Issue: key},
+		Merged: []texts.MergedChild{{Child: cwChild, PullRequest: texts.PullRequestRef("sjawhar/legion", 43)}}})
+	// retold is task with text in place of "Text one" in its task_text block, and every other byte as
+	// it stood.
+	retold := func(task, text string) string {
+		return strings.Replace(task, "\n"+one+"\n", "\n"+text+"\n", 1)
+	}
+	if block, held := taskTextBlock(twice); !held || twice[block.End:] != merged+merged {
+		t.Fatalf("the task of a worker stopped twice = %q, want two children-merged records after its task_text block", twice)
+	}
+	if block, held := taskTextBlock(sent); !held || sent[block.End:] != merged+"\n"+baseMergeRun {
+		t.Fatalf("the return's task as a testing start sends it = %q, want a children-merged record then the base-merge sentence after its task_text block", sent)
+	}
+	if !strings.HasSuffix(unplanned, "\n"+baseMergeRun) {
+		t.Fatalf("the testing task of a parent with no plan rows = %q, want it to end with the base-merge sentence", unplanned)
+	}
+	// earlier is a base-merge sentence in other words than today's, as another release could have
+	// written it.
+	const earlier = "Test the head merged with the tip of the base branch in a checkout of your own."
+	for _, tc := range []struct {
+		name, task, text, want string
+		holds                  bool
+	}{
+		{"a two children-merged records", twice, two, retold(twice, two), true},
+		{"b a base-merge sentence in other words", start + "\n" + earlier, two, retold(start+"\n"+earlier, two), true},
+		{"c two lines after the block", start + "\none line\nand another", two, retold(start+"\none line\nand another", two), true},
+		{"d no task text, ending with the base-merge sentence", unplanned, two, unplanned, false},
+		{"f a later text that holds a run of three backticks", sent, fenced, retold(sent, fenced), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := WithTaskText(tc.task, version, tc.text); got != tc.want || HoldsTaskText(tc.task) != tc.holds {
+				t.Fatalf("WithTaskText(%q) = %q, holding task text %v,\nwant %q, %v", tc.task, got, HoldsTaskText(tc.task), tc.want, tc.holds)
+			}
+		})
+	}
+	t.Run("e the text the task holds", func(t *testing.T) {
+		if got := WithTaskText(sent, version, one); got != sent || unsafe.StringData(got) != unsafe.StringData(sent) || !HoldsTaskText(sent) {
+			t.Fatalf("WithTaskText(%q) with the text it holds = %q, holding task text %v, want the same string, true", sent, got, HoldsTaskText(sent))
+		}
+	})
 }
 
 // loggedLine is the line of logged that holds each of parts, "" where none does.

@@ -202,6 +202,35 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	b.notice(r, "stacked", arch, workflow.BaseMergedNotice(merged, pr),
 		goldenWant("issue", issue.Key, "pull_request", texts.PullRequestRef(r.repo, merged.Number), "merged_issue", mergedIssue,
 			"merge_commit", merged.MergeSHA, "branch", merged.Branch, "stacked_pull_request", ref))
+	// pr-merged-into-base: a child's pull request merged into a branch that is not the default
+	// branch, by each way the change reaches the default branch (with the production check where
+	// main's builder named it), an issue that was done before the merge, and a root.
+	into := record.Issue{Key: r.key(150), Tree: r.key(99), DefaultBranch: "main-" + r.words("merged-into-base/default", 5), Phase: phase.Merging}
+	intoPR := record.PullRequest{Issue: into.Key, Repo: r.repo, Number: 900 + r.n, Base: "legion/" + r.key(151)}
+	intoRef, carrierRef := texts.PullRequestRef(r.repo, intoPR.Number), texts.PullRequestRef(r.repo, 910+r.n)
+	intoWant := func(issue record.Issue, extra ...any) map[string]string {
+		return goldenWant(append([]any{"issue", issue.Key, "pull_request", intoRef, "base", intoPR.Base, "default_branch", issue.DefaultBranch}, extra...)...)
+	}
+	b.notice(r, "reached", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachReached, carrierRef, "", true),
+		intoWant(into, "reaches", texts.ReachReached, "through", carrierRef, "production_check", true))
+	b.notice(r, "later", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachLater, "", intoPR.Base, false),
+		intoWant(into, "reaches", texts.ReachLater, "waits_for", intoPR.Base))
+	b.notice(r, "later-checked", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachLater, "", intoPR.Base, true),
+		intoWant(into, "reaches", texts.ReachLater, "waits_for", intoPR.Base, "production_check", true))
+	b.notice(r, "older", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachOlder, "", intoPR.Base, true),
+		intoWant(into, "reaches", texts.ReachOlder, "waits_for", intoPR.Base, "production_check", true))
+	b.notice(r, "unordered", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachUnordered, "", intoPR.Base, true),
+		intoWant(into, "reaches", texts.ReachUnordered, "waits_for", intoPR.Base, "production_check", true))
+	b.notice(r, "unconfirmed", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachUnconfirmed, "", "", false),
+		intoWant(into, "reaches", texts.ReachUnconfirmed))
+	done := into
+	done.Phase = phase.Done
+	b.notice(r, "already-done", arch, workflow.PRMergedIntoBaseNotice(done, intoPR, "", "", "", false), intoWant(done, "already_done", true))
+	rootInto := record.Issue{Key: r.key(99), Tree: r.key(99), DefaultBranch: into.DefaultBranch, Phase: phase.Merging}
+	rootPR := intoPR
+	rootPR.Issue = rootInto.Key
+	b.notice(r, "root", arch, workflow.PRMergedIntoBaseNotice(rootInto, rootPR, texts.ReachUnconfirmed, "", "", false),
+		intoWant(rootInto, "reaches", texts.ReachUnconfirmed, "root_issue", true))
 	b.notice(r, "closed", arch, workflow.PRClosedUnmergedNotice(issue.Key, pr, phase.Reviewing),
 		goldenWant("issue", issue.Key, "pull_request", ref, "phase", phase.Reviewing))
 	commit := r.sha("missing/commit")

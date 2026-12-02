@@ -1647,6 +1647,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Words: map[string]texts.WordsMeta{"escalation": {By: "architect", At: answered}}}),
 		mustNotice(t, texts.PRBlockedRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRBlocked, Issue: "LEGION-208", Resends: 1}, Cap: 5, Counted: 5, ConflictRounds: 1}),
 		mustNotice(t, texts.PRMergedRecord{NoticeHead: head(texts.PRMerged), PullRequest: "sjawhar/legion#42", Phase: phase.Reviewing, WaitingFor: []string{"LEGION-209"}}),
+		mustNotice(t, texts.PRMergedIntoBaseRecord{NoticeHead: head(texts.PRMergedIntoBase), PullRequest: "sjawhar/legion#42", Base: "legion/LEGION-208",
+			DefaultBranch: "main", Reaches: texts.ReachLater, WaitsFor: "legion/LEGION-208", ProductionCheck: true,
+			StatusNotTakenYet: StatusNotTakenYet, EndChildRule: EndChildRule}),
 		mustNotice(t, texts.BaseMergedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BaseMerged, Issue: "LEGION-410"}, PullRequest: "sjawhar/legion#12",
 			MergedIssue: "LEGION-300", MergeCommit: "c0de", Branch: "legion/LEGION-300", StackedPullRequest: "sjawhar/legion#34"}),
 		mustNotice(t, texts.PRClosedUnmergedRecord{NoticeHead: head(texts.PRClosedUnmerged), PullRequest: "sjawhar/legion#42", Phase: phase.Reviewing}),
@@ -1835,8 +1838,9 @@ func TestAnOutboxRowOfAKindOffTheListIsRefused(t *testing.T) {
 }
 
 // Each row below is the payload main's daemon queued, as its JSON stands in the outbox: a
-// phase-finished notice whose reason holds the move back's prose, a worker-stalled notice, an
-// architect-stalled wake and a memory-guard-kill notice whose facts are a sentence in the reason,
+// phase-finished notice whose reason holds the move back's prose, a worker-stalled notice, a
+// base-merged and a pr-merged-into-base notice, an architect-stalled wake and a memory-guard-kill
+// notice whose facts are a sentence in the reason,
 // an intake-gave-up notice that names no issue, a catch-up with the text of the decisions it
 // kept, a held notice with the architect's words, the tick's lists, a role message of no kind with
 // its body, an update ask with its text, a merge forward's ask and its landed, and a start with
@@ -1863,6 +1867,9 @@ func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 		{"a base-merged notice with its facts in a sentence", OutboxKindNotice,
 			`{"kind":"base-merged","role":"architect","reason":"pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"}`,
 			Notice{Kind: texts.BaseMerged, Role: claim.RoleArchitect, Reason: "pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"}},
+		{"a pr-merged-into-base notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"pr-merged-into-base","role":"architect","reason":%q}`, mergedIntoBaseOfADoneIssue),
+			Notice{Kind: texts.PRMergedIntoBase, Role: claim.RoleArchitect, Reason: mergedIntoBaseOfADoneIssue}},
 		{"a catch-up notice", OutboxKindNotice,
 			`{"kind":"catch-up","role":"architect","reason":"the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says; in accepting, waiting for your acceptance, which no worker gives: LEGION-209 (read the evidence, then sign_off or request_backward_move)","paced_at":"2026-11-08T09:01:00Z","paced_from":"2026-11-08T09:00:00Z","catch_up":{"generation":3,"launch":2,"gates":[{"step":"spec","gated":true,"artifact":"artifact-208","version":3,"approved":3,"open":true}],"issues":[{"key":"LEGION-208","title":"The outbox's notices","phase":"implementing","status":"in_progress"},{"key":"LEGION-209","parent":"LEGION-208","title":"A child","phase":"accepting","status":"in_progress"}],"decided":"A person answered dispatch://LEGION-208/ask/a1 (user:alice) while nobody in the tree could hear it.","kept":{"decisions":[{"ref":"dispatch://LEGION-208/ask/a1","at":"2026-11-08T09:00:00Z","issue":"LEGION-208","decision":"ask-answered","actor":"user:alice"}]}}}`,
 			Notice{Kind: texts.CatchUp, Role: claim.RoleArchitect, PacedAt: at.Add(time.Minute), PacedFrom: at,
@@ -1939,6 +1946,75 @@ func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 			if !reflect.DeepEqual(got, tc.want) {
 				gotJSON, _ := json.Marshal(got)
 				t.Fatalf("the row main's daemon queued decodes as %s, want the payload it wrote %s", gotJSON, tc.payload)
+			}
+		})
+	}
+}
+
+// The sentences of a pr-merged-into-base notice as main's workflow/pullrequest.go (mergedIntoOtherBase)
+// wrote them: of an issue that was done before the merge, of a child whose production check waits
+// for its base, and of a root whose recorded merges do not confirm that the change reaches the
+// default branch.
+const (
+	mergedIntoBaseOfADoneIssue = "Pull request #43 merged into `legion/LEGION-300`. This merge closes nothing and moves no phase. " +
+		"The change reaches the default branch `main` only if `legion/LEGION-300` carries it there, directly or through later base merges. " +
+		"The issue was already done before this merge. Do not write its status."
+	mergedIntoBaseOfAChild = "Pull request #43 merged into `legion/LEGION-300`. This merge closes nothing and moves no phase. " +
+		"The production check waits for `legion/LEGION-300` to merge into the default branch `main`, directly or through later base merges. " +
+		StatusNotTakenYet + " " + EndChildRule
+	mergedIntoBaseOfARoot = "Pull request #43 merged into `legion/LEGION-300`. This merge closes nothing and moves no phase. " +
+		"Legion cannot confirm that this change reaches the default branch `main` through the recorded merges. " +
+		"A person closes the root issue. `close_root` refuses it once its phase has started."
+)
+
+// A pr-merged-into-base row main's daemon queued, with its facts in the sentences of its reason, can
+// be in the outbox when this release runs, as a base-merged row can. It decodes, and the copy the
+// daemon publishes for it carries the kind, the role and that reason as the row held it, and no key
+// of this release's record. It is told at med to the architect above the child, as a row of this
+// release is, and the copy is a valid row again, which a re-hold of it queues.
+func TestAPrMergedIntoBaseRowMainQueuedIsPublishedWithItsSentences(t *testing.T) {
+	for _, tc := range []struct{ name, reason string }{
+		{"an issue done before the merge", mergedIntoBaseOfADoneIssue},
+		{"a child", mergedIntoBaseOfAChild},
+		{"a root", mergedIntoBaseOfARoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := fmt.Sprintf(`{"kind":"pr-merged-into-base","role":"architect","reason":%q}`, tc.reason)
+			row := OutboxRow{ID: 77, Kind: OutboxKindNotice, Issue: "LEGION-209", Payload: json.RawMessage(payload)}
+			decoded, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("the row main's daemon queued does not decode: %v", err)
+			}
+			notice, ok := decoded.(Notice)
+			if !ok || notice.Kind != texts.PRMergedIntoBase || notice.Role != claim.RoleArchitect || notice.Reason != tc.reason {
+				t.Fatalf("the row decodes as %#v, want a pr-merged-into-base notice for an architect with main's reason", decoded)
+			}
+			published, key := notice.Published(row.ID)
+			if key != OutboxKey(row.ID) {
+				t.Errorf("the copy goes under the key %q, want %q", key, OutboxKey(row.ID))
+			}
+			var wire, queued map[string]any
+			encoded, err := json.Marshal(published)
+			if err != nil {
+				t.Fatalf("encode the published copy: %v", err)
+			}
+			if err := json.Unmarshal(encoded, &wire); err != nil {
+				t.Fatalf("read the published copy back: %v", err)
+			}
+			if err := json.Unmarshal([]byte(payload), &queued); err != nil {
+				t.Fatalf("read the queued payload: %v", err)
+			}
+			if !reflect.DeepEqual(wire, queued) {
+				t.Errorf("the published copy is %s, want the row's own kind, role and reason, %s", encoded, payload)
+			}
+			if urgency := texts.UrgencyOf(published.Kind, claim.RoleArchitect, published.UrgencyVariant()); urgency != texts.Med {
+				t.Errorf("the urgency of the copy is %q, want %q", urgency, texts.Med)
+			}
+			if !NoticeStartsAtParent(published.Kind, published.Role) {
+				t.Error("the copy's owner walk starts at the issue, want it at the parent: the architect above the child ends the child")
+			}
+			if _, err := NewOutboxRow("LEGION-209", published, time.Now()); err != nil {
+				t.Errorf("the published copy is no valid row for a re-hold: %v", err)
 			}
 		})
 	}

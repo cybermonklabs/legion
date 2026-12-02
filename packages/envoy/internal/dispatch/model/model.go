@@ -1000,7 +1000,11 @@ type Issue struct {
 	// ResolvedRepo is the repository the issue targets, resolved on read: its own Repo, else its
 	// nearest ancestor's in its own project, else its project's default repository
 	// (Project.DefaultRepo), else nil.
-	ResolvedRepo      *string    `json:"resolved_repo"`
+	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is the optional calendar day the issue is due, formatted as YYYY-MM-DD, or nil when
+	// no day is set. It is always written, null included, so a client can tell a Dispatch server
+	// that predates due dates by the member's absence.
+	DueDate           *string    `json:"due_date"`
 	CreatedBy         *Actor     `json:"created_by"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
@@ -1111,6 +1115,8 @@ type IssueSummary struct {
 	// Repo and ResolvedRepo are Issue's.
 	Repo         *string `json:"repo"`
 	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is Issue's.
+	DueDate *string `json:"due_date"`
 	IssueRouteReach
 	CreatedBy         *Actor        `json:"created_by"`
 	CreatedAt         time.Time     `json:"created_at"`
@@ -2882,13 +2888,11 @@ type AskAnsweredEventPayload struct {
 // creating transaction, so `issue.created` names the nodes that body cited.
 //
 // issue.created, issue.updated and issue.closed also say what the write changed, read in its own
-// transaction: Changed names each field whose value the write moved (title, status, closed_at
-// for a close or a reopen, rank, priority, resolved_priority, priority_from, assignee, parent,
-// labels, route, repo, components, blocked_by, external_links; for issue.created every field the
-// new issue holds a value in), Ancestors the issue's parent chain,
-// parent first up to the root ([] for a root), and ThreadLogins, only when the status or the
-// assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for a close
-// or a reopen every login with a Replies row on one of the issue's open asks, read by the
+// transaction: Changed names each field whose value the write moved, as api's issueChangedFields
+// names them (for issue.created every field the new issue holds a value in), Ancestors the
+// issue's parent chain, parent first up to the root ([] for a root), and ThreadLogins, only when
+// the status or the assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for
+// a close or a reopen every login with a Replies row on one of the issue's open asks, read by the
 // event's own insert, after the ask writes the transaction queued before it
 // (events.IssueLoginsOf), for an assignee move the assignee the issue was taken from and the
 // one it was given to, for the two together the sorted union of both, and for any other status
@@ -4407,7 +4411,10 @@ type HandoffRecordedEventPayload struct {
 // write them). Experiment and Variant are the experiment a draw put the issue in and the variant it
 // drew there, each null where the record holds none (PUT
 // /api/v1/issues/{key}/steps/{id}/experiment, and PUT /api/v2/issues/{key}/steps/{id}/experiment,
-// write them).
+// write them). StartCommit and EndCommit are the commits the task's head was at when the run
+// started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
+// fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
+// /api/v1 and /api/v2 both serve, writes them).
 type StepRecord struct {
 	ID           string       `json:"id"`
 	Issue        string       `json:"issue"`
@@ -4432,6 +4439,9 @@ type StepRecord struct {
 	RatingReason *string      `json:"rating_reason"`
 	Experiment   *string      `json:"experiment"`
 	Variant      *string      `json:"variant"`
+	StartCommit  *string      `json:"start_commit"`
+	EndCommit    *string      `json:"end_commit"`
+	FixCheck     *string      `json:"fix_check"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
@@ -4525,9 +4535,10 @@ type PlanRating struct {
 // ran), the rating of each of its retros in the order they ran, the earliest start and the latest
 // end of its step records and the whole seconds between them (each null where no record holds one,
 // and the seconds null too where that end is before that start), its count of step records of kind
-// step that failed, and the experiment a draw put it in and the variant it drew there, as the step
-// records of its newest run name them (each null where they name none). SetModelSteps counts its
-// step records that name an agent against their set model.
+// step that failed, the experiment a draw put it in and the variant it drew there, as the step
+// records of its newest run name them (each null where they name none), and its count of fixes,
+// the step records that name a fix_check. SetModelSteps counts its step records that name an agent
+// against their set model.
 type FinishedIssue struct {
 	Issue           string        `json:"issue"`
 	Title           string        `json:"title"`
@@ -4541,6 +4552,7 @@ type FinishedIssue struct {
 	Experiment      *string       `json:"experiment"`
 	Variant         *string       `json:"variant"`
 	SetModelSteps   SetModelSteps `json:"set_model_steps"`
+	Fixes           int           `json:"fixes"`
 }
 
 // SetModelSteps counts the step records of one finished issue that name an agent, each record in

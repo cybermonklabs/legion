@@ -23,8 +23,9 @@ const membersOwedVersion = 20261123224717
 // applied before the seed: the waiting line's issue priority (issues.priority), the P0 start's
 // resolved priority (issues.resolved_known, resolved_priority and priority_from,
 // dispatch://INFRA-5636), the observed step role (issues.observed_step_role,
-// migration_20261130141611_test.go) and the held start's words (issues.children_wait_words).
-var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, 20261130180000}
+// migration_20261130141611_test.go), the held start's words (issues.children_wait_words) and the
+// close wait's columns (the done-by-checks migration, migration_20261201223437_test.go).
+var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, 20261130180000, doneByChecksVersion}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.

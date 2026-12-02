@@ -510,8 +510,9 @@ func designLow() []urgencyCase {
 		// phase, which no worker holds (its notice names the hold). Every row this release writes
 		// names its head; a row that names none is an earlier release's, which names no hold either
 		// and may be of a held issue, so it is med in every phase (main's row of an issue held from
-		// testing, workflow's mergeForward: role, phase and reason alone). pr-merged to
-		// the architect.
+		// testing, workflow's mergeForward: role, phase and reason alone). pr-merged to the
+		// architect is low, and pr-merged-into-base to it is med in every phase: the architect above
+		// a child ends it, so the notice is one it acts on.
 		{texts.ChecksRed, arch, texts.Variant{Phase: phase.Testing, Head: "c0de"}, texts.Low},
 		{texts.ChecksRed, arch, texts.Variant{Phase: phase.Reviewing, Head: "c0de"}, texts.Low},
 		{texts.ChecksRed, arch, texts.Variant{Phase: phase.Retro, Head: "c0de"}, texts.Low},
@@ -524,6 +525,8 @@ func designLow() []urgencyCase {
 		{texts.ChecksRed, arch, texts.Variant{Role: arch, Phase: phase.Testing}, texts.Med},
 		{texts.ChecksRed, arch, texts.Variant{Role: arch, Phase: phase.Merging}, texts.Med},
 		{texts.PRMerged, arch, texts.Variant{Phase: phase.Merging}, texts.Low},
+		{texts.PRMergedIntoBase, arch, texts.Variant{Phase: phase.Merging}, texts.Med},
+		{texts.PRMergedIntoBase, arch, texts.Variant{Phase: phase.Done}, texts.Med},
 		// resting-root to the architect that owns the ancestor: a root that came to rest or to wait
 		// on the approval waits on nobody (the ancestor's sign-off and close wait for it by
 		// themselves) and is low; a root that stopped resting on the ancestor, by leaving the

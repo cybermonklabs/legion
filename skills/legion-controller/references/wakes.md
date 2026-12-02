@@ -30,7 +30,12 @@ It comes only with `reason: "escalated"`: check `phase: held` and `holdReason: e
 
 ## `worker-died` (architect)
 
-The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`. When the root reads `done` by the time you read it, the tree is parked: take nothing. Otherwise look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root. With none, or a cause that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`). When the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
+The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`.
+When the root reads `done` by the time you read it, the tree is parked: take nothing.
+Else look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root.
+Where it carries `owner_restart`, it is the owner of the root's acceptance, which only it is told: `owner_restart: now` says the daemon started it again just now, and `owner_restart: queued` says a start of it was queued already, so take nothing.
+Where it fails at each start for a cause that stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`, under the key of an owner of a root's acceptance), as your role prompt says.
+Otherwise, with no cause, or one that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`); when the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
 
 ## `worker-stalled` (architect)
 

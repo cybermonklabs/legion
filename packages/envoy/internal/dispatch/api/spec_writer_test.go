@@ -2,11 +2,13 @@
 // version of the spec or the Verification document from a writer who is no person and no
 // architect of the issue, or of an issue above it, is refused with 403
 // DOCUMENT_WRITER_NOT_ARCHITECT on every route that writes one (spec_writer.go). Its rig
-// (specWriterServer, specWriterRig) builds a project of its own for each run, and uses only routes
+// (specWriterServer, specWriterRig) is a project of its own, built and written through only routes
 // the stack's base serves, so the inventory runs there as the negative control of the checks it
-// holds. The tests of R2 at its end turn a project's proven-sessions setting on, a route the base
-// does not serve: an architect's write and a role-holder publication then pass only on a
-// credential that proves the session (newSpecWriterBrokerServer, provenSender).
+// holds; the runs of a test share a rig where no run reads what another changed
+// (specWriterServer.sharedRigs). The tests of R2 at its end turn a project's proven-sessions
+// setting on, a route the base does not serve: an architect's write and a role-holder publication
+// then pass only on a credential that proves the session (newSpecWriterBrokerServer,
+// provenSender).
 package api
 
 import (
@@ -24,12 +26,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // specWriterRefusalCode is the code of the check's refusal.
@@ -37,23 +39,36 @@ const specWriterRefusalCode = "DOCUMENT_WRITER_NOT_ARCHITECT"
 
 // TestSpecWriteRefusesAWorkerOnEveryRoute is the behavioral inventory of the routes that write a
 // version of an issue's spec or Verification document (plan, "The inventory of routes"): each row
-// of specWriteInventory runs once for each writer and each document its columns name, each run on
-// a rig of its own (specWriterServer.rig), and each refused write is held to the check's 403
-// naming the issue, the document, the writer's session and the architect sessions recorded on the
-// issue's chain, and to a project that holds the same issues, document versions and issue events
-// as before it (specWriterRig.requireRefused), with each row's own checks after it.
+// of specWriteInventory runs once for each writer and each document its columns name, and each
+// refused write is held to the check's 403 naming the issue, the document, the writer's session
+// and the architect sessions recorded on the issue's chain, and to a project that holds the same
+// issues, document versions and issue events as before it (specWriterRig.requireRefused), with
+// each row's own checks after it. So no refused run changes its rig, and the runs of one rig shape
+// share one rig (specWriterServer.sharedRigs); the rows that write a setup step before their
+// refused write (writesFirst) run after every other row, so each other run reads its rig as built.
 func TestSpecWriteRefusesAWorkerOnEveryRoute(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	for _, row := range specWriteInventory() {
-		for _, writer := range row.writers {
-			for _, document := range row.documents {
-				t.Run(row.name+"/"+writer.name+"/"+document, func(t *testing.T) {
-					rig := server.rig(t, row.shape)
-					row.run(t, specWriteAt{rig: rig, writer: writer.session(rig), issue: writer.issue(rig), document: document})
-				})
+	var runs []specWriteRun
+	for _, writesFirst := range []bool{false, true} {
+		for _, row := range specWriteInventory() {
+			if row.writesFirst != writesFirst {
+				continue
+			}
+			for _, writer := range row.writers {
+				for _, document := range row.documents {
+					runs = append(runs, specWriteRun{name: row.name + "/" + writer.name + "/" + document, row: row, writer: writer, document: document,
+						rig: specWriterRigKey{shape: row.shape}})
+				}
 			}
 		}
+	}
+	rigOf := server.sharedRigs(t, runs)
+	for _, run := range runs {
+		t.Run(run.name, func(t *testing.T) {
+			rig := rigOf(t, run.rig)
+			run.row.run(t, specWriteAt{rig: rig, writer: run.writer.session(rig), issue: run.writer.issue(rig), document: run.document})
+		})
 	}
 }
 
@@ -64,7 +79,24 @@ type specWriteRow struct {
 	documents []string
 	writers   []specWriteWriter
 	shape     specWriterRigShape
-	run       func(t *testing.T, at specWriteAt)
+	// rig names a rig of the row's own beside its shape's shared rig, for a row whose runs read
+	// what the shape's other runs change, or change what they read (specWriterRigKey.name); ""
+	// for the shared rig. Rows of one name share their rig.
+	rig string
+	// writesFirst marks a row whose run writes a setup step on its rig before its refused write,
+	// which the inventory runs after its other rows.
+	writesFirst bool
+	run         func(t *testing.T, at specWriteAt)
+}
+
+// specWriteRun is one run of a test's rows: its subtest's name, the row with the writer and the
+// document it runs for, and the key of the rig it runs on (specWriterServer.sharedRigs).
+type specWriteRun struct {
+	name     string
+	row      specWriteRow
+	writer   specWriteWriter
+	document string
+	rig      specWriterRigKey
 }
 
 // specWriteWriter is who writes in a run, and on which issue of the rig.
@@ -176,7 +208,7 @@ func specWriteInventory() []specWriteRow {
 				at.rig.requireRefused(t, at.rig.namedVersionAttempt(at.writer, at.issue, at.document,
 					"/api/v1/issues/"+at.issue.key+"/artifacts/"+at.issue.documents[at.document].slug+"/versions"))
 			}},
-		{name: "named version that changes nothing", documents: spec, writers: []specWriteWriter{specWriterOwn},
+		{name: "named version that changes nothing", documents: spec, writers: []specWriteWriter{specWriterOwn}, writesFirst: true,
 			run: func(t *testing.T, at specWriteAt) {
 				// A person names a version first, so the worker's is sent right after the last
 				// version with no edit between.
@@ -222,7 +254,7 @@ func specWriteInventory() []specWriteRow {
 				t.Errorf("the refused create left the issues %v titled %q, want none", keys, title)
 			}
 		}},
-		{name: "move under a Legion-run parent", documents: spec, writers: []specWriteWriter{specWriterOwn},
+		{name: "move under a Legion-run parent", documents: spec, writers: []specWriteWriter{specWriterOwn}, writesFirst: true,
 			run: func(t *testing.T, at specWriteAt) {
 				created := at.rig.send(t, at.writer, http.MethodPost, "/api/v1/issues", map[string]any{
 					"project": at.rig.project, "title": "A worker's root", "labels": []string{"legion"}, "force": true,
@@ -256,7 +288,7 @@ func specWriteInventory() []specWriteRow {
 				return at.rig.send(t, at.writer, http.MethodPatch, "/api/v1/issues/"+at.issue.key, map[string]any{"status": "done"})
 			})
 		}},
-		{name: "reopen", documents: spec, writers: []specWriteWriter{
+		{name: "reopen", documents: spec, shape: specWriterRigShape{closed: true}, writers: []specWriteWriter{
 			{"own: C's tester reopens C", specWriterOwn.session, specWriterOwn.issue},
 			{"child's: C's tester reopens R", specWriterChilds.session, specWriterChilds.issue},
 		}, run: func(t *testing.T, at specWriteAt) {
@@ -290,13 +322,13 @@ func specWriteInventory() []specWriteRow {
 					return at.rig.send(t, at.writer, http.MethodPost, "/api/v1/issues/"+at.issue.key+"/status-change", map[string]any{"status": "done"})
 				})
 			}},
-		{name: "status-change reopen", documents: spec, writers: []specWriteWriter{specWriterOwn},
+		{name: "status-change reopen", documents: spec, writers: []specWriteWriter{specWriterOwn}, shape: specWriterRigShape{closed: true},
 			run: func(t *testing.T, at specWriteAt) {
 				at.requireReopenRefused(t, func(t *testing.T) *httptest.ResponseRecorder {
 					return at.rig.send(t, at.writer, http.MethodPost, "/api/v1/issues/"+at.issue.key+"/status-change", map[string]any{"status": "in_progress"})
 				})
 			}},
-		{name: "status-change reopen with include_children", documents: spec, writers: []specWriteWriter{specWriterOwn},
+		{name: "status-change reopen with include_children", documents: spec, writers: []specWriteWriter{specWriterOwn}, shape: specWriterRigShape{closed: true},
 			run: func(t *testing.T, at specWriteAt) {
 				at.requireReopenRefused(t, func(t *testing.T) *httptest.ResponseRecorder {
 					return at.rig.send(t, at.writer, http.MethodPost, "/api/v1/issues/"+at.issue.key+"/status-change",
@@ -391,16 +423,14 @@ func (at specWriteAt) requireCloseRefused(t *testing.T, send func(t *testing.T) 
 	}
 }
 
-// requireReopenRefused holds a reopen of the run's issue, after the issue's architect closed it, to
-// the check: the issue is still closed and no ask event was appended.
+// requireReopenRefused holds a reopen of the run's issue, after the issue's architect closed it in
+// the rig (the shape closed), to the check: the issue is done before the reopen, still closed after
+// it, and no ask event was appended.
 func (at specWriteAt) requireReopenRefused(t *testing.T, send func(t *testing.T) *httptest.ResponseRecorder) {
 	t.Helper()
-	architect := at.rig.architectsOf(at.issue)[0]
-	closed := at.rig.send(t, architect, http.MethodPatch, "/api/v1/issues/"+at.issue.key, map[string]any{"status": "done"})
-	if closed.Code != http.StatusOK {
-		t.Fatalf("rig: the architect %s closes %s: status=%d body=%s", architect, at.issue.key, closed.Code, closed.Body.String())
+	if status := at.rig.issueRow(t, at.issue.key).status; status != "done" {
+		t.Fatalf("rig: %s is %s before the reopen, want it done, closed by its architect %s", at.issue.key, status, at.rig.architectsOf(at.issue)[0])
 	}
-	at.rig.quiet(t)
 	asks := at.rig.eventCount(t, at.issue.key, "ask.%")
 	at.rig.requireRefused(t, specWriteAttempt{
 		what:    fmt.Sprintf("%s's reopen of %s", at.writer, at.issue.key),
@@ -447,26 +477,79 @@ func specWriterParentName(parent *string) string {
 	return *parent
 }
 
-// specWriterServer is the server a spec-writer test shares between its runs. Each run builds its
-// rig in a project of its own (rig), so no run's write changes another's.
+// specWriterServer is the server a spec-writer test shares between its runs. Each rig is a project
+// of its own (rig), so no write on one rig changes another; the runs of a test share a rig only
+// where no run reads what another changed (sharedRigs).
 type specWriterServer struct {
 	handler  http.Handler
 	database *store.Store
 	served   *server
+	// documentClock is the fake clock the server's document service runs on, which the rigs'
+	// waits for a settlement move (quiet). Nothing else moves it.
+	documentClock *clocktest.Fake
 	// projects is how many rigs the server has built; it numbers the next rig's project.
 	projects int
 }
 
+// newSpecWriterServer is the server of options with its document service on a fake clock of its
+// own (documentClock).
 func newSpecWriterServer(t *testing.T, options testServerOptions) *specWriterServer {
 	t.Helper()
+	documentClock := clocktest.New(time.Now())
+	options.documentClock = documentClock
 	handler, database, _, served := newRegisteredTestServer(t, options)
-	return &specWriterServer{handler: handler, database: database, served: served}
+	return &specWriterServer{handler: handler, database: database, served: served, documentClock: documentClock}
 }
 
-// specWriterRigShape is what a rig holds beside R and C.
+// specWriterRigKey names the rig a run reads: its shape, and a name that puts runs of one shape
+// that cannot share a rig on rigs of their own ("" for the shape's shared rig).
+type specWriterRigKey struct {
+	shape specWriterRigShape
+	name  string
+}
+
+// sharedRigs builds on the parent's t, in run order, one rig for each key that more than one of
+// runs reads, or of also (keys of the test's other runs), and answers the rig of a run's key: the
+// shared one, or, for a key one run alone reads, a rig the run builds itself, so no rig is built
+// outside the leaf that reads it unless another leaf reads it too. The runs of one key run in
+// order on its rig: the caller orders them so that no run reads what another changed.
+func (s *specWriterServer) sharedRigs(t *testing.T, runs []specWriteRun, also ...specWriterRigKey) func(t *testing.T, key specWriterRigKey) *specWriterRig {
+	t.Helper()
+	keys := make([]specWriterRigKey, 0, len(runs)+len(also))
+	for _, run := range runs {
+		keys = append(keys, run.rig)
+	}
+	keys = append(keys, also...)
+	readers := map[specWriterRigKey]int{}
+	for _, key := range keys {
+		readers[key]++
+	}
+	shared := map[specWriterRigKey]*specWriterRig{}
+	for _, key := range keys {
+		if _, built := shared[key]; !built && readers[key] > 1 {
+			shared[key] = s.rig(t, key.shape)
+		}
+	}
+	return func(t *testing.T, key specWriterRigKey) *specWriterRig {
+		t.Helper()
+		if rig, built := shared[key]; built {
+			return rig
+		}
+		return s.rig(t, key.shape)
+	}
+}
+
+// specWriterRigShape is what a rig holds beside R and C. A test asks only for what it reads: the
+// documents and asks that noVerification and noWorkerAsks drop are bystanders that no write of the
+// test names, so a refusal's unchanged project (specWriterSnapshot) is held over the documents the
+// rig holds.
 type specWriterRigShape struct {
-	// noVerification leaves R and C without a Verification document, for a first upload of one.
+	// noVerification leaves R and C without a Verification document: for a first upload of one, or
+	// for a test that reads none.
 	noVerification bool
+	// noWorkerAsks leaves R's and C's documents without C's tester's own block asks, for a test
+	// that reads none of them.
+	noWorkerAsks bool
 	// sibling adds D, a child of R with no label and no role holder of its own: Legion runs it
 	// only through R.
 	sibling bool
@@ -484,6 +567,9 @@ type specWriterRigShape struct {
 	unmarked bool
 	// offLegion files R with no label, so Legion runs no issue of R's tree.
 	offLegion bool
+	// closed has C's architect close C and R's architect close R once the rig's asks are read, for
+	// the reopens.
+	closed bool
 }
 
 // specWriterIssue is one issue of a rig: the name its texts and block ids are written after
@@ -503,11 +589,11 @@ type specWriterDocument struct {
 // specWriterRig is one project P of its own on a specWriterServer: a root R with the label legion
 // (none in the shape offLegion) and a child C under it, each with a spec.md and, unless the shape
 // says otherwise, a verification.md that a person wrote (dispatchRequest as alice), each document
-// holding a block ask the person wrote - the architect's - and a block ask of C's tester's own,
-// written by an edit under its session before the first role-holder publication; and then the
-// role holders the daemon of P published on the shared token: R's architect and implementer, C's
-// architect and tester. Each role holder is a session whose id names its role and the project,
-// which a write on the shared token names as its actor.
+// holding a block ask the person wrote - the architect's - and, unless the shape says otherwise, a
+// block ask of C's tester's own, written by an edit under its session before the first role-holder
+// publication; and then the role holders the daemon of P published on the shared token: R's
+// architect and implementer, C's architect and tester. Each role holder is a session whose id names
+// its role and the project, which a write on the shared token names as its actor.
 type specWriterRig struct {
 	*specWriterServer
 	project                                       string
@@ -526,34 +612,49 @@ type specWriterRig struct {
 func (s *specWriterServer) rig(t *testing.T, shape specWriterRigShape) *specWriterRig {
 	t.Helper()
 	rig := s.tree(t, shape)
-	asked := map[*specWriterIssue][]string{}
+	// asked is each issue's block asks, by block id, with the writer each is credited to.
+	asked := map[*specWriterIssue]map[string]string{}
 	for _, issue := range []*specWriterIssue{&rig.r, &rig.c} {
-		asked[issue] = append(asked[issue], specWriterBlockID(issue.name, "spec.md", "architect"))
+		asked[issue] = map[string]string{specWriterBlockID(issue.name, "spec.md", "architect"): specWriterPerson}
 		if !shape.noVerification {
 			uploaded := uploadDocument(t, s.handler, "/api/v1/issues/"+issue.key, "verification.md", specWriterText(issue.name, "verification.md"))
 			issue.documents["verification.md"] = specWriterDocument{id: uploaded.Artifact.ID, slug: uploaded.Artifact.Slug}
-			asked[issue] = append(asked[issue], specWriterBlockID(issue.name, "verification.md", "architect"))
+			asked[issue][specWriterBlockID(issue.name, "verification.md", "architect")] = specWriterPerson
 		}
 	}
 	// C's tester's own block asks, written while the project is not marked yet, so the ask-edit
 	// rows have an ask of the writer's own to edit.
-	for _, issue := range []*specWriterIssue{&rig.r, &rig.c} {
-		for _, document := range slices.Sorted(maps.Keys(issue.documents)) {
-			block := specWriterBlockID(issue.name, document, "tester")
-			written := rig.send(t, rig.cTester, http.MethodPost, "/api/v1/artifacts/"+issue.documents[document].id+"/edits", map[string]any{
-				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": specWriterAsk(block)}},
-			})
-			if written.Code != http.StatusOK {
-				t.Fatalf("rig: C's tester writes its block ask into %s's %s: status=%d body=%s", issue.key, document, written.Code, written.Body.String())
+	if !shape.noWorkerAsks {
+		for _, issue := range []*specWriterIssue{&rig.r, &rig.c} {
+			for _, document := range slices.Sorted(maps.Keys(issue.documents)) {
+				block := specWriterBlockID(issue.name, document, "tester")
+				written := rig.send(t, rig.cTester, http.MethodPost, "/api/v1/artifacts/"+issue.documents[document].id+"/edits", map[string]any{
+					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": specWriterAsk(block)}},
+				})
+				if written.Code != http.StatusOK {
+					t.Fatalf("rig: C's tester writes its block ask into %s's %s: status=%d body=%s", issue.key, document, written.Code, written.Body.String())
+				}
+				asked[issue][block] = rig.cTester
 			}
-			asked[issue] = append(asked[issue], block)
 		}
 	}
-	for _, issue := range []*specWriterIssue{&rig.r, &rig.c} {
-		rig.awaitAsks(t, *issue, asked[issue])
-	}
+	// The publication goes out before the one wait for every settlement the rig owes; the asks
+	// read after it are still held to the writers that wrote them.
 	rig.publishRoles(t)
 	rig.quiet(t)
+	for _, issue := range []*specWriterIssue{&rig.r, &rig.c} {
+		rig.requireAsks(t, *issue, asked[issue])
+	}
+	if shape.closed {
+		for _, issue := range []specWriterIssue{rig.c, rig.r} {
+			architect := rig.architectsOf(issue)[0]
+			closed := rig.send(t, architect, http.MethodPatch, "/api/v1/issues/"+issue.key, map[string]any{"status": "done"})
+			if closed.Code != http.StatusOK {
+				t.Fatalf("rig: the architect %s closes %s: status=%d body=%s", architect, issue.key, closed.Code, closed.Body.String())
+			}
+		}
+		rig.quiet(t)
+	}
 	return rig
 }
 
@@ -672,33 +773,41 @@ func specWriterAsk(block string) string {
 // specWriterAppend is the edit a worker sends: a paragraph of its own at the end.
 var specWriterAppend = []map[string]string{{"op": "insert", "after": "end", "markdown": "A worker's paragraph.\n"}}
 
-// awaitAsks waits until settlement has indexed each of blocks on issue as an open ask, keeps each
-// ask's id, and fails the rig when a tester's block ask is not credited to the tester, which the
-// ask edit's NOT_AUTHOR would then refuse first.
-func (rig *specWriterRig) awaitAsks(t *testing.T, issue specWriterIssue, blocks []string) {
+// requireAsks reads issue's asks once, and fails the rig unless each block id of authors is an
+// open ask, and each ask of the block is credited to the writer authors names for it: an
+// architect's to the person who wrote it, and a tester's to C's tester, whose ask edit NOT_AUTHOR
+// would otherwise refuse first. It keeps the open ask's id. The caller first waits until the rig is
+// quiet: the settlement that indexes a document's block asks deletes the document's pending row in
+// the transaction that writes them (docs' clearSettlementPending), and the write that holds a
+// block records that row in its own transaction, so once nothing is owed after that write
+// answered, the ask is written and one read finds it.
+func (rig *specWriterRig) requireAsks(t *testing.T, issue specWriterIssue, authors map[string]string) {
 	t.Helper()
+	listed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue.key+"/asks?state=all", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("rig: list the asks of %s: status=%d body=%s", issue.key, listed.Code, clippedBody(listed))
+	}
 	var asks []model.Ask
-	indexed := func() bool {
-		listed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue.key+"/asks?state=all", nil, "alice")
-		if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &asks) != nil {
-			return false
-		}
-		for _, block := range blocks {
-			if !slices.ContainsFunc(asks, func(ask model.Ask) bool { return ask.BlockID != nil && *ask.BlockID == block && ask.State == "open" }) {
-				return false
+	if err := json.Unmarshal(listed.Body.Bytes(), &asks); err != nil {
+		t.Fatalf("rig: read the asks of %s: %v", issue.key, err)
+	}
+	for _, block := range slices.Sorted(maps.Keys(authors)) {
+		open := ""
+		for _, ask := range asks {
+			if ask.BlockID == nil || *ask.BlockID != block {
+				continue
+			}
+			if ask.Author.ID != authors[block] {
+				t.Fatalf("rig: the block ask %s of %s is credited to %#v, want %s", block, issue.key, ask.Author, authors[block])
+			}
+			if ask.State == "open" {
+				open = ask.ID
 			}
 		}
-		return true
-	}
-	testwait.Eventually(t, "the block asks "+strings.Join(blocks, ", ")+" of "+issue.key+" to be indexed open", indexed)
-	for _, ask := range asks {
-		if ask.BlockID == nil || !slices.Contains(blocks, *ask.BlockID) {
-			continue
+		if open == "" {
+			t.Fatalf("rig: once no document owes a settlement, %s holds no open ask of the block %s: %s", issue.key, block, clippedBody(listed))
 		}
-		if strings.HasSuffix(*ask.BlockID, "-tester") && ask.Author.ID != rig.cTester {
-			t.Fatalf("rig: the block ask %s of %s is credited to %#v, want C's tester %s", *ask.BlockID, issue.key, ask.Author, rig.cTester)
-		}
-		rig.asks[*ask.BlockID] = ask.ID
+		rig.asks[block] = open
 	}
 }
 
@@ -723,11 +832,13 @@ func (rig *specWriterRig) publish(t *testing.T, issue string, holders []issueRol
 	}
 }
 
-// quiet waits until no document owes a settlement and no write the server left running past its
-// answer is still running.
+// quiet waits until no document owes a settlement, moving the server's document clock to each
+// settlement it armed (awaitNoSettlementOwedOn), and no write the server left running past its
+// answer is still running. It is the file's one wait for a settlement: every helper of the file
+// that needs one calls it.
 func (rig *specWriterRig) quiet(t *testing.T) {
 	t.Helper()
-	awaitNoSettlementOwed(t, rig.database)
+	awaitNoSettlementOwedOn(t, rig.database, rig.documentClock)
 	awaitBackgroundWrites(t, rig.served)
 }
 
@@ -1065,7 +1176,7 @@ func (rig *specWriterRig) eventCount(t *testing.T, issue, pattern string) int {
 func TestSpecWriteKeepsThePersonScopeRefusals(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{})
+	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	spec := rig.c.documents["spec.md"].id
 	suggestion := decodeBody[model.Comment](t, rig.requireTaken(t, "C's tester's suggestion on C's spec", http.StatusCreated,
 		func(t *testing.T) *httptest.ResponseRecorder {
@@ -1133,7 +1244,7 @@ func TestSpecWriteKeepsThePersonScopeRefusals(t *testing.T) {
 func TestSpecWriteNamesNoArchitectWhenNoneIsRecorded(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{unclaimed: true})
+	rig := server.rig(t, specWriterRigShape{unclaimed: true, noVerification: true, noWorkerAsks: true})
 	edit := rig.editAttempt(rig.cTester, rig.v, "spec.md")
 	var refused *httptest.ResponseRecorder
 	send := edit.send
@@ -1149,25 +1260,38 @@ func TestSpecWriteNamesNoArchitectWhenNoneIsRecorded(t *testing.T) {
 
 // TestArchitectWritePassesForTheIssuesArchitectAnArchitectAboveAndAPerson: the writers the check
 // passes. C's architect writes C's spec and Verification document on every route of the inventory
-// that writes them for each, each run on a rig of its own. R's architect writes the spec of C, of
-// G under C, and of D, a child of R with no architect of its own, whose first Verification
-// document it uploads too; C's tester and C's architect, the architect of D's sibling, are refused
-// D's spec. A person passes on each credential that holds the person scope: a sign-in, a personal
-// token, and a broker token scoped to a person.
+// that writes them for each. R's architect writes the spec of C, of G under C, and of D, a child of
+// R with no architect of its own, whose first Verification document it uploads too; C's tester and
+// C's architect, the architect of D's sibling, are refused D's spec. A person passes on each
+// credential that holds the person scope: a sign-in, a personal token, and a broker token scoped to
+// a person. Each check of C's architect's and of the person's writes is relative to what the
+// document held before the write, so they run in order on one rig, but for the retractions, which
+// need the architect's block asks that the resolutions settle and so run on a rig of their own;
+// none reads C's tester's own block asks (the ask edit writes its own, ownAsk), and their rigs
+// hold none.
 func TestArchitectWritePassesForTheIssuesArchitectAnArchitectAboveAndAPerson(t *testing.T) {
 	t.Parallel()
 	server, brokered := newSpecWriterBrokerServer(t)
 	routes := []string{"upload a new version", "edit by id", "edit by slug", "named version by id", "named version by slug", "resolution", "retraction", "ask edit"}
+	var runs []specWriteRun
 	for _, row := range specWriteTakenRows() {
 		if !slices.Contains(routes, row.name) {
 			continue
 		}
+		shape := row.shape
+		shape.noWorkerAsks = true
 		for _, document := range row.documents {
-			t.Run("C's architect/"+row.name+"/"+document, func(t *testing.T) {
-				rig := server.rig(t, row.shape)
-				row.run(t, specWriteAt{rig: rig, writer: rig.cArchitect, issue: rig.c, document: document})
-			})
+			runs = append(runs, specWriteRun{name: "C's architect/" + row.name + "/" + document, row: row, document: document,
+				rig: specWriterRigKey{shape: shape, name: row.rig}})
 		}
+	}
+	person := specWriterRigKey{shape: specWriterRigShape{noWorkerAsks: true}}
+	rigOf := server.sharedRigs(t, runs, person)
+	for _, run := range runs {
+		t.Run(run.name, func(t *testing.T) {
+			rig := rigOf(t, run.rig)
+			run.row.run(t, specWriteAt{rig: rig, writer: rig.cArchitect, issue: rig.c, document: run.document})
+		})
 	}
 
 	t.Run("an architect above", func(t *testing.T) {
@@ -1186,7 +1310,7 @@ func TestArchitectWritePassesForTheIssuesArchitectAnArchitectAboveAndAPerson(t *
 	})
 
 	t.Run("a person", func(t *testing.T) {
-		rig := server.rig(t, specWriterRigShape{})
+		rig := rigOf(t, person)
 		spec := rig.c.documents["spec.md"].id
 		path := "/api/v1/artifacts/" + spec + "/edits"
 		body := map[string]any{"ops": specWriterAppend}
@@ -1228,7 +1352,7 @@ func TestArchitectWritePassesForTheIssuesArchitectAnArchitectAboveAndAPerson(t *
 func TestSpecWriteChecksACreateOnlyUnderAParent(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{unlabelled: true})
+	rig := server.rig(t, specWriterRigShape{unlabelled: true, noVerification: true, noWorkerAsks: true})
 	legion := []string{"legion"}
 	root := rig.requireCreated(t, "C's tester's create of a root with the label legion", "", rig.creating(rig.cTester, "A worker's root", "", legion))
 
@@ -1276,7 +1400,7 @@ func TestSpecWriteChecksACreateOnlyUnderAParent(t *testing.T) {
 func TestSpecWriteAppliesOnceTheProjectIsMarked(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{unclaimed: true, unmarked: true})
+	rig := server.rig(t, specWriterRigShape{unclaimed: true, unmarked: true, noVerification: true, noWorkerAsks: true})
 	edit := rig.editAttempt(rig.cTester, rig.w, "spec.md")
 	rig.requireVersionWritten(t, edit.what+", before any publication on "+rig.q, http.StatusOK, rig.w.documents["spec.md"].id, true, edit.send)
 
@@ -1319,9 +1443,9 @@ func TestSpecWriteLeavesAnchoredWritesAlone(t *testing.T) {
 		}
 	}
 
+	server := newSpecWriterServer(t, testServerOptions{})
 	t.Run("on a settled spec", func(t *testing.T) {
-		server := newSpecWriterServer(t, testServerOptions{})
-		rig := server.rig(t, specWriterRigShape{})
+		rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 		spec := rig.c.documents["spec.md"].id
 		writes := anchored(rig)
 		comment := decodeBody[model.Comment](t, rig.requireTaken(t, writes[0].what, http.StatusCreated, writes[0].send))
@@ -1345,11 +1469,13 @@ func TestSpecWriteLeavesAnchoredWritesAlone(t *testing.T) {
 	})
 
 	t.Run("while a person's edit is unsettled", func(t *testing.T) {
-		// Settlement is held for the test's length, so the person's edit is still unsettled when
-		// each anchored write takes its version: the rig is the tree and its publication alone,
-		// with nothing that waits for a settlement.
-		held := newSpecWriterServer(t, testServerOptions{settle: time.Hour})
-		rig := held.tree(t, specWriterRigShape{})
+		// The server's document service runs on a fake clock that no one moves during this
+		// subtest: the first subtest's waits moved it only until nothing owed a settlement, and
+		// this rig is the tree and its publication alone (tree, publishRoles), with nothing that
+		// waits for a settlement (quiet), so no settlement runs, a state rather than a wait, and
+		// the person's edit is still unsettled when each anchored write takes its version however
+		// long a loaded machine takes between the steps.
+		rig := server.tree(t, specWriterRigShape{})
 		rig.publishRoles(t)
 		spec := rig.c.documents["spec.md"].id
 		for index, write := range anchored(rig) {
@@ -1375,10 +1501,14 @@ func TestSpecWriteLeavesAnchoredWritesAlone(t *testing.T) {
 // move of C from in_progress to testing, which neither closes nor reopens, is taken on both. C's
 // architect's call of the status route that moves C and then R, closed, to backlog is refused at
 // its later step, the reopen of R, and writes neither step. (C's tester's close and reopen are the
-// inventory's rows.)
+// inventory's rows.) The subtests run in order on one rig: each check is relative to what C held
+// before it, and each close and reopen leaves C in progress with the architect's block ask open
+// again, since a reopen restores the asks its close withdrew, as the next close needs it; the
+// refused later step, which moves C and closes R itself, runs last.
 func TestSpecWriteChecksTheCloseAndTheReopen(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
+	rig := server.rig(t, specWriterRigShape{})
 	routes := []struct {
 		name string
 		send func(t *testing.T, rig *specWriterRig, writer string, issue specWriterIssue, body map[string]any) *httptest.ResponseRecorder
@@ -1402,7 +1532,6 @@ func TestSpecWriteChecksTheCloseAndTheReopen(t *testing.T) {
 	for _, route := range routes {
 		for _, writer := range writers {
 			t.Run(route.name+"/"+writer.name, func(t *testing.T) {
-				rig := server.rig(t, specWriterRigShape{})
 				who := writer.writer(rig)
 				for _, step := range []struct{ act, status string }{{"close", "done"}, {"reopen", "in_progress"}} {
 					rig.requireVersionWritten(t, fmt.Sprintf("%s's %s of %s (%s)", who, step.act, rig.c.key, route.name), http.StatusOK,
@@ -1418,7 +1547,6 @@ func TestSpecWriteChecksTheCloseAndTheReopen(t *testing.T) {
 	}
 
 	t.Run("a status that neither closes nor reopens", func(t *testing.T) {
-		rig := server.rig(t, specWriterRigShape{})
 		for _, route := range routes {
 			rig.requireTaken(t, "a person's move of "+rig.c.key+" to in_progress", http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 				return rig.sendAs(t, specWriterPerson, http.MethodPatch, "/api/v1/issues/"+rig.c.key, map[string]any{"status": "in_progress"})
@@ -1434,7 +1562,6 @@ func TestSpecWriteChecksTheCloseAndTheReopen(t *testing.T) {
 	})
 
 	t.Run("a refused later step", func(t *testing.T) {
-		rig := server.rig(t, specWriterRigShape{})
 		rig.requireTaken(t, "a person's move of "+rig.c.key+" to in_progress", http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return rig.sendAs(t, specWriterPerson, http.MethodPatch, "/api/v1/issues/"+rig.c.key, map[string]any{"status": "in_progress"})
 		})
@@ -1469,7 +1596,7 @@ func TestSpecWriteChecksTheCloseAndTheReopen(t *testing.T) {
 func TestSpecWriteChecksAMoveUnderAParent(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{})
+	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	root := rig.requireCreated(t, "C's tester's create of a root with the label legion", "",
 		rig.creating(rig.cTester, "A worker's root", "", []string{"legion"}))
 	move := func(writer string) func(t *testing.T) *httptest.ResponseRecorder {
@@ -1513,7 +1640,7 @@ func TestSpecWriteChecksAMoveUnderAParent(t *testing.T) {
 func TestSpecWriteChecksAMoveOnBothChains(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{sibling: true, unlabelled: true, unclaimed: true})
+	rig := server.rig(t, specWriterRigShape{sibling: true, unlabelled: true, unclaimed: true, noVerification: true, noWorkerAsks: true})
 	vArchitect := "ses-v-architect-" + strings.ToLower(rig.project)
 	rig.publish(t, rig.v.key, []issueRoleHolder{{Role: "architect", Session: vArchitect}})
 	rig.quiet(t)
@@ -1591,7 +1718,7 @@ func TestSpecWriteChecksAMoveOnBothChains(t *testing.T) {
 func TestSpecWriteChecksTheLabelledIssuesOfAMovedSubtree(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{unlabelled: true, unclaimed: true})
+	rig := server.rig(t, specWriterRigShape{unlabelled: true, unclaimed: true, noVerification: true, noWorkerAsks: true})
 	y := rig.file(t, "labelled", rig.u2.key, []string{"legion"})
 	vArchitect := "ses-v-architect-" + strings.ToLower(rig.project)
 	yArchitect := "ses-y-architect-" + strings.ToLower(rig.project)
@@ -1677,7 +1804,7 @@ func TestSpecWriteChecksAMovedSubtreeWhereverItsNewParentIs(t *testing.T) {
 			map[string]any{"parent": nil}},
 	} {
 		t.Run(takeOut.name, func(t *testing.T) {
-			rig := server.rig(t, specWriterRigShape{unlabelled: true})
+			rig := server.rig(t, specWriterRigShape{unlabelled: true, noVerification: true, noWorkerAsks: true})
 			y := rig.file(t, "labelled", rig.u2.key, []string{"legion"})
 			yArchitect := "ses-y-architect-" + strings.ToLower(rig.project)
 			rig.publish(t, y.key, []issueRoleHolder{{Role: "architect", Session: yArchitect}})
@@ -1730,7 +1857,7 @@ func TestSpecWriteChecksAMovedSubtreeWhereverItsNewParentIs(t *testing.T) {
 func TestSpecWriteChecksAMovedSubtreeWithinItsProject(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{unlabelled: true, secondProject: true})
+	rig := server.rig(t, specWriterRigShape{unlabelled: true, secondProject: true, noVerification: true, noWorkerAsks: true})
 	y := rig.fileIn(t, rig.q, "labelled", rig.u2.key, []string{"legion"})
 	z := rig.fileIn(t, rig.q, "foreign", rig.u2.key, nil)
 	rig.file(t, "nested", z.key, []string{"legion"})
@@ -1764,7 +1891,7 @@ func TestSpecWriteChecksAMovedSubtreeWithinItsProject(t *testing.T) {
 func TestSpecWriteJudgesARowUnderAParentOfAnotherProjectAsARoot(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{secondProject: true})
+	rig := server.rig(t, specWriterRigShape{secondProject: true, noVerification: true, noWorkerAsks: true})
 	m := rig.fileIn(t, rig.q, "labelled", "", []string{"legion"})
 	o := rig.fileIn(t, rig.q, "plain", "", nil)
 	mArchitect := "ses-m-architect-" + strings.ToLower(rig.q)
@@ -1834,7 +1961,7 @@ func TestSpecWriteDecidesAMovedSubtreesLabelInSQL(t *testing.T) {
 	server := newSpecWriterServer(t, testServerOptions{})
 	for _, label := range []string{"LEG\u0130ON", "LEGION"} {
 		t.Run(label, func(t *testing.T) {
-			rig := server.rig(t, specWriterRigShape{unlabelled: true})
+			rig := server.rig(t, specWriterRigShape{unlabelled: true, noVerification: true, noWorkerAsks: true})
 			y := rig.file(t, "labelled", rig.u2.key, []string{"legion"})
 			yArchitect := "ses-y-architect-" + strings.ToLower(rig.project)
 			rig.publish(t, y.key, []issueRoleHolder{{Role: "architect", Session: yArchitect}})
@@ -1891,9 +2018,15 @@ func TestSpecWriteChecksAWriteThatTakesAnIssueOutOfLegion(t *testing.T) {
 	server := newSpecWriterServer(t, testServerOptions{})
 	tree := specWriterRigShape{sibling: true, unlabelled: true}
 	unlink := map[string]any{"status": "in_progress", "unlink_children": true}
+	// C's tester's refusals leave their rig as they found it, so R's architect's unlink, whose
+	// checks read only what it writes, follows them on it. Every other subtest takes a rig of its
+	// own, since an unlink or a label removal leaves no tree for another; their writes are taken and
+	// read no Verification document, no ask of C's tester's own and no snapshot of the project, so
+	// their rigs hold none of those.
+	refusals := server.rig(t, tree)
 
 	t.Run("C's tester", func(t *testing.T) {
-		rig := server.rig(t, tree)
+		rig := refusals
 		editD := rig.editAttempt(rig.cTester, rig.d, "spec.md")
 		rig.requireRefused(t, specWriteAttempt{
 			what: "C's tester's removal of the label legion from " + rig.r.key,
@@ -1930,13 +2063,18 @@ func TestSpecWriteChecksAWriteThatTakesAnIssueOutOfLegion(t *testing.T) {
 	for _, writer := range []struct {
 		name   string
 		writer func(rig *specWriterRig) string
+		// shared runs the unlink on the rig of C's tester's refusals.
+		shared bool
 	}{
-		{"R's architect", func(rig *specWriterRig) string { return rig.rArchitect }},
-		{"a person", func(*specWriterRig) string { return specWriterPerson }},
-		{"the Legion daemon of P", daemon},
+		{"R's architect", func(rig *specWriterRig) string { return rig.rArchitect }, true},
+		{"a person", func(*specWriterRig) string { return specWriterPerson }, false},
+		{"the Legion daemon of P", daemon, false},
 	} {
 		t.Run(writer.name+"'s unlink", func(t *testing.T) {
-			rig := server.rig(t, tree)
+			rig := refusals
+			if !writer.shared {
+				rig = server.rig(t, specWriterRigShape{sibling: true, noVerification: true, noWorkerAsks: true})
+			}
 			rig.requireTaken(t, writer.name+"'s status change of "+rig.r.key+" with unlink_children", http.StatusOK,
 				func(t *testing.T) *httptest.ResponseRecorder {
 					return rig.sendAs(t, writer.writer(rig), http.MethodPost, "/api/v1/issues/"+rig.r.key+"/status-change", unlink)
@@ -1950,7 +2088,7 @@ func TestSpecWriteChecksAWriteThatTakesAnIssueOutOfLegion(t *testing.T) {
 	}
 
 	t.Run("R's architect's parent clear and the writes that take nothing out", func(t *testing.T) {
-		rig := server.rig(t, specWriterRigShape{sibling: true, unmarked: true})
+		rig := server.rig(t, specWriterRigShape{sibling: true, unmarked: true, noVerification: true, noWorkerAsks: true})
 		rig.requireTaken(t, "R's architect's clear of "+rig.d.key+"'s parent", http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return rig.send(t, rig.rArchitect, http.MethodPatch, "/api/v1/issues/"+rig.d.key, map[string]any{"parent": nil})
 		})
@@ -1984,7 +2122,7 @@ func TestSpecWriteChecksAWriteThatTakesAnIssueOutOfLegion(t *testing.T) {
 		{"the Legion daemon of P", daemon},
 	} {
 		t.Run(writer.name+"'s label removal", func(t *testing.T) {
-			rig := server.rig(t, specWriterRigShape{})
+			rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 			rig.requireTaken(t, writer.name+"'s removal of the label legion from "+rig.r.key, http.StatusOK,
 				func(t *testing.T) *httptest.ResponseRecorder {
 					return rig.sendAs(t, writer.writer(rig), http.MethodPatch, "/api/v1/issues/"+rig.r.key, map[string]any{"labels": []string{}})
@@ -2004,7 +2142,7 @@ func TestSpecWriteChecksAWriteThatTakesAnIssueOutOfLegion(t *testing.T) {
 func TestSpecWriteLetsTheBootFixWrite(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{})
+	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	rig.requireTaken(t, "a person's close of "+rig.r.key+" over its open child "+rig.c.key, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 		return rig.sendAs(t, specWriterPerson, http.MethodPatch, "/api/v1/issues/"+rig.r.key, map[string]any{"status": "done"})
 	})
@@ -2024,26 +2162,36 @@ func TestSpecWriteLetsTheBootFixWrite(t *testing.T) {
 
 // TestSpecWriteChangesNothingOffLegion: on a tree with no label legion on any chain, in a project
 // a publication of role holders marked, each route of the inventory answers a worker as it does
-// where nothing checks it, each run on a rig of its own: C's tester writes C's documents on each
-// document route, and each issue route is sent by the writer the inventory names.
+// where nothing checks it: C's tester writes C's documents on each document route, and each issue
+// route is sent by the writer the inventory names. Each check of a run is relative to what its
+// rig held before it, so the runs share rigs in row order (specWriterServer.sharedRigs), and a row
+// that reads what another changes, or changes what another reads, names a rig of its own
+// (specWriteRow.rig). No run reads C's tester's own block asks (the ask edit writes its own,
+// ownAsk) and no run holds a snapshot of the project, so the rigs hold none of those asks.
 func TestSpecWriteChangesNothingOffLegion(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
+	var runs []specWriteRun
 	for _, row := range append(specWriteTakenRows(), specWriteOffLegionIssueRows()...) {
 		writers := row.writers
 		if writers == nil {
 			writers = []specWriteWriter{specWriterOwn}
 		}
+		shape := row.shape
+		shape.offLegion, shape.noWorkerAsks = true, true
 		for _, writer := range writers {
 			for _, document := range row.documents {
-				t.Run(row.name+"/"+writer.name+"/"+document, func(t *testing.T) {
-					shape := row.shape
-					shape.offLegion = true
-					rig := server.rig(t, shape)
-					row.run(t, specWriteAt{rig: rig, writer: writer.session(rig), issue: writer.issue(rig), document: document})
-				})
+				runs = append(runs, specWriteRun{name: row.name + "/" + writer.name + "/" + document, row: row, writer: writer, document: document,
+					rig: specWriterRigKey{shape: shape, name: row.rig}})
 			}
 		}
+	}
+	rigOf := server.sharedRigs(t, runs)
+	for _, run := range runs {
+		t.Run(run.name, func(t *testing.T) {
+			rig := rigOf(t, run.rig)
+			run.row.run(t, specWriteAt{rig: rig, writer: run.writer.session(rig), issue: run.writer.issue(rig), document: run.document})
+		})
 	}
 }
 
@@ -2052,7 +2200,7 @@ func TestSpecWriteChangesNothingOffLegion(t *testing.T) {
 func TestSpecWriteChangesNothingAfterTheLabelGoes(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{})
+	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	rig.requireTaken(t, "a person's removal of the label legion from "+rig.r.key, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 		return rig.sendAs(t, specWriterPerson, http.MethodPatch, "/api/v1/issues/"+rig.r.key, map[string]any{"labels": []string{}})
 	})
@@ -2070,14 +2218,15 @@ func TestSpecWriteChangesNothingAfterTheLabelGoes(t *testing.T) {
 func TestSpecWriteChecksEachCopyOfAResolvedAsk(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{})
+	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	spec := rig.c.documents["spec.md"].id
 	copied, noted := specWriterBlockID(rig.c.name, "plan.md", "copied-tester"), specWriterBlockID(rig.c.name, "plan.md", "noted-tester")
 	plan := decodeBody[uploadedArtifact](t, rig.requireTaken(t, "C's tester's upload of "+rig.c.key+"'s plan.md", http.StatusCreated,
 		func(t *testing.T) *httptest.ResponseRecorder {
 			return rig.upload(t, rig.cTester, rig.c, "plan.md", "The plan of the child issue.\n\n"+specWriterAsk(copied)+"\n"+specWriterAsk(noted))
 		})).Artifact.ID
-	rig.awaitAsks(t, rig.c, []string{copied, noted})
+	// requireTaken waited until the rig is quiet, so the plan's asks are written.
+	rig.requireAsks(t, rig.c, map[string]string{copied: rig.cTester, noted: rig.cTester})
 	rig.requireVersionWritten(t, "a person's copy of "+copied+" into "+rig.c.key+"'s spec", http.StatusOK, spec, true,
 		func(t *testing.T) *httptest.ResponseRecorder {
 			return rig.sendAs(t, specWriterPerson, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", map[string]any{
@@ -2085,9 +2234,14 @@ func TestSpecWriteChecksEachCopyOfAResolvedAsk(t *testing.T) {
 			})
 		})
 	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.c.key, "notes.md", "The notes of the child issue.\n\n"+specWriterAsk(noted)).Artifact.ID
-	awaitDocumentText(t, rig.handler, spec, "the copy of "+copied, contains(`copied_from="`+rig.asks[copied]+`"`), nil)
-	awaitDocumentText(t, rig.handler, notes, "the copy of "+noted, contains(`copied_from="`+rig.asks[noted]+`"`), nil)
 	rig.quiet(t)
+	for _, held := range []struct{ document, block string }{{spec, copied}, {notes, noted}} {
+		stamp := `copied_from="` + rig.asks[held.block] + `"`
+		if live, version := documentTexts(t, rig.handler, held.document); !strings.Contains(live, stamp) || !strings.Contains(version, stamp) {
+			t.Fatalf("rig: once no document owes a settlement, the copy of %s in %s does not hold %s in both its live text %q and its latest version %q",
+				held.block, held.document, stamp, live, version)
+		}
+	}
 
 	resolve := func(ask, kind string) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
@@ -2121,7 +2275,7 @@ func TestSpecWriteChecksEachCopyOfAResolvedAsk(t *testing.T) {
 func TestSpecWriteKeepsNotAuthorFirst(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	rig := server.rig(t, specWriterRigShape{})
+	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	ask := rig.askIn(t, rig.c, "spec.md", "architect")
 	rig.requireRefusedWith(t, http.StatusForbidden, "NOT_AUTHOR", specWriteAttempt{
 		what: "C's tester's edit of the architect's block ask " + ask + " in " + rig.c.key + "'s spec",
@@ -2144,7 +2298,7 @@ func TestSpecWriteRefusesAWorkersFileUploadBeforeItsObject(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
 	server := newSpecWriterServer(t, testServerOptions{files: memory})
-	rig := server.rig(t, specWriterRigShape{noVerification: true})
+	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	before := memory.Len()
 	rig.requireRefused(t, specWriteAttempt{
 		what: rig.cTester + "'s first upload of " + rig.c.key + "'s verification.md as a file",
@@ -2175,8 +2329,12 @@ func TestSpecWriteRefusesAWorkersFileUploadBeforeItsObject(t *testing.T) {
 
 // specWriteTakenRows is the inventory's rows that write a version of an issue's document, run by a
 // writer the check takes: each write answers as it does where nothing checks it, and the document
-// holds the version it wrote, or no new one for an edit that changes nothing. Each runs on a rig of
-// its own, as the inventory's rows do.
+// holds the version it wrote, or no new one for an edit that changes nothing. Each check is
+// relative to what the document held before the write, so a test runs the rows in order on one rig
+// (specWriterServer.sharedRigs): the edits append and the edit that changes nothing replaces the
+// first line, which no other row writes, and each ask edit writes and edits a block ask of its own
+// document's. The retractions need the architect's block asks open, which the resolutions settle,
+// so they name a rig of their own (rig).
 func specWriteTakenRows() []specWriteRow {
 	spec := []string{"spec.md"}
 	resolve := func(kind string) func(t *testing.T, at specWriteAt) {
@@ -2248,7 +2406,7 @@ func specWriteTakenRows() []specWriteRow {
 				at.post("/api/v1/artifacts/"+at.artifact()+"/versions", map[string]any{"summary": "A named version"}))
 		}},
 		{name: "resolution", documents: specWriterBoth, run: resolve("resolved")},
-		{name: "retraction", documents: specWriterBoth, run: resolve("retracted")},
+		{name: "retraction", documents: specWriterBoth, rig: "retraction", run: resolve("retracted")},
 		{name: "ask edit", documents: specWriterBoth, run: func(t *testing.T, at specWriteAt) {
 			ask := at.rig.ownAsk(t, at.writer, at.issue, at.document)
 			at.rig.requireVersionWritten(t, at.of("edit of its own block ask "+ask+" in"), http.StatusOK, at.artifact(), true,
@@ -2262,9 +2420,15 @@ func specWriteTakenRows() []specWriteRow {
 // specWriteOffLegionIssueRows is the inventory's rows that write an issue, and its edit of the
 // parent's spec by the child's architect, run on a tree Legion does not run: each is taken and
 // stores what it writes. The move moves a root with no label, which Legion does not run either.
+// The rows that write a status, the labels or a parent read no Verification document, and run on
+// rigs that hold none. Each close names a rig of its own, since a later status write would find C
+// closed; the reopens share one, each architect's close finding C in progress with the asks the
+// reopen before restored; and the parent clear names one, since D, which it leaves with no parent,
+// must still be under R for the unlink after it.
 func specWriteOffLegionIssueRows() []specWriteRow {
 	spec := []string{"spec.md"}
-	sibling := specWriterRigShape{sibling: true}
+	issueOnly := specWriterRigShape{noVerification: true}
+	sibling := specWriterRigShape{sibling: true, noVerification: true}
 	testerOnR := []specWriteWriter{{"C's tester on R", specWriterChilds.session, specWriterChilds.issue}}
 	// status sends the run's writer's write of the run's issue's status on route, PATCH or the
 	// status route, with extra beside it, and fails t unless it is taken, the issue then has the
@@ -2321,22 +2485,24 @@ func specWriteOffLegionIssueRows() []specWriteRow {
 				t.Errorf("the move left %s under %s, want it under %s", root, specWriterParentName(parent), at.issue.key)
 			}
 		}},
-		{name: "close", documents: spec, run: func(t *testing.T, at specWriteAt) { status(t, at, "PATCH", "done", nil) }},
-		{name: "reopen", documents: spec, run: reopen("PATCH", nil)},
+		{name: "close", documents: spec, shape: issueOnly, rig: "close", run: func(t *testing.T, at specWriteAt) { status(t, at, "PATCH", "done", nil) }},
+		{name: "reopen", documents: spec, shape: issueOnly, rig: "reopen", run: reopen("PATCH", nil)},
 		{name: "label removal", documents: spec, writers: testerOnR, shape: sibling, run: func(t *testing.T, at specWriteAt) {
 			at.rig.requireTaken(t, at.writer+"'s write of the labels of "+at.issue.key+" with no legion", http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 				return at.rig.send(t, at.writer, http.MethodPatch, "/api/v1/issues/"+at.issue.key, map[string]any{"labels": []string{}})
 			})
 			at.rig.requireEditTaken(t, at.writer, at.rig.d, "spec.md")
 		}},
-		{name: "parent clear", documents: spec, writers: []specWriteWriter{specWriterTesterOnSibling}, shape: sibling,
+		{name: "parent clear", documents: spec, writers: []specWriteWriter{specWriterTesterOnSibling}, shape: sibling, rig: "parent clear",
 			run: reparent(func(*specWriterRig) *string { return nil })},
 		{name: "parent clear to an unlabelled issue", documents: spec, writers: []specWriteWriter{specWriterTesterOnSibling},
-			shape: specWriterRigShape{sibling: true, unlabelled: true},
+			shape: specWriterRigShape{sibling: true, unlabelled: true, noVerification: true},
 			run:   reparent(func(rig *specWriterRig) *string { return &rig.u2.key })},
-		{name: "status-change close", documents: spec, run: func(t *testing.T, at specWriteAt) { status(t, at, "status-change", "done", nil) }},
-		{name: "status-change reopen", documents: spec, run: reopen("status-change", nil)},
-		{name: "status-change reopen with include_children", documents: spec, run: reopen("status-change", map[string]any{"include_children": true})},
+		{name: "status-change close", documents: spec, shape: issueOnly, rig: "status-change close",
+			run: func(t *testing.T, at specWriteAt) { status(t, at, "status-change", "done", nil) }},
+		{name: "status-change reopen", documents: spec, shape: issueOnly, rig: "reopen", run: reopen("status-change", nil)},
+		{name: "status-change reopen with include_children", documents: spec, shape: issueOnly, rig: "reopen",
+			run: reopen("status-change", map[string]any{"include_children": true})},
 		{name: "status-change unlink", documents: spec, writers: testerOnR, shape: sibling, run: func(t *testing.T, at specWriteAt) {
 			at.rig.requireTaken(t, at.writer+"'s status change of "+at.issue.key+" with unlink_children", http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 				return at.rig.send(t, at.writer, http.MethodPost, "/api/v1/issues/"+at.issue.key+"/status-change",
@@ -2371,8 +2537,9 @@ func (at specWriteAt) post(path string, body map[string]any) func(t *testing.T) 
 // the stub broker of the answered broker rig decides (newBrokerTokenRigOn).
 func newSpecWriterBrokerServer(t *testing.T) (*specWriterServer, *brokerTokenRig) {
 	t.Helper()
-	brokered := newBrokerTokenRigOn(t, testServerOptions{})
-	return &specWriterServer{handler: brokered.handler, database: brokered.database, served: brokered.served}, brokered
+	documentClock := clocktest.New(time.Now())
+	brokered := newBrokerTokenRigOn(t, testServerOptions{documentClock: documentClock})
+	return &specWriterServer{handler: brokered.handler, database: brokered.database, served: brokered.served, documentClock: documentClock}, brokered
 }
 
 // specWriterPerson is the writer a rig's write names for a person: alice, signed in at a browser
@@ -2437,7 +2604,8 @@ func specWriterAnchor(id, quote string) map[string]any {
 }
 
 // ownAsk writes a block ask of session's own at the end of issue's document, by an edit the check
-// takes, and answers its id once settlement has indexed it.
+// takes, waits until the rig is quiet, and answers the ask's id, failing t unless the ask is open
+// and credited to session (requireAsks).
 func (rig *specWriterRig) ownAsk(t *testing.T, session string, issue specWriterIssue, document string) string {
 	t.Helper()
 	block := specWriterBlockID(issue.name, document, "own")
@@ -2447,8 +2615,8 @@ func (rig *specWriterRig) ownAsk(t *testing.T, session string, issue specWriterI
 	if written.Code != http.StatusOK {
 		t.Fatalf("rig: %s writes its block ask into %s's %s: status=%d body=%s", session, issue.key, document, written.Code, written.Body.String())
 	}
-	rig.awaitAsks(t, issue, []string{block})
 	rig.quiet(t)
+	rig.requireAsks(t, issue, map[string]string{block: session})
 	return rig.asks[block]
 }
 
@@ -2531,7 +2699,7 @@ func (rig *specWriterRig) commentState(t *testing.T, id string) (resolved bool, 
 func TestArchitectWriteOnAProvenProjectNeedsAProvenSession(t *testing.T) {
 	t.Parallel()
 	server, brokered := newSpecWriterBrokerServer(t)
-	rig := server.rig(t, specWriterRigShape{})
+	rig := server.rig(t, specWriterRigShape{noWorkerAsks: true})
 	spec := rig.c.documents["spec.md"].id
 	edits := "/api/v1/artifacts/" + spec + "/edits"
 	daemon := legionDaemonSessionOf(rig.c.key)
@@ -2607,7 +2775,7 @@ func TestArchitectWriteOnAProvenProjectNeedsAProvenSession(t *testing.T) {
 func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T) {
 	t.Parallel()
 	server, brokered := newSpecWriterBrokerServer(t)
-	rig := server.rig(t, specWriterRigShape{unmarked: true})
+	rig := server.rig(t, specWriterRigShape{unmarked: true, noVerification: true, noWorkerAsks: true})
 	daemon := legionDaemonSessionOf(rig.c.key)
 	path := "/api/v1/issues/" + rig.c.key + "/role-holders"
 	published := []issueRoleHolder{{Role: "architect", Session: rig.cArchitect}, {Role: "tester", Session: rig.cTester}}
