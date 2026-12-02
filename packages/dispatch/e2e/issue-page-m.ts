@@ -14,7 +14,7 @@ import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
-import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
+import { focusedNodeId } from "./issue-page-i";
 import { settledState } from "./settled";
 
 /**
@@ -283,15 +283,14 @@ export async function rowFacts(page: Page, issueKey: string, id: string): Promis
 
 /**
  * On a page already on the issue, puts the focus on node `id`'s row and opens Details at its
- * facts. The comments, messages and questions arrive after the tree (`useIssueTree.ts`), and a
- * node that arrives late may arrive folded, so every branch the outline folds is opened again
- * until the row is drawn, as `expectSeedDrawn` does.
+ * facts. The comments, messages and questions arrive after the tree (`useIssueTree.ts`), so the
+ * row is waited on until it is drawn, every branch a fold left shut opened first, as
+ * `expectSeedDrawn` does.
  */
 export async function focusedRowFacts(page: Page, id: string): Promise<Locator> {
   await expect
     .poll(async () => {
       await unfoldEveryBranch(page);
-      await openEveryDeeperBranch(page);
       return nodeRow(page, id).count();
     }, `${id} is never drawn as a row of the outline`)
     .toBeGreaterThan(0);
@@ -453,8 +452,8 @@ export async function holdBodiesReads(
 }
 
 /** Where a handoff's open fields stand against the band the history reads bodies in: the view of
- *  the box Details scrolls in, and one screen of it above and below (`clamp-measurer.ts`'s
- *  `NEAR_BAND`, which `handoff-band.ts`'s band reads). */
+ *  the box Details scrolls in, and one screen of it above and below (`handoff-band.ts`'s
+ *  `NEAR_BAND`). */
 export interface BandPlace {
   /** Whether the place lies wholly above the view. */
   readonly above: boolean;

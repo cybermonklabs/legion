@@ -17,7 +17,6 @@ import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-d
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
-import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
 import {
@@ -49,7 +48,6 @@ import {
 } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
-import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { DocumentStage, DocumentStages } from "../document-stage";
@@ -1041,14 +1039,11 @@ test("a statement changed after its tie says Changed since on its decision's lin
 });
 
 // R5, design part 5.2: an agent's decision's whole words are drawn under its focused line, with no
-// limit of lines, and not without the focus, where its line quotes their first line. The words are
-// laid out 9,600 px tall, past the six lines at which the outline cuts an agent's words behind
-// "more · N words" (`useClamp`); the focused line draws every line of them and no such control.
-test("an agent's decision's whole words are drawn under its focused line at any length, and only there", async () => {
+// limit of lines, and not without the focus, where its line quotes their first line. The focused
+// line draws every word of them and no "more" control.
+test("an agent's decision's whole words are drawn under its focused line at any length, and only there", () => {
   const words = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
   const text = `Draw every statement whole. ${words}`;
-  const restore = layOut(9600);
-  const near = installIntersectionObserver();
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), decisionNode("d1", { text })]),
     [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))], text })]
@@ -1059,9 +1054,6 @@ test("an agent's decision's whole words are drawn under its focused line at any 
     expect(whole(), "the agent's whole words are drawn with no focus").toBeNull();
     expect(view.container.textContent).not.toContain("word60");
     act(() => line.focus());
-    // The page measures only the words of rows near the viewport, so a cut would be read once
-    // they are measured.
-    await measureNearWords(near);
     expect(whole()?.textContent, "the focused line draws no whole words").toBe(text);
     expect(whole()?.style.maxHeight, "the whole words are cut").toBe("");
     expect(line.querySelector("[data-node-more]"), 'the line draws "more"').toBeNull();
@@ -1070,8 +1062,6 @@ test("an agent's decision's whole words are drawn under its focused line at any 
   } finally {
     view.unmount();
     read.mockRestore();
-    near.restore();
-    restore();
   }
 });
 
@@ -1580,24 +1570,18 @@ test("a statement's words are drawn as its author wrote them", () => {
 });
 
 // R6: a statement's words are whole, with no limit of lines, with the focus or without it, and
-// the chips it carries stay after its last word, as a row of the outline draws its trail. The
-// words are laid out 9,600 px tall, past the six lines at which the outline cuts an agent's
-// words behind "more · N words" with a fade (`useClamp`); the row draws every line, no such
-// control and no fade, and its trail stays the last child of its words' box.
-test("a statement's words are drawn whole at any length, with no more control, with the focus or without it", async () => {
+// the chips it carries stay after its last word, as a row of the outline draws its trail. The row
+// draws every word, no "more" control and no fade, and its trail stays the last child of its
+// words' box.
+test("a statement's words are drawn whole at any length, with no more control, with the focus or without it", () => {
   const words = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
-  const restore = layOut(9600);
-  const near = installIntersectionObserver();
   const { read, view } = drawBody(
     issueTree([
       statement("r1"),
       statement("r2", { gaps: ["shaped_disagreement"], text: `**R2.** ${words}` }),
     ])
   );
-  const expectWhole = async (when: string): Promise<void> => {
-    // The page measures only the words of rows near the viewport, so a cut would be read once
-    // they are measured.
-    await measureNearWords(near);
+  const expectWhole = (when: string): void => {
     const row = rowOf(view, "spec#b-r2");
     const box = row.querySelector<HTMLElement>("[data-node-words]");
     expect(box?.textContent, `the statement's words are not drawn ${when}`).toContain("word60");
@@ -1611,16 +1595,14 @@ test("a statement's words are drawn whole at any length, with no more control, w
     ).toBe(true);
   };
   try {
-    await expectWhole("with no focus");
+    expectWhole("with no focus");
     act(() => rowOf(view, "spec#b-r2").focus());
-    await expectWhole("with the focus on it");
+    expectWhole("with the focus on it");
     act(() => rowOf(view, "spec#b-r1").focus());
-    await expectWhole("once the focus left it");
+    expectWhole("once the focus left it");
   } finally {
     view.unmount();
     read.mockRestore();
-    near.restore();
-    restore();
   }
 });
 
@@ -1777,10 +1759,8 @@ test("a row the address named that is no statement is drawn by its kind, with no
   }
 });
 
-test("a row the address keeps is drawn whole with the focus elsewhere", async () => {
+test("a row the address keeps is drawn whole with the focus elsewhere", () => {
   const text = `${"These words take a line of their own. ".repeat(60)}[Guide](/settings)`;
-  const restore = layOut(9600);
-  const near = installIntersectionObserver();
   const { read, view } = drawBody(
     issueTree([
       statement("r1"),
@@ -1794,7 +1774,6 @@ test("a row the address keeps is drawn whole with the focus elsewhere", async ()
     const statementRow = rowOf(view, "spec#b-r1");
     act(() => row.focus());
     act(() => statementRow.focus());
-    await measureNearWords(near);
     expect(statementRow).toHaveFocus();
     expect(row.querySelector("[data-node-more]")).toBeNull();
     expect(row.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe("");
@@ -1802,8 +1781,6 @@ test("a row the address keeps is drawn whole with the focus elsewhere", async ()
   } finally {
     view.unmount();
     read.mockRestore();
-    near.restore();
-    restore();
   }
 });
 
@@ -2287,26 +2264,6 @@ test("Retry over a failed read of the Verification document's blocks reads them 
     read.mockRestore();
   }
 });
-
-/** Lays every element out `height` px tall until the answer is called, as
- *  `NodeRow.drawn.test.tsx` does: no DOM of a unit test lays anything out, and a row's cut reads
- *  its words' own boxes (`measureClamp`), so a case that shows a statement or a decision's words
- *  drawn whole lays them out taller than a cut at six lines would leave them. */
-function layOut(height: number): () => void {
-  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get: () => height,
-  });
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
-  );
-  return () => {
-    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
-    box.mockRestore();
-  };
-}
 
 // Review 5928280634 on pull request 4234 (thread 4592007127): a press focuses what it lands on as
 // it goes down, so a statement that took the focus for a link inside it at once would draw itself

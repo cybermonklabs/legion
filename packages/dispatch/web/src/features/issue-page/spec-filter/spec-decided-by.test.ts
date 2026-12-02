@@ -5,7 +5,6 @@ import type { CheckBlock, Decision } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
 import type { TreeNode } from "../issue-tree";
-import { CHIP_LIMIT } from "../node-row-chip";
 import { type LineNames, useIssueNames } from "../one-line";
 import { presetView } from "../presets";
 import { lineNamesOf, publishingNames } from "../projection-fixture";
@@ -308,10 +307,9 @@ test("an agent's quote draws a reference the page published no name for as writt
   expect(quote).not.toContain("OTHER-1 comment");
 });
 
-// R5: every decision after the first that shaped a statement is named after "informed by" on
-// its line by its own words, cut as a chip names its target, each reference in them named after
-// the cut and never an address.
-test("a statement informed by two decisions names the second by its words within 32 characters", () => {
+// R5: every decision after the first that shaped a statement is one of the statement's own
+// decisions, quoted by its own words with each reference in them named and never an address.
+test("a statement informed by two decisions quotes the second by its words, each reference named", () => {
   const cited = statementRef("r2");
   const words = `Name each tie by ${cited} and never by its address. Then say why.`;
   const groups = bodyOf(
@@ -334,38 +332,6 @@ test("a statement informed by two decisions names the second by its words within
   expect(informed[0]?.quote).toBe(
     "Name each tie by the second statement and never by its address."
   );
-  // The name does not fit in a chip's 32 characters. Each word of it is a token of its own, so
-  // the cut falls at the last space inside the chip's room, between two of the name's words, and
-  // never inside one: the line is cut with the reference unnamed, and named after the cut.
-  const named = informed[0]?.chip ?? "";
-  expect(named).toBe("Name each tie by the second…");
-  expect(named.length).toBeLessThanOrEqual(CHIP_LIMIT);
-});
-
-// R5: the name a statement's line gives another decision is cut at a chip's length before the
-// references it cites are named, as every one-line place cuts one, so no cut falls inside a word
-// of a name: a first line whose name runs past the limit is cut at a word inside that name.
-test("the name of a decision that informed a statement is cut before its references are named", () => {
-  const cited = statementRef("r2");
-  const words = `See ${cited} as the reader reads it.`;
-  const groups = bodyOf(
-    issueTree([
-      statement("r1"),
-      statement("r2"),
-      decisionNode("d1"),
-      decisionNode("d2", { text: words }),
-    ]),
-    [
-      decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] }),
-      decision({ block_id: "d2", kind: "agent", links: [shaped(statementRef("r1"))], text: words }),
-    ],
-    READER,
-    [],
-    lineNamesOf(KEY, { lines: new Map([[cited, "R2. Every address is drawn by…"]]) })
-  );
-  const informed = groups[0]?.runs[0]?.statements[0]?.alsoShapedBy[0];
-  expect(informed?.quote).toBe("See R2. Every address is drawn by… as the reader reads it.");
-  expect(informed?.chip).toBe("See R2. Every address is drawn…");
 });
 
 // R5: a replaced decision draws no line, so the statement it shaped stands with none.

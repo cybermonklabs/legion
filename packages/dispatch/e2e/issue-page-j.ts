@@ -20,23 +20,24 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * What the Spec view and the Contents slot draw, beyond what those files name:
  *
  * - **The issue's three sentences** `[data-testid="issue-three-things"]`, each an `li` whose
- *   label is `[data-page-chrome]` and whose sentence is `[data-author-text]`: in the Contents
- *   slot (the Contents pane and the Outline sheet), and as the Spec view's first group.
+ *   label is `[data-page-chrome]` and whose sentence is `[data-author-text]`: In short, in the
+ *   Contents pane where it stands, and else above the view's first row, the Spec view's first
+ *   group (dispatch://INFRA-6968's design part 3.2).
  * - **The two rows under them**, one `button[data-brief-row="plan" | "verification"]` each, named
  *   by its label alone, with what it counts in `[data-brief-counts]`: the Plan control's count and
  *   noun, or the number of checks and its noun `[data-brief-total]` and, for each state that
  *   holds one, `[data-brief-state="<state>"]` with its shape, count and word.
  * - **The Contents list**, one `[data-contents-entry="<node id>"]` per entry, its line
  *   `[data-contents-line]`, and above it the toggle named `CONTROL_LABELS.focus_branch`.
- * - **The Spec view** `[data-spec-body]`: its legend `[data-spec-legend]` of four
- *   `[data-spec-legend-mark]`, its column heads `[data-spec-head]`, its tree `[data-spec-tree]`,
- *   one `[data-spec-group]` per parent and one `[data-spec-run]` per run of statements, its
- *   decision cells `[data-spec-cell]` (`data-said`, `data-spec-statements`), its statements
- *   `[data-spec-statement]` (`data-spec-mark`), each with the count of the checks that serve it,
- *   the link `[data-spec-checks]`, where a check serves it, and under each statement the line
- *   `[data-spec-because]` naming its decision: the question it answers `[data-spec-question]`,
- *   as the cell draws it too, the quote's link `[data-spec-because-link]`, and
- *   `[data-spec-changed-since]` where the statement changed after its tie.
+ * - **The Spec view** `[data-spec-body]` (design part 5.2): its header `[data-view-header]`, which
+ *   counts the statements and each state `[data-spec-state-count="<mark>"]`, its tree
+ *   `[data-spec-tree]`, one `[data-spec-group]` per parent, its statements
+ *   `[data-spec-statement]` (`data-spec-mark`), each at the column's whole width with its state
+ *   and the link to its checks `[data-spec-checks]`, where a check serves it, and under it one
+ *   line `[data-decision-line]` (`data-said`) for each decision that shaped it: the question it
+ *   answers `[data-spec-question]`, the quote `[data-spec-quote]`, the link to the whole of it
+ *   `[data-spec-whole]`, and `[data-spec-changed-since]` where the statement changed after its
+ *   tie; "No decision" `[data-spec-no-decision]` at a statement's end where others have one.
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -276,33 +277,26 @@ export function contentsLineFaults(entry: Locator, text: string): Promise<string
   }, text);
 }
 
-/** One Decided by cell of the Spec view: whose words it draws, the statements its bracket
- *  spans, and its drawn text. */
-export interface DecidedByCell {
-  readonly ids: readonly string[];
+/** One decision's line under a statement of the Spec view (dispatch://INFRA-6968's design part
+ *  5.2): whose words it draws (`data-said`) and its drawn text. */
+export interface DecisionLine {
   readonly said: string | null;
   readonly text: string;
 }
 
-/** Each Decided by cell of the Spec view, in the order they are drawn. */
-export function decidedByCells(page: Page): Promise<DecidedByCell[]> {
-  return page.evaluate(() =>
-    [...document.querySelectorAll("[data-spec-cell]")].map((cell) => ({
-      ids: (cell.getAttribute("data-spec-statements") ?? "").split(" ").filter(Boolean),
-      said: cell.getAttribute("data-said"),
-      text: (cell.textContent ?? "").replace(/\s+/g, " ").trim(),
-    }))
-  );
-}
-
-/** The one line under each statement of the Spec view that names the decision that shaped it,
- *  by statement id; `""` for a statement that draws none. */
-export function becauseLines(page: Page): Promise<Record<string, string>> {
+/** The decisions' lines under each statement of the Spec view, by statement id, in the order they
+ *  are drawn; an empty list for a statement that draws none. */
+export function decisionLines(page: Page): Promise<Record<string, DecisionLine[]>> {
   return page.evaluate(() =>
     Object.fromEntries(
       [...document.querySelectorAll("[data-spec-statement]")].map((row) => [
         row.getAttribute("data-node-id") ?? "",
-        (row.querySelector("[data-spec-because]")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+        [...row.querySelectorAll("[data-decision-line]")].map((line) => ({
+          said: line.getAttribute("data-said"),
+          text: (line.querySelector("[data-spec-line]")?.textContent ?? "")
+            .replace(/\s+/g, " ")
+            .trim(),
+        })),
       ])
     )
   );
@@ -315,30 +309,6 @@ export interface SpecBox {
   readonly right: number;
   readonly top: number;
   readonly width: number;
-}
-
-/** One run of the Spec view, `[data-spec-run]`: the box of its decision cell and of its first
- *  statement, each null where the run draws none. */
-export interface SpecRun {
-  readonly cell: SpecBox | null;
-  readonly first: SpecBox | null;
-}
-
-/** Each run of the Spec view, in the order they are drawn. */
-export function specRuns(page: Page): Promise<SpecRun[]> {
-  return page.locator("[data-issue-page] [data-spec-run]").evaluateAll((runs) =>
-    runs.map((run) => {
-      const box = (element: Element | null) => {
-        if (element === null) return null;
-        const { bottom, left, right, top, width } = element.getBoundingClientRect();
-        return { bottom, left, right, top, width };
-      };
-      return {
-        cell: box(run.querySelector("[data-spec-cell]")),
-        first: box(run.querySelector("[data-spec-statement]")),
-      };
-    })
-  );
 }
 
 /** The text of each `[data-page-chrome]` element inside `scope`, which is the page's own words,
@@ -418,15 +388,14 @@ async function turnWheel(page: Page, deltaY: number): Promise<void> {
 /**
  * A turn of the wheel, the reader's own act, by `statement`'s top and 200 px more, which stands
  * that top 200 px above the screen; its failure calls `statement` the long statement, which is
- * the one a row seeds for this. Returns the bottom of the Spec view's column heads, read before
- * the wheel, and the statement's box, read once the page has stopped moving.
+ * the one a row seeds for this. Returns the statement's box and the bottom of what stays at the
+ * top of the screen over the view - the view row and the heading line under it (dispatch://
+ * INFRA-6968's design part 3) - each read once the page has stopped moving.
  */
 export async function wheelPastTop(
   page: Page,
   statement: Locator
-): Promise<{ box: Omit<SpecBox, "right">; headsBottom: number }> {
-  const heads = issuePage(page).locator("[data-spec-body]").locator("[data-spec-head]");
-  const headsBottom = await heads.evaluate((head) => head.getBoundingClientRect().bottom);
+): Promise<{ box: Omit<SpecBox, "right">; stuckBottom: number }> {
   const top = await statement.evaluate((row) => row.getBoundingClientRect().top);
   await turnWheel(page, top + 200);
   const box = await statement.evaluate((row) => {
@@ -436,5 +405,13 @@ export async function wheelPastTop(
   expect(box.top, "after the wheel the long statement's top is not above the screen").toBeLessThan(
     0
   );
-  return { box, headsBottom };
+  const stuckBottom = await page.evaluate(() =>
+    Math.max(
+      0,
+      ...[...document.querySelectorAll("[data-filter-row], [data-heading-line]")].map(
+        (stuck) => stuck.getBoundingClientRect().bottom
+      )
+    )
+  );
+  return { box, stuckBottom };
 }

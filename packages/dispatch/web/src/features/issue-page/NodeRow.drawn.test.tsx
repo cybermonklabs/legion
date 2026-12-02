@@ -14,7 +14,6 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
@@ -34,7 +33,6 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../refs/reference-names";
-import { measureNearWords } from "./clamp-fixtures";
 import {
   artifact,
   DECISIONS_DOCUMENT,
@@ -2583,61 +2581,32 @@ test("a role in words whose read sent no reading reads as its token and links to
   }
 });
 
-/** Lays every element out `height` px tall for the rows drawn until the answer is called: no
- *  DOM of a unit test lays anything out, and a cut, where one were drawn, reads the words' own
- *  boxes (`clamp-measurer.ts`'s `measureClamp`). */
-function layOut(height: number): () => void {
-  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return height;
-    },
-  });
-  // On Element, which owns the method, for the reason the press case above gives.
-  const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
-  );
-  return () => {
-    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
-    box.mockRestore();
-  };
-}
-
 // R11: a row of the outline draws its node's words whole, with no limit of lines: an agent's
 // message and statement as much as a person's words, its body open or not, and no row draws
-// "more · N words". The page would measure the words of rows near the viewport, so each row's
-// words are brought near and measured before the row is read.
+// "more · N words".
 test("a row draws its words whole, an agent's as much as a person's, and never more", async () => {
   const text = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
   const planner: Author = { kind: "agent", name: "Planner", reader: false };
   const person: Author = { kind: "person", name: "bob", reader: false };
-  // 3,000 words over 400 lines of 24 px, which the six-line cut held back 394 lines of.
-  const restore = layOut(9600);
-  const near = installIntersectionObserver();
-  try {
-    for (const [drawn, author] of [
-      [node({ id: "message-1", text, type: "message" }), planner],
-      [node({ id: "spec#b-r1", text, type: "requirement" }), planner],
-      [node({ id: "comment-1", text, type: "comment" }), person],
-    ] as const) {
-      for (const body of [false, true]) {
-        const view = renderRow(drawn, { author, body });
-        try {
-          await measureNearWords(near);
-          const words = view.container.querySelector<HTMLElement>("[data-node-words]");
-          expect(view.container.querySelector("[data-node-more]"), drawn.id).toBeNull();
-          expect(words?.style.maxHeight, drawn.id).toBe("");
-          expect(words?.textContent?.endsWith("word3000"), drawn.id).toBe(true);
-        } finally {
-          view.unmount();
-        }
+  for (const [drawn, author] of [
+    [node({ id: "message-1", text, type: "message" }), planner],
+    [node({ id: "spec#b-r1", text, type: "requirement" }), planner],
+    [node({ id: "comment-1", text, type: "comment" }), person],
+  ] as const) {
+    for (const body of [false, true]) {
+      const view = renderRow(drawn, { author, body });
+      try {
+        const words = await waitFor(() => {
+          const found = view.container.querySelector<HTMLElement>("[data-node-words]");
+          expect(found?.textContent?.endsWith("word3000"), drawn.id).toBe(true);
+          return found;
+        });
+        expect(view.container.querySelector("[data-node-more]"), drawn.id).toBeNull();
+        expect(words?.style.maxHeight, drawn.id).toBe("");
+      } finally {
+        view.unmount();
       }
     }
-  } finally {
-    near.restore();
-    restore();
   }
 });
 

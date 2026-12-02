@@ -25,7 +25,6 @@ import {
   expectSeedDrawn,
   focusRow,
   focusThePage,
-  LONG_ROWS,
   nodeRow,
   nodeRows,
   ONE_LINE_WORDS,
@@ -40,10 +39,8 @@ import {
   rowBody,
   rowGroups,
   rowLayouts,
-  rowMore,
   rowOf,
   rowWords,
-  seedLongRows,
   seedRows,
   seedWideNote,
   unfoldEveryBranch,
@@ -52,14 +49,6 @@ import {
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
-
-// What this file's init script keeps on the page's window.
-declare global {
-  interface Window {
-    /** The long row in the first view at each frame from the first it drew its words in. */
-    __firstViewFrames?: FirstViewFrame[];
-  }
-}
 
 /**
  * Part G of the new issue page, "A node's row": one node of an issue
@@ -552,63 +541,46 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
   });
 });
 
-// c-cut: ruling 1 on R2 at 1440 px.
+// c-cut, as INFRA-5939's b12a4b40 and dispatch://INFRA-6968's design part 1 take the outline's
+// cut away: at 1440 px a row draws its node's words whole at any length (root R6) - an agent's
+// message and an answered question, which the outline cut at six lines behind "more · N words",
+// as much as the reader's own words and a question that waits on them - with the focus on the row
+// or elsewhere, and its words' box hides none of them.
 // SLOW(>=2s): a seeded issue of every kind of node, its rows and their names waited for, then
 // ten presses and focus moves, each waited on until the row redraws.
-test("an agent message and an answered question are cut at six lines, and the words of the reader and a waiting question are whole", async ({
+test("an agent message, an answered question, the reader's words and a waiting question are drawn whole", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedRows, async (page, seeded) => {
     await openIssue(page, seeded.key);
     await expectSeedDrawn(page, seeded);
-    const agent = nodeRow(page, seeded.longMessage).first();
-    // The page cuts a row in the first view before it paints it, and any other row once it
-    // stands within a screen of the viewport but wholly outside the view (decision 261), so each
-    // row read here is first scrolled to just under the view, or just over it where the row is
-    // too near the page's top to stand under it, waited for there, and then brought into view.
-    const cutOf = async (id: string) => {
-      const target = nodeRow(page, id).first();
-      await target.evaluate((element) => {
-        const box = element.getBoundingClientRect();
-        const under = box.top + window.scrollY - window.innerHeight - 1;
-        window.scrollTo(0, under >= 0 ? under : box.bottom + window.scrollY + 1);
-      });
-      await expect
-        .poll(
-          async () =>
-            (await rowLayouts(page, seeded.slugs.spec)).find((row) => row.id === id)?.more ?? "",
-          { message: `${id} draws no more` }
-        )
-        .toMatch(/^more · [\d,]+ words$/u);
-      await target.scrollIntoViewIfNeeded();
-      return (await rowLayouts(page, seeded.slugs.spec)).find((row) => row.id === id);
+    /** Fails unless row `id` draws its node's 160 words, in four paragraphs, to their last, `last`,
+     *  taller than the six lines of 24 px the cut drew them in, and hides none of them in its
+     *  words' box. */
+    const expectWhole = async (id: string, last: string, what: string) => {
+      const row = nodeRow(page, id).first();
+      await row.scrollIntoViewIfNeeded();
+      await expect(rowWords(row), `${what} does not draw its last word`).toContainText(last);
+      expect(
+        (await rowWords(row).boundingBox())?.height ?? 0,
+        `${what} is cut at six lines`
+      ).toBeGreaterThan(6 * 24 + 12);
+      expect(
+        (await rowLayouts(page, seeded.slugs.spec)).find((one) => one.id === id)?.wordsHidden,
+        `${what} hides a word in its box`
+      ).toBe(0);
     };
-    const cut = await cutOf(seeded.longMessage);
-    expect(
-      Number(/([\d,]+)/u.exec(cut?.more ?? "")?.[1]?.replace(",", "")),
-      "the cut holds back 20 words or fewer"
-    ).toBeGreaterThan(20);
-    expect((await rowWords(agent).boundingBox())?.height ?? 1e6).toBeLessThanOrEqual(6 * 24 + 12);
-    await rowMore(agent).click();
+    await expectWhole(seeded.longMessage, "plan160", "the agent's long message");
+    await expectWhole(seeded.answeredLong, "asked160", "the answered long question");
+    await expectWhole(seeded.longComment, "mine160", "the reader's own long comment");
+    expect((await getAsk(seeded.waitingLong)).ask.waiting_on_person).toBe(READER);
+    await expectWhole(seeded.waitingLong, "waits160", "the long question that waits on the reader");
     // They stay whole once the focus has been on the message and has left it.
     await focusRow(page, seeded.longMessage);
     await focusRow(page, seeded.comment);
-    await expect
-      .poll(async () =>
-        (await rowLayouts(page, seeded.slugs.spec)).find((row) => row.id === seeded.longMessage)
-      )
-      .toMatchObject({ more: CONTROL_LABELS.read_less, wordsHidden: 0 });
+    await expectWhole(seeded.longMessage, "plan160", "the agent's long message the focus left");
 
-    const layouts = await rowLayouts(page, seeded.slugs.spec);
-    expect(
-      layouts.find((row) => row.id === seeded.longComment),
-      "the reader's own long comment is cut"
-    ).toMatchObject({
-      more: null,
-      own: true,
-      wordsHidden: 0,
-    });
     await expect(nodeRow(page, seeded.answered).first().locator("[data-answer-text]")).toHaveText(
       seeded.answerWords,
       { useInnerText: true }
@@ -620,23 +592,10 @@ test("an agent message and an answered question are cut at six lines, and the wo
         .evaluate((text) => text.scrollHeight - text.clientHeight),
       "the reader's answer hides a word"
     ).toBeLessThanOrEqual(1);
-    expect((await getAsk(seeded.waitingLong)).ask.waiting_on_person).toBe(READER);
-    expect(
-      layouts.find((row) => row.id === seeded.waitingLong),
-      "the waiting question is cut"
-    ).toMatchObject({
-      more: null,
-      wordsHidden: 0,
-    });
-    expect((await cutOf(seeded.answeredLong))?.more ?? "").toMatch(/^more · /u);
 
-    // Focused, the answered question is whole, with no more, on the focused card.
+    // Focused, the answered question is whole on the focused card.
     const answered = await focusRow(page, seeded.answeredLong);
-    await expect(rowMore(answered)).toHaveCount(0);
-    expect(
-      await rowWords(answered).evaluate((words) => words.scrollHeight - words.clientHeight),
-      "the focused answered question hides a word"
-    ).toBeLessThanOrEqual(1);
+    await expectWhole(seeded.answeredLong, "asked160", "the focused answered question");
     await expect(answered.locator("[data-node-card]").first()).toHaveCSS(
       "background-color",
       "rgb(250, 250, 249)"
@@ -660,264 +619,6 @@ test("an agent message and an answered question are cut at six lines, and the wo
 
     // No element of a row carries a `title` (R6).
     expect(await nodeRows(page).locator("[title]").count()).toBe(0);
-  });
-});
-
-/** What a jump read in the task that made it, before the page could measure any row it landed
- *  on. */
-interface Jump {
-  /** The top of the words of the row the jump put across the view's top. */
-  readonly crossingTop: number;
-  /** Whether that row or `first` was drawn cut already. */
-  readonly cut: boolean;
-  /** The first row wholly in view, and its top. */
-  readonly first: string | null;
-  readonly top: number;
-  /** Every row in view, by node id, top to bottom. */
-  readonly inView: readonly string[];
-}
-
-/** Opens issue `key` at `size` and waits until it draws every long row `seedLongRows` wrote,
- *  with every branch open. */
-async function openLongRows(
-  page: Page,
-  key: string,
-  size: { height: number; width: number },
-  where: string
-): Promise<void> {
-  await page.setViewportSize(size);
-  await openIssue(page, key);
-  await expect
-    .poll(
-      async () => {
-        await unfoldEveryBranch(page);
-        return nodeRows(page).count();
-      },
-      { message: `${where} the page never drew every long row` }
-    )
-    .toBeGreaterThan(LONG_ROWS);
-}
-
-/** Jumps the page, as a drag of the scrollbar does, to 40 px above the foot of the words of row
- *  `crossing`, and reads where the rows stand in the same task. */
-function jumpAbove(page: Page, crossing: string): Promise<Jump> {
-  return page.evaluate((id): Jump => {
-    const row = document.querySelector(`[data-node-row][data-node-id="${id}"]`);
-    const words = row?.querySelector("[data-node-words]");
-    if (row == null || words == null) throw new Error(`the row of ${id} is not drawn`);
-    window.scrollTo(0, words.getBoundingClientRect().bottom + window.scrollY - 40);
-    const boxes = [...document.querySelectorAll("[data-node-row]")].map(
-      (drawn) => [drawn, drawn.getBoundingClientRect()] as const
-    );
-    const first = boxes.find(([, box]) => box.top >= 0 && box.bottom <= window.innerHeight);
-    return {
-      crossingTop: words.getBoundingClientRect().top,
-      cut: [row, first?.[0]].some((drawn) => drawn?.querySelector("[data-node-more]") != null),
-      first: first?.[0].getAttribute("data-node-id") ?? null,
-      inView: boxes
-        .filter(([, box]) => box.bottom > 0 && box.top < window.innerHeight)
-        .map(([drawn]) => drawn.getAttribute("data-node-id") ?? ""),
-      top: first?.[1].top ?? Number.NaN,
-    };
-  }, crossing);
-}
-
-/** Waits until row `above`, which a jump left above the view, draws its cut, and two frames
- *  more, and fails unless the first row wholly in view that `jump` read stands within a pixel of
- *  where it stood, and unless it and row `crossing`, which a jump left across the view's top,
- *  are still drawn whole: a row in view keeps its length (decision 261). */
-async function expectFirstHeld(
-  page: Page,
-  rows: { readonly above: string; readonly crossing: string },
-  jump: Jump,
-  where: string
-): Promise<void> {
-  await expect(
-    rowMore(nodeRow(page, rows.above)),
-    `${where} the row above the view was not cut`
-  ).toHaveCount(1);
-  await nextFrames(page);
-  const first = nodeRow(page, jump.first ?? "");
-  const top = await first.evaluate((row) => row.getBoundingClientRect().top);
-  expect(
-    Math.abs(top - jump.top),
-    `${where} the first row wholly in view moved from ${jump.top} px to ${top} px`
-  ).toBeLessThanOrEqual(1);
-  await expect(rowMore(first), `${where} the first row wholly in view was cut`).toHaveCount(0);
-  await expect(
-    rowMore(nodeRow(page, rows.crossing)),
-    `${where} the row across the view's top was cut`
-  ).toHaveCount(0);
-}
-
-/** The planner's row that holds the page's middle, of the rows `rows` names. */
-async function middleRow(page: Page, rows: readonly string[], where: string): Promise<string> {
-  const middle = await page.evaluate(
-    (ids) =>
-      ids.find((id) => {
-        const words = document.querySelector(
-          `[data-node-row][data-node-id="${id}"] [data-node-words]`
-        );
-        const half = document.documentElement.scrollHeight / 2;
-        return words !== null && words.getBoundingClientRect().bottom + window.scrollY >= half;
-      }) ?? null,
-    rows
-  );
-  expect(middle, `${where} no long row holds the page's middle`).not.toBeNull();
-  return middle ?? "";
-}
-
-// Decision 252: a long jump into the middle of the page - a fast drag of the scrollbar - lands
-// on rows no batch measured, and the browser's own scroll anchoring holds the view only while
-// the rows that shrink are outside it. At each width the row scrolls a conversation of long rows
-// to its foot and waits there until the rows above the view are cut, then jumps to 40 px above
-// the foot of the words of the row that holds the page's middle: that row crosses the view's
-// top, and the one under it is the first row wholly in view. Once the row above them draws its
-// cut, the first row wholly in view stands where it stood, within a pixel, and both rows in view
-// are still whole (decision 261). It carries `@phone` because the phone project lays the page
-// out at three device pixels to the CSS pixel, where the scroll that holds the row snaps to a
-// device pixel.
-// SLOW(>=2s): sixty-six long rows seeded, loaded at two widths, scrolled to their foot and to
-// their middle, each scroll waited out until the rows above the view are cut.
-test("a long jump into the middle of the page keeps the first row wholly in view where it stood as the rows there are cut @phone", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedLongRows, async (page, seeded) => {
-    for (const size of [DESKTOP, PHONE]) {
-      const where = `at ${size.width} px`;
-      await openLongRows(page, seeded.key, size, where);
-      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-      await expect
-        .poll(
-          () =>
-            page.evaluate(() =>
-              [...document.querySelectorAll("[data-node-row]")].some((row) => {
-                const box = row.getBoundingClientRect();
-                return box.bottom <= 0 && row.querySelector("[data-node-more]") !== null;
-              })
-            ),
-          { message: `${where} no row above the view at the page's foot was cut` }
-        )
-        .toBe(true);
-      const crossing = await middleRow(page, seeded.rows, where);
-      const jump = await jumpAbove(page, crossing);
-      const at = seeded.rows.indexOf(crossing);
-      expect(
-        jump,
-        `${where} the jump did not land with a whole row crossing the view's top above the first row wholly in view`
-      ).toMatchObject({ cut: false, first: seeded.rows[at + 1] });
-      expect(jump.crossingTop, `${where} the crossing row's words start in view`).toBeLessThan(0);
-      await expectFirstHeld(page, { above: seeded.rows[at - 1] ?? "", crossing }, jump, where);
-    }
-  });
-});
-
-// Decision 260: the row a slice holds is the first row wholly in view of any kind, not only one
-// that can be cut. At each width the row jumps from the page's top to 40 px above the foot of the
-// words of the planner's row right above the reader's own run of long rows, which no cut ever
-// shortens: the planner's row crosses the view's top, and the reader's rows alone stand in view
-// under it. Once the planner's row above it draws its cut, the reader's first row stands where
-// it stood, within a pixel, and both rows are whole. It carries `@phone` for the reason the row
-// above gives.
-// SLOW(>=2s): sixty-six long rows seeded, loaded at two widths, and each jump into them waited
-// out until the planner's row above the view is cut.
-test("a long jump that lands on the reader's own rows keeps the first of them where it stood as the row above them is cut @phone", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedLongRows, async (page, seeded) => {
-    const mine = seeded.own[0] ?? "";
-    const above = seeded.rows[seeded.rows.indexOf(seeded.aboveOwn) - 1] ?? "";
-    for (const size of [DESKTOP, PHONE]) {
-      const where = `at ${size.width} px`;
-      await openLongRows(page, seeded.key, size, where);
-      // The rows drawn at load are cut before the jump, so no cut of theirs lands after it.
-      await expect(
-        rowMore(nodeRow(page, seeded.rows[0] ?? "")),
-        `${where} the first row was not cut`
-      ).toHaveCount(1);
-      const jump = await jumpAbove(page, seeded.aboveOwn);
-      expect(
-        jump,
-        `${where} the jump did not land with the planner's whole row across the view's top`
-      ).toMatchObject({ cut: false, first: mine });
-      expect(jump.crossingTop, `${where} the planner's row's words start in view`).toBeLessThan(0);
-      expect(
-        jump.inView,
-        `${where} a row other than the reader's own stands in view under the planner's`
-      ).toEqual([seeded.aboveOwn, ...seeded.own.slice(0, jump.inView.length - 1)]);
-      await expectFirstHeld(page, { above, crossing: seeded.aboveOwn }, jump, where);
-    }
-  });
-});
-
-/** What a row read of the long row in the first view at each frame from the first it drew its
- *  words in, from a script that runs before the page's own. */
-interface FirstViewFrame {
-  readonly cut: boolean;
-  readonly height: number;
-  readonly top: number;
-  readonly view: number;
-}
-
-// Decision 263: a row that stands in view as the page opens is cut before the page paints it, so
-// the reader never sees it whole and it never shrinks in view. At each width a script that runs
-// before the page's own reads the planner's long statement, the body's first row, which a check
-// nothing proves keeps open in an outline folded to what is open, at each animation frame from
-// the first one it is drawn in: it is cut on that first frame, and its height is the same 60
-// frames later. The row is drawn from the spec's blocks before the coverage read brings its
-// words, and a row with no words has nothing to cut, so it is read from the first frame it draws
-// its words in: CI run 44547033390 read it at 390 px with none for two frames, and then whole,
-// 472 px tall, for the 59 after. It carries `@phone` because the phone's first view is another
-// set of rows, laid out at three device pixels to the CSS pixel.
-// SLOW(>=2s): sixty-six long rows seeded, and the page loaded at two widths, each watched over
-// 61 frames.
-test("a long row in the first view is drawn cut on the first frame it is drawn in, and its height holds 60 frames later @phone", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedLongRows, async (page, seeded) => {
-    await page.addInitScript((id) => {
-      const frames: FirstViewFrame[] = [];
-      window.__firstViewFrames = frames;
-      const read = () => {
-        const row = document.querySelector(`[data-node-row][data-node-id="${id}"]`);
-        const words = row?.querySelector("[data-node-words] [data-author-text]");
-        if (row !== null && (words?.textContent ?? "").trim() !== "") {
-          const box = row.getBoundingClientRect();
-          frames.push({
-            cut: row.querySelector("[data-node-more]") !== null,
-            height: box.height,
-            top: box.top,
-            view: window.innerHeight,
-          });
-        }
-        if (frames.length <= 60) requestAnimationFrame(read);
-      };
-      requestAnimationFrame(read);
-    }, seeded.statement);
-    for (const size of [DESKTOP, PHONE]) {
-      const where = `at ${size.width} px`;
-      await page.setViewportSize(size);
-      await openIssue(page, seeded.key);
-      await page.waitForFunction(() => (window.__firstViewFrames?.length ?? 0) > 60);
-      // The wait above saw more than 60 frames recorded, and the script stops recording once it
-      // holds 61, so one read holds every frame the checks below read.
-      const frames = await page.evaluate(() => window.__firstViewFrames ?? []);
-      const [first] = frames;
-      if (first === undefined) throw new Error(`${where} the row never drew its words`);
-      expect(first.top, `${where} the row was drawn outside the first view`).toBeLessThan(
-        first.view
-      );
-      expect(first.cut, `${where} the row was drawn whole on the first frame it was drawn in`).toBe(
-        true
-      );
-      expect(
-        frames.map((frame) => frame.height).filter((height) => height !== first.height),
-        `${where} the row's height changed in the 60 frames after its first`
-      ).toEqual([]);
-    }
   });
 });
 

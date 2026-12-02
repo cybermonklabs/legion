@@ -193,8 +193,9 @@ function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): Tree
 }
 
 /** happy-dom answers every media query against its own 1024 px window, where the tree draws
- *  three levels (`ZOOMED_TREE_QUERY` is below 1024 px). A test sets the width it reads: a
- *  `max-width` in px, a `min-width` in rem, and `not all and` either. */
+ *  every level as it does at every width (dispatch://INFRA-6968's design part 5.1); the page's
+ *  other parts read the width (`HEADER_SCROLLS_QUERY` is 760 px and below). A test sets the
+ *  width it reads: a `max-width` in px, a `min-width` in rem, and `not all and` either. */
 function setViewport(width: number): void {
   window.matchMedia = ((query: string) => {
     const max = /max-width:\s*([\d.]+)px/.exec(query)?.[1];

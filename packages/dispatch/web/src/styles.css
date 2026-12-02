@@ -528,14 +528,14 @@ html:has([data-issue-page]) {
    the fold control's `dispatch-page-control` gives the same back by the rule above. A node's
    bullet is its fold control, at the page's control height with a hit area of its own by touch
    (`NODE_ROW_LAYOUT.foldControl`), where a 44 px box would push every row's words off their one
-   left edge. A row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open)
+   left edge. A row's `dispatch-inline-link` controls (Reply, Copy reference, Keep open)
    and the links in its words stand in a line of text, keep its line box and take the 6 px of
    padding above, which reaches 24 px at 12 px. An open question's option is such a control too
    and takes none of the floor, but it is no part of a line of text: it lays out its dot and its
    words side by side on their first baseline (`pageRowOption`'s `flex items-baseline`), which
    the floor's `inline-flex` and `center` above, in no layer, would outrank, so it is given them
    back here. `[data-node-row]` and `[data-node-words]` are drawn only by the new page
-   (`NodeRow.tsx`, `CutWords.tsx`), so the rules take no `html:has()` scope: under one, each row
+   (`NodeRow.tsx`), so the rules take no `html:has()` scope: under one, each row
    the page added recalculated the style of every button and link of the page. A
    link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    which a link outside a `.prose` text matches, as the scope did. */

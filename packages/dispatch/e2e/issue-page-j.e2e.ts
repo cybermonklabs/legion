@@ -58,6 +58,7 @@ import {
 } from "./issue-layout-seed-text";
 import {
   contentsPane,
+  filterRow,
   gotoIssue,
   issuePage,
   openMenu,
@@ -81,7 +82,6 @@ import {
   nodeRows,
   PHONE,
   rowGroups,
-  rowMore,
   rowOf,
   rowWords,
   tree,
@@ -101,11 +101,10 @@ import {
   rowReference,
 } from "./issue-page-i";
 import {
-  becauseLines,
   briefRow,
   checksDrawn,
   contentsLineFaults,
-  decidedByCells,
+  decisionLines,
   drawnContentsEntries,
   expectOnScreen,
   focusBranchControl,
@@ -115,7 +114,6 @@ import {
   seedChildWithSpec,
   seedStatement,
   seedTallSpec,
-  specRuns,
   statementBlock,
   threeThings,
   wheelPastTop,
@@ -143,18 +141,20 @@ import { asUser } from "./users";
  * check names in the view's `verification.md` (c-rows).
  */
 
-// c-three-things, as the architect reads R1 and R4: the three sentences stand each after its
-// label, and under them the two rows, "How it gets done" and "What you will be shown", each a
-// control that turns its filter on; with no view on they are in the Contents pane at 1440 px and
-// in the Outline sheet at 390 px, never above the outline; under Spec they are the view's first
-// group, above its first statement; under Verification, Plan and Decisions they are not drawn; no
-// Contents pane is drawn under a view. A spec with no summary draws the two rows alone, and an
-// issue with no check draws the second row's one line. Partial on today's data: who wrote the
-// sentences and when they were last read back wait on a read that holds them, so the head draws
-// neither and this test never asserts an author.
+// c-three-things, as the architect reads R1 and R4, and as dispatch://INFRA-6968's design part
+// 3.2 places them: the three sentences stand each after its label, and under them the two rows,
+// "How it gets done" and "What you will be shown", each a control that turns its filter on.
+// From 1024 px, where the Contents pane stands, they are its In short, beside the outline and
+// beside each view that draws the Contents list; where no pane stands, at 390 px, they stand
+// above the outline's or the view's first row - the Spec view's first group, above its first
+// statement - and the Outline sheet holds none. Threads draws the Contents list nowhere, and so
+// none. A spec with no summary draws the two rows alone, and an issue with no check draws the
+// second row's one line. Partial on today's data: who wrote the sentences and when they were last
+// read back wait on a read that holds them, so the head draws neither and this test never
+// asserts an author.
 // SLOW(>=2s): two seeded issues and twelve loads of the page, each read for its head and the
 // page's own draw.
-test("the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone", async ({
+test("the three sentences stand with their labels in the Contents pane, and above the first row where no pane stands @phone", async ({
   browser,
 }) => {
   // Twelve loads of the page, each read for its head and the page's own draw.
@@ -302,23 +302,29 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
       presetPath(seeded.key, "verification")
     );
 
-    // Under a view, at both widths: no Contents pane; the Spec view draws the three, and the two
-    // rows under them, as its first group, above its first statement; every other view draws none.
+    // Under a view, at both widths. At 1440 px the pane stands beside each view that draws the
+    // Contents list, In short in it, and no view draws the three a second time. At 390 px no pane
+    // stands: the Spec view draws the three, and the two rows under them, as its first group,
+    // above its first statement, and each other such view draws them above its header.
     for (const size of [DESKTOP, PHONE]) {
       await page.setViewportSize({ height: size.height, width: size.width });
       for (const preset of PRESET_ORDER) {
         if (preset === "conversation" || preset === "dashboard") continue;
         const where = `with the ${PRESET_NAMES[preset]} view at ${size.width} px`;
-        // A view's body draws rows of its own shape - a table under Verification, a chart under
-        // Plan - so the page is waited for until it has stopped reading, which is what says it
-        // has drawn everything it is going to. A view whose part has not filled its slot draws
-        // no tree, so only the Spec view is read for one.
+        // A view's body draws rows of its own shape - a group a statement under Verification, a
+        // chart under Plan - so the page is waited for until it has stopped reading, which is what
+        // says it has drawn everything it is going to.
         const traffic = watchApiRequests(page);
         await gotoIssue(page, presetPath(seeded.key, preset));
         if (preset === "spec") await expectIssuePageDrawn(page);
         await expectLoadSettled(traffic);
-        expect(await contentsPane(page).count(), `a Contents pane is drawn ${where}`).toBe(0);
-        if (preset !== "spec") {
+        const listed = preset !== "threads";
+        const paned = listed && size.width >= 1024;
+        expect(
+          await contentsPane(page).count(),
+          paned ? `no Contents pane is drawn ${where}` : `a Contents pane is drawn ${where}`
+        ).toBe(paned ? 1 : 0);
+        if (!listed) {
           expect(await threeThings(page).count(), `the three sentences are drawn ${where}`).toBe(0);
           expect(
             await page.locator("[data-brief-row]").count(),
@@ -326,24 +332,35 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
           ).toBe(0);
           continue;
         }
-        await expectTheThree(threeThings(page), where);
-        await expectTheRows(threeThings(page), where, plan);
-        const head = await threeThings(page).boundingBox();
-        const lastRow = await briefRow(page, "verification").boundingBox();
-        const firstRow = await nodeRows(page).first().boundingBox();
+        expect(
+          await threeThings(page).count(),
+          `the three sentences are drawn twice ${where}`
+        ).toBe(1);
+        const three = paned
+          ? contentsPane(page).getByTestId("issue-three-things")
+          : threeThings(page);
+        await expectTheThree(three, where);
+        await expectTheRows(three, where, plan);
+        if (paned) continue;
+        const head = await three.boundingBox();
+        const lastRow = await briefRow(three, "verification").boundingBox();
+        const below = await (preset === "spec"
+          ? nodeRows(page).first()
+          : page.locator("[data-view-header]").first()
+        ).boundingBox();
         expect(
           head?.y ?? Number.POSITIVE_INFINITY,
-          `the three sentences are not the Spec view's first group ${where}`
-        ).toBeLessThan(firstRow?.y ?? 0);
+          `the three sentences do not stand above the view's first row ${where}`
+        ).toBeLessThan(below?.y ?? 0);
         expect(
           (lastRow?.y ?? Number.POSITIVE_INFINITY) + (lastRow?.height ?? 0),
-          `the two rows do not stand above the first statement ${where}`
-        ).toBeLessThanOrEqual((firstRow?.y ?? 0) + 1);
+          `the two rows do not stand above the view's first row ${where}`
+        ).toBeLessThanOrEqual((below?.y ?? 0) + 1);
       }
     }
 
-    // 390 px, no view: not above the outline, and in the sheet the Outline control opens, which
-    // holds the three sentences, the two rows and the Contents list.
+    // 390 px, no view: no pane stands, so the three stand above the outline's first row, and the
+    // sheet the Outline control opens holds the Contents list and no In short.
     await page.setViewportSize({ height: PHONE.height, width: PHONE.width });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
@@ -351,18 +368,23 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
       .poll(() => nodeRows(page).count(), { message: "no row is drawn at 390 px" })
       .toBeGreaterThan(0);
     expect(await contentsPane(page).count(), "a Contents pane is drawn at 390 px").toBe(0);
+    await expectTheThree(threeThings(page), "above the outline at 390 px");
+    await expectTheRows(threeThings(page), "above the outline at 390 px", plan);
+    const above = await briefRow(threeThings(page), "verification").boundingBox();
+    const firstOutlineRow = await nodeRows(page).first().boundingBox();
     expect(
-      await threeThings(page).count(),
-      "the three sentences are drawn above the outline at 390 px"
-    ).toBe(0);
+      (above?.y ?? Number.POSITIVE_INFINITY) + (above?.height ?? 0),
+      "the two rows do not stand above the outline's first row at 390 px"
+    ).toBeLessThanOrEqual((firstOutlineRow?.y ?? 0) + 1);
     await outlineControl(page).click();
-    const sheet = outlineSheet(page).getByTestId("issue-three-things");
-    await expectTheThree(sheet, "in the Outline sheet at 390 px");
-    await expectTheRows(sheet, "in the Outline sheet at 390 px", plan);
-    expect(
-      await drawnContentsEntries(outlineSheet(page)).count(),
+    await expect(
+      drawnContentsEntries(outlineSheet(page)).first(),
       "the Outline sheet holds no Contents list"
-    ).toBeGreaterThan(0);
+    ).toBeVisible();
+    expect(
+      await outlineSheet(page).getByTestId("issue-three-things").count(),
+      "the Outline sheet holds In short at 390 px"
+    ).toBe(0);
   });
 
   // A spec with no summary draws the two rows alone, and an issue with no check draws the second
@@ -730,8 +752,8 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
 
     // The sheet opened again after that choice, whose list is drawn anew with the focus gone
     // from the outline to the Outline control: Focus branch there draws the chosen entry's
-    // branch alone, and turned off, the outline the choice left again, which below 1024 px is
-    // rooted at the node's parent (`goToNode`).
+    // branch alone, and turned off, the outline the choice left again, which is the whole
+    // outline at every width (dispatch://INFRA-6968's design part 5.1).
     await outlineControl(page).click();
     await expect(
       chosen,
@@ -770,7 +792,8 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
 // was last on (`useLastFocusedNodeId`), rather than the entry the sheet last chose, and Focus
 // branch there draws the thread's branch.
 // SLOW(>=2s): the whole seeded issue, a load of the page at 390 px, a choice in the Outline
-// sheet, a zoom and two moves of the focus, each waited on until the outline redraws.
+// sheet, a move into a thread and two moves of the focus, each waited on until the outline
+// redraws.
 test("the Outline sheet opened again marks the entry the focus was last in rather than its last choice, and Focus branch draws that branch @phone @phone-only", async ({
   browser,
 }) => {
@@ -796,11 +819,11 @@ test("the Outline sheet opened again marks the entry the focus was last in rathe
       })
       .toBe(question);
 
-    // Into the reader's first thread, which below 1024 px the right arrow zooms into, and down
+    // Into the reader's first thread, drawn open at every width, and with the right arrow down
     // to the first reply under it.
     await focusRow(page, thread);
     await page.keyboard.press("ArrowRight");
-    await expect(nodeRow(page, reply), "the zoom into the thread drew no reply").toHaveCount(1);
+    await expect(nodeRow(page, reply), "the thread draws no reply").toHaveCount(1);
     await focusRow(page, reply);
 
     await outlineControl(page).click();
@@ -915,11 +938,11 @@ test("a choice in the Outline sheet leaves the focused row below the sticky view
 });
 
 /** The first sentence of the question row (5) asks of its own, which runs past the 100
- *  characters a one-line place cuts a node's first line at (R1), so a cell or a line that cut it
- *  as one would end it in an ellipsis. */
+ *  characters a one-line place cuts a node's first line at (R1), so a line that cut it as one
+ *  would end it in an ellipsis. */
 const LONG_QUESTION_FIRST =
   "Which of the old page's addresses - its tabs, its anchors and each query string a reader saved in a bookmark - must the new page still answer?";
-/** What the question says after its first sentence, which neither the cell nor the line draws. */
+/** What the question says after its first sentence, which no decision's line draws. */
 const LONG_QUESTION_REST = "A link that stops answering loses its reader.";
 /** The person's answer to that question, one sentence, so the quote is the whole of it. */
 const LONG_ANSWER = "Each of them, the anchors as well.";
@@ -928,20 +951,21 @@ const LONG_DECISION = "Answer every address a reader saved";
 /** The words the row gives statement 7 once its decision ties it. */
 const REWRITTEN_SEVENTH = "Requirement 7 of the redesign stands on a row of its own, as it did.";
 
-// c-home. The Spec view's body: the decision beside the statements it shaped, in the words it
-// came from, and one line on each statement's own row (R5), drawn with the focus elsewhere and
-// the pointer off the page. The line of a decision that answers a question gives, after
-// "because:", that question's first sentence, then the quote. The tester's F7 is read here too -
-// the line is a link to the decision, and `w` moves the focus to it - and F20: no text of the
-// view is a raw address or a fence. Then the row asks a question of its own whose first sentence
-// runs past 100 characters, answers it, and writes a version of the decisions document whose
-// person's section cites that answer and ties statement 7: the cell beside it and its line each
-// draw that first sentence to its end, with no ellipsis. Once the row rewrites statement 7 after
-// that tie, its line says "Changed since", and no other statement's does. Partial on today's
-// data: a statement carries no `from` yet, so no statement hangs under an answered ask and the
-// body draws one group with no heading; a criterion, an agent decision's level of uncertainty and
-// its reason, and the versions of a view's query wait on reads of their own, so this row reads
-// the live Spec view.
+// c-home. The Spec view's body (dispatch://INFRA-6968's design part 5.2): under each statement a
+// decision shaped, one line for each such decision, in the model's order and in the words it came
+// from (R5), drawn with the focus elsewhere and the pointer off the page; a statement only a
+// replaced decision shaped, or none, says "No decision" at its end. The line of a decision that
+// answers a question gives, after who decided, that question's first sentence, then the quote.
+// The tester's F7 is read here too - the line links the decision, and `w` moves the focus to it -
+// and F20: no text of the view is a raw address or a fence. Then the row asks a question of its
+// own whose first sentence runs past 100 characters, answers it, and writes a version of the
+// decisions document whose person's section cites that answer and ties statement 7: statement
+// 7's line draws that first sentence to its end, with no ellipsis. Once the row rewrites statement
+// 7 after that tie, its line says "Changed since", and no other statement's does. Partial on
+// today's data: a statement carries no `from` yet, so no statement hangs under an answered ask
+// and the body draws one group with no heading; a criterion, an agent decision's level of
+// uncertainty and its reason, and the versions of a view's query wait on reads of their own, so
+// this row reads the live Spec view.
 // SLOW(>=2s): the whole seeded issue, its decisions and answer read back, the pointer and the
 // focus moved across the view, and two more loads after a question, a decision and a statement
 // written, each waited on until it redraws.
@@ -982,91 +1006,76 @@ test("a spec node shows the decisions that shaped it at every version", async ({
       .toBeGreaterThan(0);
     await expectIssuePageDrawn(page);
     // A person's decision is drawn as theirs once the asks read has answered as well as the
-    // decisions read, which go out together and answer in either order.
-    const yours = issuePage(page).locator('[data-spec-cell][data-said="you"]');
-    await expect(yours, "the person's decision is not drawn once").toHaveCount(1);
+    // decisions read, which go out together and answer in either order: one line under each of
+    // the three statements its ties point to.
+    const yours = (index: number) =>
+      nodeRow(page, statement(index)).first().locator('[data-decision-line][data-said="you"]');
+    for (const index of [3, 4, 5]) {
+      await expect(
+        yours(index),
+        `statement ${index} does not draw one line for the person's decision`
+      ).toHaveCount(1);
+    }
     // Nothing is focused and nothing is hovered: the lines are drawn by the page itself.
     await focusThePage(page);
 
-    // The person's decision draws the three statements its ties point to, once, under one
-    // cell, in the words it came from: the person's own answer to its first sentence end, the
-    // question it answers, who answered, and a link to the whole answer.
-    const cells = await decidedByCells(page);
-    const mine = cells.filter((cell) => cell.said === "you");
-    expect(mine, "the person's decision is not drawn once").toHaveLength(1);
-    expect(
-      mine[0]?.ids,
-      "the person's decision does not stand beside the three statements it shaped"
-    ).toEqual([statement(3), statement(4), statement(5)]);
-    expect(mine[0]?.text).toContain(SPEC_WORDS.said_you);
-    expect(mine[0]?.text).toContain(`“${quote}”`);
-    expect(mine[0]?.text).toContain(answered.ask.question);
-    expect(mine[0]?.text).toContain("alice");
-    await expect(
-      yours.locator("[data-spec-whole]"),
-      "the cell carries no link to the whole answer"
-    ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${seeded.answeredAskId}`);
-
-    // The agent's decision stands beside the two it shaped, marked as an agent's, in its own
-    // words.
-    const agents = cells.filter(
-      (cell) => cell.said === "agent" && cell.text.includes("Chosen so the page makes no request")
-    );
-    expect(
-      agents.flatMap((cell) => cell.ids).sort(),
-      "the agent's decision does not stand beside the two statements it shaped"
-    ).toEqual([statement(1), statement(2)].sort());
-    expect(agents[0]?.text).toContain(SPEC_WORDS.said_agent);
-
-    // One line on each statement's own row, with the same words, who decided and when; a
-    // statement a second decision shaped names it after the first. The person's decision answers
-    // a question, so its line gives that question's first sentence after "because:", then the
-    // quote: the seeded question is one sentence, so its first sentence is the whole of it.
+    // One line under each statement a decision shaped, with who decided and when; a statement a
+    // second decision shaped draws a line for each. The person's decision answers a question, so
+    // its line gives that question's first sentence after who decided, then the person's own
+    // answer to its first sentence end, who answered, and a link to the whole answer: the seeded
+    // question is one sentence, so its first sentence is the whole of it. The agent's decision's
+    // line quotes its own words. The lines are read again until every one of them holds what
+    // follows: a line is drawn from the tree as well as from the decisions and asks reads, and a
+    // quote or a question names a reference it cites by the names read, which the page sends
+    // last. `toPass` keeps no expect timeout of its own, so it is given the one every other
+    // assertion of the row waits under.
     const question = answered.ask.question;
     expect(question, "the seeded question is not one sentence").toMatch(/^[^.!?]+[.!?]$/u);
-    // The lines are read again until every one of them holds what follows: a line is drawn from
-    // the tree as well as from the decisions and asks reads, and a quote or a question names a
-    // reference it cites by the names read, which the page sends last. `toPass` keeps no expect
-    // timeout of its own, so it is given the one every other assertion of the row waits under.
     await expect(async () => {
-      const lines = await becauseLines(page);
+      const lines = await decisionLines(page);
       for (const index of [3, 4, 5]) {
+        const mine = (lines[statement(index)] ?? []).filter((line) => line.said === "you");
         expect(
-          lines[statement(index)],
-          `statement ${index} carries no line for its decision`
-        ).toContain(`${SPEC_WORDS.because} ${question} “${quote}”`);
+          mine,
+          `statement ${index} does not draw one line for the person's decision`
+        ).toHaveLength(1);
         expect(
-          lines[statement(index)]?.startsWith(`${SPEC_WORDS.because} ${question} `),
-          `statement ${index}'s line does not start with the question its decision answers: "${lines[statement(index)]}"`
+          mine[0]?.text.startsWith(`${SPEC_WORDS.said_you} · ${question} · “${quote}”`),
+          `statement ${index}'s line does not give who decided, the question its decision answers and the quote: "${mine[0]?.text}"`
         ).toBe(true);
-        expect(lines[statement(index)]).toContain("alice");
+        expect(mine[0]?.text).toContain("alice");
       }
       for (const index of [4, 5]) {
         expect(
-          lines[statement(index)],
-          `statement ${index} does not name the second decision that shaped it`
-        ).toContain(SPEC_WORDS.informed_by);
+          (lines[statement(index)] ?? []).length,
+          `statement ${index} does not draw a line for the second decision that shaped it`
+        ).toBeGreaterThanOrEqual(2);
       }
       for (const index of [1, 2]) {
         expect(
-          lines[statement(index)],
-          `statement ${index} carries no line for the agent's decision`
-        ).toContain(`${SPEC_WORDS.because} “${agentQuote}”`);
+          (lines[statement(index)] ?? []).some(
+            (line) =>
+              line.said === "agent" &&
+              line.text.startsWith(`${SPEC_WORDS.said_agent} · “${agentQuote}”`)
+          ),
+          `statement ${index} draws no line for the agent's decision`
+        ).toBe(true);
       }
-      // A replaced decision draws no line: the statement it shaped stands with none, and its
-      // cell says so, as does the cell of a statement no decision shaped (R35).
-      expect(lines[statement(6)] ?? "", "the replaced decision draws a line").toBe("");
-      expect(lines[statement(7)] ?? "", "a statement no decision shaped carries a line").toBe("");
+      // A replaced decision draws no line: the statement it shaped stands with none, as does a
+      // statement no decision shaped (R35).
+      expect(lines[statement(6)] ?? [], "the replaced decision draws a line").toEqual([]);
+      expect(lines[statement(7)] ?? [], "a statement no decision shaped draws a line").toEqual([]);
     }).toPass({ timeout: expectTimeout });
-    const unshaped = cells.find((cell) => cell.ids.includes(statement(6)));
-    expect(
-      unshaped?.said,
-      "a statement only a replaced decision shaped names a decision"
-    ).toBeNull();
-    expect([
-      EMPTY_STATE_LINES.spec_no_decision_one,
-      EMPTY_STATE_LINES.spec_no_decision_many,
-    ]).toContain(unshaped?.text);
+    await expect(
+      yours(3).locator("a[data-spec-whole]"),
+      "the person's decision's line carries no link to the whole answer"
+    ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${seeded.answeredAskId}`);
+    // Where other statements have a decision, one only a replaced decision shaped says so at its
+    // end (design part 5.2).
+    await expect(
+      nodeRow(page, statement(6)).first().locator("[data-spec-no-decision]"),
+      "a statement only a replaced decision shaped does not say No decision"
+    ).toHaveText(SPEC_WORDS.no_decision);
 
     // Every statement of the query is a row of this body, and no decision and no issue is.
     const rows = await drawnRows(page);
@@ -1080,72 +1089,71 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     expect(rowOf(rows, seeded.key), "the Spec view draws the issue as a row").toBeUndefined();
 
     // F20: a reference is drawn by its name, never as its `dispatch://` address or a `:::`
-    // fence of the stored source, in any text of the view, a cut or hidden one too.
+    // fence of the stored source, in any text of the view, a hidden one too.
     const every = await body.evaluate((element) => element.textContent ?? "");
     expect(/dispatch:\/\/|:::/.test(every), "the Spec view draws a raw reference").toBe(false);
 
-    // Nothing opens on hover: the pointer crosses every cell and the body's text is the same.
-    // The text is taken once the page has stopped reading, so a read that lands late is not
-    // read as a change the pointer made.
+    // Nothing opens on hover: the pointer crosses every decision's line and the body's text is
+    // the same. The text is taken once the page has stopped reading, so a read that lands late is
+    // not read as a change the pointer made.
     await expectLoadSettled(traffic);
     const before = await body.innerText();
-    // The page has stopped reading, so the cells drawn now are every cell the view draws.
-    for (const cell of await issuePage(page).locator("[data-spec-cell]").all()) await cell.hover();
+    // The page has stopped reading, so the lines drawn now are every line the view draws.
+    for (const line of await issuePage(page).locator("[data-decision-line]").all()) {
+      await line.hover();
+    }
     expect(await body.innerText(), "the body changed under the pointer").toBe(before);
 
-    // F7: with the focus on a statement, its line is the link to the decision that shaped it,
-    // and `w` moves the focus to that decision, which then draws the whole answer.
+    // F7: with the focus on a statement, its decision's line is the link to the decision that
+    // shaped it, and `w` moves the focus to that line, which then draws the whole answer.
     const shaped = nodeRow(page, statement(3)).first();
     await shaped.focus();
     await expect(
-      shaped.locator("[data-spec-because] a[data-spec-because-link]"),
-      "the focused statement does not link the decision that shaped it"
+      yours(3).locator("a[data-spec-whole]"),
+      "the focused statement's line does not link the decision that shaped it"
     ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${seeded.answeredAskId}`);
     await page.keyboard.press("w");
-    await expect
-      .poll(
-        () =>
-          page.evaluate(() => ({
-            cell: document.activeElement?.hasAttribute("data-spec-cell") ?? false,
-            said: document.activeElement?.getAttribute("data-said") ?? null,
-          })),
-        { message: "w did not move the focus to the decision behind the statement" }
-      )
-      .toEqual({ cell: true, said: "you" });
-    // The focused cell draws the person's whole answer character for character: under its first
+    await expect(
+      yours(3),
+      "w did not move the focus to the line of the decision behind the statement"
+    ).toBeFocused();
+    // The focused line draws the person's whole answer character for character: under its first
     // sentence where the answer says more, and as that sentence where it is all the person wrote,
-    // as the seeded answer is, so the cell draws nothing twice (`spec-decided-by.ts`'s `whole`).
+    // as the seeded answer is, so the line draws nothing twice (`spec-decided-by.ts`'s `whole`).
     await expect
       .poll(
         () =>
-          yours.evaluate(
-            (cell) =>
+          yours(3).evaluate(
+            (line) =>
               (
-                cell.querySelector("[data-spec-whole-answer]") ??
-                cell.querySelector("[data-spec-quote] [data-author-text]")
+                line.querySelector("[data-spec-whole-answer]") ??
+                line.querySelector("[data-spec-quote] [data-author-text]")
               )?.textContent ?? null
           ),
-        { message: "the focused decision does not draw the person's whole answer" }
+        { message: "the focused decision's line does not draw the person's whole answer" }
       )
       .toBe(answer);
 
     // `w` on a statement the person's answer shaped and an agent's decision informed as well
-    // goes to the cell beside it too, though the tree's order names the agent's decision first
-    // (`decisionBehind`): the person's decision heads the statement's run.
+    // goes to its first line, the person's, though the tree's order names the agent's decision
+    // first (`decisionBehind`): the person's decision heads the statement.
     const informed = nodeRow(page, statement(4)).first();
     await informed.focus();
     await expect(informed).toBeFocused();
     await page.keyboard.press("w");
-    await expect(yours, "w on statement 4 does not reach the decision beside it").toBeFocused();
+    await expect(
+      yours(4),
+      "w on statement 4 does not reach the person's decision's line"
+    ).toBeFocused();
     await expect(
       body.locator("[data-row-report]"),
-      "w on statement 4 does not reach the decision beside it"
+      "w on statement 4 does not reach the person's decision's line"
     ).toHaveCount(0);
 
     // A question of the row's own, whose first sentence runs past the 100 characters a one-line
     // place cuts at, answered by the reader, and a new version of the decisions document whose
     // person's section cites that answer and ties statement 7, which no decision shaped before:
-    // the cell beside statement 7 and its line each draw that first sentence to its end.
+    // statement 7's line draws that first sentence to its end.
     const asked = await createAsk(
       seeded.key,
       { question: `${LONG_QUESTION_FIRST} ${LONG_QUESTION_REST}`, urgency: "high" },
@@ -1176,44 +1184,32 @@ test("a spec node shows the decisions that shaped it at every version", async ({
       .toBe(true);
     await openPreset(page, seeded.key, "spec");
     const seventh = nodeRow(page, statement(7)).first();
-    const seventhCell = issuePage(page).locator(
-      `[data-spec-cell][data-spec-statements~="${statement(7)}"]`
-    );
+    const seventhLine = seventh.locator('[data-decision-line][data-said="you"]');
     await expect(
-      seventhCell,
-      "the row's own decision is not drawn as the reader's beside statement 7"
-    ).toHaveAttribute("data-said", "you");
-    await expect(
-      seventhCell.locator("[data-spec-question]"),
-      "the cell beside statement 7 does not draw its question's first sentence whole"
-    ).toHaveText(LONG_QUESTION_FIRST);
-    await expect(
-      seventh.locator("[data-spec-because] [data-spec-question]"),
-      "statement 7's line does not draw its question's first sentence whole"
-    ).toHaveText(LONG_QUESTION_FIRST);
-    const seventhLine = (await becauseLines(page))[statement(7)] ?? "";
-    expect(
-      seventhLine.startsWith(`${SPEC_WORDS.because} ${LONG_QUESTION_FIRST} “${LONG_ANSWER}”`),
-      `statement 7's line does not start with its question's first sentence, then the answer: "${seventhLine}"`
-    ).toBe(true);
-    const questionsDrawn = [
       seventhLine,
-      ...(await seventhCell.locator("[data-spec-question]").allTextContents()),
-    ];
+      "the row's own decision is not drawn as the reader's under statement 7"
+    ).toHaveCount(1);
+    await expect(
+      seventhLine.locator("[data-spec-question]"),
+      "statement 7's line does not draw its question's first sentence whole, with no ellipsis"
+    ).toHaveText(LONG_QUESTION_FIRST);
+    const seventhWords = ((await seventhLine.locator("[data-spec-line]").textContent()) ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
     expect(
-      questionsDrawn.filter((text) => text.includes("…")),
-      "the question's first sentence is cut with an ellipsis beside statement 7"
-    ).toEqual([]);
-    /** The statements whose line says "Changed since", in the order they are drawn. */
+      seventhWords.startsWith(`${SPEC_WORDS.said_you} · ${LONG_QUESTION_FIRST} · “${LONG_ANSWER}”`),
+      `statement 7's line does not give its question's first sentence, then the answer: "${seventhWords}"`
+    ).toBe(true);
+    /** The statements whose decision's line says "Changed since", in the order they are drawn. */
     const changedSince = () =>
       issuePage(page)
-        .locator("[data-spec-statement] [data-spec-because] [data-spec-changed-since]")
+        .locator("[data-spec-statement] [data-decision-line] [data-spec-changed-since]")
         .evaluateAll((marks) =>
           marks.map(
             (mark) => mark.closest("[data-spec-statement]")?.getAttribute("data-node-id") ?? ""
           )
         );
-    // The cell above drew the decisions read's answer, which holds every tie and when each
+    // The line above drew the decisions read's answer, which holds every tie and when each
     // statement last changed, so one reading now is what that answer says.
     expect(
       await changedSince(),
@@ -1336,8 +1332,9 @@ test("the Spec view draws statements alone, each parent once, and no check once"
       })
       .toBe(statement(1));
 
-    // No check is the mark of exactly the statements no check serves, the legend names it, and
-    // no statement says it again as a gap beside its mark.
+    // No check is the mark of exactly the statements no check serves, the header names it as a
+    // state it counts (dispatch://INFRA-6968's design part 5.2), and no statement says it again
+    // as a gap beside its mark.
     await expect
       .poll(
         async () =>
@@ -1350,9 +1347,9 @@ test("the Spec view draws statements alone, each parent once, and no check once"
       )
       .toEqual(unchecked);
     await expect(
-      body.locator("[data-spec-legend]"),
-      "the legend does not name no check"
-    ).toContainText(SPEC_WORDS.no_check);
+      body.locator('[data-view-header] [data-spec-state-count="no_check"]'),
+      "the header does not name no check"
+    ).toContainText(sentenceCase(SPEC_WORDS.no_check));
     expect(
       await body.locator('[data-spec-statement] [data-gap-kind="no_check"]').count(),
       "the Spec filter says No check twice on one row"
@@ -1597,20 +1594,19 @@ test("the Spec view draws statements alone, each parent once, and no check once"
  *  after a reference to one of the issue's children. */
 const LONG_BLOCK_ID = "r-long";
 
-// R4, R5 and R6 against the approved picture `page-v3-spec-1440.png`. At 1440 px, from
-// the top: the legend's four marks, each a shape and its word; the column heads; the three
-// sentences; the first group. The page's own words never say "Requirement" and are each a word
-// of `page-words.ts` (R7, reading (g) of the plan). A cell is 280 px wide and 20 px left of its
-// statements. A statement of 200 words is drawn whole, every word of it, with no "more" control,
-// while the focus is elsewhere; a statement's chips stand after its last word, and a link in its
-// words is the words' colour, read on the long statement, whose words open on a child's
-// reference: an issue's reference is a link in a row's words, where a block's or a document's is
-// a chip in place (`RowText.tsx`). `t s` from the outline leaves the focus on a statement of the
-// view, on screen, and once the page's reads have settled each move up the statements leaves the
-// one it reaches below the view's sticky heads. Where the sticky heads stand after a scroll,
-// against the header's `--issue-identity-height`, is the next row's (reading (l)). At 390 px, as
-// `page-v3-spec-390.png` draws it, a run is one column, each cell above its first statement, and
-// the page fits its viewport.
+// R4, R5 and R6 as dispatch://INFRA-6968's design part 5.2 draws the view. At 1440 px, from the
+// top: the header, which counts the statements and each of the four states by its shape and its
+// word; then the first group. The page's own words never say "Requirement" and are each a word
+// of `page-words.ts` (R7, reading (g) of the plan). Each statement is a row at the column's whole
+// width, its words wrapping under its number, its state and its checks at that width, so no
+// column stands beside them. A statement of 200 words is drawn whole, every word of it, with no
+// "more" control, while the focus is elsewhere; a statement's chips stand after its last word,
+// and a link in its words is the words' colour, read on the long statement, whose words open on a
+// child's reference: an issue's reference is a link in a row's words, where a block's or a
+// document's is a chip in place (`RowText.tsx`). `t s` from the outline leaves the focus on a
+// statement of the view, on screen, and once the page's reads have settled each move up the
+// statements leaves the one it reaches below the view row that stays at the top. At 390 px each
+// statement takes the column's whole width as well, and the page fits its viewport.
 // SLOW(>=2s): the whole seeded issue and a statement of 200 words written into its spec, two loads
 // of the page, the view's chord and the moves up its statements, each waited on until the page
 // redraws.
@@ -1640,37 +1636,42 @@ test("the Spec view stands as the approved picture draws it @phone", async ({ br
   await phase(browser, seed, async (page, seeded) => {
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const body = issuePage(page).locator("[data-spec-body]");
-    const marks = body.locator("[data-spec-legend] [data-spec-legend-mark]");
+    const marks = body.locator("[data-view-header] [data-spec-state-count]");
     await page.setViewportSize({ height: size.height, width: size.width });
     await openPreset(page, seeded.key, "spec");
     await expect
-      .poll(() => marks.count(), { message: `the Spec view draws no legend at ${at}` })
+      .poll(() => marks.count(), { message: `the Spec view's header counts no state at ${at}` })
       .toBe(4);
     await expectIssuePageDrawn(page);
-    // The cells draw their decisions once the decisions read has answered.
+    // The decisions' lines are drawn once the decisions read has answered.
     await expect
-      .poll(() => body.locator("[data-spec-cell] [data-spec-said]").count(), {
-        message: `the Spec view draws no decision beside its statements at ${at}`,
+      .poll(() => body.locator("[data-decision-line] [data-spec-said]").count(), {
+        message: `the Spec view draws no decision's line under its statements at ${at}`,
       })
       .toBeGreaterThan(0);
 
+    // Each statement is a row at the column's whole width, and its words' box runs across the
+    // row, inside the row's own 6 px and a pixel for rounding, so no column stands beside them.
+    const narrowed = await body.evaluate((element) => {
+      const column = element.getBoundingClientRect();
+      return [...element.querySelectorAll("[data-spec-statement]")].flatMap((row) => {
+        const box = row.getBoundingClientRect();
+        const words = row.querySelector(":scope > [data-node-words]")?.getBoundingClientRect();
+        const id = row.getAttribute("data-node-id") ?? "";
+        const faults: string[] = [];
+        if (Math.abs(box.width - column.width) > 1) {
+          faults.push(`${id} is ${box.width} px wide in a column of ${column.width} px`);
+        }
+        if (words === undefined || words.left - box.left > 7 || box.right - words.right > 7) {
+          faults.push(
+            `${id}'s words stand from ${words?.left} to ${words?.right} px in a row from ${box.left} to ${box.right} px`
+          );
+        }
+        return faults;
+      });
+    });
+    expect(narrowed, `a statement does not take the column's whole width at ${at}`).toEqual([]);
     if (phone) {
-      // The poll above saw the decisions drawn, so one read of the runs is the whole view.
-      const runs = await specRuns(page);
-      expect(runs.length, `the Spec view draws no run of statements at ${at}`).toBeGreaterThan(0);
-      for (const { cell, first } of runs) {
-        expect(cell, `a run draws no cell at ${at}`).not.toBeNull();
-        expect(first, `a run draws no statement at ${at}`).not.toBeNull();
-        if (cell === null || first === null) continue;
-        expect(
-          Math.abs(cell.left - first.left),
-          `a run at ${at} draws its cell beside its statements, not in one column with them`
-        ).toBeLessThanOrEqual(1);
-        expect(
-          cell.bottom,
-          `a cell at ${at} reaches below the top of its first statement`
-        ).toBeLessThanOrEqual(first.top + 0.5);
-      }
       await assertPageFits(page);
       return;
     }
@@ -1687,49 +1688,35 @@ test("the Spec view stands as the approved picture draws it @phone", async ({ br
       )
       .toBeGreaterThan(0);
 
-    // From the top, by each box's top.
-    const legend = await marks.evaluateAll((all) =>
+    // From the top, by each box's top: the header, whose four states are each a shape and its
+    // word, then the first group.
+    const header = await marks.evaluateAll((all) =>
       all.map((mark) => ({
         shapes: mark.querySelectorAll("svg[data-glyph]").length,
         top: mark.getBoundingClientRect().top,
-        word: (mark.textContent ?? "").trim(),
+        word: (mark.querySelector("[data-page-chrome]")?.textContent ?? "").trim(),
       }))
     );
     expect(
-      legend.map((mark) => mark.word),
-      `the legend does not name the four marks in order at ${at}`
-    ).toEqual([
-      VERIFICATION_WORDS.states.met,
-      VERIFICATION_WORDS.states.not_met,
-      VERIFICATION_WORDS.states.unknown,
-      SPEC_WORDS.no_check,
-    ]);
+      header.map((mark) => mark.word),
+      `the header does not name the four states in order at ${at}`
+    ).toEqual(
+      [
+        VERIFICATION_WORDS.states.met,
+        VERIFICATION_WORDS.states.not_met,
+        VERIFICATION_WORDS.states.unknown,
+        SPEC_WORDS.no_check,
+      ].map(sentenceCase)
+    );
     expect(
-      legend.map((mark) => mark.shapes),
-      `a mark of the legend draws no shape beside its word at ${at}`
+      header.map((mark) => mark.shapes),
+      `a state of the header draws no shape beside its word at ${at}`
     ).toEqual([1, 1, 1, 1]);
-    const heads = body.locator("[data-spec-head]");
+    const firstGroup = (await body.locator("[data-spec-group]").first().boundingBox())?.y;
     expect(
-      await heads.locator("[data-page-chrome]").allTextContents(),
-      `the column heads are not Decided by and Statement at ${at}`
-    ).toEqual([SPEC_WORDS.decided_by, sentenceCase(NODE_TYPE_NAMES.requirement)]);
-    const three = body.getByTestId("issue-three-things");
-    await expect(three, `the Spec view draws no three sentences at ${at}`).toHaveCount(1);
-    const topOf = async (part: Locator): Promise<number> =>
-      (await part.boundingBox())?.y ?? Number.NaN;
-    const order = [
-      { name: "the legend", top: Math.max(...legend.map((mark) => mark.top)) },
-      { name: "the column heads", top: await topOf(heads) },
-      { name: "the three sentences", top: await topOf(three) },
-      { name: "the first group", top: await topOf(body.locator("[data-spec-group]").first()) },
-    ];
-    for (const [place, part] of order.entries()) {
-      const above = order[place - 1];
-      if (above === undefined) continue;
-      expect(part.top, `${part.name} does not stand under ${above.name} at ${at}`).toBeGreaterThan(
-        above.top
-      );
-    }
+      firstGroup ?? Number.NaN,
+      `the first group does not stand under the header at ${at}`
+    ).toBeGreaterThan(Math.max(...header.map((mark) => mark.top)));
 
     // The page's own words: no "Requirement", and each a word the page declares.
     const words = (await ownWords(issuePage(page))).flatMap((text) => [...wordsIn(text)]);
@@ -1740,23 +1727,6 @@ test("the Spec view stands as the approved picture draws it @phone", async ({ br
       [...new Set(words.filter((word) => !DECLARED_WORDS.includes(word)))],
       `the page's own words on Spec at ${at} hold words the page does not declare`
     ).toEqual([]);
-
-    // Each cell is 280 px wide, and 20 px left of its statements.
-    const runs = await specRuns(page);
-    expect(runs.length, `the Spec view draws no run of statements at ${at}`).toBeGreaterThan(0);
-    for (const { cell, first } of runs) {
-      expect(cell, `a run draws no cell at ${at}`).not.toBeNull();
-      expect(first, `a run draws no statement at ${at}`).not.toBeNull();
-      if (cell === null || first === null) continue;
-      expect(
-        Math.abs(cell.width - 280),
-        `a cell is ${cell.width} px wide at ${at}, not 280 px`
-      ).toBeLessThanOrEqual(1);
-      expect(
-        Math.abs(first.left - cell.right - 20),
-        `a cell's right edge stands ${first.left - cell.right} px left of its statements at ${at}, not 20 px`
-      ).toBeLessThanOrEqual(1);
-    }
 
     // A statement's chips stand after its last word (`rowGroups`).
     const row = (await rowGroups(page)).find((one) => one.id === cites);
@@ -1791,7 +1761,6 @@ test("the Spec view stands as the approved picture draws it @phone", async ({ br
       await long.evaluate((row) => row.contains(document.activeElement)),
       `the long statement holds the focus at ${at}, so its words are not read with the focus elsewhere`
     ).toBe(false);
-    await expect(rowMore(long), `the long statement draws a more control at ${at}`).toHaveCount(0);
     const whole = await rowWords(long).evaluate((words) => ({
       clipped: words.scrollHeight - words.clientHeight,
       height: words.getBoundingClientRect().height,
@@ -1841,13 +1810,14 @@ test("the Spec view stands as the approved picture draws it @phone", async ({ br
       })
       .toBe(true);
 
-    // R11: the focused row is never under a sticky header, and the
-    // view's column heads stay at the top as one (R4). Each move up the statements scrolls the
-    // one it reaches into view, which must leave it below the heads, not behind them. Found by
-    // the tester on a running build at 8caa4357, where each statement the arrows moved up to
-    // stood with its top at the screen's edge and its first line under the 31 px of heads. The
-    // moves start once the page's reads have settled: a read that answered as the first ArrowUp
-    // went down left the focus on the first statement, not on the one above the last.
+    // R11: the focused row is never under what stays at the top of the screen, which is the view
+    // row from 761 px under the header's band (dispatch://INFRA-6968's design part 3). Each move up
+    // the statements scrolls the one it reaches into view, which must leave it below the view
+    // row, not behind it. Found by the tester on a running build at 8caa4357, where each statement
+    // the arrows moved up to stood with its top at the screen's edge and its first line under what
+    // stayed there. The moves start once the page's reads have settled: a read that answered as
+    // the first ArrowUp went down left the focus on the first statement, not on the one above the
+    // last.
     await expectLoadSettled(reads);
     const upward = await statements.evaluateAll((rows) =>
       rows.map((one) => one.getAttribute("data-node-id") ?? "")
@@ -1861,51 +1831,13 @@ test("the Spec view stands as the approved picture draws it @phone", async ({ br
       await expect
         .poll(() => focusedNodeId(page), { message: `ArrowUp does not move the focus to ${id}` })
         .toBe(id);
-      const below = await heads.boundingBox();
+      const below = await filterRow(page).boundingBox();
       const top = (await nodeRow(page, id).first().boundingBox())?.y ?? Number.NaN;
       expect(
         top,
-        `the focused statement ${id} stands under the view's sticky heads at ${at}`
+        `the focused statement ${id} stands under the view row that stays at the top at ${at}`
       ).toBeGreaterThanOrEqual((below?.y ?? 0) + (below?.height ?? 0) - 1);
     }
-  });
-});
-
-// Row (7)'s column heads stay at the top after a scroll, under the header's band, whose height
-// the header publishes on the document's root as `--issue-identity-height`. That header is in
-// this branch now, so this row, which skipped until it was, is one of c-rows' own.
-// SLOW(>=2s): the whole seeded issue, a load of the Spec view and a scroll, waited on until the
-// page redraws.
-test("the Spec view's column heads stay under the header's band after a scroll", async ({
-  browser,
-}) => {
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const body = issuePage(page).locator("[data-spec-body]");
-    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    await openPreset(page, seeded.key, "spec");
-    await expect
-      .poll(() => body.locator("[data-spec-legend] [data-spec-legend-mark]").count(), {
-        message: "the Spec view draws no legend at 1440 px",
-      })
-      .toBe(4);
-    await expectIssuePageDrawn(page);
-    const band = await page.evaluate(() =>
-      getComputedStyle(document.documentElement).getPropertyValue("--issue-identity-height").trim()
-    );
-    expect(band, "the header publishes no --issue-identity-height").not.toBe("");
-    // The page is scrolled once its statements are drawn, so it is tall enough to scroll.
-    await expect
-      .poll(() => body.locator("[data-spec-statement]").count(), {
-        message: "the Spec view draws no statement at 1440 px",
-      })
-      .toBeGreaterThan(0);
-    await page.evaluate(() => window.scrollBy(0, 800));
-    await nextFrames(page);
-    const top = (await body.locator("[data-spec-head]").boundingBox())?.y ?? Number.NaN;
-    expect(
-      Math.abs(top - Number.parseFloat(band)),
-      `after a scroll of 800 px the heads' top is not --issue-identity-height (${band})`
-    ).toBeLessThanOrEqual(1);
   });
 });
 
@@ -2309,16 +2241,17 @@ test("a drag over a Spec statement's words keeps the selection on screen and the
   await phase(browser, seed, async (page, seeded) => {
     const long = await openSpecStatement(page, seeded, LONG_BLOCK_ID);
     // A turn of the wheel, the reader's own act, stands the long statement's top 200 px above the
-    // screen, with the rest of its 600 words on screen under the column heads.
-    const { box, headsBottom } = await wheelPastTop(page, long);
+    // screen, with the rest of its 600 words on screen under what stays at the top.
+    const { box, stuckBottom } = await wheelPastTop(page, long);
     expect(
       await long.evaluate((row) => row.contains(document.activeElement)),
       "the long statement holds the focus before the drag"
     ).toBe(false);
-    // The drag runs along one line of the statement's words, 60 px under the column heads, from a
-    // quarter of the row's width to two thirds of it, clear of a link or a chip at both ends.
-    const from = { x: box.left + box.width / 4, y: headsBottom + 60 };
-    const to = { x: box.left + (box.width * 2) / 3, y: headsBottom + 60 };
+    // The drag runs along one line of the statement's words, 60 px under what stays at the top,
+    // from a quarter of the row's width to two thirds of it, clear of a link or a chip at both
+    // ends.
+    const from = { x: box.left + box.width / 4, y: stuckBottom + 60 };
+    const to = { x: box.left + (box.width * 2) / 3, y: stuckBottom + 60 };
     for (const point of [from, to]) {
       expect(
         await long.evaluate((row, at) => {
@@ -2368,7 +2301,7 @@ test("a drag over a Spec statement's words keeps the selection on screen and the
       `a drag over the long statement's words, its top above the screen, moves the page ${moved} px`
     ).toBeLessThanOrEqual(1);
     expect(
-      selection.top >= headsBottom && selection.bottom <= DESKTOP.height,
+      selection.top >= stuckBottom && selection.bottom <= DESKTOP.height,
       `after the drag the selected words stand from ${selection.top} to ${selection.bottom} px, off the screen`
     ).toBe(true);
   });
@@ -2406,9 +2339,9 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
       "the comment's address under Spec leaves the focus off the comment's row of the Spec view"
     ).toBeFocused();
     await expect(
-      rowMore(comment),
-      "the comment's row cuts its words behind more while it holds the focus"
-    ).toHaveCount(0);
+      rowWords(comment),
+      "the comment's row does not draw its last word while it holds the focus"
+    ).toContainText("said240");
     // The row draws the focused look (`pageFocusedRow`) in the render that draws it with the
     // focus, so its going is the sign that the row has drawn itself again without the focus:
     // the DOM focus leaves it first, and a read taken then sees the row as it was drawn with it.
@@ -2427,9 +2360,8 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
         message: "the comment's row is not drawn again without the focus after ArrowUp",
       })
       .toBe(false);
-    // A row that cuts its words measures them after it is drawn, and draws "more" only then: the
-    // words are read once two reads a poll apart agree, so a cut that lands a frame after the
-    // focused look goes is read, not the words as they stood for that frame.
+    // The words are read once two reads a poll apart agree, so a change that lands a frame after
+    // the focused look goes is read, not the words as they stood for that frame.
     await settledScrollTop(page);
     const unfocused = await settledValue("the comment's words after the focus left them", () =>
       comment.evaluate((row) => {
@@ -2437,7 +2369,7 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
         return {
           clipped: words === null ? null : words.scrollHeight - words.clientHeight,
           height: Math.round(words?.getBoundingClientRect().height ?? 0),
-          more: row.querySelectorAll("[data-node-more]").length,
+          last: (words?.textContent ?? "").includes("said240"),
         };
       })
     );
@@ -2446,9 +2378,9 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
       "the comment's row draws no words once the focus has left it"
     ).not.toBeNull();
     expect(
-      unfocused.more,
-      "the comment's row cuts its words behind more once the focus has left it"
-    ).toBe(0);
+      unfocused.last,
+      "the comment's row does not draw its last word once the focus has left it"
+    ).toBe(true);
     expect(
       unfocused.clipped,
       "the comment's words are clipped once the focus has left its row"

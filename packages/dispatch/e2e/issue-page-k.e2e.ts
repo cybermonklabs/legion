@@ -36,13 +36,11 @@ import {
 import { focusedNodeId, focusInside, idsOf, onScreen } from "./issue-page-i";
 import {
   chromeTexts,
-  headLayout,
   planBody,
   planChart,
   planChartRows,
   planView,
   seedPlanMarks,
-  stepLayouts,
 } from "./issue-page-k";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -64,7 +62,7 @@ import { assertPageFits } from "./unclipped";
  * Rows (1), (2) and (4) read `seedPlanOrder`, whose second write deletes the gone task by its
  * block id; row (5) reads the tree's names (a block chip named by the words of its `text_tree`,
  * and a number label kept with its sentence) as the outline's chip draws them; and row (2)
- * reads at 390 px that a card the keys move to stands clear of what stays at the top of the
+ * reads at 390 px that a row the keys move to stands clear of what stays at the top of the
  * screen, whose height the page publishes for the rows to be placed below
  * (`--issue-identity-height`).
  */
@@ -72,16 +70,14 @@ import { assertPageFits } from "./unclipped";
 /** The phone every row reads: 390 px wide, and as tall as the iPhone 13's viewport. */
 const PHONE_K = { height: 664, width: 390 } as const;
 
+/** A phone's width on a screen 360 px tall, which the chart's one-line rows and In short above
+ *  them run past at either end, so a row the page is scrolled away from stands off the screen. */
+const PHONE_SHORT = { height: 360, width: 390 } as const;
+
 /** The page's colour tokens as the browser computes them. */
 const COLOURS = {
-  /** `page-ink`, the focused card's ring. */
-  ink: "rgb(28, 25, 23)",
-  /** `page-quiet`, the curves of a row that is not focused. */
-  quiet: "rgb(120, 113, 108)",
-  /** `page-step`: a bar's border, the focused row's rule, a card's left edge. */
+  /** `page-step`: the focused row's rule and the lines of what it needs. */
   step: "rgb(180, 83, 9)",
-  /** `page-step-tint`, a bar and the focused row at 761 px and above. */
-  stepTint: "rgb(255, 251, 235)",
 } as const;
 
 /** The view's own address, and the address beside it. */
@@ -349,17 +345,20 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
   }
 }
 
-// c-rows (1): the Plan view opens on the chart of time, and one control switches to the ordered
-// steps. The order and each bar's place are the page's own, worked out from the `needs` the plan
+// c-rows (1): the Plan view opens on the chart, and one control switches to the ordered steps.
+// The order and each step's place are the page's own, worked out from the `needs` the plan
 // document holds (`web/src/features/issue-page/plan-filter/plan-order.ts`), because no read
 // gives them. Not read here, since no read gives them either: each task's position and size - so
-// every bar is one unit long and its row says "No size" - a parent's Plan view drawing its
-// children's tasks, and a step's state. Read here too: each task is drawn once, and after every
-// task it needs. Beyond the check: the head row's three columns, the box's place, the treeitem's
-// name and the switch's group, a press on the edge of a statement chip, the breakpoints at 760,
-// 761, 1240 and 1241 px and 1000 px, and the words filter, which keeps the whole plan's places.
-// The plan is `seedPlanOrder` (e2e/issue-layout-seed.ts), whose second write deletes the gone
-// task by its block id, which leaves the loose task's need pointing at no task the plan holds.
+// no row draws a bar, and its cell says why: "No estimate", or "after" and the places of the
+// steps it waits on (dispatch://INFRA-6968's design part 5.5) - a parent's Plan view drawing its
+// children's tasks, and a step's state. Read here too: each task is drawn once, after every task
+// it needs, each one line, 32 px with a mouse, with its 120 px cell at its right end; a press
+// opens a row in place with what it needs and the statements it serves; the lines of what a
+// step needs for the focused row alone; the box's width, the treeitem's name and the switch's
+// group; the widths 1440, 1241, 1240, 1000, 761, 760 and 390 px, none of which scrolls sideways;
+// and the words filter, which keeps the whole plan's places. The plan is `seedPlanOrder`
+// (e2e/issue-layout-seed.ts), whose second write deletes the gone task by its block id, which
+// leaves the loose task's need pointing at no task the plan holds.
 // SLOW(>=2s): a seeded plan read at seven widths, under both drawings and at a second address.
 test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -390,91 +389,91 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       .toEqual(charted);
     await expectIssuePageDrawn(page);
     const chart = await planChartRows(page);
-    // A cycle's row carries the node id of the task it stands for, so a bar is read on a step's
-    // row alone.
+    // A cycle's row carries the node id of the task it stands for, so a step is read on a
+    // step's row alone.
     const bar = (id: string) => chart.find((row) => row.kind === "bar" && row.id === id);
 
-    // One bar per step, each drawn once, starting where every task it needs has ended.
+    // One row per step, each drawn once, its places in the order the rows stand, and its cell
+    // naming the places of the steps it waits on, or "No estimate" where it waits on none.
     const ids = chart.filter((row) => row.kind === "bar").map((row) => row.id);
     expect(ids.length - new Set(ids).size, "a step is drawn more than once").toBe(0);
+    const places = chart.map((row) => row.place);
     expect(
-      bars.map((id) => bar(id)?.start),
-      "a bar does not start after the tasks it needs"
-    ).toEqual([0, 1, 2, 0]);
-    for (const [task, needed] of [
-      [T.first, T.second],
-      [T.second, T.third],
-    ] as const) {
-      const mine = bar(step(task))?.bar;
-      const theirs = bar(step(needed))?.bar;
+      places.filter((place, at) => at > 0 && place <= (places[at - 1] ?? 0)),
+      `the rows' places do not grow in the order they stand: ${places}`
+    ).toEqual([]);
+    const placeOf = (task: string) => bar(step(task))?.place ?? -1;
+    expect(
+      bars.map((id) => bar(id)?.track.words),
+      "a step's cell does not say why it draws no bar"
+    ).toEqual([
+      PLAN_WORDS.no_estimate,
+      `${PLAN_WORDS.after} ${placeOf(T.third)}`,
+      `${PLAN_WORDS.after} ${placeOf(T.second)}`,
+      PLAN_WORDS.no_estimate,
+    ]);
+    // Each row one line, 32 px with a mouse, its cell 120 px wide at its right end inside the
+    // row's 8 px.
+    for (const row of chart) {
       expect(
-        mine?.left ?? -1,
-        `the bar of ${task} starts before the bar of ${needed}, which it needs, has ended`
-      ).toBeGreaterThanOrEqual((theirs?.left ?? 0) + (theirs?.width ?? 1e6) - 1);
-    }
-    // Today's model holds no size, so each bar is one unit long and its row says so: a
-    // dashed border in the step's colour around the step's plain tint, which is no hatch.
-    const layouts = await stepLayouts(page);
-    expect(
-      layouts.map((layout) => layout.id),
-      "the chart's bars are not its steps"
-    ).toEqual(bars);
-    const widths = layouts.map((layout) => layout.bar.width);
-    expect(
-      Math.max(...widths) - Math.min(...widths),
-      `the bars are not one unit long each: ${widths}`
-    ).toBeLessThanOrEqual(1);
-    expect(Math.min(...widths), "a bar draws no box").toBeGreaterThan(20);
-    for (const layout of layouts) {
-      const at = `the bar of ${layout.id}`;
-      expect(layout.bar.borderStyle, `${at} has no dashed border`).toBe("dashed");
-      expect(layout.bar.borderColor, `${at}'s border is not the step's colour`).toBe(COLOURS.step);
-      expect(layout.bar.backgroundImage, `${at} is drawn with a hatch`).toBe("none");
-      expect(layout.bar.height, `${at} is not 22 px high`).toBeCloseTo(22, 0);
+        Math.abs(row.height - 32),
+        `the row of ${row.id} is ${row.height} px tall, not one line of 32 px`
+      ).toBeLessThanOrEqual(1);
       expect(
-        layout.row.height,
-        `the row of ${layout.id} is under 54 px high`
-      ).toBeGreaterThanOrEqual(54);
+        [Math.round(row.track.width), Math.round(row.track.gap)],
+        `the cell of ${row.id} is not 120 px wide at the row's right end`
+      ).toEqual([120, 8]);
     }
-    expect(
-      bars.map((id) => bar(id)?.size),
-      "a bar whose task holds no size does not say so"
-    ).toEqual(bars.map(() => PLAN_WORDS.no_size));
     await expect(
       issuePage(page).getByRole("treeitem", {
-        name: new RegExp(`^Task ${T.third}.*${PLAN_WORDS.no_size}`),
+        name: new RegExp(`Task ${T.third}.*${PLAN_WORDS.no_estimate}`),
       }),
-      `the row of ${T.third} is not named by its first line, then "No size"`
+      `the row of ${T.third} is not named by its first line, then "No estimate"`
     ).toHaveCount(1);
 
-    // Each step shows what it needs and the statements it serves, each statement a link to it;
-    // the step that serves two statements is one row naming both.
-    expect(bar(step(T.first))?.needs, `${T.first} does not name the step it needs`).toEqual([
-      step(T.second),
-    ]);
-    const facts = (task: string) =>
-      nodeRow(page, step(task))
-        .first()
+    // A press opens a step in place: what it needs and the statements it serves, each statement
+    // a link to it; the step that serves two statements names both. A closed row draws neither.
+    expect(bar(step(T.first))?.needs, `${T.first} draws its needs closed`).toEqual([]);
+    /** Opens `task`'s row by a press, and answers what it then draws. */
+    const opened = async (task: string) => {
+      const row = nodeRow(page, step(task)).first();
+      if ((await row.getAttribute("aria-expanded")) !== "true") {
+        await row.locator("[data-plan-label]").click();
+      }
+      await expect(row, `a press does not open ${task}'s row`).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      return row;
+    };
+    const facts = async (task: string) =>
+      (await opened(task))
         .locator("[data-plan-facts]")
         .evaluate((line) =>
           [...line.children].map((part) => (part.textContent ?? "").replace(/\s+/g, " ").trim())
         );
-    expect(await facts(T.first), `${T.first} does not name ${T.second} after "needs"`).toEqual([
-      PLAN_WORDS.no_size,
+    const firstFacts = await facts(T.first);
+    expect(firstFacts.slice(0, 3), `${T.first} does not name ${T.second} after "needs"`).toEqual([
+      PLAN_WORDS.no_estimate,
       `· ${PLAN_WORDS.needs}`,
       expect.stringMatching(new RegExp(`^Task ${T.second}\\b`)),
     ]);
-    expect(bar(step(T.third))?.needs, `${T.third} names a step it does not need`).toEqual([]);
-    expect(bar(step(T.loose))?.needs, `${T.loose} names a step the plan does not hold`).toEqual([]);
-    expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([
-      PLAN_WORDS.no_size,
-    ]);
-    // A statement chip's name comes with the batched names read, as the words of the treeitem's
-    // name read above do, and the chart draws no chip that has no name yet: so the statements
-    // are read again until they hold.
-    const servesOf = async (task: string) =>
-      (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))
+    expect(
+      (await planChartRows(page)).find((row) => row.id === step(T.first))?.needs,
+      `${T.first} does not name the step it needs`
+    ).toEqual([step(T.second)]);
+    expect(
+      (await facts(T.loose)).filter((part) => part === `· ${PLAN_WORDS.needs}`),
+      `${T.loose} names a task after "needs"`
+    ).toEqual([]);
+    // A statement's name comes with the batched names read, as the words of the treeitem's name
+    // read above do, and an opened row draws no statement that has no name yet: so the
+    // statements are read again until they hold.
+    const servesOf = async (task: string) => {
+      await opened(task);
+      return (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))
         ?.serves;
+    };
     await expect
       .poll(() => servesOf(T.first), {
         message: `${T.first} names other than the one statement it serves`,
@@ -485,46 +484,38 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
         message: `${T.third} does not name both statements it serves`,
       })
       .toHaveLength(2);
+    const statementLink = (await opened(T.first)).locator(
+      `[data-plan-serve] a[href$="#b-${requirementBlockId(1)}"]`
+    );
+    await expect(statementLink, `${T.first} does not link the statement it serves`).toHaveCount(1);
+    // A press on the link opens the statement in Spec, and the page goes back to the chart.
+    await statementLink.click();
     await expect(
-      nodeRow(page, step(T.first)).locator(
-        `[data-plan-serve] a[href$="#b-${requirementBlockId(1)}"]`
-      ),
-      `${T.first} does not link the statement it serves`
+      page,
+      `a press on ${T.first}'s statement link does not open the statement`
+    ).toHaveURL(new RegExp(`${presetPath(seeded.key, "spec")}#b-${requirementBlockId(1)}$`));
+    await page.goBack();
+    await expect(planView(page, "chart")).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => chartOrder(page)).toEqual(charted);
+
+    // The lines of what a step needs are drawn for the focused row alone: none with no row
+    // focused, and one from the step it needs to the focused step.
+    await focusThePage(page);
+    const lines = planChart(page).locator("svg[data-plan-links] path[data-plan-link]");
+    await expect(lines, "the chart draws a need's line with no row focused").toHaveCount(0);
+    await nodeRow(page, step(T.first)).first().focus();
+    await expect(
+      lines,
+      `the focused ${T.first} does not draw one line from the step it needs`
     ).toHaveCount(1);
-    // The whole chip is the link to its statement, its edge included:
-    // a press 2 px inside its left edge, on its padding, and one 1 px under its top edge, above
-    // the words, each open the statement, where they would land on the row and give it the
-    // focus. At 1280 px and up the link takes no padding of its own (`styles.css`'s
-    // `.dispatch-inline-link`), so neither place is in the link's own box. Each press is read on
-    // the statement's address, and the page goes back to the chart after it.
-    const statement = new RegExp(`${presetPath(seeded.key, "spec")}#b-${requirementBlockId(1)}$`);
-    const chip = nodeRow(page, step(T.first))
-      .first()
-      .locator(`[data-plan-serve]:has(a[href$="#b-${requirementBlockId(1)}"])`);
-    for (const edge of ["left", "top"] as const) {
-      await chip.scrollIntoViewIfNeeded();
-      const edges = await boxOf(chip, `${T.first}'s statement chip`);
-      await page.mouse.click(
-        edge === "left" ? edges.x + 2 : edges.x + edges.width / 2,
-        edge === "left" ? edges.y + edges.height / 2 : edges.y + 1
-      );
-      await expect(
-        page,
-        `a press on the ${edge} edge of ${T.first}'s statement chip does not open the statement`
-      ).toHaveURL(statement);
-      await page.goBack();
-      await expect(planView(page, "chart")).toHaveAttribute("aria-pressed", "true");
-      await expect.poll(() => chartOrder(page)).toEqual(charted);
-      await expect(chip).toHaveCount(1);
-    }
-    // The lines between a step and the steps it needs: two on this plan.
-    await expect(
-      planChart(page).locator("svg[data-plan-links] path[data-plan-link]"),
-      "the chart does not draw one line for each need"
-    ).toHaveCount(2);
+    await expect(lines.first()).toHaveAttribute(
+      "data-plan-link",
+      `${step(T.second)} ${step(T.first)}`
+    );
+    await focusThePage(page);
 
     // The two tasks that need each other are one line that lists both, each a link to its own
-    // node, and neither is a bar: no order can put either after every task it needs.
+    // node, and neither is a step's row: no order can put either after every task it needs.
     const cycle = planChart(page).locator("[data-plan-cycle]");
     await expect(cycle, "the cycle is not drawn as one line").toHaveCount(1);
     await expect(cycle).toContainText(PLAN_WORDS.cycle);
@@ -534,86 +525,38 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
         cycle.locator(`a[href$="#b-${knot}"]`),
         `the cycle's line does not link ${knot} to its own node`
       ).toHaveCount(1);
-      expect(bar(step(knot)), `${knot} is drawn as a bar as well as in the cycle`).toBeUndefined();
+      expect(
+        bar(step(knot)),
+        `${knot} is drawn as a step's row as well as in the cycle`
+      ).toBeUndefined();
     }
 
-    // The head row's three columns: "Serves" over the statements, and every line of the axis
-    // inside the middle one.
-    const head = await headLayout(page);
-    expect(head, "the chart draws no head row at 1440 px").not.toBeNull();
-    expect(
-      Math.abs((head?.serves ?? 0) - (head?.servesColumn ?? 1e6)),
-      '"Serves" does not stand over the column of the statements'
-    ).toBeLessThanOrEqual(1);
-    expect(head?.axis.length ?? 0, "the head row draws no axis").toBeGreaterThan(0);
-    expect(
-      (head?.axis ?? []).filter(
-        (line) =>
-          line.left < (head?.middle.left ?? 0) - 0.5 || line.right > (head?.middle.right ?? 0) + 0.5
-      ),
-      "a line of the axis stands outside the head row's middle cell"
-    ).toEqual([]);
-
-    // The box: the width every view draws its content at (R24), the width inside the page's
-    // inset, so 1328 px at 1440 px; 22 px under the view row, and 120 px above the page's foot.
+    // The box: the width every view draws its content at (R24), the stage beside the Contents
+    // pane, 940 px at 1440 px (design part 3), and 120 px above the page's foot.
     const column = page.getByTestId("issue-column");
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
-    expect(box.width, "the view's box is not 1328 px wide at 1440 px").toBeCloseTo(1328, 0);
-    expect(
-      Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),
-      "the view's box is not 22 px under the view row at 1440 px"
-    ).toBeLessThanOrEqual(1);
+    expect(box.width, "the view's box is not 940 px wide at 1440 px").toBeCloseTo(940, 0);
     await expect(planBody(page), "the view's box does not keep 120 px under the chart").toHaveCSS(
       "margin-bottom",
       "120px"
     );
     await expectPlainView(page, "the chart");
 
-    // The columns from 1240 px down, and the prototype's from 1241 px up. Each statement
-    // chip's border holds its 18 px lines alone at each width: below 1280 px a link takes 6 px
-    // of padding above and below (`styles.css`'s `.dispatch-inline-link`), which the chip's
-    // link takes inside the chip's line, so a linked chip is as tall as an unlinked one.
-    for (const [width, first, third] of [
-      [1000, 260, 220],
-      [1240, 260, 220],
-      [1241, 330, 320],
-    ] as const) {
+    // The chart at every width, a phone's included: no sideways scroll, each row one line, its
+    // cell 120 px wide at its right end (design part 5.5).
+    for (const width of [1241, 1240, 1000, 761, 760]) {
       await page.setViewportSize({ height: 900, width });
       await expect
-        .poll(
-          async () => {
-            const columns = (await stepLayouts(page))[0]?.columns;
-            return [Math.round(columns?.first ?? 0), Math.round(columns?.third ?? 0)];
-          },
-          { message: `at ${width} px a step's outer columns are not ${first} px and ${third} px` }
-        )
-        .toEqual([first, third]);
-      if (width <= 1240) await assertPageFits(page);
-      const chips = (await stepLayouts(page)).flatMap((layout) => layout.chips);
-      expect(chips.length, `at ${width} px the chart draws no statement chip`).toBeGreaterThan(0);
+        .poll(async () => (await planChartRows(page)).map((row) => Math.round(row.height)), {
+          message: `at ${width} px a row of the chart is not one line of 32 px`,
+        })
+        .toEqual(charted.map(() => 32));
+      await assertPageFits(page);
       expect(
-        chips
-          .map((chip) => chip.height - 2)
-          .filter((lines) => Math.abs(lines - 18 * Math.max(1, Math.round(lines / 18))) > 0.5),
-        `at ${width} px a statement chip's border is taller than its lines`
-      ).toEqual([]);
+        (await planChartRows(page)).map((row) => Math.round(row.track.width)),
+        `at ${width} px a row's cell is not 120 px wide`
+      ).toEqual(charted.map(() => 120));
     }
-    // At 760 px and below each step is a card, and the chart has no head row; at 761 px it has.
-    const headRow = planChart(page).locator("[data-plan-head]");
-    await page.setViewportSize({ height: 900, width: 760 });
-    await expect(headRow, "the chart draws its head row at 760 px").toBeHidden();
-    await expect
-      .poll(
-        async () =>
-          (await stepLayouts(page)).map((layout) => [
-            layout.row.borderLeftWidth,
-            layout.row.borderLeftColor,
-          ]),
-        { message: "a step at 760 px is not a card with a 4 px left edge of the step's colour" }
-      )
-      .toEqual(bars.map(() => ["4px", COLOURS.step]));
-    await page.setViewportSize({ height: 900, width: 761 });
-    await expect(headRow, "the chart draws no head row at 761 px").toBeVisible();
     await page.setViewportSize(DESKTOP);
 
     // The control switches to the ordered steps, which are the outline's own rows in the same
@@ -653,8 +596,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     );
     await expectPlainView(page, "the steps");
 
-    // The same order on a phone, in both views, where the page fits in one direction, in
-    // a box 10 px under the view row and 10 px in from each side of the column.
+    // The same order on a phone, in both views, where the page fits in one direction, in a box
+    // as wide as its column.
     await page.setViewportSize(PHONE_K);
     await expectIssuePageDrawn(page);
     await expect
@@ -663,13 +606,17 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       })
       .toEqual(stepped);
     const phoneBox = await boxOf(planBody(page), "the view's box at 390 px");
+    const phoneColumn = await column.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return (
+        element.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight)
+      );
+    });
     expect(
-      Math.abs(phoneBox.y - (await boxOf(column, "the issue's column")).y - 10),
-      "the view's box is not 10 px under the view row at 390 px"
-    ).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs(phoneBox.width - 342),
-      "the view's box is not 342 px wide at 390 px"
+      Math.abs(phoneBox.width - phoneColumn),
+      `the view's box is ${phoneBox.width} px wide in a column of ${phoneColumn} px at 390 px`
     ).toBeLessThanOrEqual(1);
     await assertPageFits(page);
     await planView(page, "chart").click();
@@ -677,13 +624,13 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       .poll(() => chartOrder(page), { message: "the chart's order is not the same at 390 px" })
       .toEqual(charted);
     expect(
-      (await planChartRows(page)).filter((row) => row.kind === "bar").map((row) => row.size),
-      "a bar does not say it holds no size at 390 px"
-    ).toEqual(bars.map(() => PLAN_WORDS.no_size));
+      (await planChartRows(page)).filter((row) => row.kind === "bar").map((row) => row.track.words),
+      "a step's cell does not say why it draws no bar at 390 px"
+    ).toEqual(bars.map((id) => bar(id)?.track.words));
     await assertPageFits(page);
 
     // The words filter chooses which places are drawn, and every place is the whole plan's:
-    // `T.first` alone, its bar where it stands on the whole plan, naming the task it needs.
+    // `T.first` alone, at its place on the whole plan, after the step it needs.
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, planPath(seeded.key, "?q=Task%20t1"));
     await expect
@@ -691,12 +638,18 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
         async () =>
           (await planChartRows(page)).map((row) => ({
             id: row.id,
-            needs: row.needs,
-            start: row.start,
+            place: row.place,
+            track: row.track.words,
           })),
         { message: `?q=Task t1 does not draw ${T.first} alone, where the whole plan puts it` }
       )
-      .toEqual([{ id: step(T.first), needs: [step(T.second)], start: 2 }]);
+      .toEqual([
+        {
+          id: step(T.first),
+          place: placeOf(T.first),
+          track: `${PLAN_WORDS.after} ${placeOf(T.second)}`,
+        },
+      ]);
   });
 });
 
@@ -705,9 +658,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
 // a cycle puts the focus on the cycle's row, one naming a node the view draws no row for lands on
 // it in the outline, Escape gives a row back from its link, and a press of the switch under an
 // address leaves the focus on the button pressed.
-// The plan is `seedPlanOrder`, as row (1) reads it. At 390 by 664 px, after End and after Home,
-// the focused card stands on screen, clear of what stays at the top, whose height the page
-// publishes (`--issue-identity-height`).
+// The plan is `seedPlanOrder`, as row (1) reads it. At 390 px, after End and after Home, the
+// focused row stands on screen, clear of what stays at the top, whose height the page publishes
+// (`--issue-identity-height`).
 // SLOW(>=2s): a seeded plan walked by the keyboard at two widths and at five addresses.
 test("the Plan view's chart is reached in order with the keyboard @phone", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -754,9 +707,11 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await reach("End", step(T.loose), "End");
     await reach("k", step(T.first), "k");
 
-    // The focused row's mark is a rule, not its colour alone, and its curves are heavier and in
-    // the step's colour; the others' are the quiet grey. The row's shadow is read by the layers
-    // it draws: Tailwind writes its empty ring layers, transparent, before the row's own.
+    // The focused row's mark is a rule, not its colour alone, and the lines of what it needs are
+    // drawn for it alone, 2 px wide in the step's colour (dispatch://INFRA-6968's design part
+    // 5.5): the line from the step it needs, and none of another row's needs. The row's shadow
+    // is read by the layers it draws: Tailwind writes its empty ring layers, transparent, before
+    // the row's own.
     await expect
       .poll(
         () =>
@@ -777,23 +732,24 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
       );
     await expect(
       curve(T.second, T.first),
-      `the curve from ${T.second} to the focused ${T.first} is not 2 px wide`
+      `the line from ${T.second} to the focused ${T.first} is not 2 px wide`
     ).toHaveCSS("stroke-width", "2px");
     await expect(
       curve(T.second, T.first),
-      `the curve from ${T.second} to the focused ${T.first} is not the step's colour`
+      `the line from ${T.second} to the focused ${T.first} is not the step's colour`
     ).toHaveCSS("stroke", COLOURS.step);
     await expect(
       curve(T.third, T.second),
-      `the curve from ${T.third} to ${T.second} is not 1.4 px wide`
-    ).toHaveCSS("stroke-width", "1.4px");
-    await expect(
-      curve(T.third, T.second),
-      `the curve from ${T.third} to ${T.second} is not the quiet grey`
-    ).toHaveCSS("stroke", COLOURS.quiet);
+      `the line of ${T.second}'s need is drawn while ${T.first} holds the focus`
+    ).toHaveCount(0);
 
-    // `f` reaches the row's statement link, Escape gives the row back, and one Tab from the row
-    // leaves the chart, which is one tab stop.
+    // The right arrow opens the row in place, `f` reaches its statement link, Escape gives the
+    // row back, and one Tab from the row leaves the chart, which is one tab stop.
+    await page.keyboard.press("ArrowRight");
+    await expect(
+      nodeRow(page, step(T.first)).first(),
+      `the right arrow does not open ${T.first}'s row`
+    ).toHaveAttribute("aria-expanded", "true");
     await page.keyboard.press("f");
     await expect(
       nodeRow(page, step(T.first)).locator(
@@ -929,7 +885,7 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
       `#b-${requirementBlockId(1)} draws the chart in the outline's place`
     ).toHaveCount(0);
 
-    // On a phone the down arrow moves from card to card in the same order.
+    // On a phone the down arrow moves from row to row in the same order.
     await page.setViewportSize(PHONE_K);
     await gotoIssue(page, planPath(seeded.key));
     await expectOpeningLanded(page);
@@ -937,11 +893,14 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await nodeRow(page, step(T.third)).first().focus();
     await expect.poll(() => focusedNodeId(page)).toBe(step(T.third));
     for (const next of [T.second, T.first, T.loose]) await reach("ArrowDown", step(next));
-    // After End and after Home the focused card stands on screen, clear of the view row that
-    // stays at the top at 760 px and below (`onScreen`): the rows' own hook places it below the
-    // height the page publishes for that band (`useRowOnScreen`, `bringOnScreen`,
-    // `--issue-identity-height`). Each key is pressed with the page put at its far end from the
-    // card the key goes to, so that card is off the screen until its placing puts it on.
+    // After End and after Home the focused row stands on screen, clear of the view row that
+    // stays at the top (`onScreen`): the rows' own hook places it below the height the page
+    // publishes for that band (`useRowOnScreen`, `bringOnScreen`, `--issue-identity-height`).
+    // Each key is pressed with the page put at its far end from the row the key goes to, so that
+    // row is off the screen until its placing puts it on. The chart draws one line a step
+    // (design part 5.5), so the page is read on a screen 360 px tall, which the plan's rows and
+    // In short above them run past at either end.
+    await page.setViewportSize(PHONE_SHORT);
     const first = nodeRow(page, step(T.third)).first();
     const last = nodeRow(page, step(T.loose)).first();
     /** The card that holds the focus, itself or a link inside it. */
@@ -1057,12 +1016,18 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
       `${T.loose}'s card is on screen before ArrowDown`,
       "ArrowDown on the focused last card leaves it off the screen at 390 px"
     );
-    // A move key pressed from a link of the card works on the card: Home from the first card's
-    // statement link focuses that card and brings it back on screen, as it does under "Steps".
+    // A move key pressed from a link of the row works on the row: Home from the first row's
+    // statement link, which the right arrow draws as it opens the row, focuses that row and
+    // brings it back on screen, as it does under "Steps".
     await reach("Home", step(T.third), "Home");
+    await page.keyboard.press("ArrowRight");
+    await expect(first, `the right arrow does not open ${T.third}'s row`).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
     await page.keyboard.press("f");
     await expect
-      .poll(() => onALinkOf(first), { message: `f does not reach a link of ${T.third}'s card` })
+      .poll(() => onALinkOf(first), { message: `f does not reach a link of ${T.third}'s row` })
       .toBe(true);
     await backOnScreen(
       async () => {
@@ -1145,13 +1110,20 @@ test("the Plan view's steps are drawn as every row of the outline @phone", async
       }
       await expect(
         planChart(page).locator("[data-plan-bar-row]"),
-        `${where} does not draw a bar for each task of the plan`
+        `${where} does not draw a row for each task of the plan`
       ).toHaveCount(seeded.planTasks.length);
-      // The chart's words are the batched names read's, which is sent once every other read of
-      // the tree has answered (`useIssueTree.ts`): until it lands a bar reads its kind's word and
-      // the chart draws no need, since a needs chip holds no name until then. So the texts are
-      // read once a need is drawn (the seed's later tasks need the earlier ones), and read again
-      // until they hold.
+      // A step's needs are drawn in its row opened in place (dispatch://INFRA-6968's design part
+      // 5.5), so a row whose cell says it waits on another step is opened by a press. The chart's
+      // words are the batched names read's, which is sent once every other read of the tree has
+      // answered (`useIssueTree.ts`): until it lands a row reads its kind's word and draws no
+      // need, since a need holds no name until then. So the texts are read once a need is drawn
+      // (the seed's later tasks need the earlier ones), and read again until they hold.
+      await planChart(page)
+        .locator("[data-plan-bar-row]")
+        .filter({ has: page.locator("[data-plan-track]", { hasText: PLAN_WORDS.after }) })
+        .first()
+        .locator("[data-plan-label]")
+        .click();
       await expect(
         planChart(page).locator("[data-plan-need]").first(),
         `the chart on ${where} names no need by its words`
@@ -1183,13 +1155,14 @@ test("the Plan view's steps are drawn as every row of the outline @phone", async
   });
 });
 
-// c-rows (4): at 760 px and below the chart is one card for each step, in the same order, with
-// no head row and no curve, and the page does not scroll sideways from 320 px. "No size" is read
-// on the card's line under the track, with the needs and the statements: `T.third`'s line wraps,
-// so it is not the card's last line of text.
+// c-rows (4), as dispatch://INFRA-6968's design part 5.5 draws the chart at every width, a
+// phone's included: at 390 px by touch the chart is one line for each step, in the same order,
+// each 44 px tall with its 120 px cell at its right end, no line of a need drawn with no row
+// focused, and the page does not scroll sideways from 320 px. The arrow moves from row to row,
+// the focused row marked by its rule of the step's colour.
 // The plan is `seedPlanOrder`, as row (1) reads it.
 // SLOW(>=2s): a seeded plan read at two phone widths, with a key pressed between.
-test("on a phone the Plan chart is one card for each step @phone @phone-only", async ({
+test("on a phone the Plan chart is one line for each step @phone @phone-only", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -1202,47 +1175,36 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
 
     await expect(
       planChart(page).locator("[data-plan-bar-row]"),
-      "the chart does not draw one card for each of its four steps"
+      "the chart does not draw one line for each of its four steps"
     ).toHaveCount(bars.length);
     await expect
       .poll(() => chartOrder(page), {
-        message: "the cards are not t3, t2, t1 and t6, with the cycle's line between t1 and t6",
+        message: "the lines are not t3, t2, t1 and t6, with the cycle's line between t1 and t6",
       })
       .toEqual(charted);
-    await expect(
-      planChart(page).locator("[data-plan-head]"),
-      "the chart draws its head row at 390 px"
-    ).toBeHidden();
+    await focusThePage(page);
     await expect(
       planChart(page).locator("svg[data-plan-links] path:visible"),
-      "the chart draws a curve at 390 px"
+      "the chart draws a need's line at 390 px with no row focused"
     ).toHaveCount(0);
 
-    // The cards are settled here: their count and their order are each awaited just above.
-    for (const card of await stepLayouts(page)) {
-      const at = `the card of ${card.id}`;
-      expect(card.row.borderLeftWidth, `${at} has no 4 px left edge`).toBe("4px");
-      expect(card.row.borderLeftColor, `${at}'s left edge is not the step's colour`).toBe(
-        COLOURS.step
-      );
-      expect(card.track.height, `${at}'s track is not 10 px high`).toBeCloseTo(10, 0);
+    // A line of a list that is its own target is 44 px by touch and 32 px with a mouse
+    // (design part 4), and its cell 120 px wide at its right end.
+    const touch = await page.evaluate(() => window.matchMedia("(any-pointer: coarse)").matches);
+    const tall = touch ? 44 : 32;
+    for (const row of await planChartRows(page)) {
       expect(
-        card.bar.left >= card.track.left - 0.5 &&
-          card.bar.right <= card.track.right + 0.5 &&
-          card.bar.top >= card.track.top - 0.5 &&
-          card.bar.bottom <= card.track.bottom + 0.5,
-        `${at}'s track does not hold its bar`
-      ).toBe(true);
-      expect(card.line.noSize, `${at} does not say "No size"`).not.toBeNull();
+        Math.abs(row.height - tall),
+        `the row of ${row.id} is ${row.height} px tall at 390 px, not one line of ${tall} px`
+      ).toBeLessThanOrEqual(1);
       expect(
-        [card.line.noSize ?? -1, ...card.line.needs, ...card.line.serves].filter(
-          (top) => top < card.track.bottom
-        ),
-        `${at} draws "No size", a need or a statement above the bottom of its track`
-      ).toEqual([]);
+        Math.round(row.track.width),
+        `the cell of ${row.id} is not 120 px wide at 390 px`
+      ).toBe(120);
     }
+    await assertPageFits(page);
 
-    // The focused card is marked by a ring of ink, not by the step's tint.
+    // The focused row is marked by its rule of the step's colour, and the arrow moves on.
     await nodeRow(page, step(T.third)).first().focus();
     await expect.poll(() => focusedNodeId(page)).toBe(step(T.third));
     await page.keyboard.press("ArrowDown");
@@ -1251,15 +1213,13 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
       .toBe(step(T.second));
     await expect
       .poll(
-        async () =>
-          (await stepLayouts(page)).find((card) => card.id === step(T.second))?.row.boxShadow ?? "",
-        { message: `${T.second}'s focused card draws no ring of ink` }
+        () =>
+          nodeRow(page, step(T.second))
+            .first()
+            .evaluate((row) => getComputedStyle(row).boxShadow),
+        { message: `${T.second}'s focused row draws no rule of the step's colour` }
       )
-      .toContain(COLOURS.ink);
-    expect(
-      (await stepLayouts(page)).find((card) => card.id === step(T.second))?.row.backgroundColor,
-      `${T.second}'s focused card is marked by the step's tint`
-    ).not.toBe(COLOURS.stepTint);
+      .toContain(COLOURS.step);
     await assertPageFits(page);
 
     await page.setViewportSize({ height: PHONE_K.height, width: 320 });
@@ -1300,9 +1260,12 @@ test("the Plan view names a needed task by its words, with no mark of their sour
         planView(page, "chart"),
         `Plan does not open on the chart at ${size.width} px`
       ).toHaveAttribute("aria-pressed", "true");
+      // A step's needs and the statements it serves are drawn in its row opened in place
+      // (dispatch://INFRA-6968's design part 5.5), which a press on the second task's row opens.
       // The chart's words of a task are the batched names read's, which lands after the blocks
       // are read (`useIssueTree.ts`): until it does, a need holds no words and a row its kind's
       // word. So the chart is read once the second task's need holds words.
+      await nodeRow(page, second).first().locator("[data-plan-label]").click();
       const need = nodeRow(page, second).first().locator("[data-plan-need]");
       await expect(need.first(), `t2's need draws no words at ${size.width} px`).toHaveText(/\S/);
       // Each step's row names its step by its words, and not by the number they start with
@@ -1313,7 +1276,7 @@ test("the Plan view names a needed task by its words, with no mark of their sour
         [second, "Read"],
       ] as const) {
         await expect(
-          nodeRow(page, id).first().locator("[data-node-words]"),
+          nodeRow(page, id).first().locator("[data-plan-words]"),
           "a chart row names its step by its number alone"
         ).toContainText(words);
       }

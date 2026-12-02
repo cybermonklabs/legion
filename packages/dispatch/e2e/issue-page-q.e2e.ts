@@ -10,7 +10,6 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { getArtifact, getAsk, getIssueDecisions, listComments } from "./api";
-import { nextFrames } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
 import { gotoIssue, phase } from "./issue-page";
@@ -24,7 +23,6 @@ import {
   nodeRow,
   PHONE,
   parentOfRow,
-  type RowLayout,
   rowBody,
   rowGroups,
   rowLayouts,
@@ -173,18 +171,31 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         { count: "3", heading: headings.agents, part: "agents", rows: [] },
       ]);
       await expectIssuePageDrawn(page);
-      // No other sentence stands over them or between them.
+      // The header counts each drawn part, each count a link to its part (dispatch://INFRA-6968's
+      // design part 5.6), and no other sentence stands over the parts or between them.
+      expect(
+        (
+          await page
+            .locator("[data-decisions-body] [data-view-header] [data-decisions-header-part]")
+            .evaluateAll((links) =>
+              links.map((link) => link.getAttribute("data-decisions-header-part") ?? "")
+            )
+        ).sort(),
+        `the header does not count each drawn part ${at}`
+      ).toEqual(["agents", "open_questions", "review", "yours"]);
       expect(
         await page.evaluate(() => {
           const body = document.querySelector("[data-decisions-body]")?.cloneNode(true);
           if (!(body instanceof Element)) return null;
-          for (const row of body.querySelectorAll("[data-node-row]")) row.remove();
+          for (const row of body.querySelectorAll("[data-node-row], [data-view-header]")) {
+            row.remove();
+          }
           return {
             paragraphs: body.querySelectorAll("p").length,
             text: (body.textContent ?? "").replace(/\s+/gu, ""),
           };
         }),
-        `words outside the rows ${at}`
+        `words outside the rows and the header ${at}`
       ).toEqual({
         paragraphs: 0,
         text: `${headings.open_questions}${headings.review}${headings.yours}${headings.agents}`,
@@ -740,19 +751,19 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
     .toEqual({ inList: true, onScreen: true });
 }
 
-// c-layout (the outline's layout and its six-line cut, kept under this view): the
-// checkpoint's c-row walk of the Decisions view. Every row the view draws, the foot's included,
-// reads G's layout and groups: one left edge, the kind's tag after the first line, the group's
-// place, no "Author unknown" in a group, the colours of a link in a node's words, which the
-// seed writes into one question. A statement on an "informs" line is named within 32 characters
-// and by no address, which G's group reading, of chips alone, does not see. At 1440 px a long
-// question a person answered is cut at six lines and a long one that waits on the reader is
-// drawn whole, in a list 1328 px wide, the width inside the page's inset, which every view draws
-// its content at (R24); at 390 px nothing is wider than the screen.
+// c-layout (the outline's layout, kept under this view): the checkpoint's c-row walk of the
+// Decisions view. Every row the view draws, the foot's included, reads G's layout and groups: one
+// left edge, the kind's tag after the first line, the group's place, no "Author unknown" in a
+// group, the colours of a link in a node's words, which the seed writes into one question. A
+// statement on an "informs" line is named within 32 characters and by no address, which G's
+// group reading, of chips alone, does not see. At 1440 px a long question a person answered and a
+// long one that waits on the reader are both drawn whole (part U's 6eeca7a2, which takes the
+// entry's cut away), in a list as wide as the stage beside the Contents pane, 940 px
+// (dispatch://INFRA-6968's design part 3); at 390 px nothing is wider than the screen.
 // SLOW(>=2s): the whole issue seeded with three questions, two of them long, then the view
-// loaded and every row read off the page's layout at two widths, with the foot's unfolding and
-// the cut waited on.
-test("under Decisions a row draws the outline's layout, short names and the six-line cut @phone", async ({
+// loaded and every row read off the page's layout at two widths, with the foot's unfolding
+// waited on.
+test("under Decisions a row draws the outline's layout, short names and its words whole @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -815,50 +826,21 @@ test("under Decisions a row draws the outline's layout, short names and the six-
       ).toEqual([]);
 
       if (size.width === DESKTOP.width) {
-        // Ruling 1 on a question: the long one a person answered is cut, with more than 20
-        // words held back, and the long one that waits on the reader is drawn whole.
-        // The page measures a row's cut once the row stands within a screen of the viewport, in
-        // the frames after it comes there, and draws a far row whole until then, so each cut
-        // read here is of a row brought into view and read two frames later.
-        const cutOf = async (question: string) => {
+        // Root R6 and decision 424: the long question a person answered is drawn whole, as the
+        // long one that waits on the reader is, each with no word hidden in its words' box.
+        for (const question of [seeded.answered, seeded.waiting]) {
           await nodeRow(page, question).first().scrollIntoViewIfNeeded();
-          await nextFrames(page);
-          return (await rowLayouts(page, seeded.spec)).find((row) => row.id === question);
-        };
-        // The control that opens a cut text, in the page's own words: "more · N words".
-        const more = new RegExp(
-          `^${CONTROL_LABELS.read_more} · ([\\d,]+) ${CONTROL_LABELS.read_more_words}$`,
-          "u"
-        );
-        // The cut is waited for, and the words it holds back are read off the very layout the
-        // wait matched, so no later reading of the row stands in for it.
-        const answered: { layout?: RowLayout } = {};
-        await expect
-          .poll(
-            async () => {
-              answered.layout = await cutOf(seeded.answered);
-              return answered.layout;
-            },
-            { message: `${where} does not cut the long answered question` }
-          )
-          .toMatchObject({ more: expect.stringMatching(more) });
-        const hidden = Number(more.exec(answered.layout?.more ?? "")?.[1]?.replace(/,/gu, ""));
-        expect(
-          hidden,
-          `${where} holds back 20 words or fewer of the answered question`
-        ).toBeGreaterThan(20);
-        // A row drawn whole is read once, two frames after it came into view. Two frames are an
-        // assumed bound, not one the page promises: its measurer reads at most one slice of a
-        // batch a frame and carries the rest into later frames (`clamp-measurer.ts`), so a row
-        // it has not reached yet would read as whole here too.
-        expect(
-          await cutOf(seeded.waiting),
-          `${where} cuts the long question that waits on the reader`
-        ).toMatchObject({ more: null, wordsHidden: 0 });
+          expect(
+            (await rowLayouts(page, seeded.spec)).find((row) => row.id === question)?.wordsHidden,
+            `${where} hides words of the long question ${question}`
+          ).toBe(0);
+        }
+        // The list is the stage beside the Contents pane: the width inside the page's inset,
+        // 1328 px, less the pane's 25 % of the window, 360 px, and its 28 px of room.
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
         expect(
-          Math.abs(width - 1328),
-          `${where}: the list is ${width} px wide, not 1328`
+          Math.abs(width - 940),
+          `${where}: the list is ${width} px wide, not 940`
         ).toBeLessThanOrEqual(1);
       } else {
         const widths = await page.evaluate(() => ({

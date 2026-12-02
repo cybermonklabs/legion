@@ -27,8 +27,6 @@ import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
  *   `a[data-row-reference]` naming the reference it links.
  * - **A node's body** `[data-node-body]`, drawn for the focused row and each row pinned open
  *   (`[data-node-body][data-pinned]`), and for no other row.
- * - **A branch deeper than the drawn levels**, one row `[data-branch-more]` whose text says how
- *   many nodes it holds and whose `button` opens them in place.
  * - **A gap the page names** `[data-gap]` with `data-gap-kind`.
  * - **What a key reports** where it has nowhere to go: `[data-row-report]`, a `role="status"`
  *   drawn at the row the key was pressed on.
@@ -36,7 +34,7 @@ import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
  *   section the page drew above the outline before the children became its rows,
  *   `[data-testid="issue-children"]`, which no address draws now.
  * - **What stays at the top of the screen**: the header's band `[data-identity-block]` from
- *   761 px up, and the view row's band at 760 px and below.
+ *   761 px up, and the view row's band under it at every width, alone at 760 px and below.
  * - **What stays at the foot of the screen**: the box to write in, whose height the page
  *   publishes on the document element as `--issue-composer-height` (`FOOT_HEIGHT_PROPERTY` of
  *   `identity-block.ts`). Until it is drawn, `standInFootBox` draws a box in its place.
@@ -46,7 +44,6 @@ import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
 
 /** The selectors the readers pass into the browser. */
 const SELECTORS = {
-  branchMore: "[data-branch-more]",
   /** The part of the header that stays at the top of the screen from 761 px up. */
   identityBand: "[data-identity-block]",
   gap: "[data-gap]",
@@ -91,10 +88,6 @@ export function nodeBodies(page: Page): Locator {
 
 export function pinnedBodies(page: Page): Locator {
   return issuePage(page).locator(`${SELECTORS.nodeBody}[data-pinned]`);
-}
-
-export function branchMoreRows(page: Page): Locator {
-  return issuePage(page).locator(SELECTORS.branchMore);
 }
 
 /** The gaps drawn on one row. */
@@ -211,26 +204,19 @@ export function bulletBoxes(
   );
 }
 
-/** Every item the tree draws, in order, with its `aria-level`: a node's row by its node's id,
- *  and the one line a branch below the drawn levels folds to by its text, which counts what it
- *  holds. */
+/** Every row the tree draws, in order, with its `aria-level`, by its node's id. */
 export function drawnItems(
   page: Page
-): Promise<
-  { readonly id: string | null; readonly level: string | null; readonly more: string | null }[]
-> {
+): Promise<{ readonly id: string | null; readonly level: string | null }[]> {
   return page.evaluate(
     (selectors) =>
       [
         ...document.querySelectorAll(
-          `${selectors.issuePage} ${selectors.tree} :is(${selectors.nodeRow}, ${selectors.branchMore})`
+          `${selectors.issuePage} ${selectors.tree} ${selectors.nodeRow}`
         ),
       ].map((item) => ({
         id: item.getAttribute("data-node-id"),
         level: item.getAttribute("aria-level"),
-        more: item.matches(selectors.branchMore)
-          ? (item.textContent ?? "").replace(/\s+/g, " ").trim()
-          : null,
       })),
     SELECTORS
   );
@@ -312,18 +298,21 @@ export async function onScreen(scope: Locator): Promise<boolean> {
     (element, { footHeight, selectors }) => {
       const rect = element.getBoundingClientRect();
       // What stays at the top of the screen: the header's band from 761 px up, and the view
-      // row's band at 760 px and below - whichever is `position: sticky` and at the top now.
-      // What stays at the foot: the box whose height the page publishes on the document element,
-      // as `bringOnScreen` reads it, unset while no box is drawn, which bounds the scope by the
-      // window alone.
+      // row's band under it at every width - each that is `position: sticky` and stands at its
+      // sticky top now. What stays at the foot: the box whose height the page publishes on the
+      // document element, as `bringOnScreen` reads it, unset while no box is drawn, which bounds
+      // the scope by the window alone.
       let sticky = 0;
       let foot = 0;
       if (element.closest('[data-testid="desktop-margin-shell"]') === null) {
         for (const start of [selectors.identityBand, selectors.presetRow]) {
           for (let at = document.querySelector(start); at !== null; at = at.parentElement) {
-            if (getComputedStyle(at).position !== "sticky") continue;
+            const style = getComputedStyle(at);
+            if (style.position !== "sticky") continue;
             const band = at.getBoundingClientRect();
-            if (band.top <= 1) sticky = Math.max(sticky, band.bottom);
+            if (band.top <= (Number.parseFloat(style.top) || 0) + 1) {
+              sticky = Math.max(sticky, band.bottom);
+            }
             break;
           }
         }
@@ -660,31 +649,6 @@ export async function standInControlBelow(page: Page): Promise<{
       await page.evaluate(() => document.querySelector("[data-control-stand-in]")?.remove());
     },
   };
-}
-
-/** How many presses `openEveryDeeperBranch` makes before it gives up: well past the branches any
- *  seeded issue holds, so a tree that draws the control whatever is pressed ends as the
- *  caller's own failed reading rather than as this helper running until the row's deadline. */
-const BRANCHES_OPENED_AT_MOST = 200;
-
-/** Opens every branch the tree folded to one line because it sits below the drawn levels
- *  (`tree-fold.ts`'s `DRAWN_LEVELS`), so a row reads the nodes such a branch holds as rows of
- *  their own, as `issue-page-g.ts`'s `unfoldEveryBranch` does with a fold control. It opens the
- *  tree as it stands, so a caller first waits for the tree it means to open to be drawn. No row
- *  of this part calls it: it is the later parts' (their rows import it from this file). */
-export async function openEveryDeeperBranch(page: Page): Promise<void> {
-  const controls = branchMoreRows(page).getByRole("button");
-  for (let pressed = 0; pressed < BRANCHES_OPENED_AT_MOST; pressed += 1) {
-    const first = controls.first();
-    // The first count reads the tree as its caller waited for it, and each press draws the
-    // branch it opens before its click resolves, so none left is every deeper branch open.
-    if ((await first.count()) === 0) return;
-    await first.click();
-  }
-  expect(
-    await controls.count(),
-    `the tree still draws a deeper branch after ${BRANCHES_OPENED_AT_MOST} openings`
-  ).toBe(0);
 }
 
 /**

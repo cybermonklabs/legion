@@ -1,4 +1,3 @@
-import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type CSSProperties,
   Fragment,
@@ -7,7 +6,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
 } from "react";
 import { Link } from "react-router-dom";
 
@@ -48,7 +46,6 @@ import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
-import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
@@ -1723,93 +1720,4 @@ export function KeepOpen({
       </button>
     </p>
   );
-}
-
-/**
- * The control under cut words (ruling 1): "more · N words", `hidden` the words the cut holds
- * back, which draws the rest in place, and "less" once `opened` holds. A press on it leaves the
- * focus where it is: focusing the row would draw the words whole under the pointer and move the
- * control before the press ends, so the press would land on nothing. It is out of the tab order
- * unless `tabStops` holds. A view that cuts a node's words draws it - `CutWords` - while the
- * outline's rows draw their words whole (R11); `className` adds the place it takes in its own
- * box.
- */
-export function MoreWords({
-  className,
-  hidden,
-  onToggle,
-  opened,
-  tabStops,
-}: {
-  className?: string;
-  hidden: number;
-  onToggle: () => void;
-  opened: boolean;
-  tabStops: boolean;
-}): ReactNode {
-  return (
-    <button
-      className={`dispatch-inline-link text-xs leading-[22px] font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}${className === undefined ? "" : ` ${className}`}`}
-      data-node-more=""
-      onClick={onToggle}
-      onMouseDown={(event) => event.preventDefault()}
-      tabIndex={tabStops ? undefined : -1}
-      type="button"
-      {...pageChrome}
-    >
-      {opened ? (
-        CONTROL_LABELS.read_less
-      ) : (
-        <>
-          {CONTROL_LABELS.read_more} · <span {...authorText}>{hidden.toLocaleString()}</span>{" "}
-          {CONTROL_LABELS.read_more_words}
-        </>
-      )}
-    </button>
-  );
-}
-
-/**
- * Where a row cuts its words, read from the words as the browser laid them out, which is the
- * prototype's own reading (`measureClamps`), by the page's one measurer (`clamp-measurer.ts`):
- * for a row that may be cut - an agent's words and an answered question - as it mounts in view,
- * before the page is painted, and while it stands within one screen of the viewport but wholly
- * outside the view, and again when its width or its words change or the page's typeface
- * arrives; never for any other row. A row in view keeps its length until a scroll leaves it
- * wholly outside the view, save where it draws other words: `drawnFrom` is what the words are
- * drawn from, and where a commit draws them from other words, a row measured before is measured
- * again in that commit as one that mounts, before the page is painted (`clampRedrawn`). Other
- * words are words of another value, as TanStack Query's `replaceEqualDeep` compares two answers of
- * a read (`api/queries.ts`): a later read answers the same words in objects of its own - a names
- * read under a new key, which a new comment on the issue starts, shares none with the last - and
- * a row drawn from them draws nothing new, so it keeps its length. A caller that cannot say what
- * its words are drawn from passes nothing. Undefined where the words are drawn whole, or not
- * measured yet; a row the reader scrolled away from keeps the cut it last had, save one measured
- * on the fallback face, which is measured again once the typeface arrives.
- */
-export function useClamp(
-  words: RefObject<HTMLElement | null>,
-  cuttable: boolean,
-  drawnFrom?: unknown
-): Clamp | undefined {
-  const [clamp, setClamp] = useState<Clamp | undefined>(undefined);
-  useLayoutEffect(() => {
-    const element = words.current;
-    if (!cuttable || element === null) {
-      setClamp(undefined);
-      return;
-    }
-    return watchClamp(element, (next) => setClamp((held) => (sameClamp(held, next) ? held : next)));
-  }, [cuttable, words]);
-  // After the watch above: in a commit that watches the words anew, the measurer has not
-  // measured them yet, and leaves them to the mount's own pass.
-  const drawn = useRef(drawnFrom);
-  useLayoutEffect(() => {
-    // `replaceEqualDeep` gives back the old value where the new one holds the same values.
-    const same = replaceEqualDeep(drawn.current, drawnFrom) === drawn.current;
-    drawn.current = drawnFrom;
-    const element = words.current;
-    if (!same && cuttable && element !== null) clampRedrawn(element);
-  }, [cuttable, drawnFrom, words]);
-  return cuttable ? clamp : undefined;
 }

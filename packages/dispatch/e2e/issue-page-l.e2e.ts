@@ -45,12 +45,10 @@ import {
   unfoldEveryBranch,
 } from "./issue-page-g";
 import {
-  branchMoreRows,
   expectActivePreset,
   focusedNodeId,
   focusInside,
   onScreen,
-  openEveryDeeperBranch,
   pickPreset,
 } from "./issue-page-i";
 import {
@@ -338,10 +336,20 @@ interface RingClass {
  *  `pagePointRing`): 1.5 px of the page's quiet grey, 2 px off the dot. */
 const POINT_RING: RingClass = { offset: "2px", token: "page-quiet", width: "1.5px" };
 
-/** The lighter ring on the dot of a row above the current point on its path while the point's own
- *  row is folded away, that row's own branch folded (`pagePathRingFolded`): 1 px of the bullets'
- *  grey, 5 px off the dot, so it stands outside the folded branch's halo. */
-const PATH_RING_FOLDED: RingClass = { offset: "5px", token: "page-bullet", width: "1px" };
+/** The lighter ring on the dot of a row above the current point on its path (`theme/classes.ts`'s
+ *  `pagePathRing`), on its fold mark where the row is folded over the point: 1 px of the bullets'
+ *  grey, 2 px off the dot. */
+const PATH_RING: RingClass = { offset: "2px", token: "page-bullet", width: "1px" };
+
+/** The control for the rest of a node's children past its first 50 (root R40), which the
+ *  outline that pages its rows draws: `[data-tree-page]`, "7 more rows", in the words of
+ *  INFRA-5939's b12a4b40, "a node draws its children 50 at a time" (`CONTROL_LABELS.page_rows`
+ *  there), whose paging this part's base does not hold. */
+function restControl(page: Page): Locator {
+  return issuePage(page)
+    .locator("[data-tree-page]")
+    .filter({ hasText: /^[\d,]+ more rows?$/u });
+}
 
 /** The outline of the bullet's dot in `row` (`NodeRow.tsx`'s `Bullet`), as the browser computes
  *  it. */
@@ -391,10 +399,10 @@ function owedRing(page: Page, ring: RingClass): Promise<Ring> {
 // under the entry it answers, at any depth, a resolved question's reply included; every node
 // that takes a reply draws the control; a reply from the box lands under its target; and a
 // comment with no target is drawn at the outline's top level, where the issue's own nodes are.
-// On a phone a branch below the first level is one line counting its nodes, which opens them in
-// place.
-// SLOW(>=2s): a thread four levels deep unfolded press by press, three writes from the box each
-// read back from the server and the outline, and a second load at the phone's width.
+// Every level is drawn with no press, on a phone as from 1024 px (dispatch://INFRA-6968's design
+// part 5.1).
+// SLOW(>=2s): a thread four levels deep read at two widths, and three writes from the box each
+// read back from the server and the outline.
 test("a reply is drawn under the entry it answers, and every node takes a reply @phone", async ({
   browser,
 }) => {
@@ -413,22 +421,17 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    // From 1024 px up the outline draws three levels and a branch deeper than them as one line
-    // saying how many nodes it holds, which opens them in place: the reply that answers `second`
-    // is the fourth level of the tree. The thread's folds are opened by their fold controls
-    // alone, since G's `unfoldEveryBranch` also presses that line.
-    const folds = nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold });
-    // The outline's rows were drawn with their fold controls in one render (the wait above), and
-    // each press redraws before the next count, so a count of none means every fold is open.
-    for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
-      await folds.first().click();
-    }
-    const deeper = branchMoreRows(page);
-    await expect(deeper, "the fourth level is not folded to one line").not.toHaveCount(0);
-    await expect(deeper.first()).toContainText("1");
-    await expect(nodeRow(page, seeded.third)).toHaveCount(0);
-    await openEveryDeeperBranch(page);
-    await expect(nodeRow(page, seeded.third)).not.toHaveCount(0);
+    // Every level of the outline is drawn, unfolded, with no press (dispatch://INFRA-6968's
+    // design part 5.1): the reply that answers `second`, the fourth level of the thread, is drawn
+    // under it at once, and no row of the outline arrives folded.
+    await expect(
+      nodeRow(page, seeded.third),
+      "the thread's fourth level is not drawn with no press"
+    ).not.toHaveCount(0);
+    await expect(
+      nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold }),
+      "a row of the outline arrives folded"
+    ).toHaveCount(0);
     expect(await parentOfRow(page, seeded.third)).toBe(seeded.second);
 
     expect(
@@ -462,7 +465,6 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
      *  every branch is open. */
     const drawnUnder = async (id: string, parent: string | null, what: string) => {
       await unfoldEveryBranch(page);
-      await openEveryDeeperBranch(page);
       await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
     };
 
@@ -495,29 +497,21 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
       "the composer's comment is not drawn under the issue"
     );
 
-    // On a phone the outline draws one level below the node it is read from (R16): opening the
-    // thread's head draws what it holds as one line saying how many nodes that is, and pressing
-    // the line draws them in its place, under the head.
+    // On a phone every level is drawn too, with no press: the thread's head is open over its
+    // first reply, and the fourth level stands under the third.
     await page.setViewportSize({ height: PHONE.height, width: PHONE.width });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await nodeRow(page, seeded.head)
-      .first()
-      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
-      .click();
-    const counted = branchMoreRows(page);
-    await expect(
-      counted,
-      "the branch below the first level is not one line counting its nodes on a phone"
-    ).toHaveCount(1);
-    await expect(counted).toContainText(/\d+/);
-    await expect(nodeRow(page, seeded.first)).toHaveCount(0);
-    await counted.getByRole("button").click();
     await expect(
       nodeRow(page, seeded.first),
-      "pressing the counted line draws none of the nodes it holds"
+      "the thread's head is not drawn open over its first reply on a phone"
     ).not.toHaveCount(0);
     expect(await parentOfRow(page, seeded.first)).toBe(seeded.head);
+    await expect(
+      nodeRow(page, seeded.third),
+      "the thread's fourth level is not drawn on a phone with no press"
+    ).not.toHaveCount(0);
+    expect(await parentOfRow(page, seeded.third)).toBe(seeded.second);
   });
 });
 
@@ -543,9 +537,8 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
     expect(reply, "Dispatch did not store the reply with the question's ask_id").toMatchObject({
       ask_id: seeded.resolvedAsk,
     });
-    // A resolved question is no path to anything open, so its branch arrives folded (R1).
+    // The rows are read with every branch open.
     await unfoldEveryBranch(page);
-    await openEveryDeeperBranch(page);
     await expect.poll(() => parentOfRow(page, reply.id)).toBe(seeded.resolvedAsk);
     await expect(nodeRow(page, reply.id).first()).toContainText(
       "Still worth a word after it was resolved."
@@ -570,7 +563,6 @@ test("a reply typed at once after the mention the box writes for an agent is sto
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await unfoldEveryBranch(page);
-    await openEveryDeeperBranch(page);
     const row = await focusRow(page, agents.id);
     await rowAct(row, "reply").click();
     const field = composerField(page).first();
@@ -740,7 +732,7 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(
-      branchMoreRows(page),
+      restControl(page),
       "an outline of more than 50 top-level rows draws no control for the rest"
     ).toHaveCount(1);
     const words = "A new comment past the first fifty rows.";
@@ -1663,7 +1655,7 @@ test.skip("the end of the outline on screen for a second marks the issue read, a
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(composerField(page)).toBeVisible();
-    const more = branchMoreRows(page);
+    const more = restControl(page);
     await expect(
       more,
       "an outline of more than 50 top-level rows ends in no control that shows more rows"
@@ -2125,8 +2117,7 @@ test("the outline marks the current point of the conversation on one row, and th
       "once Escape ended the reply to the thread's head"
     );
 
-    /** Opens the thread's folds by their fold controls and the line its fourth level is folded
-     *  to at this width, as the first row of this file does, so `third`'s row is drawn. */
+    /** Opens the thread's folds by their fold controls, so `third`'s row is drawn. */
     const openThread = async (): Promise<void> => {
       const folds = nodeRows(page).getByRole("button", {
         exact: true,
@@ -2136,7 +2127,6 @@ test("the outline marks the current point of the conversation on one row, and th
       for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
         await folds.first().click();
       }
-      await openEveryDeeperBranch(page);
       await expect(
         nodeRow(page, seeded.third),
         "the thread's fourth level is not drawn once its branches are open"
@@ -2145,7 +2135,7 @@ test("the outline marks the current point of the conversation on one row, and th
 
     // The folded path: with the box replying to the fourth level, folding the thread's head folds
     // the point's own row away. No row is then the current location, and the head, the one row
-    // of its path still drawn, carries the path's lighter ring, outside its folded halo.
+    // of its path still drawn, carries the path's lighter ring on its fold mark.
     await openThread();
     await focusRow(page, seeded.third);
     await page.keyboard.press("r");
@@ -2178,11 +2168,11 @@ test("the outline marks the current point of the conversation on one row, and th
       "a row besides the thread's head carries a mark while the point is folded away under it"
     ).toHaveCount(1);
     // Read once, as the point's ring above is: the page's own values, which no state moves.
-    const pathRing = await owedRing(page, PATH_RING_FOLDED);
+    const pathRing = await owedRing(page, PATH_RING);
     await expect
       .poll(() => dotRing(head), {
         message:
-          "the folded head's dot is not ringed as a row on the point's path: a solid 1 px line 5 px off it, outside the fold's halo, in the bullets' grey",
+          "the folded head's dot is not ringed as a row on the point's path: a solid 1 px line 2 px off it, in the bullets' grey",
       })
       .toEqual(pathRing);
     // Unfolded again, the point's own row is drawn and carries the mark once more.
@@ -2194,8 +2184,7 @@ test("the outline marks the current point of the conversation on one row, and th
       "the fourth level's row",
       "once the thread's head is unfolded again"
     );
-    // A press on the deeper line's control, where that line came back, takes the focus from the
-    // box, as a press on a fold control does not, so the caret is put back in the box for Escape.
+    // The caret is put back in the box, which holds the reply to the fourth level, for Escape.
     await composerField(page).focus();
     await page.keyboard.press("Escape");
     await expect(
@@ -2288,7 +2277,7 @@ test.skip("the current point stays on the newest act past a result recorded afte
   await phase(browser, seedPastFifty, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    const more = branchMoreRows(page);
+    const more = restControl(page);
     await expect(
       more,
       "an outline of more than 50 top-level rows draws no control for the rest"
@@ -2314,11 +2303,12 @@ test.skip("the current point stays on the newest act past a result recorded afte
 // the view hands the focus to the nearest row still drawn, as a key's move gives it - the row now
 // at the dropped row's place among the rows the tree draws, or the last row where the tree now
 // ends before that place. The key is the cycle key `z`, pressed in its last state, which draws
-// every branch, to go back to its first, which draws the reader's own folds: the thread's fourth
-// level, which holds the focus, is folded away under the thread. The other half, a read the
-// reader did nothing toward, is the row of `issue-page-i.e2e.ts` that leaves the focus on the
-// page's body.
-// SLOW(>=2s): a seeded thread and three questions, the tree cycled to every branch and back.
+// every branch, to go back to its first, which draws the reader's own folds: the reader folded
+// the thread's third level first, so the fourth, which holds the focus in the last state, is
+// folded away under it. The other half, a read the reader did nothing toward, is the row of
+// `issue-page-i.e2e.ts` that leaves the focus on the page's body.
+// SLOW(>=2s): a seeded thread and three questions, a fold, the tree cycled to every branch and
+// back.
 test("a key of the reader's that drops the focused row from the view hands the focus to the nearest row", async ({
   browser,
 }) => {
@@ -2326,6 +2316,16 @@ test("a key of the reader's that drops the focused row from the view hands the f
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    // The reader folds the thread's third level, the only fold of the cycle's first state: every
+    // level is drawn open as the page opens (dispatch://INFRA-6968's design part 5.1).
+    await nodeRow(page, seeded.second)
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.fold })
+      .click();
+    await expect(
+      nodeRow(page, seeded.third),
+      "folding the thread's third level left its fourth drawn"
+    ).toHaveCount(0);
     await focusRow(page, seeded.head);
     // The cycle's last state draws every branch, the thread's fourth level among them.
     await page.keyboard.press("z");

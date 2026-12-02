@@ -55,7 +55,6 @@ import { type PublishedReferences, ReferenceNamesProvider } from "../refs/refere
 import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { measureNearWords } from "./clamp-fixtures";
 import { DetailsHistory } from "./details-more";
 import { useHandoffFold } from "./HistoryHandoff";
 import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-landing";
@@ -3591,8 +3590,8 @@ test("a turn its author edited reads edited after its author, and a turn its aut
 });
 
 // A turn's words are drawn whole, at any length, with no cut and no "more" control, whether or
-// not an address names the turn: here 3,000 words over 400 lines, laid out as the browser would
-// lay them out, which the outline cuts to six lines with "more · N words" under them.
+// not an address names the turn: here 3,000 words, which the outline once cut to six lines with
+// "more · N words" under them.
 test("a long turn is drawn whole, with no more control", async () => {
   const words = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
   const long = agentMessage("m-long", 60);
@@ -3600,17 +3599,6 @@ test("a long turn is drawn whole, with no more control", async () => {
     messages: [{ ...long, message: { ...long.message, body: words } }],
   });
   await warmMarkdownRenderer();
-  // Every element lays out 9,600 px tall: no DOM of a unit test lays anything out, and a cut
-  // reads the words' own boxes (`clamp-measurer.ts`).
-  const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get: () => 9600,
-  });
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, 9600)
-  );
-  const near = installIntersectionObserver();
   let unmount: (() => void) | undefined;
 
   try {
@@ -3620,8 +3608,6 @@ test("a long turn is drawn whole, with no more control", async () => {
       expect(drawn?.textContent, "the long turn's last word is not drawn").toContain("word3000");
       return drawn as HTMLElement;
     });
-    // The words are brought near the viewport, where a cut would measure them.
-    await measureNearWords(near);
 
     expect(turn.querySelector("[data-node-more]"), "the long turn draws a more control").toBeNull();
     expect(
@@ -3633,10 +3619,6 @@ test("a long turn is drawn whole, with no more control", async () => {
     expect(turn.textContent).toContain("word3000");
   } finally {
     unmount?.();
-    near.restore();
-    boxes.mockRestore();
-    if (scrollHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
     restoreReads();
   }
 });

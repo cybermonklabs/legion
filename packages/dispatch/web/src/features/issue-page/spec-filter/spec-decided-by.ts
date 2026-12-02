@@ -12,7 +12,6 @@ import type { TextSource } from "../../refs/text-references";
 import { askIdOf, isReading } from "../decisions-filter/decisions-parts";
 import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
 import { firstBlockWordsRaw, isStatement, lineWordsRaw, type TreeNode } from "../issue-tree";
-import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
 import { isReader, type NodeState, type NodeType, type StatementState } from "../page-words";
 import { nodesInOrder } from "../tree-keys";
@@ -104,10 +103,6 @@ export interface SpecDecision {
   readonly at?: string;
   /** Who decided it, where the model holds an author. */
   readonly by?: Actor;
-  /** How a line names the decision among others, after "informed by": its quote cut to a chip's
-   *  length as a chip names its target (`chipWords`), cut with each reference it cites unnamed
-   *  and each named after the cut (`referenceStandIns`), so the cut never falls inside a name. */
-  readonly chip: string;
   /** The options a person chose, in the ask's own words with each reference they cite named
    *  (`referenceStandIns`); empty where they chose none. */
   readonly chose: readonly string[];
@@ -483,14 +478,13 @@ function decisionOf(
   // node's, with none of the symbols the cell draws as formatting. A decision the tree holds no
   // node for is read from its own text and its reading in the same way.
   const words = lineWordsRaw(node ?? { text: decision.text, tree: decision.text_tree });
-  // The quote and the name a line gives it among others are cut from the one stood-in line, each
-  // before its references are named, so no cut falls inside a word of a name.
+  // The quote is cut from the stood-in line before its references are named, so no cut falls
+  // inside a word of a name.
   const references = referenceStandIns(lineNames);
   const line = drawnLine(firstLineOf(references.standIn(words)));
   return {
     ...(at === undefined ? {} : { at }),
     ...(node?.author === undefined ? {} : { by: node.author }),
-    chip: references.named(chipWords(line)),
     chose: [],
     id: node?.id ?? decision.ref,
     ...(node === undefined ? {} : { node: node.id }),
@@ -528,9 +522,8 @@ function answerDecision(
   const words = firstBlockWordsRaw(storedReading(answer.text, answer));
   const written = firstSentenceOf(references.standIn(words));
   // An option's label is a plain line too, so each reference it cites is named as the quote
-  // names one, wherever the options are drawn: the quote, the cell's line of what was chosen,
-  // each line naming the decision. The quote and the name a line gives it among others are cut
-  // from the one stood-in line, each before its references are named.
+  // names one, wherever the options are drawn: the quote and the line of what was chosen. The
+  // quote is cut from the stood-in line before its references are named.
   const labels = answer.selected.map((label) => references.standIn(label));
   const line = written === "" ? labels.join(", ") : written;
   const quote = references.named(line);
@@ -538,7 +531,6 @@ function answerDecision(
   return {
     at: answer.at,
     by: answer.by,
-    chip: references.named(chipWords(line)),
     chose: labels.map((label) => references.named(label)),
     id: ask.id,
     question: namedFirstSentence(lineWordsRaw(ask), lineNames),

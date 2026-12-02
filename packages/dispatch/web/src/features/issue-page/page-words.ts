@@ -354,19 +354,17 @@ export type ContentsMark = keyof typeof CONTENTS_MARK_WORDS;
  * met, Unknown), so one statement reads the same in both views; a statement no check serves
  * carries `no_check` in their place. A statement no decision shaped says `no_decision` where
  * other statements have one, and the header says `EMPTY_STATE_LINES.spec_no_decision` once
- * where none has (dispatch://INFRA-6968's design part 5.2). `because`, `decided_by` and
- * `informed_by` are the words of the decision column and its "because:" line, which that design
- * takes away; the browser rows of that column still read them.
+ * where none has (dispatch://INFRA-6968's design part 5.2). `decided_by` and `informed_by` are
+ * the words of the decision column and its line that that design takes away, which no view
+ * draws: row A16 of `e2e/issue-page-views.ts` reads them to place what the base's page drew.
  */
 export const SPEC_WORDS = joinWords("SPEC_WORDS", {
-  /** Opens the line under a statement that names the decision that shaped it. */
-  because: "because:",
   /** On a decision's line, where the statement's own words changed after the decision was
    *  made (R5). */
   changed_since: "Changed since",
   /** Before the options a person chose, where the ask offered them. */
   chose: "chose",
-  /** The left column's heading: what decided the statements beside it. */
+  /** The heading of the decision column the base drew, which no view draws now (above). */
   decided_by: "Decided by",
   /** After the count of a statement's checks of the issue's own that failed, at the end of its
    *  checks' link: "18 checks (17 in child issues) · 1 failed" (design part 5.2). A phrase of the
@@ -375,7 +373,8 @@ export const SPEC_WORDS = joinWords("SPEC_WORDS", {
   /** After the count of a statement's checks that its child issues hold, inside the count of
    *  all its checks: "18 checks (17 in child issues)" (design part 5.2). */
   in_child_issues: "in child issues",
-  /** Before the other decisions that shaped a statement, beyond the one beside it (R5). */
+  /** Before the other decisions that shaped a statement on the base's line, which no view draws
+   *  now (above). */
   informed_by: "informed by",
   /** The state of a statement no check serves, which its row and the header name (R10, R17). */
   no_check: "no check",
@@ -454,8 +453,6 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
    *  draws none of: "83 checks of child issues, not drawn here" (design part 5.3). */
   children_many: "checks of child issues, not drawn here",
   children_one: "check of a child issue, not drawn here",
-  /** Before the one commit the issue's results are read against. */
-  commit: "Commit",
   /** A group heading's counts, each after how many of the group's checks stand in the state:
    *  "2 failed · 7 no result" (design part 5.3). Each is the state's word
    *  (`NODE_STATE_WORDS.check`) as a count reads it, inside the line. */
@@ -476,11 +473,11 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
   /** After the count of a check's other results, which the line opens in place (ruling 6). */
   earlier_many: "earlier results",
   earlier_one: "earlier result",
-  /** After the count of the checks the coverage read counts for a statement beyond those the
-   *  view draws with it, which serve it from an issue under this one. */
+  /** After the count of the checks of child issues the base drew under a statement, and the
+   *  heading over each check's latest result it drew, which no view draws now: row A16 of
+   *  `e2e/issue-page-views.ts` reads them to place what the base's page drew. */
   elsewhere_many: "more checks elsewhere",
   elsewhere_one: "more check elsewhere",
-  /** The heading over each check's latest result. */
   latest_result: "Latest result",
   /** After how many checks of a group its page does not draw yet, on the control that draws
    *  the next 50: "10 more" (design part 5, root R40). */
@@ -536,9 +533,8 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   /** A step whose task holds no size, which the model gives none (R26): the cell where its bar
    *  would stand, and its size in the row opened in place and under Steps. */
   no_estimate: "No estimate",
-  /** A bar whose task holds no size, drawn one unit long (R26). */
-  no_size: "No size",
-  /** The heading over the statements each step serves. */
+  /** The heading over the statements each step served on the base's chart, which no view draws
+   *  now: row A16 of `e2e/issue-page-views.ts` reads it to place what the base's page drew. */
   serves: "Serves",
   /** After the count of steps in the header where the plan holds one. */
   step: "step",
@@ -624,10 +620,6 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
   /** What the Spec view's header says once where no statement it draws has a decision (R35,
    *  root R10: no gap true of every node is drawn at each one; design part 5.2). */
   spec_no_decision: "No decision shaped a statement.",
-  /** What the Spec filter's Decided by column says beside a run of statements no decision
-   *  shaped (R35): one statement, and several. */
-  spec_no_decision_many: "No decision shaped these statements.",
-  spec_no_decision_one: "No decision shaped this statement.",
   verification: "This issue has no checks yet.",
   /** What the Verification view says where the state of its Filter menu that is on leaves no
    *  check (design part 5.3). */
@@ -1173,13 +1165,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   release_claim: "Release",
   /** Turns a suggestion down, beside Accept. */
   reject: "Reject",
-  /** Opens, in place, the rest of the words a row cut at six lines, and closes them again: an
-   *  agent's words and an answered question are cut where more than 20 words would be hidden,
-   *  and the control says how many, "more · 80 words" (the architect's ruling 1 on R1, the
-   *  prototype's `CUT_LINES`). The count is the node's own and carries
-   *  `AUTHOR_TEXT_ATTRIBUTE`. */
+  /** The words of the control the base drew under the words a row cut at six lines, "more · 80
+   *  words" (the architect's ruling 1 on R1). No row is cut now (dispatch://INFRA-6968's design
+   *  part 1): row A16 of `e2e/issue-page-views.ts` reads these to place what the base's page
+   *  drew, and the rows that draw a node's words whole read that no such control stands. */
   read_more: "more",
-  read_less: "less",
   read_more_words: "words",
   /** What reopening does, as the control's own words rather than a tooltip (R11). */
   reopen_into_backlog: "Reopen into Backlog",

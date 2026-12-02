@@ -32,7 +32,6 @@ import {
   linkRowReferences,
   rowReferenceNames,
   rowReferences,
-  rowReferenceWords,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
@@ -94,7 +93,6 @@ import { titleReading } from "./statement-rules";
 export function RowText({
   focused = false,
   markdown,
-  onRedrawn,
   source,
   tabStops = false,
   tree,
@@ -105,10 +103,6 @@ export function RowText({
   focused?: boolean;
   /** The text as stored: parsed on the page where `tree` is absent. */
   markdown: string;
-  /** Called once the words the text draws change after they were first drawn - a reference
-   *  takes the name that came to it - so the row measures its cut again, as it does for words of
-   *  another value (`NodeRow.tsx`'s `useClamp`). */
-  onRedrawn?: () => void;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
   /** Whether the controls inside the text keep their place in the tab order: false in the
@@ -118,18 +112,11 @@ export function RowText({
   tree?: DisplayTree;
 }): ReactNode {
   return tree === undefined ? (
-    <ParsedText
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      source={source}
-      tabStops={tabStops}
-    />
+    <ParsedText focused={focused} markdown={markdown} source={source} tabStops={tabStops} />
   ) : (
     <DrawnText
       focused={focused}
       markdown={markdown}
-      onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
       tree={tree}
@@ -149,13 +136,11 @@ export function RowText({
 function ParsedText({
   focused,
   markdown,
-  onRedrawn,
   source,
   tabStops,
 }: {
   focused: boolean;
   markdown: string;
-  onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
 }): ReactNode {
@@ -168,7 +153,6 @@ function ParsedText({
     <DrawnText
       focused={focused}
       markdown={markdown}
-      onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
       tree={tree}
@@ -182,9 +166,6 @@ interface RowNames {
   /** The references among `names` whose post its author deleted, which a row draws in the
    *  deleted line's italic (`KnownReferences.deleted`). */
   readonly deleted: ReadonlySet<string>;
-  /** The words each reference is drawn in, as one key, which changes only where one of them
-   *  does. */
-  readonly drawn: string;
   /** The references whose post its author edited, which a row marks ` · edited` after the cut
    *  (`KnownReferences.edited`). */
   readonly edited: ReadonlySet<string>;
@@ -253,35 +234,7 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
     [deletions, found]
   );
-  const drawn = useMemo(
-    () =>
-      found
-        .map((one) => {
-          const { key, words: name } = rowReferenceWords(one, names, issue, edited);
-          return `${key ?? ""} ${name}`;
-        })
-        .join("\n"),
-    [edited, found, issue, names]
-  );
-  return { ambiguous, deleted, drawn, edited, issues, names, reads };
-}
-
-/** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
- *  references are drawn in (`RowNames.drawn`), changed: a reference took the name that came to
- *  it. Words drawn again as they were - a later read's names in new objects - call nothing, so a
- *  row held whole in view keeps its length (decision 261). */
-function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
-  const first = useRef(true);
-  const called = useRef(onRedrawn);
-  called.current = onRedrawn;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: what changed is `drawn`, and `onRedrawn` is read from its ref.
-  useLayoutEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
-    called.current?.();
-  }, [drawn]);
+  return { ambiguous, deleted, edited, issues, names, reads };
 }
 
 /** The mark a reference in a node's words carries where it is drawn as a chip (`styles.css`). */
@@ -534,14 +487,12 @@ export function useOutOfTabOrder(
 function DrawnText({
   focused,
   markdown,
-  onRedrawn,
   source,
   tabStops,
   tree,
 }: {
   focused: boolean;
   markdown: string;
-  onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
   tree: DisplayTree;
@@ -551,7 +502,7 @@ function DrawnText({
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
   const issue = source?.issue;
-  const { ambiguous, deleted, drawn, edited, issues, names, reads } = useRowNames(words, issue);
+  const { ambiguous, deleted, edited, issues, names, reads } = useRowNames(words, issue);
   // After every paint of the reading, and again when the references take their names. The
   // row's pass takes its links out of the tab order as it makes them; a view with tab stops
   // puts them back.
@@ -585,7 +536,6 @@ function DrawnText({
     if (element === null) return;
     return registerCopiedReferences(element, () => drawnRowReferences(element));
   }, []);
-  useRedrawn(drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
   const follow = useFollowInPlace();
   return (

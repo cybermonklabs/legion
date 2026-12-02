@@ -5,6 +5,7 @@ import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import {
   CHECK_WHEN_WORDS,
   type CheckState,
+  CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
   GAP_LINES,
@@ -29,29 +30,26 @@ import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
 import { HEAD_SHA, PROJECT } from "./issue-layout-seed-support";
 import { requirementBlockId } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, phase } from "./issue-page";
+import { gotoIssue, phase } from "./issue-page";
 import {
   DESKTOP,
   expectIssuePageDrawn,
   expectOpeningLanded,
   focusThePage,
-  longWords,
   nodeRows,
   PHONE,
   rowBody,
-  rowMore,
-  rowWords,
   tree,
 } from "./issue-page-g";
 import { activePreset, focusInside, identityBlockBottom, openPreset } from "./issue-page-i";
 import {
   asRecorder,
   boxesPastTheirCard,
-  checkLegendCounts,
   contradictions,
   copyCommandControls,
   type DrawnCheck,
   glyphsWithNoBox,
+  headerStateCounts,
   linkLook,
   namedCommit,
   nodeCommands,
@@ -69,7 +67,6 @@ import {
   verificationCardBoxes,
   verificationCards,
   verificationCheck,
-  verificationChip,
   verificationFrame,
   verificationIssueRow,
   verificationUnreadable,
@@ -112,14 +109,14 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
   );
 }
 
-// Row 1. The body the Verification view draws is `verification-filter/`: each statement with
-// the checks that serve it, each check beside its newest result, and its earlier results folded
-// to one line, as the approved picture draws one result for each check. Two of the seven states
+// Row 1. The body the Verification view draws is `verification-filter/`: a group for each
+// statement with the checks that serve it, each check beside its newest result, and its earlier
+// results folded to one line (dispatch://INFRA-6968's design part 5.3). Two of the seven states
 // the seed cannot make, so this row makes them: `retracted` by withdrawing every result of one
 // check, and `unreadable` by taking `pass_stands` out of the results answer in a route handler
 // of its own, which is the one way a page meets a server that does not send it. The seeded
 // Verification document holds no picture, so the row records a result carrying the issue's own
-// uploaded shot. It reads too the view's measure at each break, the legend's counts, the facts
+// uploaded shot. It reads too the view's measure at each width, the header's counts, the facts
 // opening on the focus and not on hover, and the forced-colours marks.
 // Each load's cards are counted before the page's tree is read, so at a base whose slot draws
 // nothing the row fails on its own message.
@@ -155,7 +152,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
     const servedBy = new Map(
       seeded.checks.all.map((check, at) => [nodeOf(at + 1), [blockNodeId(verificationSlug, check)]])
     );
-    // What the legend counts: each drawn check once, in the state it is drawn in, and 0 for a
+    // What the header counts: each drawn check once, in the state it is drawn in, and 0 for a
     // state no drawn check is in.
     const legendOf = (checks: readonly DrawnCheck[]) => {
       const states = [...new Map(checks.map((check) => [check.id, check.state])).values()];
@@ -166,6 +163,11 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         ])
       );
     };
+    // The header's counts of a check's seven states, of the ten states it counts.
+    const checkStateCounts = (counts: Readonly<Record<string, number>>) =>
+      Object.fromEntries(
+        Object.keys(NODE_STATE_WORDS.check).map((state) => [state, counts[state]])
+      );
     // Every check the view draws now, read afresh, under each card it is drawn on.
     const drawnChecksNow = async () =>
       (await verificationCards(page)).flatMap((card) => card.checks);
@@ -198,72 +200,42 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `a card draws other checks than the ones that serve its statement at ${width} px`
       ).toEqual(Object.fromEntries(cards.map((card) => [card.id, servedBy.get(card.id) ?? []])));
 
-      // No value reaches past either side of its card at any width, and no two values overlap:
+      // No value reaches past either side of its group at any width, and no two values overlap:
       // the sixteen faults of the old tab this requirement is here for.
       expect(
         await boxesPastTheirCard(page),
-        `an element reaches past its card at ${width} px`
+        `an element reaches past its group at ${width} px`
       ).toEqual([]);
       expect(
         await overlappingTexts(page),
         `two pieces of text are drawn over each other at ${width} px`
       ).toEqual([]);
 
-      // The view's measure. The document is no wider than the screen. From 761 px up the body is
-      // the width every view draws its content at (R24), the width inside the page's inset: 1328 px
-      // at 1440 px and 912 px at 1024 px,
-      // with 22 px above it and 120 px under it, and the table's three columns stand at 38, 36 and
-      // 26 per cent of its width; at 760 px and below the body is its column less 20 px with 10 px
-      // above it, no heading is drawn, and each statement is a card with a 4 px left edge and 8 px
-      // corners, 8 px from the next.
+      // The view's measure. The document is no wider than the screen. The body is the width
+      // every view draws its content at (R24), the whole of its column: from 1024 px that is the
+      // stage beside the Contents pane, the width inside the page's inset less the pane's 25 % of
+      // the window, within 280 and 420 px, and its 28 px of room (dispatch://INFRA-6968's design
+      // part 3), so 940 px at 1440 px and 604 px at 1024 px; it stands 14 px under the view row
+      // from 761 px and 10 px at 760 px and below, with 120 px under it.
       const frame = await verificationFrame(page);
       expect(frame.page.scroll, `the page scrolls sideways at ${width} px`).toBeLessThanOrEqual(
         frame.page.viewport
       );
       if (width === 1440 || width === 1024) {
-        const measure = width === 1440 ? 1328 : 912;
+        const measure = width === 1440 ? 940 : 604;
         expect(
           Math.abs(frame.body.width - measure),
           `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`
         ).toBeLessThanOrEqual(1);
       }
-      if (width > 760) {
-        expect(
-          [frame.body.top, frame.body.bottom],
-          `the body's top and bottom margins are not 22 and 120 px at ${width} px`
-        ).toEqual([22, 120]);
-      } else {
-        expect(frame.body.top, `the body's top margin is not 10 px at ${width} px`).toBe(10);
-        expect(
-          Math.abs(frame.body.width - (frame.body.parent - 20)),
-          `the body is ${frame.body.width} px wide in a column of ${frame.body.parent} px at ${width} px`
-        ).toBeLessThanOrEqual(1);
-        await expect(
-          page.locator("[data-verification-head]"),
-          `a column heading is drawn at ${width} px`
-        ).toBeHidden();
-        expect(
-          frame.firstCard,
-          `the first statement is no card with a 4 px left edge and 8 px corners at ${width} px`
-        ).toMatchObject({ borderLeft: "4px", radius: "8px" });
-        expect(
-          Math.abs((frame.firstCard.gap ?? Number.NaN) - 8),
-          `the first two cards do not stand 8 px apart at ${width} px`
-        ).toBeLessThanOrEqual(1);
-      }
-      if (width === 800) {
-        expect(
-          frame.columns.heads,
-          "the table draws other than three headings at 800 px"
-        ).toHaveLength(3);
-        for (const [at, percent] of [38, 36, 26].entries()) {
-          const head = frame.columns.heads[at] ?? 0;
-          expect(
-            Math.abs(head - (frame.columns.table * percent) / 100),
-            `heading ${at + 1} is ${head} px of the table's ${frame.columns.table} px, not ${percent} per cent, at 800 px`
-          ).toBeLessThanOrEqual(2);
-        }
-      }
+      expect(
+        Math.abs(frame.body.width - frame.body.parent),
+        `the body is ${frame.body.width} px wide in a column of ${frame.body.parent} px at ${width} px`
+      ).toBeLessThanOrEqual(1);
+      expect(
+        [frame.body.top, frame.body.bottom],
+        `the body's top and bottom margins are not ${width > 760 ? 14 : 10} and 120 px at ${width} px`
+      ).toEqual([width > 760 ? 14 : 10, 120]);
 
       // The page names one commit for the issue's results, the newest standing result's, drawn
       // once, in the ten characters the prototype draws a commit in, and on no result's own
@@ -279,43 +251,44 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `a result draws a commit of its own at ${width} px`
       ).toEqual([]);
 
-      // How many statements carry a check is drawn as covered, and no count, legend or heading
-      // reads proven or met for it.
+      // How many statements carry a check is drawn as covered, and no count of the header reads
+      // proven or met for it.
       expect(
         (await page.locator("[data-verification-covered]").innerText()).replace(/\s+/g, " "),
         `the count of the statements that carry a check does not read covered at ${width} px`
       ).toBe(
-        `${covered} ${VERIFICATION_WORDS.of} ${statements.length} ${VERIFICATION_WORDS.covered}`
+        `${covered} ${VERIFICATION_WORDS.of} ${statements.length} ${CONTENTS_MARK_WORDS.statements} ${VERIFICATION_WORDS.covered}`
       );
-      for (const part of [
-        "[data-verification-covered]",
-        "[data-verification-legend]",
-        "[data-verification-head]",
-      ]) {
-        const read = (await page.locator(part).allInnerTexts()).join(" ").toLowerCase();
-        expect(read, `${part} reads proven at ${width} px`).not.toContain("proven");
-      }
+      expect(
+        (await page.locator("[data-view-header]").innerText()).toLowerCase(),
+        `the header reads proven at ${width} px`
+      ).not.toContain("proven");
       expect(
         (await page.locator("[data-verification-covered]").innerText()).toLowerCase(),
         `the coverage count reads met at ${width} px`
       ).not.toContain("met");
 
-      // A statement reads Met where every check of it passed at that commit, Not met where one
+      // A statement stands Met where every check of it passed at that commit, Not met where one
       // failed there, and Unknown otherwise - here no result, an out-of-date one, a commit
-      // Dispatch cannot place, and a withdrawn one.
+      // Dispatch cannot place, and a withdrawn one. The group draws no state of its own (Spec's,
+      // design part 5.4); the header counts the statements in each.
       const stateOf = new Map(cards.map((card) => [card.id, card.state]));
       expect(
         [1, 2, 3, 4, 5, 6].map((index) => stateOf.get(nodeOf(index))),
-        `a statement does not read by how its checks stand at ${width} px`
+        `a statement does not stand by how its checks stand at ${width} px`
       ).toEqual(["met", "not_met", "unknown", "unknown", "unknown", "unknown"]);
+      const counts = await headerStateCounts(page);
       expect(
-        cards.find((card) => card.id === nodeOf(1))?.stateWord,
-        `the statement every check of which passed does not read Met at ${width} px`
-      ).toBe(VERIFICATION_WORDS.states.met);
-      expect(
-        cards.find((card) => card.id === nodeOf(2))?.stateWord,
-        `the statement one check of which failed does not read Not met at ${width} px`
-      ).toBe(VERIFICATION_WORDS.states.not_met);
+        { met: counts.met, not_met: counts.not_met, unknown: counts.unknown },
+        `the header does not count the statements in each state at ${width} px`
+      ).toEqual(
+        Object.fromEntries(
+          (["met", "not_met", "unknown"] as const).map((state) => [
+            state,
+            cards.filter((card) => card.state === state).length,
+          ])
+        )
+      );
 
       // A statement no check serves carries its gap.
       expect(
@@ -351,11 +324,11 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `two of the seeded states are drawn the same way at ${width} px: ${JSON.stringify([...states])}`
       ).toBe(states.size);
 
-      // The legend counts each drawn check once, in the state it is drawn in, the states no
+      // The header counts each drawn check once, in the state it is drawn in, the states no
       // check is in included.
       expect(
-        await checkLegendCounts(page),
-        `the legend does not count the drawn checks in their states at ${width} px`
+        checkStateCounts(counts),
+        `the header does not count the drawn checks in their states at ${width} px`
       ).toEqual(legendOf(drawnChecks));
 
       // The body draws the newest result of each check, and its earlier results are
@@ -494,8 +467,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         painted.unseen,
         `a state's word or shape is not painted where a reader sees it once the colours are forced at ${width} px`
       ).toEqual([]);
-      // Each shape keeps a box of its own, and the pressed chip keeps a mark of its own, its
-      // outline, where the system draws every chip's fill and border alike.
+      // Each shape keeps a box of its own, where the system draws every fill and border alike.
       const glyphs = await glyphsWithNoBox(page);
       expect(
         glyphs.drawn,
@@ -505,12 +477,6 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         glyphs.empty,
         `a shape draws no box once the colours are forced at ${width} px`
       ).toEqual([]);
-      const pressed = issuePage(page).locator('[data-verification-chip][aria-pressed="true"]');
-      await expect(pressed, `no one chip is pressed at ${width} px`).toHaveCount(1);
-      await expect(
-        pressed,
-        `the pressed chip draws no outline once the colours are forced at ${width} px`
-      ).not.toHaveCSS("outline-style", "none");
       await page.emulateMedia({ forcedColors: "none" });
     }
 
@@ -544,8 +510,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       )
       .toEqual([[NODE_STATE_WORDS.check.unreadable, GLYPH_TOKENS.states.check.unreadable]]);
     expect(
-      await checkLegendCounts(page),
-      "the legend does not count the check whose results the page cannot read in its own state"
+      checkStateCounts(await headerStateCounts(page)),
+      "the header does not count the check whose results the page cannot read in its own state"
     ).toEqual(legendOf(await drawnChecksNow()));
     await page.unroute(RESULTS_ROUTE);
   });
@@ -589,12 +555,13 @@ test("the Verification filter says an issue holds no checks, in its own column",
 // Row 3. A check's words are drawn with their links through `RowText`: a link in the words'
 // colour, underlined in the bullets' grey, and a `dispatch://` reference as the chip that names
 // its target, never as its address. A result an agent recorded names it by its role's word. A
-// check that serves two statements is drawn under each, names the other by its first words, and
-// is counted once. A statement that only a child's check serves is covered, carries no gap, and
-// says so in one line. A statement of 200 words is cut at six lines, and its "more" is a tab stop
-// between the chips and the check's link. With A opened, and again with the check's facts open,
-// every element stays inside its card and no two texts overlap, this issue's cards being the only
-// ones that hold what the view adds to a card.
+// check that serves two statements is drawn whole under the first and as one line under the
+// other, its "Also serves" naming the other by its number as a link to it in Spec, and is counted
+// once (dispatch://INFRA-6968's design part 5.3). A statement's text is Spec's: its group's
+// heading names it by its number and first line as a link to Spec, and the view draws no more of
+// it. A statement that only a child's check serves is covered, carries no gap, and says so in its
+// group's last line. With the check's facts open, every element stays inside its group and no two
+// texts overlap, this issue's groups being the only ones that hold what the view adds to one.
 // SLOW(>=2s): an issue, its child and their two documents seeded and waited for in the coverage
 // read, then the view loaded and read at two widths, with a walk by Tab at the first.
 test("the Verification view draws a check's links, its agent's role and a child's checks @phone", async ({
@@ -603,10 +570,6 @@ test("the Verification view draws a check's links, its agent's role and a child'
   test.setTimeout(180_000);
   await phase(browser, seedLinkedChecks, async (page, seeded) => {
     const { a, b, c, check } = seeded.nodes;
-    const cut = new RegExp(
-      `^${CONTROL_LABELS.read_more} · [\\d,]+ ${CONTROL_LABELS.read_more_words}$`,
-      "u"
-    );
     for (const width of [1440, 390]) {
       await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
       await openPreset(page, seeded.key, "verification");
@@ -614,84 +577,54 @@ test("the Verification view draws a check's links, its agent's role and a child'
       const statementA = verificationCard(page, a);
       await expect(
         statementA,
-        `the Verification view draws no card for statement A at ${width} px`
+        `the Verification view draws no group for statement A at ${width} px`
       ).toHaveCount(1);
       await expectIssuePageDrawn(page);
 
-      // The check is drawn on the cards of A and B, and on no other, and the legend counts it
-      // once, in its state.
+      // The check is drawn whole under A, the first statement it serves, as one line under B,
+      // and under no other, and the header counts it once, in its state.
       const cards = await verificationCards(page);
       expect(
         Object.fromEntries(cards.map((card) => [card.id, card.checks.map((one) => one.id)])),
-        `the check is not drawn under each statement it serves and under no other at ${width} px`
-      ).toEqual({ [a]: [check], [b]: [check], [c]: [] });
-      const legend = await checkLegendCounts(page);
+        `the check is not drawn whole under the first statement it serves alone at ${width} px`
+      ).toEqual({ [a]: [check], [b]: [], [c]: [] });
+      await expect(
+        verificationCard(page, b).locator(
+          `[data-verification-drawn-under][data-node-id="${check}"]`
+        ),
+        `the check is not drawn as one line under B at ${width} px`
+      ).toHaveCount(1);
+      const counted = await headerStateCounts(page);
       const state = cards.find((card) => card.id === a)?.checks[0]?.state ?? "";
+      const checkCounts = Object.keys(NODE_STATE_WORDS.check).map((one) => counted[one] ?? 0);
       expect(
-        [Object.values(legend).reduce((sum, count) => sum + count, 0), legend[state]],
-        `the legend does not count the check it draws twice once, in its state, at ${width} px`
+        [checkCounts.reduce((sum, count) => sum + count, 0), counted[state]],
+        `the header does not count the check it draws under two statements once, in its state, at ${width} px`
       ).toEqual([1, 1]);
 
-      // A is cut at six lines, and its "more" opens it whole: at 1440 px from the keyboard, Tab
-      // from the chip All reaching it and then the link in the check's words; at 390 px by a
-      // press.
-      const words = rowWords(statementA);
-      const more = rowMore(statementA);
-      // The page measures a statement's cut once the statement stands within a screen of the
-      // viewport, in the frame after it comes there, so A is brought there before its cut is read.
-      await statementA.scrollIntoViewIfNeeded();
-      await expect(more, `statement A draws no "more" at ${width} px`).toHaveText(cut);
-      // The line has just matched its cut words above, so one reading of it is settled.
-      const heldBack = Number(/[\d,]+/u.exec(await more.innerText())?.[0]?.replace(/,/g, ""));
-      expect(
-        heldBack,
-        `statement A's cut holds back 20 words or fewer at ${width} px`
-      ).toBeGreaterThan(20);
-      // The words of A are set on 24 px lines, so six of them are more than five lines' height
-      // and no more than six.
-      const cutHeight = (await words.boundingBox())?.height ?? Number.NaN;
-      expect(cutHeight, `statement A is not cut at six lines at ${width} px`).toBeGreaterThan(
-        5 * 24
+      // A's text is Spec's: its group's heading links it there, and the view draws none of its
+      // 200 words past its first line.
+      const headingLink = statementA.locator(
+        `a[href="/issues/${seeded.key}/spec#${a.split("#")[1] ?? ""}"]`
       );
-      expect(cutHeight, `statement A is not cut at six lines at ${width} px`).toBeLessThanOrEqual(
-        6 * 24 + 1
-      );
-      const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
-      const tabTo = tabWalk(page, 20);
-      if (width === 1440) {
-        await verificationChip(page, "all").focus();
-        await tabTo(
-          more,
-          `Tab from the chip All does not reach statement A's "more" at ${width} px`
-        );
-        await page.keyboard.press("Enter");
-      } else {
-        await more.click();
-      }
-      await expect(more, `"more" does not open statement A at ${width} px`).toHaveText(
-        CONTROL_LABELS.read_less
-      );
+      await expect(
+        headingLink.first(),
+        `statement A's group draws no link to it in Spec at ${width} px`
+      ).toBeVisible();
       expect(
-        await words.evaluate((element) => element.scrollHeight - element.clientHeight),
-        `statement A hides a word once "more" opened it at ${width} px`
-      ).toBeLessThanOrEqual(1);
-      // Opened, the words of A, the check's link and chip, its "Also under" line and the line of
-      // checks elsewhere on C stay inside their cards and draw no text over another.
-      expect(
-        await boxesPastTheirCard(page),
-        `an element reaches past its card with statement A opened at ${width} px`
-      ).toEqual([]);
-      expect(
-        await overlappingTexts(page),
-        `two pieces of text are drawn over each other with statement A opened at ${width} px`
-      ).toEqual([]);
-      if (width === 1440) {
-        await tabTo(
-          link,
-          `Tab from statement A's "more" does not reach the link in the check's words at ${width} px`
-        );
-      }
+        await verificationBody(page).innerText(),
+        `the view draws statement A's text past its first line at ${width} px`
+      ).not.toContain("stated200");
 
+      // At 1440 px Tab from A's heading link reaches the link in the check's words.
+      const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
+      if (width === 1440) {
+        await headingLink.first().focus();
+        await tabWalk(page, 20)(
+          link,
+          `Tab from statement A's heading does not reach the link in the check's words at ${width} px`
+        );
+      }
       // The link is an `a` with its address, in the words' colour, underlined in #A8A29E.
       await expect(
         link,
@@ -732,45 +665,36 @@ test("the Verification view draws a check's links, its agent's role and a child'
         `the result does not name its agent by its role at ${width} px`
       ).toHaveText("Recorder");
 
-      // "Also under" names B by its first words, cut at a word within 32 characters.
-      const alsoUnder = statementA.locator("[data-verification-check] [data-node-trail]");
-      const chip = alsoUnder.locator("[data-node-chip]");
+      // "Also serves" names B by its number, as a link to B in Spec (design part 5.3).
+      const alsoServes = statementA.locator("[data-verification-check] [data-check-also-serves]");
       await expect(
-        chip,
-        `the check under A names no other statement it serves at ${width} px`
-      ).toHaveCount(1);
-      const named = (await chip.innerText()).trim();
+        alsoServes,
+        `the check under A does not say it also serves B at ${width} px`
+      ).toHaveText(new RegExp(`^${VERIFICATION_WORDS.also_serves}\\s+2$`, "u"));
       await expect(
-        alsoUnder,
-        `the check under A does not say it is also under B at ${width} px`
-      ).toHaveText(`${CONTROL_LABELS.also_under} ${named}`);
-      expect(named, `"Also under" names B by no words at ${width} px`).not.toBe("");
-      expect(
-        named.length,
-        `"Also under" names B by more than 32 characters at ${width} px: "${named}"`
-      ).toBeLessThanOrEqual(32);
-      expect(
-        STATEMENT_B_WORDS.startsWith(named.replace(/…$/u, "")),
-        `"Also under" names B by other than its first words at ${width} px: "${named}"`
-      ).toBe(true);
+        alsoServes.locator("a"),
+        `"Also serves" does not link B in Spec at ${width} px`
+      ).toHaveAttribute("href", `/issues/${seeded.key}/spec#${b.split("#")[1] ?? ""}`);
 
-      // C is covered by the child's check alone: it carries no gap, says so in one line, and the
-      // summary counts it covered.
+      // C is covered by the child's check alone: it carries no gap, its group's last line counts
+      // that check, and the header counts it covered.
       expect(
         cards.find((card) => card.id === c)?.gapKinds,
         `statement C carries a gap at ${width} px`
       ).toEqual([]);
       await expect(
-        verificationCard(page, c).locator("[data-verification-elsewhere]"),
+        verificationCard(page, c).locator("[data-verification-children]"),
         `statement C does not say a check of the issue under this one serves it at ${width} px`
-      ).toHaveText(`1 ${VERIFICATION_WORDS.elsewhere_one}`);
+      ).toHaveText(`1 ${VERIFICATION_WORDS.children_one}`);
       await expect(
         page.locator("[data-verification-covered]"),
         `statement C is not counted covered at ${width} px`
-      ).toHaveText(`3 ${VERIFICATION_WORDS.of} 3 ${VERIFICATION_WORDS.covered}`);
+      ).toHaveText(
+        `3 ${VERIFICATION_WORDS.of} 3 ${CONTENTS_MARK_WORDS.statements} ${VERIFICATION_WORDS.covered}`
+      );
 
       // With the check's facts open under A, which the focus on its words opens, every element
-      // still stays inside its card and no two texts overlap.
+      // stays inside its group and no two texts overlap.
       const checkUnderA = statementA.locator("[data-verification-check]");
       await checkUnderA.locator("[data-verification-check-words]").focus();
       await expect(
@@ -779,7 +703,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
       ).toBeVisible();
       expect(
         await boxesPastTheirCard(page),
-        `an element reaches past its card with the check's facts open under A at ${width} px`
+        `an element reaches past its group with the check's facts open under A at ${width} px`
       ).toEqual([]);
       expect(
         await overlappingTexts(page),
@@ -791,11 +715,13 @@ test("the Verification view draws a check's links, its agent's role and a child'
 
 // Row 4. From the issue's own address `t k` turns the view on with the focus on the issue's row
 // and the view's top on screen, and asks the server for nothing the first load did not; Tab
-// alone then reaches the chips, a check's words, the copy control its facts draw and its line of
-// earlier results, in reading order, and Enter works each one; the tree answers the outline's
-// keys, and a press on a result's cell or on a statement's words opens a check's facts; axe finds
-// no break of the tree's structure; `t k` from a row turns the view off; and the view's own
-// address leaves the focus on the issue's row.
+// alone then reaches a check's words, the copy control its facts draw and its line of earlier
+// results, in reading order, and Enter works each one; the tree answers the outline's keys, and a
+// press on a result's cell opens a check's facts; axe finds no break of the tree's structure;
+// `t k` from a row turns the view off; and the view's own address leaves the focus on the
+// issue's row. The filter by state is the view row's Filter menu (dispatch://INFRA-6968's design
+// part 5), which rows A13 and A17 of `issue-page-views.e2e.ts` work, and the group draws no
+// statement's words (part 5.3).
 // SLOW(>=2s): a whole seeded issue loaded and waited out to a quiet window twice, a walk of up to
 // 40 Tabs and some twenty keys and presses each waited on, an axe pass, and a third load.
 test("the Verification view is worked by the keyboard alone", async ({ browser }) => {
@@ -864,23 +790,6 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
 
     // Tab alone, at most 40 presses, reaches each control in reading order, and Enter works it.
     const tabTo = tabWalk(page, 40);
-    expect(
-      await tabTo(verificationChip(page, "all"), "Tab does not reach the chip All"),
-      "the first Tab after t k reaches another control than the chip All"
-    ).toBe(1);
-    await tabTo(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
-    await page.keyboard.press("Enter");
-    await expect
-      .poll(async () => (await verificationCards(page)).map((card) => card.id), {
-        message: "Enter on the chip Not met does not draw statement 2 alone",
-      })
-      .toEqual([nodeOf(2)]);
-    await page.keyboard.press("Enter");
-    await expect
-      .poll(async () => (await verificationCards(page)).length, {
-        message: "a second Enter on the chip Not met does not draw every statement",
-      })
-      .toBe(statements.length);
     const check1 = verificationCheck(page, checkOf(1));
     await tabTo(
       check1.locator("[data-verification-check-words]"),
@@ -951,7 +860,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       "End does not reach the view's last row"
     ).toBeFocused();
 
-    // A check's facts open from a press on its latest result's cell and on its statement's words.
+    // A check's facts open from a press on its latest result's cell.
     const check2 = verificationCheck(page, checkOf(2));
     await expect(check2, "check 2's facts are drawn before a press").toHaveAttribute(
       "aria-expanded",
@@ -961,16 +870,6 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     await expect(
       check2,
       "a click on check 2's latest result does not open its facts"
-    ).toHaveAttribute("aria-expanded", "true");
-    const check3 = verificationCheck(page, checkOf(3));
-    await expect(check3, "check 3's facts are drawn before a press").toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
-    await rowWords(verificationCard(page, nodeOf(3))).click();
-    await expect(
-      check3,
-      "a click on statement 3's words does not open check 3's facts"
     ).toHaveAttribute("aria-expanded", "true");
 
     // The tree's structure, by the rules that read it.
@@ -1206,87 +1105,6 @@ test("the Verification view says nothing of a check's statements before the Veri
       verificationUnreadable(page),
       "the failed-read line stays once Retry brought the view its blocks"
     ).toHaveCount(0);
-  });
-});
-
-// On a running build of the page, Tab from the first check's line of earlier results took 18
-// presses through the second statement's links before it reached that statement's
-// "more · 1,152 words", and the cut hid every one of them, so the focus was drawn nowhere on
-// screen. A statement cut at six lines keeps the controls of its hidden words out of the tab
-// order, and Tab in reading order reaches its "more" next; once "more" opens the words, a link in
-// them takes the focus where it is drawn.
-// SLOW(>=2s): an issue with one statement of 200 words seeded and its view loaded and walked by
-// Tab.
-test("the Verification view gives no tab stop to a link its cut statement hides", async ({
-  browser,
-}) => {
-  const seed = async () => {
-    await createProject({ key: PROJECT, name: "Issue layout" });
-    return await createIssue({
-      force: true,
-      project: PROJECT,
-      spec: `:::requirement{#r-cut}\n${longWords("stated", 200)} Read [the runbook](${RUNBOOK}) last.\n:::\n`,
-      title: "A cut statement hides its last link",
-    });
-  };
-  await phase(browser, seed, async (page, seeded) => {
-    await openPreset(page, seeded.key, "verification");
-    await expectOpeningLanded(page);
-    const card = verificationCardBoxes(page).first();
-    const words = card.locator("[data-node-words]").first();
-    const more = card.locator("[data-node-more]");
-    const link = words.locator(`a[href="${RUNBOOK}"]`);
-    // The page measures a statement's cut once the statement stands within a screen of the
-    // viewport, in the frame after it comes there, so it is brought there before its cut is read.
-    await card.scrollIntoViewIfNeeded();
-    await expect(more, "the statement of 200 words is not cut").toHaveText(/^more · /u);
-    // Whether the focused element is inside the statement's words and outside the box the cut
-    // draws them in.
-    const focusHidden = () =>
-      words.evaluate((element) => {
-        const focused = document.activeElement;
-        if (focused === null || !element.contains(focused)) return null;
-        const box = element.getBoundingClientRect();
-        const rect = focused.getBoundingClientRect();
-        const drawn = rect.bottom > box.top && rect.top < box.bottom;
-        return drawn ? null : (focused.textContent ?? "").trim();
-      });
-    expect(
-      await link.evaluate((element) => {
-        const box = element.closest("[data-node-words]")?.getBoundingClientRect();
-        return box !== undefined && element.getBoundingClientRect().top >= box.bottom;
-      }),
-      "the cut does not hide the statement's last link"
-    ).toBe(true);
-
-    // From the issue's row, where the view's own address leaves the focus, Tab to "more".
-    await expect(verificationIssueRow(page)).toBeFocused();
-    const hidden: string[] = [];
-    let reached = false;
-    for (let pressed = 0; pressed < 20 && !reached; pressed += 1) {
-      await page.keyboard.press("Tab");
-      // Tab moves the focus within the press itself, so the focus read just after it is settled.
-      const held = await focusHidden();
-      if (held !== null) hidden.push(held);
-      // Tab moves the focus within the press itself, so this one reading of it is settled.
-      reached = await more.evaluate((element) => element === document.activeElement);
-    }
-    expect(hidden, "Tab puts the focus on a link the cut statement hides").toEqual([]);
-    expect(reached, "Tab does not reach the cut statement's more in 20 presses").toBe(true);
-
-    // Opened, the words draw the link, and the focus reaches it where it is drawn.
-    await page.keyboard.press("Enter");
-    await expect(more, "Enter on more does not open the statement").toHaveText(
-      CONTROL_LABELS.read_less
-    );
-    await page.keyboard.press("Shift+Tab");
-    await expect(
-      link,
-      "Shift+Tab from less does not reach the opened statement's link"
-    ).toBeFocused();
-    expect(await focusHidden(), "the opened statement's link is focused outside its words").toBe(
-      null
-    );
   });
 });
 

@@ -287,14 +287,15 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await issueRead(page);
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
-    // The pane: 260 px at the left edge of the box every view draws its content in (R24), the
-    // whole width inside the page's 28 px inset, so at x 84 with no view on; beside it, past its
-    // 28 px of room, the stage has 1040 px; under a view, no pane and the stage has the box's
-    // 1328 px.
+    // The pane (dispatch://INFRA-6968's design part 3): 25 % of the window within 280 and 420 px,
+    // so 360 px at 1440 px, at the left edge of the box every view draws its content in (R24),
+    // the whole width inside the page's 28 px inset, so at x 84; beside it, past its 28 px of
+    // room, the stage has 940 px, with no view on and under each view that draws the Contents
+    // list alike.
     const pane = await boxOf(contentsPane(page), "the Contents pane");
     expect(pane.x, "the pane does not stand at the content box's left edge").toBe(84);
-    expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    expect(await stageWidth(page), "the stage beside the pane is not 1040 px").toBe(1040);
+    expect(pane.width, "the pane is not 360 px wide").toBe(360);
+    expect(await stageWidth(page), "the stage beside the pane is not 940 px").toBe(940);
     // It is sticky under the identity's height and as tall as the window less that height.
     const paneFit = await contentsPane(page).evaluate((element) => {
       const style = getComputedStyle(element);
@@ -309,17 +310,19 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       Math.round(paneFit.height),
       "the pane is not the window's height less the identity's"
     ).toBe(Math.round(paneFit.room));
-    // At 1240 px and below it is 240 px wide.
+    // At 1240 px it is 25 % of the window, 310 px.
     await page.setViewportSize(viewportAt(1240));
     await expect
       .poll(async () => (await boxOf(contentsPane(page), "the Contents pane")).width, {
-        message: "the pane is not 240 px wide at 1240 px",
+        message: "the pane is not 310 px wide at 1240 px",
       })
-      .toBe(240);
+      .toBe(310);
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, presetPath(key, "spec"));
-    await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-    expect(await stageWidth(page), "the stage under a view is not 1328 px").toBe(1328);
+    await expect(contentsPane(page), "the Spec view draws no pane beside it").toHaveCount(1);
+    expect(await stageWidth(page), "the stage beside the pane under a view is not 940 px").toBe(
+      940
+    );
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open
     // navigation" is not drawn either: the one at 768 px is the rail's own.
@@ -353,7 +356,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     ).toBe("0px");
 
     // At 390 px: no rail; Details a dialog the window's width that holds the focus, over the
-    // shade; the Outline control opens the Contents sheet 56 px from the top.
+    // shade; the Outline control opens the Contents sheet from the top of the screen (design
+    // part 3.2).
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expect(iconRail(page), "the phone draws the rail").toHaveCount(0);
@@ -408,7 +412,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     const sheet = page.getByRole("dialog", { exact: true, name: "Contents" });
     await expect(sheet).toBeVisible();
     await expect(outlineSheet(page)).toHaveCount(1);
-    expect(Math.round((await boxOf(sheet, "the Outline sheet")).y)).toBe(56);
+    expect(Math.round((await boxOf(sheet, "the Outline sheet")).y)).toBe(0);
     await sheet.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(sheet).toBeHidden();
     await outlineControl(page).click();
@@ -732,17 +736,23 @@ test("the controls are toggles with an address each, one line at every width, an
       }
     }
 
-    // At 390 px a scrolled page keeps the row at the top; at 1440 px it scrolls away.
-    for (const [width, stays] of [
-      [390, true],
-      [1440, false],
-    ] as const) {
+    // A scrolled page keeps the view row at the top at every width (dispatch://INFRA-6968's
+    // design part 3): at 390 px at the screen's top, and at 1440 px under the header's band,
+    // which stays there from 761 px.
+    for (const width of [390, 1440] as const) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const row = await boxOf(filterRow(page), "the view row");
-      if (stays) expect(Math.round(row.y), "the row left the top at 390 px").toBe(0);
-      else expect(row.y, "the row stayed at the top at 1440 px").toBeLessThan(0);
+      const band =
+        width > 760
+          ? await boxOf(page.locator("[data-identity-block]"), "the header's band")
+          : null;
+      const top = band === null ? 0 : band.y + band.height;
+      expect(
+        Math.abs(row.y - top),
+        `the row stands at ${row.y} px of a scrolled page at ${width} px, not at the top's ${top} px`
+      ).toBeLessThanOrEqual(1);
     }
   });
 });
@@ -824,9 +834,10 @@ async function topPadding(page: Page): Promise<{ padding: string; stays: number 
 // What a scroll brings into view stands below everything that stays at the top of the screen
 // (decision 113 of the parts): the page scrolls the document, whose
 // `scroll-padding-top` is the height of the bands above the rows that are sticky at that width,
-// the view row at 390 px and the header's identity block, where a part draws it, at 1440 px. A
-// later part's focused row lands by `scrollIntoView`, which reads that padding. With no padding
-// set the row fails at 390 px on "scroll-padding-top is not the height of what stays at 390 px".
+// the view row at 390 px, and the header's identity block with the view row under it at 1440 px,
+// where the row stays too (dispatch://INFRA-6968's design part 3). A later part's focused row
+// lands by `scrollIntoView`, which reads that padding. With no padding set the row fails at
+// 390 px on "scroll-padding-top is not the height of what stays at 390 px".
 test("the page's scroll padding at the top is the height of what stays above the rows, at 390 and 1440 px", async ({
   browser,
 }) => {
@@ -906,14 +917,16 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     await expect(presetChooser(page), "Escape left the focus off the one control").toBeFocused();
     await stays("Escape in the view menu");
 
-    await page.keyboard.press("Tab");
-    await expect(outlineControl(page), "Tab did not move on to Outline").toBeFocused();
-    await stays("Tab into Outline");
+    // The Outline control is the row's first control (dispatch://INFRA-6968's design part 3.1),
+    // so Shift+Tab from the one control reaches it, and Tab comes back.
     await page.keyboard.press("Shift+Tab");
-    await expect(presetChooser(page), "Shift+Tab did not move back").toBeFocused();
-    await stays("Shift+Tab into the one control");
-
+    await expect(outlineControl(page), "Shift+Tab did not move back to Outline").toBeFocused();
+    await stays("Shift+Tab into Outline");
     await page.keyboard.press("Tab");
+    await expect(presetChooser(page), "Tab did not move on to the one control").toBeFocused();
+    await stays("Tab into the one control");
+
+    await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Enter");
     await expect(outlineSheet(page)).toHaveCount(1);
     await outlineSheet(page).getByRole("button", { exact: true, name: "Close" }).click();

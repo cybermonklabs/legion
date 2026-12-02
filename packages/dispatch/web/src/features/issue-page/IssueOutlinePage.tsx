@@ -100,14 +100,14 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // The slots, each given the same props: the header and the view row across the page; then a
   // frame that takes the page's inset, 28 px each side (14 px below 768 px), around the box every
   // view draws its content in, the whole width inside that inset at every window width
-  // (`pageColumn`, R24). The box holds the Contents pane at its left edge with no view on
-  // (`contents-frame.tsx`), 28 px from the one column that holds the stage and the foot, and that
-  // column ends at the box's right edge, so the outline ends where every view's content ends.
-  // The column stands 10 px under the row, at least the screen's height so the foot stands at
-  // the screen's foot however short the stage is; then Details' slot, whose fill the shell draws
-  // in its drawer (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide and the
-  // box 1328 px: under a view the stage has all of it, and beside the 260 px pane and its 28 px
-  // of room 1040 px.
+  // (`pageColumn`, R24). The box holds the Contents pane at its left edge beside Conversation and
+  // each view from 1024 px (`contents-frame.tsx`), 28 px from the one column that holds the stage
+  // and the foot, and that column ends at the box's right edge, so the outline ends where every
+  // view's content ends. The column stands 10 px under the row, at least the screen's height so
+  // the foot stands at the screen's foot however short the stage is; then Details' slot, whose
+  // fill the shell draws in its drawer (R14). At 1440 px, beside the rail of 56 px, the page is
+  // 1384 px wide and the box 1328 px: beside the pane's 360 px, 25 % of the window, and its
+  // 28 px of room the stage has 940 px, and all of the box where no pane stands.
   // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
   // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
   const props: SlotProps = { issue: issue.data, route };
