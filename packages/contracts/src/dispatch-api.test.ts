@@ -140,6 +140,7 @@ describe("retriesUnderKey", () => {
     for (const status of [500, 502, 503, 504, 599, 408, 429]) {
       expect(retriesUnderKey(status, undefined)).toBe(true);
     }
+    expect(retriesUnderKey(503, "WRITE_CONFLICT")).toBe(true);
     expect(retriesUnderKey(409, IDEMPOTENCY_KEY_IN_FLIGHT)).toBe(true);
   });
 
