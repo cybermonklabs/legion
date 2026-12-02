@@ -488,9 +488,9 @@ test(
   GIT_DEADLINE
 );
 
-test(
-  "a carry refuses to overwrite a branch-only destination before writing any file",
-  async () => {
+test.each([false, true])(
+  "a carry refuses to overwrite a branch-only destination before writing any file (staged: %s)",
+  async (staged) => {
     const directory = await branches((guide) =>
       guide.replace(
         "The `20261111225552` is",
@@ -501,6 +501,7 @@ test(
     const occupied = "Unrelated local notes.\n";
     await Bun.write(join(directory, dest), occupied);
     expect(git(directory, "merge", "-q", "--no-commit", "split").exitCode).toBe(1);
+    if (staged) expect(git(directory, "add", "--", dest).exitCode).toBe(0);
     const guide = await readFile(join(directory, GUIDE), "utf8");
     const result = Bun.spawnSync(["bun", SCRIPT, "--root", directory, "--carry"]);
     expect(result.exitCode).toBe(1);

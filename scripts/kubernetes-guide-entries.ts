@@ -769,15 +769,7 @@ async function carry(root: string): Promise<boolean> {
     // The carry merges the two parents again, so a merge commit's own edits, an edit amended into it
     // or a conflict resolved by hand, would be lost: where HEAD differs from git's own merge of its
     // parents in the guide or its files, it refuses, naming each file.
-    const remerged = spawnSync(
-      "git",
-      ["-C", root, "merge-tree", "--write-tree", "--no-messages", ...sides],
-      { encoding: "utf8" }
-    );
-    const tree = remerged.stdout.split("\n")[0]?.trim() ?? "";
-    if (!/^[0-9a-f]{40,64}$/.test(tree)) {
-      throw new Error(`git merge-tree --write-tree ${sides.join(" ")}: ${remerged.stderr.trim()}`);
-    }
+    const { tree } = mergeTree(root, sides);
     const differ = spawnSync(
       "git",
       [
@@ -868,7 +860,21 @@ async function carry(root: string): Promise<boolean> {
   return clean;
 }
 
-/** The carry reads committed snapshots, not unstaged edits made after Git starts the merge. */
+/** Read Git's merge result tree, including the blobs it writes when there are conflicts. */
+function mergeTree(root: string, sides: readonly [string, string]) {
+  const result = spawnSync(
+    "git",
+    ["-C", root, "merge-tree", "--write-tree", "--no-messages", ...sides],
+    { encoding: "utf8" }
+  );
+  const tree = result.stdout.split("\n")[0]?.trim() ?? "";
+  if ((result.status !== 0 && result.status !== 1) || !/^[0-9a-f]{40,64}$/.test(tree)) {
+    throw new Error(`git merge-tree --write-tree ${sides.join(" ")}: ${result.stderr.trim()}`);
+  }
+  return { tree, conflicted: result.status === 1 };
+}
+
+/** Compare local edits with Git's actual merge result, not either parent. */
 function refuseLocalCarryEdits(root: string, paths: ReadonlySet<string>, atCommit: boolean): void {
   const pathspec = [...paths].map((path) => `:(literal)${path}`);
   const untracked = spawnSync(
@@ -880,36 +886,30 @@ function refuseLocalCarryEdits(root: string, paths: ReadonlySet<string>, atCommi
   );
   if (untracked.status !== 0) throw new Error(`git ls-files: ${untracked.stderr}`);
   const dirty = new Set(untracked.stdout.split("\0").filter(Boolean));
-  const tracked = spawnSync(
-    "git",
-    [
-      "-C",
-      root,
-      "status",
-      "--porcelain=v1",
-      "--no-renames",
-      "--untracked-files=no",
-      "-z",
-      "--",
-      ...pathspec,
-    ],
-    { encoding: "utf8" }
-  );
-  if (tracked.status !== 0) throw new Error(`git status: ${tracked.stderr}`);
-  // During a merge the index and its conflict paths are the inputs to the carry, not local edits.
-  const conflicts: Record<string, true> = {
-    DD: true,
-    AU: true,
-    UD: true,
-    UA: true,
-    DU: true,
-    AA: true,
-    UU: true,
-  };
-  for (const row of tracked.stdout.split("\0").filter(Boolean)) {
-    if (atCommit || (row[1] !== " " && !conflicts[row.slice(0, 2)])) {
-      dirty.add(row.slice(3));
+  let expected = "HEAD";
+  if (!atCommit) {
+    const auto = spawnSync("git", ["-C", root, "rev-parse", "--verify", "AUTO_MERGE^{tree}"], {
+      encoding: "utf8",
+    });
+    if (auto.status === 0) {
+      expected = auto.stdout.trim();
+    } else {
+      const { tree, conflicted } = mergeTree(root, ["HEAD", "MERGE_HEAD"]);
+      if (conflicted) {
+        throw new Error(
+          "Git did not save its conflict tree in AUTO_MERGE; resolve the guide by hand"
+        );
+      }
+      expected = tree;
     }
+  }
+  const diff = ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"];
+  for (const flags of [[], ["--cached", "--diff-filter=ACDMRT"]]) {
+    const result = spawnSync("git", ["-C", root, ...diff, ...flags, expected, "--", ...pathspec], {
+      encoding: "utf8",
+    });
+    if (result.status !== 0) throw new Error(`git diff ${expected}: ${result.stderr}`);
+    for (const path of result.stdout.split("\0").filter(Boolean)) dirty.add(path);
   }
   if (dirty.size > 0) {
     throw new Error(
