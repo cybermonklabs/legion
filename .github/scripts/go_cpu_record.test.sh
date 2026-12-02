@@ -923,7 +923,7 @@ rt_probe() {
         "$((rt_start-20)).000000" "$kind" "$path" serial "$((idle+hop+100))" \
         "$((rt_start-20)).000000" "$kind" "$path" serial "$((idle+hop))" \
         "$((rt_start-19)).000000" "$kind" "$path" concurrent "$((idle+hop))" \
-        "$((rt_start-18)).000000" "$kind" "$path" batch "$((idle+hop))" \
+        "$((rt_start-18)).000000" "$kind" "$path" batch "$((idle+hop/100))" \
         "$((rt_start-17)).000000" "$kind" "$path" sleep 1000000 >> "$file"
       if [[ $mode != default && $mixed != 0 ]]; then
         # 5 ms at zero delay, a delay-bound 6 ms and 11 ms under the two delays.
@@ -1101,6 +1101,40 @@ check "alone's N is idle-added; its estimate and hop under load use the sample-a
     $'10000\tidle-added\t10\t17.5|1550')"
 check "each held-out even chain binds and each mixed control does not" \
   "$(is "$(pick 'roundtrips method' check=chain-binding result | sort -u)|$(pick 'roundtrips method' check=mixed-not-binding result | sort -u)" 'holds|holds')"
+
+# With both runs, below-half has N above 5,000 and binding has a 10 s intercept.
+# Without the guarded run, below-half loses its bound and binding misses the plain wall.
+guard_job=$(rt_job 91004 1)
+guard_leg1=$(rt_job 91004 0)
+for run in 91003 91004; do
+  art="$rt/artifacts/go-test-events-$(rt_job "$run" 1)"
+  events="$art/binding.jsonl"
+  elapsed=18
+  [[ $run != 91004 ]] || elapsed=20
+  mv "$events" "$work/guard-binding-$run"
+  jq -c --argjson elapsed "$elapsed" 'if .Action == "pass" then .Elapsed=$elapsed else . end' \
+    "$work/guard-binding-$run" > "$events"
+done
+probe="$rt/artifacts/go-test-events-$guard_job/pg/roundtrips-postgres.tsv"
+mv "$probe" "$work/guard-load"
+awk -F '\t' -v OFS='\t' -v at="$((rt_start+4)).000001" \
+  '$1 == at && $2 == "load" && $3 == "localhost" { $5 -= 100 } { print }' "$work/guard-load" > "$probe"
+read_with "$rt" roundtrips "${full[@]}" --guard-job "$guard_job" --guard-job "$guard_leg1"
+check "a row both full-delay arms name remains named, and each guard applies to its own job name" \
+  "$(is "$status:$(verdict half-bound)|$(pick 'roundtrips guarded estimates' "key=$helper" guard_job full_delay_arm N bound_s)|$(pick 'roundtrips guarded estimates' "key=$leg1:same:internal/cipher/helper" guard_job | sort -u)" \
+    "0:"$'5000\t5\t3.5\tnamed\tno|'"$guard_job"$'\tall\t5000\t5\n'"$guard_job"$'\twithout guarded job\t5000\t5|'"$guard_leg1")"
+check "a row that loses its half-wall bound without the guarded job is not named" \
+  "$(is "$(verdict below-half)|$(pick 'roundtrips guarded estimates' "key=$leg2:below-half:internal/cipher/helper" N bound_s)" \
+    $'5157.894737\t5.157894737\t3.610526316\tinsufficient evidence (slow delay-1ms job-run)\tno|5157.894737\t5.157894737\n4900\t4.9')"
+check "the guard refits without the slow job: a row whose bound passes but whose binding fails is not named" \
+  "$(is "$(verdict binding)|$(pick 'roundtrips guarded estimates' "key=$leg2:binding:internal/cipher/helper" N bound_s full_wall_s full_added_us line_at_zero_s range_s)" \
+    $'9000\t9\t6.3\tinsufficient evidence (slow delay-1ms job-run)\tno|9000\t9\t19\t1000\t10\t2\n8000\t8\t18\t1000\t11\t0')"
+mv "$work/guard-load" "$probe"
+for run in 91003 91004; do
+  art="$rt/artifacts/go-test-events-$(rt_job "$run" 1)"
+  mv "$work/guard-binding-$run" "$art/binding.jsonl"
+done
+
 read_with "$rt" roundtrips "${full[@]}"
 check "without an alone arm its estimate is not sampled, but the bound remains" \
   "$(is "$status:$(pick 'roundtrips estimates' "key=$solo" N basis bound_s estimate_s)" $'0:10000\tidle-added\t10\tnot sampled (alone)')"
@@ -1180,6 +1214,8 @@ rt_refuses 'not allowed in --delay-runs' --runs 91001 --delay-runs 91005
 rt_refuses 'not allowed in --alone-runs' --runs 91001 --alone-runs 91002
 rt_refuses 'different modes' --runs 91001 91007
 rt_refuses 'not allowed in --runs' --runs 91003
+plain_job=$(rt_job 91001 1)
+rt_refuses "--guard-job $plain_job: no such job in --delay-runs" "${full[@]}" --guard-job "$plain_job"
 cp "$rt/run-91003.json" "$work/other-sha"
 jq -c '.head_sha = "other"' "$work/other-sha" > "$rt/run-91003.json"
 rt_refuses 'head SHA' --runs 91001 --delay-runs 91003
@@ -1272,6 +1308,41 @@ check "a bad concurrent calibration invalidates the method and every verdict" \
   "$(is "$status:$(pick 'roundtrips method' check=concurrent-delay result | sort -u | paste -sd ,):$(pick 'roundtrips estimates' basis=load-added verdict | sort -u)" \
     '1:fails,holds:method invalid')"
 mv "$work/valid-tsv" "$probe"
+
+# Give the alone job 1,000 serial trips on each path without changing another job's probes.
+for run in 91003 91004; do
+  probe="$rt/artifacts/go-test-events-$(rt_job "$run" 5)/pg/roundtrips-postgres.tsv"
+  localhost_growth=9900
+  container_growth=10100
+  serial_shift=0
+  if [[ $run == 91004 ]]; then
+    localhost_growth=6462
+    container_growth=10000
+    serial_shift=19
+  fi
+  mv "$probe" "$work/batch-$run.tsv"
+  awk -F '\t' -v OFS='\t' -v localhost="$localhost_growth" -v container="$container_growth" -v shift="$serial_shift" '
+    $4 == "serial" {
+      if ($2 == "delayed" && $3 == "localhost") $5 += shift
+      for (i = 0; i < 250; ++i) print
+      next
+    }
+    $2 == "delayed" && $4 == "batch" { $5 = ($3 == "localhost" ? 1000 + localhost : 800 + container) }
+    { print }
+  ' "$work/batch-$run.tsv" > "$probe"
+done
+read_with "$rt" roundtrips "${full[@]}"
+check "batch growth of 0.99% holds, 1.01% fails, 6,462 us of 1,019,000 us holds, and exactly 1% holds" \
+  "$(is "$status:$(for run in 91003 91004; do
+    for path in localhost container; do
+      pick 'roundtrips method' "where=$alone ($(rt_job "$run" 5)) / postgres / $path" check figures result |
+        grep -F $'batch-delay\t' | cut -f2-
+    done
+  done)" $'1:idle_us=1000 delayed_us=10900 growth_us=9900 serial_growth_us=1000000 bound_us=10000\tholds\nidle_us=800 delayed_us=10900 growth_us=10100 serial_growth_us=1000000 bound_us=10000\tfails\nidle_us=1000 delayed_us=7462 growth_us=6462 serial_growth_us=1019000 bound_us=10190\tholds\nidle_us=800 delayed_us=10800 growth_us=10000 serial_growth_us=1000000 bound_us=10000\tholds')"
+for run in 91003 91004; do
+  probe="$rt/artifacts/go-test-events-$(rt_job "$run" 5)/pg/roundtrips-postgres.tsv"
+  mv "$work/batch-$run.tsv" "$probe"
+done
 
 # Plain localhost sleeps are 1,000,000 and 1,000,200 us.
 for run in 91002 91003 91004 91005 91006; do

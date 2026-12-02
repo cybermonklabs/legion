@@ -12,7 +12,7 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py cpu --run <run id> [--root <dir>]
     go_cpu_record.py coverage --run <run id> [--root <dir>]
     go_cpu_record.py roundtrips --runs <id> ... [--delay-runs <id> ... [--half-delay-runs <id> ...]]
-                               [--alone-runs <id> ...] [--root <dir>]
+                               [--alone-runs <id> ...] [--guard-job <job id>] ... [--root <dir>]
     go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
     go_cpu_record.py postgres-packages [--root <dir>]
 
@@ -207,6 +207,9 @@ overstate. With `--half-delay-runs` (`delay-0.5ms`), each arm must have at least
 The method checks the probe's controls before naming rows. A row is named when the bound is at
 least half its plain wall, the full-delay walls are all above its plain walls, and extrapolating
 the delayed walls back to zero delay agrees with the plain wall within the largest arm's range.
+Each `--guard-job` names a job ID from `--delay-runs`. Rows of that job name must also pass
+all three naming tests with that job-run left out of the full-delay arm. The guarded estimates
+table gives both sets of figures. The guard does not change the method controls.
 The delay axis uses each arm's median of the per-run growth of the serial burst total over the
 plain median, divided by the delayed burst's trip count, on the row's service and localhost path.
 The mixed control uses the same axis on its own path. The chain control uses the odd serial trips'
@@ -214,6 +217,8 @@ mean growth over the plain median as its axis and the sum of the even trips as i
 If the full arm's addition is not greater than the half arm's, the binding test has insufficient
 evidence. Each delayed sleep must be less than 5 ms longer than the longest plain sleep of the
 same job, service and path.
+Batch growth must be at most one hundredth of the same job-run's serial burst's total growth
+on the same service and path.
 It exits 1 for a missing job, record or measurement, an incompatible arm, or a failed method
 check; it prints no named rows in those cases.
 
@@ -2948,9 +2953,74 @@ class TripEstimate:
     x1_us: float | None
     verdict: str
     t3: bool
+    plain_max: float
+    full_min: float
+    intercept: float | None
+    spread: float | None
+    guards: "list[tuple[int, TripEstimate | None]]" = field(default_factory=list)
 
 
-def estimate_trips(arms: dict[str, list[dict]]) -> list[TripEstimate]:
+def trip_guard_ids(arms: dict[str, list[dict]], ids: list[int]) -> dict[str, list[int]]:
+    if not ids:
+        return {}
+    delay_jobs = {entry["id"]: entry["name"] for entry in arms.get("delay_runs", [])}
+    guards = defaultdict(list)
+    for job_id in dict.fromkeys(ids):
+        if job_id not in delay_jobs:
+            raise RoundtripsFailure(f"--guard-job {job_id}: no such job in --delay-runs")
+        guards[delay_jobs[job_id]].append(job_id)
+    return guards
+
+
+def estimate_trip(job: str, key: str, row: TripRow, plain: list[dict], half: list[dict],
+                  full: list[dict], alone_entries: list[dict]) -> TripEstimate:
+    p, h, f = ([entry["trip"].rows[key] for entry in entries] for entries in (plain, half, full))
+    plain_w, half_w, full_w = ([item.binary.wall_s for item in rows] for rows in (p, h, f))
+    plain_max, full_min = max(plain_w), min(full_w)
+    x_half = x1 = intercept = spread = binds = None
+    if half:
+        x_half, x1 = serial_axis(plain, half, full, row.service, "localhost")
+        w0, w_half, w1, spread, intercept, binds = binding(plain_w, half_w, full_w, x_half, x1)
+    else:
+        w0, w_half, w1 = mid(plain_w), None, mid(full_w)
+    idle = mid(burst_metric(entry, item.service, "localhost", "idle", "serial", "p50_us")
+               for entry, item in zip(plain, p))
+    estimated_from = UNKNOWN
+    alone = job == ALONE_JOB
+    if alone:
+        added = mid(idle_added_us(entry, item.service, "localhost") for entry, item in zip(full, f))
+        load = mid(load_p50(entry["trip"].rows[key], "localhost") for entry in alone_entries)
+        if not alone_entries:
+            estimated_from = UNSAMPLED
+    else:
+        load, delayed = (mid(load_p50(item, "localhost") for item in rows) for rows in (p, f))
+        added = None if load is None or delayed is None else delayed - load
+    n = (w1 - w0) * MICROS / added if added is not None and added > 0 else None
+    bound = n * idle / MICROS if n is not None and idle is not None else None
+    estimate = n * load / MICROS if n is not None and load is not None else None
+    verdict, t3 = "not judged", False
+    if half:
+        if full_min <= plain_max or bound is None:
+            verdict = "insufficient evidence"
+        elif bound >= w0 / 2:
+            if binds is None:
+                verdict = "insufficient evidence"
+            elif binds:
+                verdict, t3 = "named", bound >= 10
+            else:
+                verdict = "insufficient evidence (not binding at 0 ms)"
+        elif estimate is not None and estimate >= w0 / 2:
+            verdict, t3 = "load wait, not proven", estimate >= 10
+        else:
+            verdict = "-"
+    return TripEstimate(key, row.binary.package, "idle-added" if alone else "load-added",
+                        w0, w_half, w1, added, n, bound, estimate, estimated_from,
+                        x_half * 1000 if x_half is not None else None,
+                        x1 * 1000 if x1 is not None else None, verdict, t3,
+                        plain_max, full_min, intercept, spread)
+
+
+def estimate_trips(arms: dict[str, list[dict]], guards: dict[str, list[int]]) -> list[TripEstimate]:
     if "delay_runs" not in arms:
         return []
     plain_jobs = arm_trip_jobs(arms["runs"])
@@ -2960,46 +3030,16 @@ def estimate_trips(arms: dict[str, list[dict]]) -> list[TripEstimate]:
     estimates = []
     for job, plain in plain_jobs.items():
         full, half = full_jobs[job], half_jobs.get(job, [])
+        reduced_arms = [(job_id, [entry for entry in full if entry["id"] != job_id])
+                        for job_id in guards.get(job, ())]
         for key, row in plain[0]["trip"].rows.items():
-            p, h, f = ([entry["trip"].rows[key] for entry in entries] for entries in (plain, half, full))
-            plain_w, half_w, full_w = ([item.binary.wall_s for item in rows] for rows in (p, h, f))
-            w0, w_half, w1 = mid(plain_w), mid(half_w), mid(full_w)
-            idle = mid(burst_metric(entry, item.service, "localhost", "idle", "serial", "p50_us")
-                       for entry, item in zip(plain, p))
-            estimated_from = UNKNOWN
-            alone = job == ALONE_JOB
-            x_half, x1 = serial_axis(plain, half, full, row.service, "localhost") if half else (None, None)
-            if alone:
-                added = mid(idle_added_us(entry, item.service, "localhost") for entry, item in zip(full, f))
-                load = mid(load_p50(entry["trip"].rows[key], "localhost") for entry in alone_entries)
-                if not alone_entries:
-                    estimated_from = UNSAMPLED
-            else:
-                load, delayed = (mid(load_p50(item, "localhost") for item in rows) for rows in (p, f))
-                added = None if load is None or delayed is None else delayed - load
-            n = (w1 - w0) * MICROS / added if added is not None and added > 0 else None
-            bound = n * idle / MICROS if n is not None and idle is not None else None
-            estimate = n * load / MICROS if n is not None and load is not None else None
-            verdict, t3 = "not judged", False
-            if half:
-                if min(full_w) <= max(plain_w) or bound is None:
-                    verdict = "insufficient evidence"
-                elif bound >= w0 / 2:
-                    binds = binding(plain_w, half_w, full_w, x_half, x1)[-1]
-                    if binds is None:
-                        verdict = "insufficient evidence"
-                    elif binds:
-                        verdict, t3 = "named", bound >= 10
-                    else:
-                        verdict = "insufficient evidence (not binding at 0 ms)"
-                elif estimate is not None and estimate >= w0 / 2:
-                    verdict, t3 = "load wait, not proven", estimate >= 10
-                else:
-                    verdict = "-"
-            estimates.append(TripEstimate(key, row.binary.package, "idle-added" if alone else "load-added",
-                                          w0, w_half, w1, added, n, bound, estimate, estimated_from,
-                                          x_half * 1000 if x_half is not None else None,
-                                          x1 * 1000 if x1 is not None else None, verdict, t3))
+            estimate = estimate_trip(job, key, row, plain, half, full, alone_entries)
+            if reduced_arms:
+                estimate.guards = [
+                    (job_id, estimate_trip(job, key, row, plain, half, remaining, alone_entries) if remaining else None)
+                    for job_id, remaining in reduced_arms
+                ]
+            estimates.append(estimate)
     return estimates
 
 
@@ -3019,15 +3059,28 @@ def trip_method(arms: dict[str, list[dict]], estimates: list[TripEstimate]) -> l
             for service in entry["trip"].bursts:
                 for path in PG_PATHS:
                     where = f"{job} ({entry['id']}) / {service} / {path}"
-                    for pattern in ("serial", "concurrent", "batch"):
+                    for pattern in ("serial", "concurrent"):
                         idle, delayed = (burst_metric(entry, service, path, kind, pattern, "p50_us")
                                          for kind in ("idle", "delayed"))
                         growth = None if idle is None or delayed is None else delayed - idle
-                        lo, hi = (None, 5 * delay) if pattern == "batch" else (0.8 * delay, 1.2 * delay)
-                        holds = growth is not None and growth <= hi and (lo is None or growth >= lo)
+                        lo, hi = 0.8 * delay, 1.2 * delay
+                        holds = growth is not None and lo <= growth <= hi
                         record(f"{pattern}-delay", where,
                                f"idle_us={number(idle)} delayed_us={number(delayed)} growth_us={number(growth)} "
                                f"wanted_us={number(lo, '-')}..{number(hi)}", holds)
+                    idle, delayed = (burst_metric(entry, service, path, kind, "batch", "p50_us")
+                                     for kind in ("idle", "delayed"))
+                    growth = None if idle is None or delayed is None else delayed - idle
+                    serial_idle, serial_delayed = (burst_metric(entry, service, path, kind, "serial", "total_ms")
+                                                   for kind in ("idle", "delayed"))
+                    # The TSV stores whole microseconds; compare the exact totals in that unit.
+                    serial_growth = (None if serial_idle is None or serial_delayed is None else
+                                     round(serial_delayed * 1000) - round(serial_idle * 1000))
+                    bound = None if serial_growth is None else serial_growth / 100
+                    record("batch-delay", where,
+                           f"idle_us={number(idle)} delayed_us={number(delayed)} growth_us={number(growth)} "
+                           f"serial_growth_us={number(serial_growth)} bound_us={number(bound)}",
+                           growth is not None and serial_growth is not None and 100 * growth <= serial_growth)
                     sleep_plain = [burst_metric(base, service, path, "idle", "sleep", "p50_us") for base in plain_runs]
                     slept = burst_metric(entry, service, path, "delayed", "sleep", "p50_us")
                     plain_max = max(sleep_plain) if all(value is not None for value in sleep_plain) else None
@@ -3157,14 +3210,35 @@ def print_trip_estimates(estimates: list[TripEstimate], method_valid: bool) -> N
            for row in estimates])
 
 
+def print_guarded_trip_estimates(estimates: list[TripEstimate]) -> None:
+    rows = []
+    for row in estimates:
+        for job_id, without in row.guards:
+            for arm, estimate in (("all", row), ("without guarded job", without)):
+                metrics = [estimate.w1, estimate.full_min, estimate.x1_us, estimate.extra_us, estimate.n,
+                           estimate.bound, estimate.intercept, estimate.spread] if estimate else [None] * 8
+                rows.append([row.key, str(job_id), arm, number(row.w0), number(row.plain_max), number(row.w_half),
+                             number(row.x_half_us), *map(number, metrics)])
+    if rows:
+        table("roundtrips guarded estimates",
+              ("key", "guard_job", "full_delay_arm", "plain_wall_s", "plain_max_s", "half_wall_s", "half_added_us",
+               "full_wall_s", "full_min_s", "full_added_us", "added_us", "N", "bound_s",
+               "line_at_zero_s", "range_s"), rows)
+
+
 def roundtrips_command(args: argparse.Namespace) -> int:
     packages = PostgresPackages(Path(args.root))
     runs = roundtrips_runs(args)
     with tempfile.TemporaryDirectory(prefix="go-cpu-roundtrips-") as scratch:
         arms = read_trip_arms(runs, packages, Path(scratch))
+    guards = trip_guard_ids(arms, args.guard_job)
     check_trip_inventory(arms)
-    estimates = estimate_trips(arms)
+    estimates = estimate_trips(arms, guards)
     checks = trip_method(arms, estimates)
+    for row in estimates:
+        if row.verdict == "named" and any(without is None or without.verdict != "named"
+                                          for _, without in row.guards):
+            row.verdict, row.t3 = "insufficient evidence (slow delay-1ms job-run)", False
     failed = any(row[-1] == "fails" for row in checks)
     if checks:
         table("roundtrips method", ("check", "where", "figures", "result"), checks)
@@ -3176,6 +3250,7 @@ def roundtrips_command(args: argparse.Namespace) -> int:
                     for key in entry["trip"].rows}
     print_trip_runs(arms, verdicts)
     print_trip_estimates(estimates, not failed)
+    print_guarded_trip_estimates(estimates)
     return 1 if failed else 0
 
 
@@ -3229,6 +3304,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     roundtrips = commands.add_parser("roundtrips", help="Postgres round trips by job, service and package invocation")
     for arm in ("runs", "delay-runs", "half-delay-runs", "alone-runs"):
         roundtrips.add_argument(f"--{arm}", type=run_id, nargs="+", required=arm == "runs", metavar="RUN_ID")
+    roundtrips.add_argument("--guard-job", type=run_id, action="append", default=[], metavar="JOB_ID",
+                            help="also test naming with this job ID left out of --delay-runs; repeatable")
     roundtrips.add_argument("--root", default=str(DEFAULT_PACKAGES_ROOT), metavar="DIR", help=root_help)
     coverage = commands.add_parser("coverage", help="whether each package a Go job's events show running a test binary has a row")
     coverage.add_argument("--run", type=run_id, required=True, metavar="RUN_ID")

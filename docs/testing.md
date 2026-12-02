@@ -1815,6 +1815,7 @@ The package row uses its service's localhost path, and the mixed control uses it
 The chain control splits each serial burst by file order: the odd trips' mean growth over the plain median sets the axis, and the sum of the even trips is the wall that must read binding.
 When the full arm adds no more than the half arm, the binding test has insufficient evidence.
 The sleep control holds when a delayed sleep is less than 5 ms longer than the longest plain sleep for the same job, service and path.
+The batch check holds when a delayed batch grows by at most one hundredth of the total serial burst growth in the same job-run, service and path.
 
 The rows hold each binary's arguments, directory, times and exit status, and not its output.
 Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
