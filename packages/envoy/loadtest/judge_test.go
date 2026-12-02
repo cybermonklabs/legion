@@ -4,6 +4,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -434,5 +435,101 @@ func TestJudgeFailsARunWithOneLeak(t *testing.T) {
 	code, named := reportExit(measures)
 	if code != exitFailed || !slices.Contains(named, "probe.events.leaks") {
 		t.Errorf("a run with one leak exits %d naming %v, want 1 naming probe.events.leaks", code, named)
+	}
+}
+
+// measureByID finds a measure, failing when it is absent.
+func measureByID(t *testing.T, measures []measure, id string) measure {
+	t.Helper()
+	for _, m := range measures {
+		if m.ID == id {
+			return m
+		}
+	}
+	t.Fatalf("no measure %s", id)
+	return measure{}
+}
+
+// The judge reports the R3 diagnostics beside its gated verdicts, each ungated: the count, p50 and
+// 5xx count of a family and of a qualifying route, the pool-acquire p99 by pool, the outbox's
+// oldest-unsent maximum, the lock waits, the disk operations, the window's top statements, and the
+// replay's offered/sent/answered/dropped per entry.
+func TestJudgeReportsTheR3DiagnosticsUngated(t *testing.T) {
+	delta := map[string]float64{}
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 998)...)
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "5xx", repeat(0.1, 2)...)
+	histObs(delta, poolAcquireMetric, map[string]string{"pool": "requests"}, repeat(0.01, 50)...)
+	outbox := 3.5
+	readOps, writeOps := 1200.0, 800.0
+	in := judgeInput{
+		Window:                windowSeries{Delta: delta},
+		Families:              []routeClass{{familyIssueRead, kindRead}},
+		RouteDaily:            map[string]int64{"GET /api/v1/issues/{key}": 5000},
+		Statements:            []rankedStatement{{QueryID: 1003, TotalExecTimeIncrease: 89950}},
+		StatementsPartial:     true,
+		OutboxOldestUnsentMax: &outbox,
+		LockWaits:             4,
+		DiskReadOps:           &readOps,
+		DiskWriteOps:          &writeOps,
+		Entries:               []replayEntryCounts{{Entry: "issue-read", Offered: 100, Sent: 98, Answered: 97, Dropped: 2}},
+	}
+	ms := runJudgeMeasures(in)
+	for _, c := range []struct {
+		id    string
+		value float64
+	}{
+		{"family.issue-read.read.count", 1000},
+		{"family.issue-read.read.5xx_count", 2},
+		{"route.GET /api/v1/issues/{key}.count", 1000},
+		{"outbox.oldest_unsent.max", 3.5},
+		{"db.lock_waits", 4},
+		{"db.disk.read_ops", 1200},
+		{"db.disk.write_ops", 800},
+		{"db.statement.1003.total_exec_time_increase", 89950},
+		{"replay.issue-read.offered", 100},
+		{"replay.issue-read.dropped", 2},
+	} {
+		m := measureByID(t, ms, c.id)
+		if m.Gated {
+			t.Errorf("%s is gated, want a diagnostic", c.id)
+		}
+		if m.Value == nil || *m.Value != c.value {
+			t.Errorf("%s = %v, want %g", c.id, m.Value, c.value)
+		}
+	}
+	if !hasMeasure(ms, "family.issue-read.read.p50") {
+		t.Error("the family's p50 is a diagnostic")
+	}
+	if m := measureByID(t, ms, "db.pool.requests.acquire_p99"); m.Gated || m.Value == nil || *m.Value <= 0 {
+		t.Errorf("db.pool.requests.acquire_p99 is an ungated positive diagnostic: %+v", m)
+	}
+	if m := measureByID(t, ms, "db.statement.1003.total_exec_time_increase"); m.Reason == "" {
+		t.Error("a dealloc rise marks the statement diagnostic partial in its reason")
+	}
+}
+
+// series.agreement gives the series' p95 beside the exact p95 of the copy's own request lines of
+// the window for the family, read from the step's dispatch-requests.log.
+func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
+	// Two request lines of the issue read, at 100 ms and 300 ms: the nearest-rank p95 of the two
+	// is the 300 ms line, 0.3 s.
+	log := `time=2026-12-01T12:00:00Z level=INFO msg="dispatch: request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=100` + "\n" +
+		`time=2026-12-01T12:00:01Z level=INFO msg="dispatch: request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=300` + "\n"
+	byFamily, err := requestLineP95ByFamily(strings.NewReader(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := byFamily[familyIssueRead]; got != 0.3 {
+		t.Fatalf("the request-line p95 of issue-read is %g s, want 0.3 (the 300 ms line)", got)
+	}
+	delta := map[string]float64{}
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 100)...)
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, RequestLineP95: byFamily})
+	m := measureByID(t, ms, "series.agreement.issue-read.p95")
+	if m.Gated || m.Value == nil {
+		t.Fatalf("series.agreement is an ungated measure with the series p95 as its value: %+v", m)
+	}
+	if !strings.Contains(m.Reason, "request-line p95") {
+		t.Errorf("series.agreement names the request lines' p95 beside the series': %q", m.Reason)
 	}
 }

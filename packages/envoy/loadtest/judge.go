@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -58,7 +61,10 @@ const cpuMinuteCompleteness = 0.90
 
 // judgeInput is what the judge decides a run's measures from: the window's summed series, the
 // (family, kind) the mix drove and the routes of more than 1,000 a day it judges alone, the
-// clone's CPU over the window, the pod restarts, and Part E's probe lines.
+// clone's CPU over the window, the pod restarts, and Part E's probe lines; and, for the ungated
+// diagnostics R3 asks for beside the gated verdicts, the window's top statements, the maximum
+// outbox oldest-unsent gauge, the lock waits, Cloud SQL's disk operations, the replay's per-entry
+// offered/sent/answered/dropped counts, and the exact p95 of the copy's request lines per family.
 type judgeInput struct {
 	Window             windowSeries
 	Families           []routeClass
@@ -67,6 +73,25 @@ type judgeInput struct {
 	CPUMinutesExpected int
 	PodRestarts        int
 	Probe              []measure
+	// Diagnostics (ungated).
+	Statements            []rankedStatement
+	StatementsPartial     bool
+	OutboxOldestUnsentMax *float64
+	LockWaits             int
+	DiskReadOps           *float64
+	DiskWriteOps          *float64
+	Entries               []replayEntryCounts
+	RequestLineP95        map[routeFamily]float64
+}
+
+// replayEntryCounts is one mix entry's offered, sent, answered and dropped request counts, as the
+// run's report gave them (run.go's in-flight bound).
+type replayEntryCounts struct {
+	Entry    string `json:"entry"`
+	Offered  int64  `json:"offered"`
+	Sent     int64  `json:"sent"`
+	Answered int64  `json:"answered"`
+	Dropped  int64  `json:"dropped"`
 }
 
 // percentileLimitsFor are the p95 and p99 limits of a request of family and kind: search has its
@@ -170,9 +195,178 @@ func runJudgeMeasures(in judgeInput) []measure {
 	}
 	measures = append(measures, measure{ID: measurePodsRestarts, Value: &restarts, Unit: unitCount, Limit: &restartLimit, Comparison: compareAtMost, Gated: true, State: restartState})
 
+	// The ungated diagnostics R3 asks for beside the gated verdicts.
+	measures = append(measures, judgeDiagnostics(in)...)
+
 	// Part E's probe lines.
 	measures = append(measures, in.Probe...)
 	return measures
+}
+
+// diagnostic is one ungated measure: a value with no limit, so it decides no verdict.
+func diagnostic(id string, value float64, unit string) measure {
+	v := value
+	return measure{ID: id, Value: &v, Unit: unit, State: measurePass}
+}
+
+// judgeDiagnostics are the ungated measures R3 asks for beside the gated verdicts: the count and
+// p50 and 5xx count of each family/kind and qualifying route, the pool-acquire p99 by pool, the
+// outbox's oldest-unsent maximum, the top statements of the window, the lock waits, Cloud SQL's
+// disk operations, the replay's offered/sent/answered/dropped per entry, and series.agreement, the
+// series' p95 beside the copy's own request lines' p95 for each family.
+func judgeDiagnostics(in judgeInput) []measure {
+	var out []measure
+	if !in.Window.Unmeasured {
+		for _, class := range in.Families {
+			h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepClass(class))
+			if h.Count <= 0 {
+				continue
+			}
+			base := fmt.Sprintf("family.%s.%s", class.Family, class.Kind)
+			out = append(out, countP50Fives(base, in.Window.Delta, h, keepFamilyKind(class))...)
+		}
+		for _, route := range sortedKeys(in.RouteDaily) {
+			if in.RouteDaily[route] <= routeDailyJudged {
+				continue
+			}
+			method, pattern, _ := strings.Cut(route, " ")
+			h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepRoute(method, pattern))
+			if h.Count <= 0 {
+				continue
+			}
+			out = append(out, countP50Fives(fmt.Sprintf("route.%s %s", method, pattern), in.Window.Delta, h, keepRoute(method, pattern))...)
+		}
+		// Pool acquire p99 by pool.
+		for _, pool := range distinctLabel(in.Window.Delta, poolAcquireMetric+"_count", "pool") {
+			h := aggregateHistogram(in.Window.Delta, poolAcquireMetric, func(labels map[string]string) bool { return labels["pool"] == pool })
+			if p99, ok := h.interpolatedPercentile(0.99); ok {
+				out = append(out, diagnostic(fmt.Sprintf("db.pool.%s.acquire_p99", pool), p99, unitSeconds))
+			}
+		}
+		// The p50 of each live delivery path.
+		for _, path := range []events.DeliveryPath{events.DeliveredSocket, events.DeliveredBus} {
+			h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, func(labels map[string]string) bool { return labels["path"] == string(path) })
+			if p50, ok := h.interpolatedPercentile(0.5); ok {
+				out = append(out, diagnostic(fmt.Sprintf("live.%s.p50", path), p50, unitSeconds))
+			}
+		}
+	}
+	if in.OutboxOldestUnsentMax != nil {
+		out = append(out, diagnostic("outbox.oldest_unsent.max", *in.OutboxOldestUnsentMax, unitSeconds))
+	}
+	out = append(out, diagnostic("db.lock_waits", float64(in.LockWaits), unitCount))
+	if in.DiskReadOps != nil {
+		out = append(out, diagnostic("db.disk.read_ops", *in.DiskReadOps, unitCount))
+	}
+	if in.DiskWriteOps != nil {
+		out = append(out, diagnostic("db.disk.write_ops", *in.DiskWriteOps, unitCount))
+	}
+	// The window's top statements by their increase.
+	for _, s := range in.Statements {
+		m := diagnostic(fmt.Sprintf("db.statement.%d.total_exec_time_increase", s.QueryID), s.TotalExecTimeIncrease, "ms")
+		if in.StatementsPartial {
+			m.Reason = "partial: pg_stat_statements evicted a statement in the window (dealloc rose)"
+		}
+		out = append(out, m)
+	}
+	// The replay's offered, sent, answered and dropped per mix entry.
+	for _, e := range in.Entries {
+		for _, c := range []struct {
+			suffix string
+			value  int64
+		}{{"offered", e.Offered}, {"sent", e.Sent}, {"answered", e.Answered}, {"dropped", e.Dropped}} {
+			out = append(out, diagnostic(fmt.Sprintf("replay.%s.%s", e.Entry, c.suffix), float64(c.value), unitCount))
+		}
+	}
+	// series.agreement: the series' p95 beside the copy's request lines' p95, per family.
+	for _, family := range sortedFamilies(in.RequestLineP95) {
+		if in.Window.Unmeasured {
+			continue
+		}
+		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepFamily(family))
+		seriesP95, ok := h.interpolatedPercentile(0.95)
+		if !ok {
+			continue
+		}
+		m := diagnostic(fmt.Sprintf(measureAgreementFormat, family), seriesP95, unitSeconds)
+		m.ValueKind = valueInterpolated
+		m.Reason = fmt.Sprintf("request-line p95 %.3f s, agreement %.1f%%", in.RequestLineP95[family], 100*agreement(seriesP95, in.RequestLineP95[family]))
+		out = append(out, m)
+	}
+	return out
+}
+
+// countP50Fives are the count, p50 and 5xx count of one family/kind or route.
+func countP50Fives(base string, delta map[string]float64, h seriesHist, keep func(map[string]string) bool) []measure {
+	fives := aggregateHistogram(delta, httpDurationMetric, func(labels map[string]string) bool {
+		return keep(labels) && labels["code"] == "5xx"
+	}).Count
+	out := []measure{diagnostic(base+".count", h.Count, unitCount)}
+	if p50, ok := h.interpolatedPercentile(0.5); ok {
+		m := diagnostic(base+".p50", p50, unitSeconds)
+		m.ValueKind = valueInterpolated
+		out = append(out, m)
+	}
+	out = append(out, diagnostic(base+".5xx_count", fives, unitCount))
+	return out
+}
+
+// keepFamilyKind accepts a histogram series of the class's family and kind.
+func keepFamilyKind(class routeClass) func(map[string]string) bool { return keepClass(class) }
+
+// distinctLabel are the distinct values of label in every series of metric in the delta, sorted.
+func distinctLabel(delta map[string]float64, metric, label string) []string {
+	seen := map[string]bool{}
+	for key := range delta {
+		name, labels := splitMetricKey(key)
+		if name == metric {
+			seen[labels[label]] = true
+		}
+	}
+	return sortedKeys(seen)
+}
+
+// sortedFamilies are the families of m, sorted, so the diagnostics are in a stable order.
+func sortedFamilies(m map[routeFamily]float64) []routeFamily {
+	var fs []routeFamily
+	for f := range m {
+		fs = append(fs, f)
+	}
+	slices.SortFunc(fs, func(a, b routeFamily) int { return strings.Compare(string(a), string(b)) })
+	return fs
+}
+
+// requestLineP95ByFamily is the exact p95 of the copy's own request lines, in seconds, for each
+// family, read from the step's dispatch-requests.log (the Dispatch pods' request lines, slog text).
+// A line that is not a request line or whose family is none is skipped; the p95 is nearest-rank
+// over the family's ElapsedMS. series.agreement reads it beside the series' own p95.
+func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, error) {
+	byFamily := map[routeFamily][]int64{}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 1<<16), 1<<20)
+	for sc.Scan() {
+		fields, err := parseLineFields(strings.TrimSpace(sc.Text()))
+		if err != nil {
+			continue
+		}
+		line, err := requestLineOf(time.Time{}, fields)
+		if err != nil {
+			continue
+		}
+		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
+			byFamily[class.Family] = append(byFamily[class.Family], line.ElapsedMS)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	out := map[routeFamily]float64{}
+	for family, ms := range byFamily {
+		if p95, ok := requestLineP95Seconds(ms, 0.95); ok {
+			out[family] = p95
+		}
+	}
+	return out, nil
 }
 
 // keepClass accepts a histogram series of the class (family and kind); keepFamily any kind of the
@@ -370,13 +564,20 @@ const judgeInputFile = "judge-input.json"
 
 // judgeInputJSON is judgeInputFile on disk, with the report's run identity.
 type judgeInputJSON struct {
-	Run                reportRun        `json:"run"`
-	Window             windowSeries     `json:"window"`
-	Families           []routeClass     `json:"families"`
-	RouteDaily         map[string]int64 `json:"route_daily"`
-	CPUMinutesExpected int              `json:"cpu_minutes_expected"`
-	PodRestarts        int              `json:"pod_restarts"`
-	Probe              []measure        `json:"probe"`
+	Run                   reportRun           `json:"run"`
+	Window                windowSeries        `json:"window"`
+	Families              []routeClass        `json:"families"`
+	RouteDaily            map[string]int64    `json:"route_daily"`
+	CPUMinutesExpected    int                 `json:"cpu_minutes_expected"`
+	PodRestarts           int                 `json:"pod_restarts"`
+	Probe                 []measure           `json:"probe"`
+	Statements            []rankedStatement   `json:"statements"`
+	StatementsPartial     bool                `json:"statements_partial"`
+	OutboxOldestUnsentMax *float64            `json:"outbox_oldest_unsent_max"`
+	LockWaits             int                 `json:"lock_waits"`
+	DiskReadOps           *float64            `json:"disk_read_ops"`
+	DiskWriteOps          *float64            `json:"disk_write_ops"`
+	Entries               []replayEntryCounts `json:"entries"`
 }
 
 // readJudgeInput reads judge-input.json and cloudsql-cpu.json from step into a judgeInput.
@@ -390,12 +591,27 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		return judgeInput{}, reportRun{}, fmt.Errorf("%s is not %s: %w", filepath.Join(step, judgeInputFile), judgeInputFile, err)
 	}
 	in := judgeInput{
-		Window:             j.Window,
-		Families:           j.Families,
-		RouteDaily:         j.RouteDaily,
-		CPUMinutesExpected: j.CPUMinutesExpected,
-		PodRestarts:        j.PodRestarts,
-		Probe:              j.Probe,
+		Window:                j.Window,
+		Families:              j.Families,
+		RouteDaily:            j.RouteDaily,
+		CPUMinutesExpected:    j.CPUMinutesExpected,
+		PodRestarts:           j.PodRestarts,
+		Probe:                 j.Probe,
+		Statements:            j.Statements,
+		StatementsPartial:     j.StatementsPartial,
+		OutboxOldestUnsentMax: j.OutboxOldestUnsentMax,
+		LockWaits:             j.LockWaits,
+		DiskReadOps:           j.DiskReadOps,
+		DiskWriteOps:          j.DiskWriteOps,
+		Entries:               j.Entries,
+	}
+	if logFile, err := os.Open(filepath.Join(step, "dispatch-requests.log")); err == nil {
+		p95, perr := requestLineP95ByFamily(logFile)
+		logFile.Close()
+		if perr != nil {
+			return judgeInput{}, reportRun{}, fmt.Errorf("the copy's request lines: %w", perr)
+		}
+		in.RequestLineP95 = p95
 	}
 	if cpuBytes, err := os.ReadFile(filepath.Join(step, "cloudsql-cpu.json")); err == nil {
 		var cpu cloudsqlCPUFile

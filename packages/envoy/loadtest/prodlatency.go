@@ -117,7 +117,7 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	toFlag := fs.String("to", "", "the window's end, RFC3339 (required)")
 	project := fs.String("project", "", "the Google project whose Managed Prometheus and request-log view hold production's latency (required)")
 	view := fs.String("view", "", "the request-log view's resource name, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
-	promAPI := fs.String("prom-api", cloudsqlMonitoringBase, "Managed Prometheus's base URL, for a test server")
+	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project (required)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen prod-latency -family <f> -from <t> -to <t+1h> -project <p> -view <view>")
@@ -137,6 +137,8 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 		return errors.New("-project is required: the Google project holding production's latency")
 	case *view == "":
 		return errors.New("-view is required: the request-log view's resource name")
+	case *prometheusAPI == "":
+		return errors.New("-prometheus-api is required: the Managed Prometheus query base")
 	}
 	family, err := prodLatencyFamily(*familyFlag)
 	if err != nil {
@@ -161,7 +163,7 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	}
 
 	query := prodLatencyQuery(family, prodLatencyDefaultQuantile, window)
-	points, err := readPromRange(ctx, shortClient, *promAPI, tokens, *project, query, from, to, window)
+	points, err := readPromRange(ctx, shortClient, *prometheusAPI, tokens, query, from, to, window)
 	if err != nil {
 		return fmt.Errorf("the server's latency histogram for %s: %w", family, err)
 	}

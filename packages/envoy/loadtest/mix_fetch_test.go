@@ -223,6 +223,7 @@ func runMixFetchAgainst(t *testing.T, logging *fakeLogging) mixFetchRun {
 		"-from", mixTestFrom.Format(time.RFC3339), "-to", mixTestFrom.Add(24 * time.Hour).Format(time.RFC3339),
 		"-out", dir, "-view", mixTestView, "-project", "example-project", "-sessions-query", mixTestSessionsQuery,
 		"-logging-api", logSrv.URL, "-monitoring-api", monSrv.URL,
+		"-prometheus-api", monSrv.URL + "/v1/projects/example-project/location/global/prometheus",
 	}
 	run := mixFetchRun{err: mixFetchCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{})}
 	b, err := os.ReadFile(filepath.Join(dir, "mix-2026-11-30.json"))

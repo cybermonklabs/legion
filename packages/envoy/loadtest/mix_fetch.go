@@ -421,6 +421,7 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	sessionsQuery := fs.String("sessions-query", "", "the PromQL query answering one series, the listener's live sessions ("+mixSessionsMetric+"), for example sum(envoy_active_sessions{job=\"<listener's job>\"}) (required)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
+	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project, for the live-sessions read (required)")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+24h> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
 		fmt.Fprintln(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: 96 windows")
@@ -443,6 +444,8 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		return errors.New("-project is required: the Google project whose Cloud Monitoring holds the day's series")
 	case *sessionsQuery == "":
 		return errors.New("-sessions-query is required: the PromQL query of the listener's live sessions")
+	case *prometheusAPI == "":
+		return errors.New("-prometheus-api is required: the Managed Prometheus query base for the live-sessions read")
 	}
 	from, err := time.Parse(time.RFC3339, *fromFlag)
 	if err != nil {
@@ -474,7 +477,7 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	if err != nil {
 		return err
 	}
-	sessionPoints, err := readPromRange(ctx, client, *monitoringAPI, tokens, *project, *sessionsQuery, from, to, mixSessionsStep)
+	sessionPoints, err := readPromRange(ctx, client, *prometheusAPI, tokens, *sessionsQuery, from, to, mixSessionsStep)
 	if err != nil {
 		return err
 	}

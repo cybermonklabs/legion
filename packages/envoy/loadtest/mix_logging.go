@@ -300,10 +300,13 @@ type promRangeAnswer struct {
 }
 
 // readPromRange is the one series query answers from from to to, a sample each step, read from
-// Managed Prometheus's query_range of project. An answer of no series, or of more than one, is
-// refused: the query must name the one series it means (sum(...) for a series a process each).
-func readPromRange(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project, query string, from, to time.Time, step time.Duration) ([]promPoint, error) {
-	endpoint := strings.TrimSuffix(base, "/") + "/v1/projects/" + url.PathEscape(project) + "/location/global/prometheus/api/v1/query_range"
+// Managed Prometheus's query_range. base is the Managed Prometheus query base the operator passes
+// (a required flag), down to its project path and .../location/global/prometheus; this appends only
+// api/v1/query_range, so no listener route is named by a literal of this package. An answer of no
+// series, or of more than one, is refused: the query must name the one series it means (sum(...)
+// for a series a process each).
+func readPromRange(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, query string, from, to time.Time, step time.Duration) ([]promPoint, error) {
+	endpoint := strings.TrimSuffix(base, "/") + "/api/v1/query_range"
 	q := url.Values{}
 	q.Set("query", query)
 	q.Set("start", strconv.FormatInt(from.Unix(), 10))
