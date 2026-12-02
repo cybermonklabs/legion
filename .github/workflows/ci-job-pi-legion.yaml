@@ -139,6 +139,26 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / true
+      # A measurement for dispatch://INFRA-5796/comment/015a10bb-44a7-45e7-b608-91ff0208c569, taken
+      # out once it is read: the time of the view walk of visible-world.test.ts's row on this
+      # runner's own /usr, first cold and then warm, with the view that row builds and the find
+      # that visible-world.ts runs in it.
+      - name: Time a cold and a warm walk of the visible-world rows' view (a measurement)
+        continue-on-error: true
+        run: |
+          view=(--ro-bind /usr /usr)
+          for dir in /bin /sbin /lib /lib32 /lib64 /libx32; do
+            if [ -L "$dir" ]; then view+=(--symlink "$(readlink "$dir")" "$dir")
+            elif [ -d "$dir" ]; then view+=(--ro-bind "$dir" "$dir"); fi
+          done
+          view+=(--proc /proc --dev /dev --unshare-pid --die-with-parent)
+          for walk in cold warm; do
+            start=$(date +%s.%N)
+            names=$(timeout 900 bwrap "${view[@]}" -- find / \( -path /proc -o -path /sys -o -path /dev \) -prune -o -printf '/%P\0' | tr -dc '\000' | wc -c)
+            end=$(date +%s.%N)
+            echo "the $walk walk: $names names in $(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }') s"
+          done
+          du --inodes -x -d 2 /usr 2>/dev/null | sort -n | tail -15
       - name: Test pi-legion
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/pi-legion
