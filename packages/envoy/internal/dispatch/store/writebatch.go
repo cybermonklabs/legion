@@ -336,8 +336,11 @@ func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) err
 // SendFailed ends a batch whose building failed with err partway: it sends what was queued before
 // the failure and returns the first failure among those statements, else err. Run one at a time,
 // those statements would have run before the write that failed was reached, so one of them failing
-// is the first failure of the write phase, which the caller answers as it always has.
+// is the first failure of the write phase, which the caller answers as it always has. The
+// statements queued with QueueLast are dropped: they belong after the whole write phase, which
+// never ran, and one of them failing would stand in for err.
 func (b *WriteBatch) SendFailed(ctx context.Context, tx pgx.Tx, err error) error {
+	b.last = nil
 	if sendErr := b.Send(ctx, tx); sendErr != nil {
 		return sendErr
 	}
