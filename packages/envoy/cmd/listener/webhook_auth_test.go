@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,11 +20,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -31,31 +34,24 @@ import (
 // webhookTestSecret signs every delivery these tests send, on every route.
 const webhookTestSecret = "webhook-test-secret"
 
-// serveWebhookRoutes serves every webhook route the listener takes as main does: the
-// configuration read from the environment (webhook.LoadWebhookConfig) with every provider of
-// webhook.Providers enabled, each variable a provider requires set to webhookTestSecret, and env
-// added; the routes built from it (webhookRoutes) behind an open webhook gate (openWebhooks), on
-// the listener's own HTTP server (newHTTPServer). The providers come from the table the
-// configuration reads, so a provider added there is served here with no edit of this helper. It
-// returns the server's address and the publisher the routes publish through.
-func serveWebhookRoutes(t *testing.T, env map[string]string) (string, *slowBodyPublisher, *metrics.Registry) {
+// serveWebhookRoutes serves every webhook route the listener takes (webhook.Providers) on the
+// listener's HTTP server, behind an open webhook gate (openWebhooks), and returns its address,
+// publisher and refusal counters. It hands webhookRoutes the parsed configuration itself, so the
+// tests need not set the process environment and run beside each other; a provider the table
+// adds and this helper does not configure fails the helper, so no route goes unserved here.
+func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerOption) (string, *slowBodyPublisher, *metrics.Registry) {
 	t.Helper()
-	var enabled []string
 	for _, provider := range webhook.Providers() {
-		enabled = append(enabled, provider.Name)
-		for _, name := range provider.Required {
-			t.Setenv(name, webhookTestSecret)
+		switch provider.Name {
+		case "github", "slack":
+		default:
+			t.Fatalf("serveWebhookRoutes configures no %q route, which webhook.Providers lists: give it the provider's configuration", provider.Name)
 		}
 	}
-	t.Setenv("ENVOY_WEBHOOKS", strings.Join(enabled, ","))
-	t.Setenv("ENVOY_GITHUB_REPOSITORY_RENAMES", "")
-	t.Setenv(webhook.BodyBudgetEnvVar, "")
-	for name, value := range env {
-		t.Setenv(name, value)
-	}
-	cfg, err := webhook.LoadWebhookConfig()
-	if err != nil {
-		t.Fatalf("load the webhook configuration: %v", err)
+	cfg := &webhook.WebhookConfig{
+		BodyBudget: bodyBudget,
+		GitHub:     &webhook.GitHubWebhook{Secret: webhookTestSecret, MentionTrigger: "@legion", ReviewerAppID: "1"},
+		Slack:      &webhook.SlackWebhook{Secret: webhookTestSecret},
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -63,46 +59,47 @@ func serveWebhookRoutes(t *testing.T, env map[string]string) (string, *slowBodyP
 	}
 	gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
 	refusals := metrics.New()
-	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"))
+	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), opts...)
 	mux := http.NewServeMux()
 	for _, hook := range hooks {
 		mux.Handle(hook.path, gate)
 	}
 	publisher := &slowBodyPublisher{}
 	openWebhooks(gate, hooks, publisher, nil)
-	server := newHTTPServer(mux)
+	server := newHTTPServer(mux, 10*time.Second)
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return ln.Addr().String(), publisher, refusals
 }
 
-// webhookAnswer is what a route answered one delivery, and how long it took.
+// webhookAnswer is what a route answered one delivery.
 type webhookAnswer struct {
 	status     int
 	retryAfter string
 	body       string
-	took       time.Duration
 }
 
 // postWebhook sends body to path with headers and returns the answer.
-func postWebhook(t *testing.T, addr, path string, headers map[string]string, body []byte) webhookAnswer {
+func postWebhook(t *testing.T, ctx context.Context, addr, path string, headers map[string]string, body []byte) webhookAnswer {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, "http://"+addr+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	start := time.Now()
+	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}
 	defer resp.Body.Close()
-	answer, _ := io.ReadAll(resp.Body)
-	return webhookAnswer{status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After"), body: string(answer), took: time.Since(start)}
+	answer, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read POST %s answer: %v", path, err)
+	}
+	return webhookAnswer{status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After"), body: string(answer)}
 }
 
 func hmacHex(secret string, parts ...string) string {
@@ -132,23 +129,17 @@ func githubHeaders(secret, delivery string, body []byte) map[string]string {
 	}
 }
 
-// slackEvent is a Slack message event with event id id.
-func slackEvent(id string) []byte {
-	return []byte(`{"type":"event_callback","event_id":"` + id + `","team_id":"T01234567",` +
-		`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello","ts":"1700000000.000100"}}`)
-}
-
 // Every route that takes a body from outside the listener checks its sender's signature on the
 // bytes before it parses them, so a body that is not JSON and is not signed is a 401, never the
 // 400 its JSON decode would answer. The signed rows are the control: the same body signed reaches
 // the decode and is refused there as invalid JSON, so a 401 says the signature check came first.
 func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// serveWebhookRoutes).
-	addr, publisher, _ := serveWebhookRoutes(t, nil)
+	t.Parallel()
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	addr, publisher, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
 	notJSON := []byte("this is not JSON {")
 	zeros := strings.Repeat("0", 64)
-	now := time.Now()
+	now := slackClock.Now()
 	for _, tc := range []struct {
 		name    string
 		path    string
@@ -166,7 +157,7 @@ func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 		{name: "control: github, signed", path: "/webhook/github", want: http.StatusBadRequest, headers: githubHeaders(webhookTestSecret, "d-signed", notJSON)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := postWebhook(t, addr, tc.path, tc.headers, notJSON)
+			answer := postWebhook(t, testwait.Context(t), addr, tc.path, tc.headers, notJSON)
 			t.Logf("%s answered %d %q", tc.path, answer.status, strings.TrimSpace(answer.body))
 			if answer.status != tc.want {
 				t.Errorf("status = %d %q, want %d", answer.status, strings.TrimSpace(answer.body), tc.want)
@@ -186,12 +177,12 @@ func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 // only to a handshake whose signature checks, and anyone else who sends one gets a 401 that does
 // not carry the challenge.
 func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// serveWebhookRoutes).
-	addr, _, _ := serveWebhookRoutes(t, nil)
+	t.Parallel()
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	addr, _, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
 	const challenge = "challenge-3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P"
 	handshake := []byte(`{"token":"Jhj5dZrVaK7ZwHHjRyZWjbDl","challenge":"` + challenge + `","type":"url_verification"}`)
-	now := time.Now()
+	now := slackClock.Now()
 	for _, tc := range []struct {
 		name    string
 		headers map[string]string
@@ -200,10 +191,11 @@ func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) 
 		{name: "unsigned", want: http.StatusUnauthorized},
 		{name: "signed with another secret", headers: slackHeaders("another-secret", now, handshake), want: http.StatusUnauthorized},
 		{name: "signed ten minutes ago", headers: slackHeaders(webhookTestSecret, now.Add(-10*time.Minute), handshake), want: http.StatusUnauthorized},
+		{name: "signed 301 seconds ago", headers: slackHeaders(webhookTestSecret, now.Add(-301*time.Second), handshake), want: http.StatusUnauthorized},
 		{name: "control: signed", headers: slackHeaders(webhookTestSecret, now, handshake), want: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := postWebhook(t, addr, "/webhook/slack", tc.headers, handshake)
+			answer := postWebhook(t, testwait.Context(t), addr, "/webhook/slack", tc.headers, handshake)
 			t.Logf("answered %d %q", answer.status, strings.TrimSpace(answer.body))
 			if answer.status != tc.want {
 				t.Fatalf("status = %d %q, want %d", answer.status, strings.TrimSpace(answer.body), tc.want)
@@ -229,16 +221,12 @@ func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) 
 // test closes the connection to end the delivery.
 func holdGitHubBody(t *testing.T, addr string, sent int) net.Conn {
 	t.Helper()
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	head := fmt.Sprintf("POST /webhook/github HTTP/1.1\r\nHost: listener\r\nContent-Type: application/json\r\n"+
-		"Content-Length: %d\r\nX-GitHub-Delivery: d-holder\r\nX-GitHub-Event: push\r\nX-Hub-Signature-256: sha256=00\r\n\r\n", 1<<20)
-	if _, err := io.WriteString(conn, head+strings.Repeat("x", sent)); err != nil {
-		t.Fatal(err)
-	}
+	conn, _ := startWebhookPOST(t, addr, "/webhook/github", map[string]string{
+		"Content-Type":        "application/json",
+		"X-GitHub-Delivery":   "d-holder",
+		"X-GitHub-Event":      "push",
+		"X-Hub-Signature-256": "sha256=00",
+	}, 1<<20, bytes.Repeat([]byte("x"), sent))
 	return conn
 }
 
@@ -249,30 +237,27 @@ func holdGitHubBody(t *testing.T, addr string, sent int) net.Conn {
 // sender goes away its delivery ends and gives its room back, and the same Slack event is
 // published.
 func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// serveWebhookRoutes).
+	t.Parallel()
 	const budget = 16 << 10
-	addr, publisher, refusals := serveWebhookRoutes(t, map[string]string{"ENVOY_WEBHOOK_BODY_BUDGET": strconv.Itoa(budget)})
+	const roomWait = 10 * time.Millisecond
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	addr, publisher, refusals := serveWebhookRoutes(t, budget,
+		webhook.WithSlackRoomWait(roomWait), webhook.WithSlackClock(slackClock))
 	holder := holdGitHubBody(t, addr, 4*budget)
 
 	// The sender's bytes reach the budget a moment after they are written, so a signed Slack
 	// request that publishes nothing (an app_rate_limited notice) is sent until one is refused.
 	notice := []byte(`{"type":"app_rate_limited","team_id":"T01234567","minute_rate_limited":1518467820}`)
-	var probe webhookAnswer
-	full := testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
-		probe = postWebhook(t, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), notice), notice)
-		return probe.status != http.StatusOK
+	ctx := testwait.Context(t)
+	probe := testwait.Until(t, "a Slack probe to be refused while a GitHub delivery holds the shared body budget", func() (webhookAnswer, bool) {
+		answer := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, slackClock.Now(), notice), notice)
+		return answer, answer.status != http.StatusOK
 	})
-	if !full {
-		t.Fatalf("every signed Slack request was answered 200 for 10 s while a GitHub sender held %d bytes of a %d-byte budget: the Slack route does not read against the budget the GitHub route does", 4*budget, budget)
-	}
+	wantWebhookBodyRefusal(t, "Slack probe", probe)
 
-	event := slackEvent("Ev-behind-a-full-budget")
-	refused := postWebhook(t, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), event), event)
-	t.Logf("slack behind the stalled GitHub sender: %d %q, Retry-After %q, after %s", refused.status, strings.TrimSpace(refused.body), refused.retryAfter, refused.took.Round(time.Millisecond))
-	if refused.status != http.StatusServiceUnavailable || refused.retryAfter == "" {
-		t.Fatalf("slack status = %d, Retry-After %q, want 503 with Retry-After", refused.status, refused.retryAfter)
-	}
+	event := []byte(slackEvent("Ev-behind-a-full-budget", "hello"))
+	refused := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, slackClock.Now(), event), event)
+	wantWebhookBodyRefusal(t, "Slack event", refused)
 
 	scrape := httptest.NewRecorder()
 	refusals.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -287,17 +272,23 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	}
 
 	_ = holder.Close()
-	var served webhookAnswer
-	if !testwait.Holds(listenerWaitBound(t), 50*time.Millisecond, func() bool {
-		served = postWebhook(t, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), event), event)
-		return served.status == http.StatusOK
-	}) {
-		t.Fatalf("slack status = %d %q the time this package gives a wait after the GitHub sender went away, want 200: its delivery kept its room", served.status, strings.TrimSpace(served.body))
-	}
+	testwait.Until(t, "Slack to answer 200 after the stalled GitHub delivery releases its room", func() (webhookAnswer, bool) {
+		served := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, slackClock.Now(), event), event)
+		return served, served.status == http.StatusOK
+	})
 	publisher.mu.Lock()
 	defer publisher.mu.Unlock()
 	if len(publisher.published) == 0 {
 		t.Fatal("the served Slack event published nothing")
+	}
+}
+
+// This response identifies errNoRoom, not a failed publish or an interrupted body read.
+func wantWebhookBodyRefusal(t *testing.T, delivery string, answer webhookAnswer) {
+	t.Helper()
+	if answer.status != http.StatusServiceUnavailable || answer.retryAfter == "" || answer.body != "webhook body budget full\n" {
+		t.Fatalf("%s: status %d, Retry-After %q, body %q; want the body-room refusal (503 with Retry-After)",
+			delivery, answer.status, answer.retryAfter, answer.body)
 	}
 }
 
@@ -308,11 +299,11 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
 	t.Run("set", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://127.0.0.1:1", "body-budget-set", "ENVOY_WEBHOOK_BODY_BUDGET=1048576")
+		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "body-budget-set", "ENVOY_WEBHOOK_BODY_BUDGET=1048576")
 		listener.WaitForOutput(t, "listener webhook body budget: 1048576 bytes (1.0 MiB) held at once across every webhook route")
 	})
 	t.Run("unset", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://127.0.0.1:1", "body-budget-unset")
+		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "body-budget-unset")
 		listener.WaitForOutput(t, "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route")
 	})
 	t.Run("refused", func(t *testing.T) {
@@ -321,7 +312,7 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 			"PORT=0",
 			"ENVOY_LISTEN_HOST=127.0.0.1",
 			"ENVOY_MACHINE_ID=body-budget-refused",
-			"NATS_URLS=nats://127.0.0.1:1",
+			"NATS_URLS=nats://" + testport.Refused(t),
 			"ENVOY_API_TOKEN=" + listenerTestToken,
 			"ENVOY_WEBHOOK_BODY_BUDGET=64MiB",
 		}
@@ -338,9 +329,9 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 // The GitHub and Slack routes are the control: they are served and open, and answer an unsigned
 // body 401, so the 404 is the path's own answer.
 func TestWithEveryWebhookProviderEnabledGhostWisprAnswers404(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// serveWebhookRoutes).
-	addr, publisher, _ := serveWebhookRoutes(t, nil)
+	t.Parallel()
+	addr, publisher, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget)
+	ctx := testwait.Context(t)
 	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261128090000","type":"summary_ready"}}`)
 	for _, tc := range []struct {
 		name    string
@@ -354,7 +345,7 @@ func TestWithEveryWebhookProviderEnabledGhostWisprAnswers404(t *testing.T) {
 		{name: "control: slack, unsigned", path: "/webhook/slack", want: http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := postWebhook(t, addr, tc.path, tc.headers, summary)
+			answer := postWebhook(t, ctx, addr, tc.path, tc.headers, summary)
 			t.Logf("%s answered %d %q", tc.path, answer.status, strings.TrimSpace(answer.body))
 			if answer.status != tc.want {
 				t.Errorf("status = %d %q, want %d", answer.status, strings.TrimSpace(answer.body), tc.want)
@@ -386,7 +377,7 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 			"PORT=0",
 			"ENVOY_LISTEN_HOST=127.0.0.1",
 			"ENVOY_MACHINE_ID=ghostwispr-webhook-refused",
-			"NATS_URLS=nats://127.0.0.1:1",
+			"NATS_URLS=nats://" + testport.Refused(t),
 			"ENVOY_API_TOKEN=" + listenerTestToken,
 			"ENVOY_WEBHOOKS=github,slack,ghostwispr",
 		}, secrets...)
@@ -396,7 +387,7 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 		}
 	})
 	t.Run("control: github and slack", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://127.0.0.1:1", "ghostwispr-webhook-control", append([]string{"ENVOY_WEBHOOKS=github,slack"}, secrets...)...)
+		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "ghostwispr-webhook-control", append([]string{"ENVOY_WEBHOOKS=github,slack"}, secrets...)...)
 		listener.WaitForOutput(t, `"msg":"envoy-listener listening"`)
 	})
 }

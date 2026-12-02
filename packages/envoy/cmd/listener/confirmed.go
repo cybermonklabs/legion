@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -97,7 +98,7 @@ func forwardWindow(ctx context.Context) time.Duration {
 // pauseBeforeRetry waits publishRetryPause, or until ctx ends, and reports whether the send has time
 // left for another attempt.
 func pauseBeforeRetry(ctx context.Context) bool {
-	return waitUnlessDone(ctx, publishRetryPause) == nil && ctx.Err() == nil
+	return clock.Real().Sleep(ctx, publishRetryPause) == nil && ctx.Err() == nil
 }
 
 // forwardAndWait forwards item to subject, under msgID as its Nats-Msg-Id when that is not empty,
@@ -149,7 +150,8 @@ func forwardRequest(item contracts.Envelope) string {
 // stream stored that forward for the holder's session consumer, or with the failure once
 // publishDeliveryWindow from arrived has passed, so its sender learns whether the message was kept
 // for its holder. No holder answers a receipt (startRoleForward), so the 200 is the stream's word
-// rather than the holder's. It publishes no delivery exception: the sender has the answer. Every
+// rather than the holder's. It publishes a delivery exception only behind its 404
+// (publishRefusalException). The sender has every other answer. Every
 // answer goes through record, the route's one line per request (request_record.go), and is then
 // settled: counted, and logged on the send's own delivery line.
 //
@@ -223,7 +225,7 @@ type roleSend struct {
 // did not answer fails closed to naming no holder rather than refusing a delivery that still happens.
 // A nil scope names result as it is, at no read's cost.
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
-	readCtx, cancel := withRoleHolderReadBound(s.ctx, s.d.clk())
+	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	shown, err := s.scope.holderConfirmed(readCtx, s.d.sessions, result)
 	if err != nil {
@@ -260,7 +262,7 @@ func (s *roleSend) settle(outcome sendOutcome) {
 		slog.String("reason", string(outcome)),
 		slog.String("dedupe_key", s.item.DedupeKey),
 		slog.Int("attempts", s.attempts),
-		slog.String("elapsed", time.Since(s.arrived).String()))
+		slog.String("elapsed", s.d.clk().Now().Sub(s.arrived).String()))
 }
 
 // delivered answers 200 with the envelope, the holder shown names and the state that holder's
@@ -306,7 +308,7 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 		err = mayBeOwnUnread{err}
 	}
 	if recipient != s.holder {
-		readCtx, cancel := withRoleHolderReadBound(ctx, s.d.clk())
+		readCtx, cancel := clock.WithShownTimeout(s.d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
 		cancel()
 		if namedErr != nil || !named {
@@ -338,10 +340,16 @@ func (s *roleSend) deliveredCopy(held contracts.Envelope, outcome sendOutcome) {
 	s.delivered(outcome, shown)
 }
 
-// noSourceSessionNotKept ends the error of the 404 a role send that names no source session gets
-// from a role with no live holder (requestRecord.refuseRoleNoSourceSession).
-const noSourceSessionNotKept = "; nothing was kept, because the publish names no source_session: " +
-	"a kept copy that no session took within its hour would expire with no notice to its sender"
+// noSourceSessionNotKept ends the error of the 404 a role publish that names no source session
+// gets from a role with no live holder (requestRecord.refuseRoleNoSourceSession), and
+// noSourceSessionSendNotKept the error of the same 404 to a send Dispatch marks with its role
+// (requestRecord.refuseRoleSendNoSourceSession).
+const (
+	noSourceSessionNotKept     = "; nothing was kept, because the publish " + noSourceSessionTellsNobody
+	noSourceSessionSendNotKept = "; nothing was kept, because the send " + noSourceSessionTellsNobody
+	noSourceSessionTellsNobody = "names no source_session: " +
+		"a kept copy that no session took within its hour would expire with no notice to its sender"
+)
 
 // keepTellsNobody reports whether a copy this send kept would expire with no word to anyone: the
 // send asks to be kept and its copy is bus.KeptCopyUnanswered, naming no source session and
@@ -547,7 +555,7 @@ func (s *roleSend) missConfirmed() bool {
 	if s.keepTellsNobody() {
 		return true
 	}
-	ctx, cancel := withRoleHolderReadBound(s.ctx, s.d.clk())
+	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	confirmed, err := resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	if err != nil {
@@ -843,11 +851,13 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
 	// envelope is kept as it is here (keepRoleMessage), and the holder that is handed it later
 	// reads the same stamp this send's own 202 names.
-	send.item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
-	firstCtx, cancelFirst := context.WithDeadline(ctx, arrived.Add(sendRequestBudget))
+	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+	budget, cancelBudget := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget))
+	firstCtx, cancelFirst := clock.WithShownDeadline(budget)
 	resolvedAt := d.delivery.now()
 	first, err := send.resolve(firstCtx)
 	cancelFirst()
+	cancelBudget()
 	if err != nil {
 		send.unresolved(err)
 		return

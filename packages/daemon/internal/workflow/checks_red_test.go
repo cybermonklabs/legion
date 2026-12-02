@@ -118,9 +118,10 @@ func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
 
 // A check run's name is CI's own text, so it can hold a NUL, which the store keeps as U+FFFD in
 // the head run's step. The listener redelivers a settlement under a new event id, and a head run
-// takes a redelivery as no step (classify's redundantSettlement), so that the redeliveries do not
-// use up the run's bound of steps: the redelivery of a settlement whose check name holds a NUL is
-// the same settlement as the step the store kept of it, and adds none.
+// takes a redelivery of one of its steps that changes nothing as no step (classify's
+// redundantSettlement), so that the redeliveries do not use up the run's bound of steps: the
+// redelivery of a settlement whose check name holds a NUL is the same settlement as the step the
+// store kept of it, and adds none.
 func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"

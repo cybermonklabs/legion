@@ -181,7 +181,7 @@ fetch_floor=104857600        # 100 MiB: a fetch row whose new pack is smaller ex
 # of which whose <tip>~K..<tip> objects take fetch_floor on the clone's disk makes the clone that
 # lacks them.
 fetch_ladder=(4096 6400 8192 12800)
-row_timeout=7200             # seconds any one measured command may run
+row_timeout=7200
 
 # The four pack settings and their values (R1), and git's defaults as c-git-rows forces them.
 # git 2.47.3 takes the suffixes k, m and g only, so the limit's 32 TiB is written in g.
@@ -336,7 +336,7 @@ group() {
   printf '%s' "$n$grouped"
 }
 
-verdict() { # verdict <name> <pass|fail|void> <got> <want> [why]
+verdict() {
   local name=$1 word=$2 got=${3//$'\n'/ } want=${4//$'\n'/ } why=${5:-} known=0 each
   why=${why//$'\n'/ }
   for each in "${expected[@]}"; do
@@ -364,7 +364,7 @@ verdict() { # verdict <name> <pass|fail|void> <got> <want> [why]
   esac
 }
 
-same() { # same <name> <got> <want>
+same() {
   if [ "$2" = "$3" ]; then verdict "$1" pass "$2" "$3"; else verdict "$1" fail "$2" "$3"; fi
 }
 
@@ -383,13 +383,13 @@ out=$scratch/rows
 results=$scratch/results.jsonl
 time_bin=""
 
-field() { # field <label> <jq path>: the value in the label's last result, "null" when absent
+field() {
   jq -r --arg label "$1" "select(.label == \$label) | ($2 | tostring)" "$results" 2> /dev/null | tail -n 1
 }
 
 has_result() { [ -n "$(field "$1" .label)" ]; }
 
-figures() { # figures <label>: one line of a row's figures, for a verdict's got
+figures() {
   printf 'exit %s, GNU time %s KiB, sampled %s KiB (pack %s KiB, anonymous %s KiB, %s pack mappings, %s resident, of %s files), wall %s s (%s); %s' \
     "$(field "$1" .exit)" "$(group "$(field "$1" .maxrss_kib)")" "$(group "$(field "$1" .sampled_total_kib)")" \
     "$(group "$(field "$1" .sampled_pack_kib)")" "$(group "$(field "$1" .sampled_anon_kib)")" \
@@ -548,7 +548,7 @@ git_control() {
   fi
 }
 
-measure() { # measure <label> [sampler options…] -- <command…>: one measured command, in this directory
+measure() {
   local label=$1
   shift
   python3 "$peak" --label "$label" --time-bin "$time_bin" --out-dir "$out" --results "$results" \
@@ -559,24 +559,24 @@ measure() { # measure <label> [sampler options…] -- <command…>: one measured
 # with the role's block left out, so no pin of the role's reaches a step that is not a row.
 setup_git() { env -u GIT_CONFIG_COUNT /usr/bin/git "$@"; }
 
-largest_pack_bytes() { # largest_pack_bytes <clone>: its largest pack's size, in bytes
+largest_pack_bytes() {
   local bytes
   bytes=$(find "$1/.git/objects/pack" -maxdepth 1 -name '*.pack' -printf '%s\n' 2> /dev/null | sort -n | tail -n 1)
   whole "$bytes" && echo "$bytes"
 }
 
-largest_pack_kib() { # largest_pack_kib <clone>: its largest pack's size, in KiB
+largest_pack_kib() {
   local bytes
   bytes=$(largest_pack_bytes "$1") && echo $((bytes / 1024))
 }
 
-common_dir() { # common_dir <workspace>: the git common dir git names for it, resolved
+common_dir() {
   local dir
   dir=$(setup_git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>&1) && dir=$(realpath -m "$dir")
   printf '%s' "$dir"
 }
 
-common_dir_matches() { # common_dir_matches <name> <workspace> <clone>: the guard, as a verdict
+common_dir_matches() {
   local got want
   got=$(common_dir "$2")
   want=$(realpath -m "$3/.git")
@@ -584,8 +584,8 @@ common_dir_matches() { # common_dir_matches <name> <workspace> <clone>: the guar
   [ "$got" = "$want" ]
 }
 
-copy_clone() { printf '%s' "$scratch/$1/repos/github.com/$owner/$name"; } # copy_clone <copy>
-copy_ws() { printf '%s' "$scratch/$1/workspaces/$owner/$name/${issue,,}"; } # copy_ws <copy>
+copy_clone() { printf '%s' "$scratch/$1/repos/github.com/$owner/$name"; }
+copy_ws() { printf '%s' "$scratch/$1/workspaces/$owner/$name/${issue,,}"; }
 
 # copy_root <to>: a copy of the provisioning root at <to>. The clone's objects/pack/* are hardlinks
 # of the original's, since git writes a pack once and never in place; every other file is copied
@@ -634,7 +634,7 @@ derived_figure() {
   fi
 }
 
-r10_figures() { # r10_figures <label> <derived figure>: one line of an R10 row's figures, for a verdict's got
+r10_figures() {
   printf 'exit %s, pack figure %s KiB (its largest sampled pack Rss), derived figure %s KiB (GNU time %s KiB less anonymous %s KiB and other file %s KiB); %s mappings of its largest pack file; wall %s s (%s); %s' \
     "$(field "$1" .exit)" "$(group "$(field "$1" .max_pack_kib)")" "$(group "${2:-unread}")" \
     "$(group "$(field "$1" .maxrss_kib)")" "$(group "$(field "$1" .max_anon_kib)")" \
@@ -1139,8 +1139,8 @@ if going; then
     find "$clone/.git/objects/pack" -maxdepth 1 -type f -printf '  %s %f\n' | sort -k2
     tracked=$(setup_git -C "$ws" ls-files --error-unmatch -- "$walk_file" 2>&1)
     same "setup walk file" "$tracked" "$walk_file"
-    # A role pushes to origin, so the leak guard reads only what origin's remote-tracking refs do
-    # not hold. The push rows go there too, with origin's push URL the daemon's copy of the clone.
+    # The leak guard reads the refs advertised by the push URL, the git daemon's copy of the clone.
+    # The push rows use that same URL.
     setup_git --git-dir="$clone/.git" config remote.origin.pushurl "git://127.0.0.1:$daemon_port/source.git"
   else
     stop "the workspace's git common dir is not its own clone's .git"
@@ -1572,7 +1572,7 @@ shim_rows() {
 # pushed keeps the commit each copy pushed, and authored, by <copy>/before, <copy>/after and
 # <copy>/operation, what the unmeasured adoptionArgs after the measured one showed.
 declare -A pushed=() authored=()
-jj_rows() { # jj_rows <copy> <workspace> <jj> <clone>
+jj_rows() {
   local copy=$1 dir=$2 jj=$3 shared=$4
   echo
   say "== the jj rows on the $copy copy, with $jj ($("$jj" --version 2>&1))"

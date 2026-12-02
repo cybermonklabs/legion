@@ -27,8 +27,9 @@ import (
 // (testwait.Context): a broker a loaded machine slows is waited for, and one that never answers
 // fails its test there, with the wait's own line. No span of its own stands between them, since
 // such a span says only how fast the machine was: the broker's own request deadline
-// (cmd/cipherd's requestDeadline, 45 s) is what bounds a handler, and a dial that cannot connect
-// fails at once whatever the deadline.
+// (cmd/cipherd's requestDeadline, 45 s), or a route's shorter bound (wire.ReleaseDeadline,
+// wire.RelayedDeadline, wire.OAuthDeadline), is what bounds a handler, and a dial that cannot
+// connect fails at once whatever the deadline.
 
 // Client drives one broker over genuine HTTP: every URL it builds, signs and sends names
 // PublicURL, while every connection it opens goes to one process's real bound address. It is what

@@ -364,6 +364,11 @@ agent-secrets result-grant -- dispatch result --project ACME --check BUNDLE-c1 \
   --verdict pass --commit "$GITHUB_SHA" --observed 'the command the job ran'
 ```
 
+A job records its result of a check of an issue's Verification document whose `ci_check` names
+the job the same way, with `dispatch result --issue KEY --check c1 --verdict pass --commit
+"$GITHUB_SHA"`; the rule entry `DISPATCH_RESULTS_TOKEN` then allows `POST` under
+`/api/v1/issues/` beside `/api/v1/projects/`.
+
 `result-grant` trades the job's GitHub identity at the broker's token endpoint for the proxy
 placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`),
 proving the trade with a key it makes in memory and never writes. It needs
@@ -525,15 +530,20 @@ granted at once reaches nobody and needs none.
 
 ```sh
 agent-secrets DEMO_API_KEY --reason "Deploy the example service" -- ./deploy.sh
+agent-secrets METADATA_READ=GCLOUD_READER_TOKEN --reason "Read project metadata" -- ./read.sh
 agent-secrets request DEMO_API_KEY --reason "Deploy" --ttl 1h
 agent-secrets status <request_id>
 agent-secrets self
 agent-secrets revoke <grant_id>
 ```
 
-In order: get a secret and run a command with it in its environment; ask without running
+In order: get a secret and run a command with it in its environment; put a value (or a placeholder
+of a kind that declares at most one variable) in another variable alone; ask without running
 anything; show a request's state; show this session's enrollment and live grants; end one of this
-session's grants.
+session's grants. For a secret behind the airlock, its placeholder goes in each variable its kind
+declares and in the variable of its own name where that name is a shell name. An AWS key pair
+fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
+from its slots and takes no `=VARIABLE`.
 
 From your own shell (outside every agent session), under this machine's login:
 

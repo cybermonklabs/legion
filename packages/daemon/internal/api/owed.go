@@ -221,13 +221,13 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     merger merges.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
-//     route's entry fence (entryFence) reads the same predicate (record.EntriesDiffer). A claim
-//     behind its entry owes nothing: the route refuses its completion HANDOFF_STALE_ENTRY
-//     wherever behindEntryClause gives a clause, and the daemon sends that entry's task itself
-//     (the delivery it already queued, the owed-entry repair, the silence sweep), so the claim
-//     stands level once a turn confirms that task. The entry read is the one the claim serves, not
-//     the one it was given (supervise.Claim.GivenEntry): a task queued and not yet confirmed
-//     leaves the claim behind for the route.
+//     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).
+//     A claim behind its entry owes nothing: the route refuses its completion
+//     HANDOFF_STALE_ENTRY wherever intake.BehindEntryClause gives a clause, and the daemon sends
+//     that entry's task itself (the delivery it already queued, the owed-entry repair, the
+//     silence sweep), so the claim stands level once a turn confirms that task. The entry read is
+//     the one the claim serves, not the one it was given (supervise.Claim.GivenEntry): a task
+//     queued and not yet confirmed leaves the claim behind for the route.
 //   - The row does not record the claim's completion of that entry (record.PhaseRow.Completed). A
 //     reviewer whose round waits for a review, or a merger whose completion the workflow recorded
 //     without moving the issue, owes nothing, and the daemon sends a level claim no entry's work.

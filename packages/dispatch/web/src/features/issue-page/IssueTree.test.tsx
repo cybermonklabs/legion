@@ -30,12 +30,18 @@ import * as Y from "yjs";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
-import { issueCoverageQuery, issueResultsQuery, referenceTargetsQuery } from "../../api/queries";
+import {
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+  referenceTargetsQuery,
+} from "../../api/queries";
 import type {
   Artifact,
   Comment,
@@ -52,12 +58,13 @@ import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import {
   type PublishedReferences,
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../refs/reference-names";
-import { buildDispatchReference, buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
@@ -115,7 +122,6 @@ import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
-import { issueAsksQuery } from "./useIssueTree";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
@@ -1455,7 +1461,7 @@ test("Home from a chip of the first row brings the row back on screen after the 
       1
     );
     // Scrolled by that much, the row stands whole inside the window.
-    const by = (scrolled.mock.calls[0]?.[0] as ScrollToOptions | undefined)?.top ?? 0;
+    const by = scrolled.mock.calls[0]?.[1] ?? 0;
     expect(off.top - by).toBeGreaterThanOrEqual(0);
     expect(off.bottom - by).toBeLessThanOrEqual(window.innerHeight);
   } finally {
@@ -1752,12 +1758,7 @@ test("Escape leaves the caret for the placement it was taken from, not the node'
 /** An Escape that ends an input-method composition, as the browser sends it to `target`. */
 function composingEscape(target: Element): void {
   target.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      isComposing: true,
-      key: "Escape",
-    })
+    new KeyboardEvent("keydown", { ...COMPOSING, bubbles: true, cancelable: true, key: "Escape" })
   );
 }
 
@@ -1765,8 +1766,9 @@ function composingEscape(target: Element): void {
 // composition acts on nothing: a reader typing in Japanese, Chinese or Korean in a row's editor
 // presses Escape to drop the candidate the input method shows, and that Escape is the input
 // method's. At 2ff6850a the editor's own Escape (`useNodeEditing.ts`'s `leave`) reads the key
-// alone, so it ends the editing and takes the caret out mid-word.
-test("an Escape that ends an input-method composition in a row's editor leaves the editing as it was", async () => {
+// alone, so it ends the editing and takes the caret out mid-word. A plain Escape after it ends the
+// editing, with the focus back on the row.
+test("an Escape that ends an input-method composition in a row's editor leaves the editing as it was, and a plain Escape ends it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const root = node({
@@ -1795,18 +1797,25 @@ test("an Escape that ends an input-method composition in a row's editor leaves t
   expect(document.activeElement, "an Escape that ended a composition moved the focus").toBe(
     focused
   );
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
+  );
+  expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
 });
 
 // Safari sends the Escape that ends a composition after the composition's end, unmarked -
 // `isComposing` false - with keyCode 229 (WebKit bug 165004), as the title's editor reads it
 // (`IssueTitleRow.tsx`): that Escape is the input method's as well, and leaves the editing and
-// the focus as they were.
-test("an Escape that ends an input-method composition in a row's editor, sent unmarked with keyCode 229, leaves the editing as it was", async () => {
+// the focus as they were. A plain Escape after it ends the editing, with the focus on the row.
+test("an Escape that ends an input-method composition in a row's editor, sent unmarked with keyCode 229, leaves the editing as it was, and a plain Escape ends it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await caretInStatement(user);
+  const row = editable.closest<HTMLElement>("[data-node-row]");
+  if (row === null) throw new Error("the statement's row does not hold the editor");
   await act(async () => {
-    pressIn(editable, "Escape", { isComposing: false, keyCode: 229 });
+    pressIn(editable, "Escape", KEY_CODE_229);
   });
   await nextFrame();
   expect(view.edited.at(-1), "an Escape that ended a composition ended the editing").toBe(
@@ -1816,6 +1825,11 @@ test("an Escape that ends an input-method composition in a row's editor, sent un
     document.activeElement === editable,
     "an Escape that ended a composition moved the focus"
   ).toBe(true);
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
+  );
+  expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
 });
 
 // A press on another row while a row is edited ends the editing once the press is over, as Tab
@@ -2426,7 +2440,7 @@ test("the row's editor opens at the node's block, in a box that ends at the foot
     );
     expect(scrolled, "the page did not bring the low row's box on screen").toHaveBeenCalledTimes(1);
     expect(
-      (scrolled.mock.calls[0]?.[0] as ScrollToOptions | undefined)?.top ?? 0,
+      scrolled.mock.calls[0]?.[1] ?? 0,
       "the page did not bring the low row's box over the foot"
     ).toBeGreaterThanOrEqual(layout.stands + cap - floor);
   } finally {
@@ -2475,7 +2489,7 @@ test("a low row whose body stands under its editor's box takes half the room the
     );
     expect(page.scrolled, "the page did not bring the low row on screen").toHaveBeenCalledTimes(1);
     expect(
-      (page.scrolled.mock.calls[0]?.[0] as ScrollToOptions | undefined)?.top ?? 0,
+      page.scrolled.mock.calls[0]?.[1] ?? 0,
       "the page did not bring the low row's body over the foot"
     ).toBeGreaterThanOrEqual(layout.stands + cap + layout.below - page.floor);
   } finally {
@@ -4091,11 +4105,11 @@ test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the lett
 
 // While the reader composes with an input method, the input method holds the caret, and
 // ProseMirror reads the page itself as the composition starts and as it ends: the row has the
-// editor read no caret for a key pressed in a composition - the `Process` a browser sends for a key
-// the input method takes, or any key with `isComposing` - and reads it first for a key pressed
-// after, as for Backspace. The case makes the move and the delete the browser would, as the
-// Backspace case above does.
-test("a key pressed in a composition has the row's editor read no caret, and Backspace after it does", async () => {
+// editor read no caret for an input method's key (`inputMethodKey`) - any key with `isComposing`,
+// or one sent unmarked with keyCode 229, as Safari sends the key that ends a composition (WebKit
+// bug 165004) - and reads it first for a plain key pressed after, as for Backspace. The case makes
+// the move and the delete the browser would, as the Backspace case above does.
+test("an input method's key has the row's editor read no caret, and a plain Backspace after it does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user, liveBlocks(heading("r1", 2, "YA heading")));
@@ -4117,8 +4131,10 @@ test("a key pressed in a composition has the row's editor read no caret, and Bac
     window.getSelection()?.collapse(words, 1);
     expect(ownOffset(), "the editor read the move before the browser reported it").toBe(0);
     for (const [key, modifiers] of [
-      ["Process", { keyCode: 229 }],
-      ["a", { isComposing: true }],
+      ["Process", KEY_CODE_229],
+      ["a", COMPOSING],
+      ["Backspace", COMPOSING],
+      ["Backspace", KEY_CODE_229],
     ] as const) {
       reports = 0;
       pressIn(editable, key, modifiers);
@@ -4414,17 +4430,18 @@ test("Shift+Tab from the row's editor goes to the row past a control another blo
 
 // A Tab pressed in an input method's composition is the input method's - marked `isComposing`,
 // or unmarked with keyCode 229 as Safari sends the key that ends one - and ends no editing: the
-// focus stays in the row's editor, and the row keeps its editing.
+// focus stays in the row's editor, and the row keeps its editing. A plain Tab after it leaves the
+// editor's box for the first tab stop after it, and ends the editing.
 test.each([
-  ["isComposing", { isComposing: true }],
-  ["keyCode 229", { isComposing: false, keyCode: 229 }],
+  ["isComposing", COMPOSING],
+  ["keyCode 229", KEY_CODE_229],
 ] as const)(
-  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were",
+  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a plain Tab ends the editing",
   async (_mark, modifiers) => {
     setViewport(1440);
     const user = userEvent.setup();
     const { editable, view } = await caretInStatement(user);
-    controlOutside();
+    const outside = controlOutside();
     await act(async () => {
       pressIn(editable, "Tab", modifiers);
     });
@@ -4435,6 +4452,16 @@ test.each([
     ).toBe(true);
     expect(view.edited.at(-1), "a Tab pressed in a composition ended the editing").toBe(
       "artifact-spec"
+    );
+    await act(async () => {
+      pressIn(editable, "Tab");
+    });
+    expect(
+      document.activeElement === outside.control,
+      "a plain Tab did not leave the row's editor for the first tab stop after its box"
+    ).toBe(true);
+    await waitFor(() =>
+      expect(view.edited.at(-1), "a plain Tab did not end the editing").toBeUndefined()
     );
   }
 );
@@ -6095,8 +6122,8 @@ test("a zoom into a row taller than the window places its crumb line, and the ro
         ? new DOMRect(0, 42 - scrolledTo, 18, 24)
         : new DOMRect();
   });
-  const scrolled = spyOn(window, "scrollBy").mockImplementation(((options: ScrollToOptions) => {
-    scrolledTo += options.top ?? 0;
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    scrolledTo += y;
   }) as typeof window.scrollBy);
   const sizes = sizesByHand();
   const published = document.documentElement.style;
@@ -6211,8 +6238,8 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
       ? new DOMRect(0, given.top - scrolledTo, 800, given.height)
       : new DOMRect();
   });
-  const scrolled = spyOn(window, "scrollBy").mockImplementation(((options: ScrollToOptions) => {
-    scrolledTo += options.top ?? 0;
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    scrolledTo += y;
   }) as typeof window.scrollBy);
   const sizes = sizesByHand();
   try {
@@ -6237,7 +6264,7 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
     expect(
       scrolled,
       "the key back out of the row . zoomed into left that row off screen"
-    ).toHaveBeenCalledWith({ top: 2000 + 40 + CLEARANCE });
+    ).toHaveBeenCalledWith(0, 2000 + 40 + CLEARANCE);
 
     // The rows above it grow by 500 px more, which puts it below the window's foot again.
     given = { ...given, top: given.top + 500 };
@@ -6245,7 +6272,7 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
     expect(
       scrolled,
       "the row was not held on screen as the rows above it grew"
-    ).toHaveBeenLastCalledWith({ top: 500 });
+    ).toHaveBeenLastCalledWith(0, 500);
 
     // `,` from the reply under the first comment's zoom moves the focus to the first comment,
     // a row taller than the window, which places itself once: at its top just under the band.
@@ -6267,7 +6294,7 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
     await waitFor(() => expect(view.container.querySelector("[data-crumb]")).toBeNull());
     expect(focusedRow(view.container)).toBe("comment-1");
     expect(scrolled, "the row , moved the focus to was placed twice").toHaveBeenCalledTimes(1);
-    expect(scrolled).toHaveBeenCalledWith({ top: window.innerHeight + 2000 - CLEARANCE });
+    expect(scrolled).toHaveBeenCalledWith(0, window.innerHeight + 2000 - CLEARANCE);
   } finally {
     sizes.restore();
     boxes.mockRestore();
@@ -6294,8 +6321,8 @@ test(", from a row under the zoom's root places the root's row alone, not the ro
     const top = this.matches("[data-node-row]") ? tops[this.dataset.nodeId ?? ""] : undefined;
     return top === undefined ? new DOMRect() : new DOMRect(0, top - scrolledTo, 800, 40);
   });
-  const scrolled = spyOn(window, "scrollBy").mockImplementation(((options: ScrollToOptions) => {
-    scrolledTo += options.top ?? 0;
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    scrolledTo += y;
   }) as typeof window.scrollBy);
   try {
     const view = renderTree(twoCommentsTree());
@@ -6322,7 +6349,7 @@ test(", from a row under the zoom's root places the root's row alone, not the ro
     expect(
       scrolled,
       "the zoom out brought on screen the row the focus left, not the row it is on"
-    ).toHaveBeenCalledWith({ top: 2000 + 40 + CLEARANCE });
+    ).toHaveBeenCalledWith(0, 2000 + 40 + CLEARANCE);
   } finally {
     boxes.mockRestore();
     scrolled.mockRestore();
@@ -6354,8 +6381,8 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
       ? new DOMRect(0, top + 8 - scrolledTo, 18, 24)
       : new DOMRect();
   });
-  const scrolled = spyOn(window, "scrollBy").mockImplementation(((options: ScrollToOptions) => {
-    scrolledTo += options.top ?? 0;
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    scrolledTo += y;
   }) as typeof window.scrollBy);
   try {
     for (const width of [1440, 390]) {
@@ -6403,7 +6430,7 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
       expect(
         scrolled,
         `at ${width} px the zoom out to the thread left the reply's row off screen`
-      ).toHaveBeenCalledWith({ top: 2000 + 40 + CLEARANCE });
+      ).toHaveBeenCalledWith(0, 2000 + 40 + CLEARANCE);
 
       // The issue's crumb zooms out to the whole outline, which draws no crumb line.
       await press(KEY);
@@ -6415,7 +6442,7 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
       expect(
         scrolled,
         `at ${width} px the zoom out to the issue left the reply's row off screen`
-      ).toHaveBeenCalledWith({ top: 2000 + 40 + CLEARANCE });
+      ).toHaveBeenCalledWith(0, 2000 + 40 + CLEARANCE);
       view.unmount();
     }
   } finally {
@@ -6451,8 +6478,8 @@ test("a press on a crumb keeps the row the reader is on drawn and focused where 
       ? new DOMRect(0, placed.top + 8 - scrolledTo, 18, 24)
       : new DOMRect();
   });
-  const scrolled = spyOn(window, "scrollBy").mockImplementation(((options: ScrollToOptions) => {
-    scrolledTo += options.top ?? 0;
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    scrolledTo += y;
   }) as typeof window.scrollBy);
   try {
     for (const width of [1440, 390]) {
@@ -6521,7 +6548,7 @@ test("a press on a crumb keeps the row the reader is on drawn and focused where 
       expect(
         scrolled,
         `at ${width} px the zoom out to the issue left the reply's row off screen`
-      ).toHaveBeenCalledWith({ top: 2000 + 40 + CLEARANCE });
+      ).toHaveBeenCalledWith(0, 2000 + 40 + CLEARANCE);
 
       // `.` on the reply, which opens the first comment above it, then `j` to the reply under it:
       // the thread's crumb zooms out to the first comment, the reply drawn there as its child.
@@ -6544,7 +6571,7 @@ test("a press on a crumb keeps the row the reader is on drawn and focused where 
       expect(
         scrolled,
         `at ${width} px the zoom out to the thread left the reply's reply off screen`
-      ).toHaveBeenCalledWith({ top: 2000 + 40 + CLEARANCE });
+      ).toHaveBeenCalledWith(0, 2000 + 40 + CLEARANCE);
       view.unmount();
     }
   } finally {
@@ -6613,7 +6640,7 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
     expect(
       scrolled,
       "the row the focus is in was not brought back on screen as the page grew"
-    ).toHaveBeenCalledWith({ top: 448 });
+    ).toHaveBeenCalledWith(0, 448);
   } finally {
     sizes.restore();
     boxes.mockRestore();
@@ -6993,7 +7020,7 @@ test("the open question the page opens on is held on screen as the page grows, u
     scrolled.mockClear();
     await sizes.resized(document.body);
     // Its foot is brought 8 px clear of the screen's (`identity-block.ts`'s `bringOnScreen`).
-    expect(scrolled).toHaveBeenCalledWith({ top: 436 });
+    expect(scrolled).toHaveBeenCalledWith(0, 436);
 
     // A wheel is the reader taking over: the page grows on and moves them no more.
     await act(async () => window.dispatchEvent(new Event("wheel")));
@@ -7273,7 +7300,7 @@ test("the question the opening unfolded again after its answer keeps the focus t
     expect(
       scrolled,
       "the question's row the answer unfolded again was not held on screen"
-    ).toHaveBeenCalledWith({ top: 436 });
+    ).toHaveBeenCalledWith(0, 436);
 
     tree.redraw(
       node({
@@ -7880,7 +7907,7 @@ test("the first row the page opens on scrolls nothing, and the first j places th
     await waitFor(() => expect(focusedRow(container)).toBe("comment-2"));
     expect(scrolled).toHaveBeenCalledTimes(1);
     // Scrolled by that much, the second row stands whole inside the window.
-    const by = (scrolled.mock.calls[0]?.[0] as ScrollToOptions | undefined)?.top ?? 0;
+    const by = scrolled.mock.calls[0]?.[1] ?? 0;
     expect(second.top - by).toBeGreaterThanOrEqual(0);
     expect(second.bottom - by).toBeLessThanOrEqual(window.innerHeight);
   } finally {

@@ -30,7 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -70,15 +70,21 @@ const (
 	readerPodUID  = "pod-uid-reader"
 	// exchangeRepository is the repository both workflow settings list here: releaseWorkflow on
 	// refs/heads/main, an exact BROKER_EXCHANGE_WORKFLOWS entry whose runs write project for
-	// person, and resultsWorkflow on every branch one segment below refs/heads/, the
-	// BROKER_EXCHANGE_RESULT_WORKFLOWS entry whose runs write only project's results, under
-	// resultsSession. resultsBranch is the branch a run of it was started on, at commitSHA.
+	// person, and resultsWorkflow, taken at resultsWorkflowRef, the repository's default branch,
+	// on every branch one segment below refs/heads/, the BROKER_EXCHANGE_RESULT_WORKFLOWS entry
+	// whose runs write only project's results, under resultsSession. resultsBranch is the branch a
+	// run of it was started on, at commitSHA, by resultsCaller, the workflow on that branch that
+	// calls resultsWorkflow at resultsWorkflowRef, and workflowSHA is the commit of the called file
+	// whose jobs the run ran (job_workflow_sha).
 	exchangeRepository = "example-org/example-repo"
 	releaseWorkflow    = ".github/workflows/release.yaml"
 	resultsWorkflow    = ".github/workflows/ci-results.yaml"
+	resultsWorkflowRef = "refs/heads/main"
+	resultsCaller      = ".github/workflows/ci.yaml"
 	resultsSession     = "ci-results:" + exchangeRepository + "/" + resultsWorkflow
 	resultsBranch      = "refs/heads/topic"
 	commitSHA          = "0123456789abcdef0123456789abcdef01234567"
+	workflowSHA        = "89abcdef0123456789abcdef0123456789abcdef"
 	// enrolmentAudience is what a pod's enrolment token and a listed caller's own token carry;
 	// exchangeAudience is what a token presented to the exchange must carry, and workflowAudience
 	// what a GitHub workflow run's would. A token minted for one is not spendable at another.
@@ -613,7 +619,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	db := connectToBroker(t, databaseURL)
 	binary := buildBroker(t)
 	key := proofKey(t)
-	oldPrincipal, movedPrincipal := exchange.AccountPrincipal(podAccount), exchange.AccountPrincipal(pairedPodAccount)
+	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 	// Each account's one pod, which its deployment's daemon registers for the name before it
 	// trades under it.
 	podUIDs := map[string]string{podAccount: "pod-uid-old", pairedPodAccount: "pod-uid-moved", listedAccount: "pod-uid-unpaired"}
@@ -716,7 +722,7 @@ func TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant(t *test
 	if status != http.StatusOK || body["access_token"] == nil {
 		t.Fatalf("the moved account's pod trading under %s = %d %v, want 200 with an access token: a paired account takes the name its pair holds", pairedSession, status, body)
 	}
-	movedPrincipal := exchange.AccountPrincipal(pairedPodAccount)
+	movedPrincipal := kubernetes.Principal(pairedPodAccount)
 	if holder, _ := sessionHolder(t, rig.db, pairedSession); holder != movedPrincipal {
 		t.Fatalf("after the trade the name %s is held by %q, want the moved account %q", pairedSession, holder, movedPrincipal)
 	}
@@ -751,7 +757,7 @@ func TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds(t *testing.T) {
 
 	t.Log("--- before any exchange, the old account's pod enrols under the name the read entry fixes")
 	paired.pods.enroll(paired.launcher, "pod-uid-old", podAccount, readerSession)
-	held := exchange.AccountPrincipal(podAccount)
+	held := kubernetes.Principal(podAccount)
 	if holder, fixed := sessionHolder(t, paired.db, readerSession); holder != held || fixed {
 		t.Fatalf("after the old account's enrolment the name %s is held by %q (the configuration's hold: %t), want %q, an ordinary claim", readerSession, holder, fixed, held)
 	}
@@ -1044,13 +1050,30 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 }
 
 // mintRunToken is a GitHub workflow run's token for the exchange: a run of workflowPath of
-// exchangeRepository on gitRef, run run of its workflow, carrying the claims GitHub puts in every
-// run's token, the run's commit, attempt, runner and the check run of its job among them. Each
-// call mints a fresh jti, as a run does: the exchange accepts one once.
+// exchangeRepository on gitRef whose job is written in that workflow, run run of its workflow
+// (mintCalledRunToken).
 func mintRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, workflowPath, gitRef, run string) string {
 	t.Helper()
-	now := time.Now()
 	runRef := exchangeRepository + "/" + workflowPath + "@" + gitRef
+	return mintCalledRunToken(t, github, key, runRef, runRef, gitRef, run)
+}
+
+// mintResultRunToken is the token of a run on gitRef whose job is the result entry's:
+// resultsCaller on gitRef calls resultsWorkflow at resultsWorkflowRef (mintCalledRunToken).
+func mintResultRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, gitRef, run string) string {
+	t.Helper()
+	return mintCalledRunToken(t, github, key, exchangeRepository+"/"+resultsCaller+"@"+gitRef,
+		exchangeRepository+"/"+resultsWorkflow+"@"+resultsWorkflowRef, gitRef, run)
+}
+
+// mintCalledRunToken is a GitHub workflow run's token for the exchange: a run of exchangeRepository
+// on gitRef that entered through workflowRef and whose job is written in jobRef, at its commit
+// workflowSHA, run run of its workflow, carrying the claims GitHub puts in every run's token, the
+// run's commit, attempt, runner and the check run of its job among them. Each call mints a fresh
+// jti, as a run does: the exchange accepts one once.
+func mintCalledRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, workflowRef, jobRef, gitRef, run string) string {
+	t.Helper()
+	now := time.Now()
 	return github.Mint(t, key, map[string]any{
 		"iss":                github.URL(),
 		"sub":                "repo:" + exchangeRepository + ":ref:" + gitRef,
@@ -1059,8 +1082,9 @@ func mintRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, work
 		"exp":                now.Add(5 * time.Minute).Unix(),
 		"jti":                "run-" + run + "-" + strconv.FormatInt(now.UnixNano(), 10),
 		"repository":         exchangeRepository,
-		"workflow_ref":       runRef,
-		"job_workflow_ref":   runRef,
+		"workflow_ref":       workflowRef,
+		"job_workflow_ref":   jobRef,
+		"job_workflow_sha":   workflowSHA,
 		"ref":                gitRef,
 		"sha":                commitSHA,
 		"event_name":         "push",

@@ -150,6 +150,7 @@ const watchAnswerSettle = time.Second
 // consumer only, which answers the watch before its own create is sent, and must not leave the
 // watcher that create then builds running with nobody holding it.
 func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testing.T) {
+	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in startHeldWatch).
 	bucketKeys := "$KV." + watchRefusalBucket + "."
 	other := watchRefusalCreate("unrelated", bucketKeys+"denied")
 	for _, watch := range []struct {
