@@ -305,11 +305,18 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 		defer mu.Unlock()
 		asked++
 		w.Header().Set("Content-Type", "application/json")
-		if !routed || req.Method != http.MethodPut || req.URL.Path != route {
+		if !routed || req.Method != http.MethodPut || (req.URL.Path != route && req.URL.Path != route+"/commit-set") {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"code": "NOT_FOUND", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v1 lists every route",
 			})
+			return
+		}
+		// The record names its commits, which the record's commits route takes after the record
+		// (TestAnOlderDispatchKeepsTheRowWaiting holds that route's own wait); a Dispatch that
+		// serves the step route here serves that one too.
+		if req.URL.Path == route+"/commit-set" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
 			return
 		}
 		var write dispatch.StepWrite
@@ -578,14 +585,15 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 // Client.PutStepRating), and its experiment (record.StepExperiment) to the experiment route's
 // (dispatch.StepExperiment, Client.PutStepExperiment). So a field added to one alone fails here or
 // stops the build. The record's two commits and a fix's check (StartCommit, EndCommit, FixCheck)
-// are no field of the step write either. The fixtures are the writes production makes, to a
-// value in every field between them, which a new field must get in the write that carries it: the
-// end of a step carries every field but the rating, and the retro's rating (workflow's rateRetro)
-// carries the step's identity and the rating. A third fixture is the end of a step with no call,
-// whose empty list of answers must reach the write as an empty list, not as nil. Each, as the
-// write of an issue a draw put in an experiment, carries the experiment and the variant. The run
-// (outbox.run) sends each to its own route and then its pair to the experiment route, and each
-// write carries its own record's value of each field.
+// are no field of the step write either: they go to Dispatch on a route of their own. The
+// fixtures are the writes production makes, to a value in every field between them, which a new
+// field must get in the write that carries it: the end of a step carries every field but the
+// rating, and the retro's rating (workflow's rateRetro) carries the step's identity and the
+// rating. A third fixture is the end of a step with no call, whose empty list of answers must
+// reach the write as an empty list, not as nil. Each, as the write of an issue a draw put in an
+// experiment, carries the experiment and the variant. The run (outbox.run) sends each to its own
+// route, the commits a record names to the commits route, and then its pair to the experiment
+// route, and each write carries its own record's value of each field.
 func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	recordType, writeType := reflect.TypeFor[record.StepRecord](), reflect.TypeFor[dispatch.StepWrite]()
