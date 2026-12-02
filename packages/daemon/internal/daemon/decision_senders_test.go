@@ -63,6 +63,9 @@ var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).ranUnreported": "it reads only whether the role's row holds an entry's task, the " +
 		"durable mark that the role started its step in this run (main's #5463), to decide whether a late completion reports " +
 		"that run, and sends no text",
+	"(*" + senderModule + "workflow.Engine).tellStepsOfFix": "it reads only whether each other step's row holds an entry's task, " +
+		"the mark that the step was handed work in this run, to decide whether that step is told of a fix that started, and " +
+		"sends no stored text",
 	senderModule + "workflow.namingTheReviewRound": "it reads only whether the reviewer's row holds an entry's task, to name that " +
 		"entry's number in a reviewer's round sentences; it sends no stored text, and a reviewer's task names no person's review " +
 		"of a design document",
