@@ -908,11 +908,11 @@ func (s *server) readMyReplyRows(
 // answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
 // by somebody else is its ask's answer, from that answer as the ask's node holds it
 // (askAnswerRead), as every read of an answer reads it (R3): kind answer, the answerer as its
-// author, and the answer's options and then its text, joined by " - ", as its first line, cut as
-// the page cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
-// whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
-// a reply with no author and no line. It is a statement of its own, over the asks of those rows
-// alone, rather than a lateral of the page's: the node's facts are read through one text
+// author, and the answer's one line (model.AskAnswer.Line) as its first line, cut as the page cuts
+// every other first line (refs.FirstLine), so no reference is cut in half. A row whose ask holds
+// no answer as its node holds it keeps the reply the page's statement read for it, a reply with
+// no author and no line. It is a statement of its own, over the asks of those rows alone, rather
+// than a lateral of the page's: the node's facts are read through one text
 // (asks.NodeAnswerTuples), whose relations and values no one index orders, and the page's plan is
 // held to sorting nothing (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's
 // transaction, so it reads the snapshot the page read.
@@ -947,14 +947,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 		reply := &read[rowOf[id]].Reply
 		reply.Kind = "answer"
 		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
-		var line []string
-		if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
-			line = append(line, selected)
-		}
-		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
-			line = append(line, *ask.Answer.Text)
-		}
-		reply.FirstLine = refs.FirstLine(strings.Join(line, " - "), origins)
+		reply.FirstLine = refs.FirstLine(ask.Answer.Line(), origins)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)

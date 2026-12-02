@@ -23,17 +23,13 @@ const (
 	AskAnswerPart   = "answer"
 )
 
-// askOptionJoin stands between an option's label and its description in the option's part text,
-// and askAnswerJoin between the labels an answer selected and the text it was given.
-const (
-	askOptionJoin = " — "
-	askAnswerJoin = " - "
-)
+// askOptionJoin stands between an option's label and its description in the option's part text.
+const askOptionJoin = " — "
 
 // AskParts is the parts of the ask in order: its question, then each option in the ask's row
 // order, then its current answer, which it has only while the ask holds one. A part's text is the
 // ask row's own text: the question, an option as "<label> — <description>" or its label alone,
-// and the answer as askAnswerText renders it.
+// and the answer as its one line (model.AskAnswer.Line).
 //
 // A part's identity hash, which the ids align on (itemblocks.Align), is salted with the part's
 // type: itemblocks.matchKey matches on the hash alone, so an option whose text is the question's
@@ -73,12 +69,12 @@ func askPart(partType, partText string) itemblocks.Block {
 	return itemblocks.Block{Type: partType, Text: partText, Hash: itemblocks.Hash(partType + "\n" + partText)}
 }
 
-// askAnswerPart is the ask's answer part: its text is the answer alone (askAnswerText), where its
-// identity hash is salted with the answerer too, so an answer another person gives is a part of
-// its own and no part records a maker who did not make it. The maker the part row keeps is
-// askPartMakers'.
+// askAnswerPart is the ask's answer part: its text is the answer alone, as its one line
+// (model.AskAnswer.Line), where its identity hash is salted with the answerer too, so an answer
+// another person gives is a part of its own and no part records a maker who did not make it. The
+// maker the part row keeps is askPartMakers'.
 func askAnswerPart(answer model.AskAnswer) itemblocks.Block {
-	part := askPart(AskAnswerPart, askAnswerText(answer))
+	part := askPart(AskAnswerPart, answer.Line())
 	part.Hash = itemblocks.Hash(AskAnswerPart + "\n" + answer.User + "\n" + part.Text)
 	return part
 }
@@ -90,25 +86,6 @@ func askOptionText(option model.AskOption) string {
 		return option.Label
 	}
 	return option.Label + askOptionJoin + option.Description
-}
-
-// askAnswerText is an answer's part text, the one line an ask.answered event's summary renders it
-// as (outbox.askAnswerText): the labels it selected, ", " between them, then " - " and the text
-// it was given, with either half alone when the other is empty.
-func askAnswerText(answer model.AskAnswer) string {
-	selected := strings.Join(answer.Selected, ", ")
-	written := ""
-	if answer.Text != nil {
-		written = *answer.Text
-	}
-	switch {
-	case written == "":
-		return selected
-	case selected == "":
-		return written
-	default:
-		return selected + askAnswerJoin + written
-	}
 }
 
 // askPartMakers is the maker each part records in ask_blocks.made_by, in AskParts' order: null

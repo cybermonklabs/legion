@@ -2014,33 +2014,23 @@ func payloadStrings(payload any, key string) []string {
 	return found
 }
 
-// askAnswerText renders an ask's answer as one line: the text alone, the selected options
-// alone, or "<options> - <text>" when a human did both (the same rendering the TS delivery uses).
+// askAnswerText is the answer an ask.answered payload carries, as its one line
+// (model.AskAnswer.Line). The payload is the event as the outbox decoded it from the log, so its
+// answer is read again through the decoder every reader of an answer shares, which reads a null
+// selected, as an answer written before answers stored an empty list holds, as none. A payload
+// whose answer is absent, or does not decode as an answer, has no line.
 func askAnswerText(payload any) string {
 	values, ok := payload.(map[string]any)
 	if !ok {
 		return ""
 	}
-	answer, ok := values["answer"].(map[string]any)
-	if !ok {
+	encoded, err := json.Marshal(values["answer"])
+	if err != nil {
 		return ""
 	}
-	var selected []string
-	if options, ok := answer["selected"].([]any); ok {
-		for _, option := range options {
-			if label, ok := option.(string); ok {
-				selected = append(selected, label)
-			}
-		}
+	var answer model.AskAnswer
+	if err := json.Unmarshal(encoded, &answer); err != nil {
+		return ""
 	}
-	text, _ := answer["text"].(string)
-	joined := strings.Join(selected, ", ")
-	switch {
-	case text == "":
-		return joined
-	case joined == "":
-		return text
-	default:
-		return joined + " - " + text
-	}
+	return answer.Line()
 }
