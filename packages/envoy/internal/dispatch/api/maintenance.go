@@ -57,17 +57,16 @@ func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	resumeDeliveries func(context.Context) error,
 ) {
+	ctx = store.WithSystemWork(ctx)
 	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries)
 }
 
 // runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
-// moves a fake to the next tick rather than shortening the interval. It marks ctx as the server's
-// own work, as RunMaintenanceSweep says, so a test that calls it runs the passes as the server does.
+// moves a fake to the next tick rather than shortening the interval.
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	resumeDeliveries func(context.Context) error,
 ) {
-	ctx = store.WithSystemWork(ctx)
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		maintenancePass(ctx, pool, resumeDeliveries)
 	})

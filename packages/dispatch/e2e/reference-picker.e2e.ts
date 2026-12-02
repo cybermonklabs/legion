@@ -761,8 +761,9 @@ test("the keyboard keeps each option inside the scrollable picker", async ({ bro
   }
 });
 
-// SLOW(>=2s): a project, an issue and a priority, then the three pages that hold the five boxes
-// the writing list leaves without a picker, each written into at every door.
+// SLOW(>=2s): a project, an issue and a priority, then the four pages that hold the seven boxes
+// the writing list leaves without a picker, each written into at every door; Settings' group
+// members box for an existing group needs a group, which the test makes there.
 test("each box the writing list leaves without a picker opens none at any door", async ({
   browser,
 }) => {
@@ -815,6 +816,24 @@ test("each box the writing list leaves without a picker opens none at any door",
     const issueTitle = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expectNone("issue-title", issueTitle);
     await page.keyboard.press("Escape");
+
+    await page.goto("/settings#groups-heading");
+    const groups = page.getByRole("region", { name: "Groups", exact: true });
+    const newMembers = groups.getByRole("textbox", {
+      name: "Member emails (separate with commas or lines)",
+    });
+    await expectNone("access-group-create-members", newMembers);
+    await groups.getByRole("textbox", { name: "Group name" }).fill("release-reviewers");
+    await newMembers.fill("riley@example.test");
+    await groups.getByRole("button", { name: "New group" }).click();
+    const group = groups.getByRole("row").filter({
+      has: page.getByRole("rowheader", { name: "release-reviewers", exact: true }),
+    });
+    await group.getByRole("button", { name: "Edit members" }).click();
+    await expectNone(
+      "access-group-edit-members",
+      groups.locator("[data-access-group-edit-members]")
+    );
 
     // Every box whose rows the list leaves all without a picker is reached here, but Threads'
     // two, which issue-page-threads.e2e.ts reaches with the rest of Threads.

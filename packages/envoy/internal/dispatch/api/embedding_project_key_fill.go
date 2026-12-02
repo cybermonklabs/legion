@@ -82,14 +82,13 @@ const embeddingProjectKeyFillRetry = 5 * time.Minute
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
 // statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases) {
+	ctx = store.WithSystemWork(ctx)
 	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases)
 }
 
 // runEmbeddingProjectKeyFillOn is RunEmbeddingProjectKeyFill with its wait between tries on c, so
-// a test moves a fake to the next try. It marks ctx as the server's own work, as
-// RunEmbeddingProjectKeyFill says, so a test that calls it fills as the server does.
+// a test moves a fake to the next try.
 func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
-	ctx = store.WithSystemWork(ctx)
 	for {
 		finished, gone := false, false
 		duty.Exclusive(ctx, nil, leases, embeddingProjectKeyFillLease, time.Time{}, 0, func(ctx context.Context) {
