@@ -2294,10 +2294,12 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
     // opened to edit - and the Comments tab's box, which the selection bar's Comment opens. An
     // edit box opens holding the comment's words, and its Save refuses an empty draft and no
     // other (`conversation/MentionComposer.tsx`'s `draftRefusal`: words left as they were are no
-    // refusal), so each edit box is emptied first and read with an empty draft's reason. None of
-    // these places is among the states above, so each is read once on load too, once the page's
-    // reads have gone quiet: Details reads its parts as it opens, and a reading taken while one
-    // is out reads that part's loading line.
+    // refusal), so each edit box is emptied first and read with an empty draft's reason. Each
+    // place is read once on load too, once the page's reads have gone quiet: Threads' record is
+    // none of the states above, and the spec opened is read again with the comment the row has
+    // anchored on it since. The spec is read before Details opens, since Details draws its parts
+    // in answer to the press that opens it, a handoff's loading line among them
+    // (`issue-page/HistoryHandoff.tsx`), and a load draws none of that.
     const anchored = await createComment(seeded.key, {
       anchor: { artifact: "spec", quote: requirementText(3) },
       body: "The third requirement is the one the margin reads.",
@@ -2332,12 +2334,13 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       await threadsEdit.box.fill("");
       await expectReasonsAtThePress(page, atThreads, [threadsReply, threadsEdit]);
 
-      const atDocument = `the spec opened with Details at ${width} px`;
+      const atSpec = `the spec opened at ${width} px`;
       const documentTraffic = watchApiRequests(page);
       await openPageState(page, seeded.key, { kind: "document" });
-      await openDetails(page);
       await expectLoadSettled(documentTraffic);
-      await readOnLoad(atDocument);
+      await readOnLoad(atSpec);
+      const atDocument = `the spec opened with Details at ${width} px`;
+      await openDetails(page);
       const card = marginShell(page).locator(`[data-margin-item="${anchored.id}"]`);
       await expect(
         card,
