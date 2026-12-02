@@ -157,7 +157,7 @@ export const STUBBED: ReadonlySet<string> = new Set([
 /** The anchor GitHub gives a heading: lower case, each space a hyphen, and every character but a
  * letter, a digit, a hyphen and an underscore dropped (sectionAnchor in
  * packages/daemon/internal/textcheck/migration_entry_link_test.go). */
-export function anchorOf(heading: string): string {
+function anchorOf(heading: string): string {
   let anchor = "";
   for (const character of heading.toLowerCase()) {
     if (character === " ") anchor += "-";
@@ -261,7 +261,7 @@ function strayRefusal(strays: readonly string[]): string {
  * form that stands outside the ledger and the list, which this leaves in the guide where it stands:
  * the split of a guide no author edits, the merge base of a carry or the side it merges in.
  */
-export function splitGuideLeavingStrays(
+function splitGuideLeavingStrays(
   guide: string,
   stubbed: ReadonlySet<string> = STUBBED
 ): { layout: Layout; strays: string[] } {
