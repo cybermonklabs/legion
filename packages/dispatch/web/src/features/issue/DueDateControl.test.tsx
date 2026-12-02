@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -320,6 +321,55 @@ test.each(BOTH)(
       await settleWrites();
       expect(view.patchIssue).not.toHaveBeenCalled();
       expect(writesOf(view.client).rows()).toEqual([]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+// The Enter that ends an input method's composition takes the word being composed, and the Escape
+// that cancels one drops it: each is the input method's key and no key of the reader's. Chromium
+// and Firefox mark such a key `isComposing`; Safari sends it after the composition's end, unmarked,
+// with keyCode 229 (`inputMethodKey`).
+test.each(
+  BOTH.flatMap(([page, layout]) =>
+    (["Enter", "Escape"] as const).flatMap((key) =>
+      (
+        [
+          ["isComposing", COMPOSING],
+          ["keyCode 229", KEY_CODE_229],
+        ] as const
+      ).map(([mark, form]) => [page, key, mark, layout, form] as const)
+    )
+  )
+)(
+  "on %s, an %s that ends a composition, marked by %s, keeps the draft and sends nothing, and a plain one acts",
+  async (_page, key, _mark, layout, form) => {
+    const view = renderControl(layout, { due_date: HELD });
+    try {
+      await openBox(view.user, layout, HELD);
+      await enterDay(view.user, "2026-12-10");
+      pressInputMethodKey(box(), key, form);
+      expect(box().value).toBe("2026-12-10");
+      expect(document.activeElement).toBe(box());
+      await settleWrites();
+      expect(view.patchIssue).not.toHaveBeenCalled();
+      expect(writesOf(view.client).rows()).toEqual([]);
+
+      await view.user.keyboard(`{${key}}`);
+      if (key === "Enter") {
+        await waitFor(() => expect(writesOf(view.client).rows()).toEqual([]));
+        expect(bodies(view.patchIssue)).toEqual([{ due_date: "2026-12-10" }]);
+        return;
+      }
+      if (layout === "page") {
+        expectDrawn(layout, HELD);
+      } else {
+        expect(box().value).toBe(HELD);
+        await leave(view.user);
+      }
+      await settleWrites();
+      expect(view.patchIssue).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }

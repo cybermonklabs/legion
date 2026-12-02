@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   focusBorder,
   pageHairBorder,
@@ -271,8 +272,9 @@ export function DueDateControl({
             ? undefined
             : (event) => {
                 // A press that ends an IME composition gives up what the reader was composing,
-                // not the box: the place leaves it alone, unmarked, as the key registry does.
-                if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+                // not the box: the place leaves it alone, unmarked, as the key registry does
+                // (`inputMethodKey`).
+                if (event.key !== "Escape" || inputMethodKey(event)) return;
                 // Inside `NoTooltips` the press is the box's, from the box or from its clear
                 // control: it puts back the issue's day, closes the box in a row of Details, and
                 // closes nothing around it, as `RepoControl`'s place does.
@@ -330,6 +332,7 @@ export function DueDateControl({
                 focusHeld.current = true;
               }}
               onKeyDown={(event) => {
+                if (inputMethodKey(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   commit();
