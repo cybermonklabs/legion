@@ -12,8 +12,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -27,10 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // onItsWayHolder is the one slot holder of every row: a root of its own tree at work in
@@ -147,51 +143,14 @@ func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
 	return id
 }
 
-// slot is the holder's slot as GET /legion/v1/state serves it, and the reading's counts: the read
-// seeding.served makes, through the daemon's own state source (stateSource) on the rig's settings
-// at its now, with one difference. Each claim's machine is restored with a clock and a runtime, as
-// the boot restores one, since a claim restored not yet ready arms its boot and registration
-// timers on them, which the machines supervisorOf builds, with neither, cannot.
+// slot is the holder's slot as GET /legion/v1/state serves it, and the reading's counts, read
+// through seeding.served at the rig's now on its settings, with each claim's machine restored
+// with a clock and a runtime (composition.armed), since a claim restored not yet ready arms its
+// timers on them.
 func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 	r.t.Helper()
-	log := quietLogger()
-	projectToken, err := claim.ProjectToken(r.cfg.Project)
-	r.must("the project token of "+r.cfg.Project, err)
-	claims, err := r.st.Claims(r.ctx)
-	r.must("the claims", err)
-	claims = ofProject(claims, projectToken)
-	clock := &heldClock{at: r.now}
-	deps := supervise.Deps{Clock: clock, Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0), PluginContract: 24,
-		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second,
-			LaunchBackoff: time.Millisecond}}
-	machines := make([]*supervise.Machine, 0, len(claims))
-	for _, c := range claims {
-		machine, err := supervise.NewMachine(r.ctx, deps, c)
-		r.must("the machine of "+string(c.Token), err)
-		machines = append(machines, machine)
-	}
-	sup := &supervisor{}
-	sup.all.Store(&machines)
-	p := plan{project: projectToken, clock: clock, repositories: newRepositories(r.cfg.Project, r.cfg.RepositoryRenames)}
-	records := projectRecords{Store: r.records, project: r.cfg.Project}
-	engineCfg := engineConfig(r.cfg, "", nil)
-	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log), r.cfg, clock.Now, log)
-	stateRun := ""
-	if r.cfg.DispatchURL != "" {
-		stateRun = stateTestRun
-	}
-	view := stateSource(r.cfg, r.st, records, r.before(4*time.Hour), newSupervision(r.cfg, log, p, nil, sup, claims, nil), p,
-		admission.ArchitectStallArms, nil, stateRun)
-	recorder := httptest.NewRecorder()
-	api.NewServer("127.0.0.1", 0, api.Options{State: view, StateTransactions: r.st.Pool(), Steps: r.cfg.Gates.Steps(), Log: log}).
-		Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
-	if recorder.Code != http.StatusOK {
-		r.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
-	}
 	var state api.State
-	if err := json.Unmarshal(recorder.Body.Bytes(), &state); err != nil {
+	if err := json.Unmarshal(r.served(composition{cfg: r.cfg, now: r.now, startedAt: r.before(4 * time.Hour), armed: true}), &state); err != nil {
 		r.t.Fatalf("decode the state: %v", err)
 	}
 	return state.Issues[onItsWayHolder].Slot, state.Admission.Slots

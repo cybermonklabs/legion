@@ -75,11 +75,13 @@ type Inputs struct {
 	// words and the answer of `why` name each issue by the rule that placed it. The zero value is
 	// the daemon's own rule (record.SlotRule.OrMain), the one the daemon reads its state under.
 	SlotRule record.SlotRule
-	// HolderClaims are the project's claims as a slot holder's state reads them, read by the
-	// caller in this transaction through the statement the admission pass's tick reads them
-	// through (record.Store.HolderClaims), which is the one that holds when a suspended or a
-	// retired claim stopped. Nil is Claims as record.HolderClaimsOf reads them, which date a
-	// stranded claim by its failure alone: what a caller holding only whole claims gives.
+	// HolderClaims are the roles of the project's slot holders as a slot holder's state reads them
+	// (each claim with the oldest start of its role the outbox holds and the wake of a released pod
+	// coming back for it, and each role with a start and no claim yet), read by the caller in this
+	// transaction through the statement the admission pass's tick reads them through
+	// (record.Store.HolderClaims), which is the one that holds when a suspended or a retired claim
+	// stopped. Nil is Claims as record.HolderClaimsOf reads them, with no start or wake on its way,
+	// which date a stranded claim by its failure alone: what a caller holding only whole claims gives.
 	HolderClaims []record.HolderClaim
 }
 

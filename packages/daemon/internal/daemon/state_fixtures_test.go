@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -227,6 +228,11 @@ type composition struct {
 	// consumers is the durable consumers' lag as NATS answers it after the state's commit
 	// (api.Options.ConsumerLag); nil is a daemon with no workflow, which serves none.
 	consumers []intake.ConsumerLag
+	// armed restores each claim's machine with the read's clock and a fake runtime, as the boot
+	// restores one (supervisorOn): a claim restored not yet ready arms its boot and registration
+	// timers on them. false restores each with neither (supervisorOf), which every fixture's claims
+	// allow.
+	armed bool
 }
 
 // served is GET /legion/v1/state of the daemon c describes over s's store, asked as `legion state`
@@ -257,7 +263,13 @@ func (s *seeding) served(c composition) []byte {
 	// with no runtime: the composition runs none, and gives the repository caches and the Dispatch
 	// token counts by hand. It holds no refresh gate, which openSupervision adds for the run path and
 	// the state route never reads. The image probe's report is set after, as run sets it.
-	supervising := newSupervision(cfg, log, p, nil, supervisorOf(s.t, claims...), claims, reports)
+	var machines *supervisor
+	if c.armed {
+		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
+	} else {
+		machines = supervisorOf(s.t, claims...)
+	}
+	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports)
 	supervising.imageReport, supervising.probed = c.image, c.probed
 	if c.caches != nil {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
