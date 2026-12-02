@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
@@ -49,12 +50,13 @@ const (
 	verifyRetry = time.Minute
 
 	// verifyRetryMax is the longest the verify loop leaves a head it fails to read: the wait after
-	// each failed answer of one episode doubles from verifyRetry up to it (verifyRetryAfter), and
+	// each failed answer of one episode doubles from verifyRetry up to it (verifyBackoff), and
 	// the listener's rewrites of the request do not cut it short, so a GitHub or NATS outage costs
 	// a waiting head reads at 1, 3, 7 and 15 minutes after the first and every 8 minutes from then,
 	// and the head is read at most 8 minutes after the outage ends, or at once in the listener's
 	// next episode. The loop never gives an episode up for such a failure: the listener's own
-	// episode, ten minutes, bounds how long a request is there to read.
+	// episode, ten minutes, bounds how long a request is there to read. The change that moved
+	// this doubling onto retry.Backoff keeps both values.
 	verifyRetryMax = 8 * time.Minute
 
 	// verifyForget is how long the verify loop remembers a head it failed on after its last
@@ -63,6 +65,11 @@ const (
 	// deleted unread rather than read anew.
 	verifyForget = time.Hour
 )
+
+// verifyBackoff is the schedule of the verify loop's reads again of a head it fails to read, read
+// by the failed answers in a row of one episode (Ceiling): verifyRetry doubling up to
+// verifyRetryMax.
+var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 
 // verifyFailure is what the verify loop remembers of a head it could not answer: the settlement
 // episode and the request revision it failed at, how many answers of that episode failed in a row,
@@ -436,13 +443,10 @@ func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request con
 }
 
 // verifyRetryAfter is how long the verify loop leaves a head after the failures-th failed answer in
-// a row of one episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax.
+// a row of one episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax
+// (verifyBackoff).
 func verifyRetryAfter(failures int) time.Duration {
-	retry := verifyRetry
-	for i := 1; i < failures && retry < verifyRetryMax; i++ {
-		retry *= 2
-	}
-	return min(retry, verifyRetryMax)
+	return verifyBackoff.Ceiling(failures)
 }
 
 // permanentVerifyFailure reports whether err is a failure every later read of the head would

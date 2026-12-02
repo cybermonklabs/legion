@@ -77,6 +77,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
@@ -106,7 +107,14 @@ const (
 	// other is the most an entry nothing has acted on can fall behind the cursor of the sweep that
 	// wrote it, which is under a minute: an entry is only ever keyed at the minute of a moment at
 	// or after its own write (pendingFor).
-	cursorOverlap   = 2 * time.Minute
+	cursorOverlap = 2 * time.Minute
+	// firstBackoff and maxBackoff bound the pause between two redelivery requests for one
+	// delivery GitHub keeps failing, doubling from the first to the longest (requestBackoff).
+	// firstBackoff is one Interval, so a failed redelivery is asked for again at the next sweep.
+	// maxBackoff bounds what a delivery that never succeeds costs, about one request an hour, so
+	// fewer than a hundred across the 72 hours GitHub keeps it, and it sets Lookback, the window
+	// every continuous sweep lists. Each is a whole number of Interval (decide). The change that
+	// moved this doubling onto retry.Backoff keeps both values.
 	firstBackoff    = 2 * time.Minute
 	maxBackoff      = time.Hour
 	defaultRequests = 300
@@ -239,11 +247,12 @@ type Sweeper struct {
 	// nothing holds the next sweep (tests that are not about limits).
 	Limits *ratelimit.Store
 	Logger *slog.Logger
-	// Clock supplies the sweep's times and the running loop's schedule. Nil uses clock.Real().
+	// Clock supplies the sweep's times, the pause between its requests (Pace) and the running
+	// loop's schedule. Nil uses clock.Real().
 	Clock clock.Clock
-	// Pace is the pause between redelivery requests. GitHub asks for a second between POSTs
-	// ("Best practices for using the REST API"), under a secondary limit of 900 points a minute
-	// per endpoint at 5 points a POST.
+	// Pace is the pause between redelivery requests, on the sweeper's clock. GitHub asks for a
+	// second between POSTs ("Best practices for using the REST API"), under a secondary limit of
+	// 900 points a minute per endpoint at 5 points a POST.
 	Pace time.Duration
 	// MaxRequests caps redelivery requests per sweep; zero is 300.
 	MaxRequests int
@@ -483,10 +492,8 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		if requested {
 			requests++
 			if s.Pace > 0 {
-				select {
-				case <-ctx.Done():
-					return report, ctx.Err()
-				case <-time.After(s.Pace):
+				if err := s.clock().Sleep(ctx, s.Pace); err != nil {
+					return report, err
 				}
 			}
 		}
@@ -869,15 +876,16 @@ func (s *Sweeper) attrs(decision Decision) []any {
 	}
 }
 
+// requestBackoff is the schedule of pauses between redelivery requests for one delivery, read by
+// the requests made (Ceiling): firstBackoff doubling to maxBackoff.
+var requestBackoff = retry.Backoff{Base: firstBackoff, Cap: maxBackoff}
+
 // backoff is the pause before the next request after tries requests: 2, 4, 8, 16, 32, then 60
-// minutes, a whole number of Interval each. The request after it is due nine tenths of the pause
-// after the sweep that made this one (decide), so the sweep that many intervals on makes it.
+// minutes (requestBackoff), a whole number of Interval each. The request after it is due nine
+// tenths of the pause after the sweep that made this one (decide), so the sweep that many
+// intervals on makes it.
 func backoff(tries int) time.Duration {
-	wait := firstBackoff
-	for i := 1; i < tries && wait < maxBackoff; i++ {
-		wait *= 2
-	}
-	return min(wait, maxBackoff)
+	return requestBackoff.Ceiling(tries)
 }
 
 func (s *Sweeper) now() time.Time {

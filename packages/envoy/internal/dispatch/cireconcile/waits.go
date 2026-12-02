@@ -1,6 +1,10 @@
 package cireconcile
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+)
 
 // What the pass remembers of a head it left unread on purpose, to read again after a wait.
 //
@@ -36,14 +40,22 @@ import "time"
 // closed, moved to another commit, or another process stamped it.
 const (
 	// UnrecordedRetry is how long the pass waits before it reads again, the first time, a head
-	// whose read left no record that carries it.
+	// whose read left no record that carries it (unrecordedBackoff). It bounds how long such a
+	// head, one whose every delivery was lost among them, stays unread after its first read, at
+	// the cost of one more read of each head that waits.
 	UnrecordedRetry = 10 * time.Minute
 	// UnrecordedRetryMax is the longest the pass waits between two reads of such a head. Each
 	// head that waits, every open fork head among them, costs a read at 10, 30, 70, 150, 310 and
 	// 630 minutes after its first one, and then one each 6 hours, about 3 requests each, while its
-	// pull request is open at that commit.
+	// pull request is open at that commit. The change that moved this doubling onto retry.Backoff
+	// keeps both values.
 	UnrecordedRetryMax = 6 * time.Hour
 )
+
+// unrecordedBackoff is the schedule of the pass's reads again of a head whose reads left no
+// record that carries it, read by the reads in a row (Ceiling): UnrecordedRetry doubling up to
+// UnrecordedRetryMax.
+var unrecordedBackoff = retry.Backoff{Base: UnrecordedRetry, Cap: UnrecordedRetryMax}
 
 // headKey is one head as the pass remembers it: the row's repository and number, and the commit.
 // A new commit of the pull request is another head, which waits on nothing.
@@ -67,13 +79,9 @@ type headWait struct {
 
 // unrecordedRetryAfter is how long the pass waits after the reads-th read in a row of a head that
 // left no record that carries it: UnrecordedRetry, doubled at each read after the first, up to
-// UnrecordedRetryMax.
+// UnrecordedRetryMax (unrecordedBackoff).
 func unrecordedRetryAfter(reads int) time.Duration {
-	wait := UnrecordedRetry
-	for i := 1; i < reads && wait < UnrecordedRetryMax; i++ {
-		wait *= 2
-	}
-	return min(wait, UnrecordedRetryMax)
+	return unrecordedBackoff.Ceiling(reads)
 }
 
 // waitingHeads answers the heads the pass waits on at now, as the three arrays unreadHeadsQuery

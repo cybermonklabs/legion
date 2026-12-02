@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -26,7 +27,7 @@ func TestRateReadingLogsConflictingAnswer(t *testing.T) {
 				}
 				github, base := newRateReadingGitHub(t, held, held,
 					rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 803, coreLimit: 15000, graphQLUsed: 803, graphQLLimit: 15000})
-				clock := &steppedClock{at: start, passes: 2, between: func(int) {
+				clock := &passClock{fake: clocktest.New(start), passes: 2, between: func(int) {
 					github.change(func(installations []rateInstallation) []rateInstallation {
 						if resource == githubrate.Core {
 							installations[0].coreUsed = 5477
@@ -38,7 +39,7 @@ func TestRateReadingLogsConflictingAnswer(t *testing.T) {
 						return installations
 					})
 				}}
-				client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.clock().now)))
+				client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.fake.Now)))
 				var written logtest.Buffer
 				lines := readPasses(t, client, &written, clock)
 				if len(lines) != 2 {

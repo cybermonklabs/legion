@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -30,12 +31,17 @@ const (
 	// within one standbyRetry.
 	standbyRetry = 10 * time.Second
 	// failRetryMax bounds the wait after a pass that failed: 1 s after the first failure, doubling
-	// to a minute, so a failure that stays, an event whose payload the rules cannot read, logs its
-	// error each minute, and one that passes costs the fill a second.
+	// to a minute (failRetryBackoff), so a failure that stays, an event whose payload the rules
+	// cannot read, logs its error each minute, and one that passes costs the fill a second. The
+	// change that moved this doubling onto retry.Backoff keeps it and its base, rereadFirst.
 	failRetryMax = time.Minute
 	// caughtUpEvery bounds the line a pass logs of where the fill stands to one a minute.
 	caughtUpEvery = time.Minute
 )
+
+// failRetryBackoff is the schedule of a serving fill's passes after a pass that failed
+// (runner.fillUnder), read by the wait it last used (Next): rereadFirst doubling to failRetryMax.
+var failRetryBackoff = retry.Backoff{Base: rereadFirst, Cap: failRetryMax}
 
 // The lease pool's callers the fill reserves (ReserveLeases): its own goroutine, which takes and
 // releases its hold and runs its batches and its reads one at a time, and the hold's renewal
@@ -252,9 +258,11 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,
 // then one each time cfg.Events is signalled, and while the horizon stands below an id a read of
-// it saw (filler.heldBelow) one 1 s later, doubling to 8 s, as FillToHorizon reads it. A pass that
-// fails is followed by another 1 s later, doubling to failRetryMax, and the events do not hurry
-// it. Everything runs on a context the hold's loss ends, so a batch in flight as the hold is lost
+// it saw (filler.heldBelow) one 1 s later, doubling to 8 s, as FillToHorizon reads it
+// (rereadBackoff). A pass that fails is followed by another 1 s later, doubling to failRetryMax
+// (failRetryBackoff), and the events do not hurry it. A pass that succeeds starts the failure's
+// doubling again from its base, and one that leaves the horizon held below nothing the re-read's.
+// Everything runs on a context the hold's loss ends, so a batch in flight as the hold is lost
 // rolls back, and a pause or a rest ends there.
 func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	held, stop := context.WithCancel(ctx)
@@ -271,7 +279,9 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	case <-r.cfg.Events:
 	default:
 	}
-	reread, failWait := rereadFirst, rereadFirst
+	// reread and failWait are the waits last used after a held horizon and after a failed pass;
+	// zero starts each from its base (Next).
+	var reread, failWait time.Duration
 	for {
 		safe, err := r.fill.pass(held)
 		if ctx.Err() != nil || r.lost(held, hold, err) {
@@ -280,17 +290,17 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 		var due time.Duration
 		woken := true
 		if err != nil {
+			failWait = failRetryBackoff.Next(failWait)
 			r.fill.logger.Error("dispatch: the keyword fill's pass failed; it tries again", "retry_in", failWait, "error", err)
 			due, woken = failWait, false
-			failWait = min(2*failWait, failRetryMax)
 		} else {
-			failWait = rereadFirst
+			failWait = 0
 			r.caughtUp(held)
 			if r.fill.heldBelow(safe) {
+				reread = rereadBackoff.Next(reread)
 				due = reread
-				reread = min(2*reread, rereadMax)
 			} else {
-				reread = rereadFirst
+				reread = 0
 			}
 		}
 		if !r.await(held, due, woken) {

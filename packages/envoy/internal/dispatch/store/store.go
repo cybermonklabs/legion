@@ -16,7 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -313,21 +315,26 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 const migrationLockKey int64 = 8150001
 
 // migrationLockFirstPause and migrationLockMaxPause bound the sleep lockMigrations takes between
-// two tries for the key. The first is short enough that a boot queued behind a migration of a few
-// hundred milliseconds starts within a tick of it, and the backoff keeps a boot queued behind a
-// concurrent index build, which runs for minutes, from asking the database twenty times a second
-// for all of them.
+// two tries for the key, the pause doubling from the first to the longest (migrationLockBackoff).
+// The first is short enough that a boot queued behind a migration of a few hundred milliseconds
+// starts within a tick of it, and the backoff keeps a boot queued behind a concurrent index build,
+// which runs for minutes, from asking the database twenty times a second for all of them. The
+// change that moved this doubling onto retry.Backoff keeps both values.
 const (
 	migrationLockFirstPause = 50 * time.Millisecond
 	migrationLockMaxPause   = time.Second
 )
 
+// migrationLockBackoff is lockMigrations' schedule of pauses between two tries for the key, read
+// by the pause it last took (Next): migrationLockFirstPause doubling to migrationLockMaxPause.
+var migrationLockBackoff = retry.Backoff{Base: migrationLockFirstPause, Cap: migrationLockMaxPause}
+
 // lockMigrations takes migrationLockKey on conn, session-level, by polling: one
-// pg_try_advisory_lock statement, and, while another runner holds the key, a sleep with nothing
-// open on the connection before the next try. The wait is unbounded, as a boot's wait for a
-// migration it must not run twice has to be; it ends when the key is granted or when ctx does,
-// and a boot that waits at all says so in the log, because a silent unbounded wait tells an
-// operator nothing.
+// pg_try_advisory_lock statement, and, while another runner holds the key, a sleep on the real
+// clock with nothing open on the connection before the next try. The wait is unbounded, as a
+// boot's wait for a migration it must not run twice has to be; it ends when the key is granted or
+// when ctx does, and a boot that waits at all says so in the log, because a silent unbounded wait
+// tells an operator nothing.
 //
 // It cannot be the single blocking pg_advisory_lock call it replaces, inside a transaction or
 // outside one. A backend blocked on a lock keeps the snapshot its statement took, and CREATE
@@ -339,7 +346,7 @@ const (
 // holder's build sees it out at once.
 func lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	started := time.Now()
-	pause := migrationLockFirstPause
+	pause := migrationLockBackoff.Next(0)
 	waited := false
 	for {
 		var granted bool
@@ -358,12 +365,10 @@ func lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 			slog.Info("dispatch: another runner holds the migration advisory lock; waiting for it",
 				"key", migrationLockKey)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pause):
+		if err := clock.Real().Sleep(ctx, pause); err != nil {
+			return err
 		}
-		pause = min(2*pause, migrationLockMaxPause)
+		pause = migrationLockBackoff.Next(pause)
 	}
 }
 

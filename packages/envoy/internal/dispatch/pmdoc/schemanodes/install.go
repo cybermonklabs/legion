@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -73,28 +74,18 @@ func InstallFromStore(ctx context.Context, db Beginner) error {
 }
 
 // Run installs the store's schema at once, then each time the wake is signalled, until ctx ends.
-// A read that fails, and a value the install refuses, is read again after the retry interval
-// unless a wake comes first.
+// A read that fails, and a value the install refuses, is read again the retry interval after that
+// read ended, on the installer's clock, unless a wake comes first. It is a woken loop with no
+// lease and no least gap between reads: a wake that comes while a read runs earns a read after it,
+// and so does one already waiting at the start, after the boot read; a read it installed asks for
+// nothing more, so the loop then holds no timer and waits for its wake alone.
 func (i *Installer) Run(ctx context.Context) {
-	for {
-		var retry <-chan time.Time
-		var timer clock.Timer
-		if !i.reload(ctx) {
-			timer = i.clock().NewTimer(i.retryInterval())
-			retry = timer.C()
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: i.Wake, Clock: i.clock(), Pass: func(ctx context.Context) time.Time {
+		if i.reload(ctx) {
+			return time.Time{}
 		}
-		select {
-		case <-ctx.Done():
-		case <-i.Wake:
-		case <-retry:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-		if ctx.Err() != nil {
-			return
-		}
-	}
+		return i.clock().Now().Add(i.retryInterval())
+	}})
 }
 
 // reload reads the store and installs what it read. It reports false for a read that failed and

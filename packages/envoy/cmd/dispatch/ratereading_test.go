@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -287,57 +288,54 @@ func cmpOr[T comparable](value, otherwise T) T {
 	return value
 }
 
-// steppedClock is a rate reading's clock that a test moves (rateClock): its now is at, which a wait
-// moves to the time the wait was for, so a pass due at a reset's last minute runs at once and reads
-// the time it was due at, and which set moves for a test whose GitHub takes time to answer. It
-// keeps how long each wait was for, and ends the reading at its passes'th wait. between, where
-// set, runs between one pass and the next with the number of the pass that ended, for a test that
-// changes GitHub there.
-type steppedClock struct {
-	mu      sync.Mutex
-	at      time.Time
+// passClock is how readPasses drives a rate reading on a clocktest.Fake. fake is the reading's
+// clock, which stands where the test started it until something moves it: readPasses sets it to
+// each wait the reading arms on it, so a pass due at a reset's last minute runs then and reads the
+// time it was due at, and a fake GitHub's handler sets it to say how long its answer took.
+// readPasses keeps how long each armed wait was for in waits, and ends the reading once it has
+// armed its passes'th wait. A pass due at a time the fake has already reached arms no wait and runs
+// at once, so it adds none. between, where set, runs once the reading has armed a wait and before
+// the fake moves to it, with the number of that wait, for a test that changes GitHub between one
+// pass and the next.
+type passClock struct {
+	fake    *clocktest.Fake
 	passes  int
 	waits   []time.Duration
 	between func(pass int)
 }
 
-// set moves the clock to at, from any goroutine: a fake GitHub's handler sets it to say how long
-// its answer took.
-func (c *steppedClock) set(at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.at = at
-}
-
-func (c *steppedClock) clock() rateClock {
-	return rateClock{
-		now: func() time.Time {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			return c.at
-		},
-		wait: func(_ context.Context, until time.Time) bool {
-			c.mu.Lock()
-			c.waits = append(c.waits, until.Sub(c.at))
-			pass := len(c.waits)
-			c.mu.Unlock()
-			if pass >= c.passes {
-				return false
-			}
-			if c.between != nil {
-				c.between(pass)
-			}
-			c.set(until)
-			return true
-		},
-	}
-}
-
 // readPasses runs the rate reading with client on clock until its passes are done, its lines as
-// JSON into written, and answers the lines.
-func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, clock *steppedClock) []map[string]any {
+// JSON into written, and answers the lines. Each time the reading arms its wait for the next pass
+// on the fake, it reads how long the wait is, and runs between and moves the fake to its end, or,
+// at the passes'th, ends the reading's context and waits for readRates to return.
+func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, clock *passClock) []map[string]any {
 	t.Helper()
-	readRates(t.Context(), client, slog.New(slog.NewJSONHandler(written, nil)), clock.clock())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), clock.fake)
+	}()
+	for wait := 1; ; wait++ {
+		armed := clock.fake.AwaitArmed(t, fmt.Sprintf("the rate reading's wait %d for its next pass", wait), 1)
+		clock.waits = append(clock.waits, armed[0].Sub(clock.fake.Now()))
+		if wait >= clock.passes {
+			break
+		}
+		if clock.between != nil {
+			clock.between(wait)
+		}
+		clock.fake.Set(armed[0])
+	}
+	cancel()
+	testwait.Receive(t, "the rate reading to return once its context ended", done)
+	return readingLines(t, written)
+}
+
+// readingLines is the rate reading's own lines among the JSON lines of written.
+func readingLines(t *testing.T, written *logtest.Buffer) []map[string]any {
+	t.Helper()
 	lines := logtest.JSONLines(t, written.String())
 	readings := lines[:0]
 	for _, line := range lines {
@@ -405,7 +403,7 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	// JSON logger: a reading line written through it is a line no JSON decodes.
 	var written logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&written, nil))
-	clock := &steppedClock{at: start, passes: 2}
+	clock := &passClock{fake: clocktest.New(start), passes: 2}
 	lines := readPasses(t, client, &written, clock)
 	if len(lines) != 6 {
 		t.Fatalf("the log holds %d lines, want two passes of 3, one for each installation listed:\n%s", len(lines), written.String())
@@ -485,7 +483,7 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 			rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", coreLimit: 5000, graphQLLimit: 5000},
 		)
 		var written logtest.Buffer
-		lines := readPasses(t, rateReadingClient(t, base), &written, &steppedClock{at: start, passes: 1})
+		lines := readPasses(t, rateReadingClient(t, base), &written, &passClock{fake: clocktest.New(start), passes: 1})
 		got := map[string]any{}
 		for _, line := range lines {
 			got[fmt.Sprint(line["installation_id"])] = line["before_reset"]
@@ -499,8 +497,10 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 // The reading in a counter's last minute is taken even when the pass that read the installation
 // began outside that minute and ended inside it (the audit's sequence): installation 101 is read
 // with 70 s left of its core counter's hour, and installation 102's GraphQL read takes 30 s, so
-// the pass ends with 40 s left. The next pass is due at once, reads 101 first, and its line says
-// before_reset; the pass after it is the interval away, since that last minute was read.
+// the pass ends with 40 s left. The next pass is due at once, a time the reading's clock has
+// reached, so it runs with no wait armed: both passes are read before the reading arms its first
+// wait. It reads 101 first, and its line says before_reset; the pass after it is the interval
+// away, since that last minute was read.
 func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	github, _ := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
@@ -508,27 +508,87 @@ func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T)
 		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreLimit: 5000, graphQLLimit: 5000,
 			coreReset: start.Add(time.Hour).Unix()},
 	)
-	clock := &steppedClock{at: start, passes: 3}
+	clock := &passClock{fake: clocktest.New(start), passes: 1}
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		github.serve(w, r)
-		if r.URL.Path == "/rate_limit" && strings.Contains(r.Header.Get("Authorization"), "ghs_example_102_") && clock.clock().now().Before(start.Add(30*time.Second)) {
-			clock.set(start.Add(30 * time.Second))
+		if r.URL.Path == "/rate_limit" && strings.Contains(r.Header.Get("Authorization"), "ghs_example_102_") && clock.fake.Now().Before(start.Add(30*time.Second)) {
+			clock.fake.Set(start.Add(30 * time.Second))
 		}
 	}})
 	var written logtest.Buffer
 	lines := readPasses(t, rateReadingClient(t, base), &written, clock)
-	if clock.waits[0] != 0 {
-		t.Errorf("the pass after the one that ended 40 s before 101's reset was due %s later, want at once", clock.waits[0])
-	}
-	if got := installationsOf(lines); len(got) < 4 || !slices.Equal(got[:4], []string{"101", "102", "101", "102"}) {
-		t.Fatalf("the passes read installations %v, want 101 and 102, then 101, in its last minute, first", got)
+	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102", "101", "102"}) {
+		t.Fatalf("before the reading armed its first wait the passes read installations %v, want 101 and 102, then at once, with no wait armed, 101, in its last minute, first, and 102",
+			got)
 	}
 	if lines[0]["before_reset"] != false || lines[2]["before_reset"] != true || lines[3]["before_reset"] != false {
 		t.Errorf("installation 101's lines say before_reset %v then %v, and 102's second %v; want false, true and false",
 			lines[0]["before_reset"], lines[2]["before_reset"], lines[3]["before_reset"])
 	}
-	if clock.waits[1] != 10*time.Minute {
-		t.Errorf("the pass after the last-minute one was due %s later, want the interval, 10m0s", clock.waits[1])
+	if clock.waits[0] != 10*time.Minute {
+		t.Errorf("the pass after the last-minute one was due %s later, want the interval, 10m0s", clock.waits[0])
+	}
+}
+
+// The reading waits for each next pass on the clock readRates is handed, and on no other. Its first
+// pass runs at once, with the fake standing where the test started it; the next is armed on the
+// fake at the instant githubrate.Next chose, 45 s before installation 101's core reset 70 s out,
+// and runs only once the fake is set to it. In that pass installation 103's GraphQL read takes
+// 25 s, so the pass ends inside the last minute of installation 102's core reset, which it read
+// outside that minute: the next pass is due at a time the fake has already reached, and runs at
+// once with no wait armed, reading 102 first. The one after it is armed the interval away, and
+// ending the reading's context while it waits ends readRates and leaves no wait armed.
+func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	fake := clocktest.New(start)
+	github, _ := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000,
+			coreReset: start.Add(70 * time.Second).Unix()},
+		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreLimit: 5000, graphQLLimit: 5000,
+			coreReset: start.Add(100 * time.Second).Unix()},
+		rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", coreLimit: 5000, graphQLLimit: 5000},
+	)
+	beforeReset := start.Add(70*time.Second - githubrate.BeforeReset)
+	slowReadEnd := beforeReset.Add(25 * time.Second)
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		github.serve(w, r)
+		if r.URL.Path == "/rate_limit" && strings.Contains(r.Header.Get("Authorization"), "ghs_example_103_") && fake.Now().Equal(beforeReset) {
+			fake.Set(slowReadEnd)
+		}
+	}})
+	var written logtest.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake)
+	}()
+
+	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
+		t.Fatalf("the reading's clock holds %v, want its one wait, for %s", armed, beforeReset)
+	}
+	if got := installationsOf(readingLines(t, &written)); !slices.Equal(got, []string{"101", "102", "103"}) {
+		t.Fatalf("with its clock not moved the reading read installations %v, want its first pass at once, of 101, 102 and 103, and nothing more while its wait is armed", got)
+	}
+
+	fake.Set(beforeReset)
+	next := slowReadEnd.Add(githubrate.Interval)
+	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass the interval after its third", next); len(armed) != 1 {
+		t.Fatalf("the reading's clock holds %v, want its one wait, for %s", armed, next)
+	}
+	if got, want := installationsOf(readingLines(t, &written)), []string{"101", "102", "103", "101", "102", "103", "102", "101", "103"}; !slices.Equal(got, want) {
+		t.Fatalf("the reading read installations %v, want %v: the second pass once its clock reached the wait's end, and the third at once, 102 in its last minute first", got, want)
+	}
+	if now := fake.Now(); !now.Equal(slowReadEnd) {
+		t.Fatalf("the reading's clock stands at %s, want %s, where installation 103's slow read left it: the third pass was due at a time already reached and waited nothing", now, slowReadEnd)
+	}
+
+	cancel()
+	testwait.Receive(t, "readRates to return once its context ended", done)
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Errorf("the ended reading left %v armed on its clock, want nothing", armed)
 	}
 }
 
@@ -540,7 +600,7 @@ func TestAResetReadInItsLastMinuteThatDriftsASecondSchedulesNoSecondPass(t *test
 	start := time.Now().Truncate(time.Second)
 	github, base := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000})
-	clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
+	clock := &passClock{fake: clocktest.New(start), passes: 3, between: func(pass int) {
 		if pass == 1 {
 			github.mu.Lock()
 			github.coreReset = start.Add(71 * time.Second).Unix()
@@ -580,7 +640,7 @@ func TestAFailedTryInsideALastMinuteSchedulesNoPassAtOnce(t *testing.T) {
 			start := time.Now().Truncate(time.Second)
 			github, base := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
 				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000})
-			clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
+			clock := &passClock{fake: clocktest.New(start), passes: 3, between: func(pass int) {
 				if pass == 1 {
 					row.apply(github)
 				}
@@ -617,7 +677,7 @@ func TestAFailedReadingInALastMinuteIsABeforeResetErrorLine(t *testing.T) {
 			start := time.Now().Truncate(time.Second)
 			github, base := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
 				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000, tokenLife: time.Minute})
-			clock := &steppedClock{at: start, passes: 2, between: func(pass int) {
+			clock := &passClock{fake: clocktest.New(start), passes: 2, between: func(pass int) {
 				if pass == 1 {
 					github.change(failing(101, failure))
 				}
@@ -650,7 +710,7 @@ func TestTheNextPassIsDueTenMinutesOutWithNoResetNear(t *testing.T) {
 	_, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000})
 	var written logtest.Buffer
-	clock := &steppedClock{at: start, passes: 1}
+	clock := &passClock{fake: clocktest.New(start), passes: 1}
 	readPasses(t, rateReadingClient(t, base), &written, clock)
 	if clock.waits[0] != 10*time.Minute {
 		t.Errorf("the next pass is due %s after the first, want 10m0s", clock.waits[0])
@@ -668,7 +728,7 @@ func TestAnotherInstallationsGraphQLResetWakesTheReading(t *testing.T) {
 			graphQLReset: start.Add(3 * time.Minute).Unix()},
 	)
 	var written logtest.Buffer
-	clock := &steppedClock{at: start, passes: 1}
+	clock := &passClock{fake: clocktest.New(start), passes: 1}
 	readPasses(t, rateReadingClient(t, base), &written, clock)
 	if want := 3*time.Minute - githubrate.BeforeReset; clock.waits[0] != want {
 		t.Errorf("the next pass is due %s after the first, want %s: the last minute before installation 102's GraphQL reset", clock.waits[0], want)
@@ -694,7 +754,7 @@ func TestAFailedInstallationBetweenTwoGoodOnesLogsItsOwnFailure(t *testing.T) {
 				rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", coreUsed: 31, coreLimit: 5000, graphQLUsed: 32, graphQLLimit: 5000},
 			)
 			var written logtest.Buffer
-			lines := readPasses(t, rateReadingClient(t, base), &written, &steppedClock{at: start, passes: 1})
+			lines := readPasses(t, rateReadingClient(t, base), &written, &passClock{fake: clocktest.New(start), passes: 1})
 			if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102", "103"}) {
 				t.Fatalf("the pass logged installations %v, want 101, 102 and 103:\n%s", got, written.String())
 			}
@@ -752,7 +812,7 @@ func TestAReadingThatFailsKeepsItsInstallationsKnownResets(t *testing.T) {
 			github, base := newRateReadingGitHub(t, start.Add(row.core), start.Add(row.graphQL),
 				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000})
 			var written logtest.Buffer
-			clock := &steppedClock{at: start, passes: 2, between: func(int) { row.apply(github) }}
+			clock := &passClock{fake: clocktest.New(start), passes: 2, between: func(int) { row.apply(github) }}
 			readPasses(t, rateReadingClient(t, base), &written, clock)
 			if clock.waits[0] != 10*time.Minute {
 				t.Fatalf("the second pass was due %s after the first, want the interval", clock.waits[0])
@@ -787,7 +847,7 @@ func TestTheInstallationsInTheirLastMinuteAreReadFirst(t *testing.T) {
 			coreReset: start.Add(70 * time.Second).Unix()},
 	)
 	var written logtest.Buffer
-	lines := readPasses(t, rateReadingClient(t, base), &written, &steppedClock{at: start, passes: 2})
+	lines := readPasses(t, rateReadingClient(t, base), &written, &passClock{fake: clocktest.New(start), passes: 2})
 	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102", "102", "101"}) {
 		t.Fatalf("the passes read installations %v, want 101 and 102, then 102, in its last minute, before 101", got)
 	}
@@ -815,7 +875,7 @@ func TestTheCoreCounterIsTheWorkflowsReadsOrTheListingsWithNoRepository(t *testi
 				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000,
 					listingUsed: 11, coreUsed: 22, rateLimitUsed: 33, failure: failure})
 			var written logtest.Buffer
-			lines := readPasses(t, rateReadingClient(t, base), &written, &steppedClock{at: start, passes: 1})
+			lines := readPasses(t, rateReadingClient(t, base), &written, &passClock{fake: clocktest.New(start), passes: 1})
 			if len(lines) != 1 {
 				t.Fatalf("the pass logged %d lines, want 1:\n%s", len(lines), written.String())
 			}
@@ -841,7 +901,7 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 11, coreLimit: 5000, graphQLLimit: 5000},
 		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreUsed: 21, coreLimit: 5000, graphQLLimit: 5000},
 	)
-	clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
+	clock := &passClock{fake: clocktest.New(start), passes: 3, between: func(pass int) {
 		if pass != 1 {
 			return
 		}
@@ -891,7 +951,7 @@ func TestARateReadingKeepsTheResetOfACounterReadBeforeAnotherReadFails(t *testin
 			_, base := newRateReadingGitHub(t, reset, time.Time{},
 				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, failure: rateLimitRefused})
 			var written logtest.Buffer
-			reading := newRateReading(rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), "", (&steppedClock{at: start}).clock())
+			reading := newRateReading(rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), "", clocktest.New(start))
 			resets := reading.pass(t.Context())
 			if want := []time.Time{reset}; until == 50*time.Second {
 				if len(resets) != 0 {
@@ -922,7 +982,7 @@ func TestARateReadingRefusesACounterWhoseResetPassedBeforeTheOwnSnapshot(t *test
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000})
 	var written logtest.Buffer
 	reading := newRateReading(rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter())),
-		slog.New(slog.NewJSONHandler(&written, nil)), "", (&steppedClock{at: start}).clock())
+		slog.New(slog.NewJSONHandler(&written, nil)), "", clocktest.New(start))
 	reading.pass(t.Context())
 	lines := logtest.JSONLines(t, written.String())
 	if len(lines) != 1 {
@@ -950,7 +1010,7 @@ func TestARateReadingUsesTheListedAppsCurrentSlug(t *testing.T) {
 		github.serve(w, r)
 	}})
 	var written logtest.Buffer
-	reading := newRateReading(rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), "", (&steppedClock{at: start}).clock())
+	reading := newRateReading(rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), "", clocktest.New(start))
 	reading.appID, reading.appSlug = "4242", "example-app"
 	reading.pass(t.Context())
 	lines := logtest.JSONLines(t, written.String())
@@ -980,7 +1040,7 @@ func TestARateReadingTakesTheAppFromTheInstallationList(t *testing.T) {
 				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 11, coreLimit: 5000, graphQLUsed: 12, graphQLLimit: 5000})
 			github.appRefused, github.listNamesNoApp = row.appRefused, row.listNamesNoApp
 			var written logtest.Buffer
-			lines := readPasses(t, rateReadingClient(t, base), &written, &steppedClock{at: start, passes: 2})
+			lines := readPasses(t, rateReadingClient(t, base), &written, &passClock{fake: clocktest.New(start), passes: 2})
 			if len(lines) != 2 {
 				t.Fatalf("the passes logged %d lines, want 2:\n%s", len(lines), written.String())
 			}
@@ -1016,7 +1076,7 @@ func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 				coreReset: start.Add(time.Hour).Unix()},
 		)
 		calls := []int{}
-		clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
+		clock := &passClock{fake: clocktest.New(start), passes: 3, between: func(pass int) {
 			github.mu.Lock()
 			calls = append(calls, github.tokenCalls[101])
 			if pass == 2 {
@@ -1029,7 +1089,7 @@ func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 			}
 		}}
 		var written logtest.Buffer
-		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.clock().now))), &written, clock)
+		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.fake.Now))), &written, clock)
 		if want := 70*time.Second - githubrate.BeforeReset; clock.waits[0] != want {
 			t.Fatalf("the second pass was due %s after the first, want %s", clock.waits[0], want)
 		}
@@ -1061,7 +1121,7 @@ func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 		github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
 			rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000, failure: workflowsSecondary})
 		var written logtest.Buffer
-		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter())), &written, &steppedClock{at: start, passes: 1})
+		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter())), &written, &passClock{fake: clocktest.New(start), passes: 1})
 		if cause, _ := lines[0]["error"].(string); len(lines) != 1 || !strings.Contains(cause, "secondary rate limit") {
 			t.Errorf("the pass logged %v, want one line whose error names the secondary limit", lines)
 		}
@@ -1120,7 +1180,7 @@ func TestARateReadingPassWithNoInstallationToReadLogsOneErrorLine(t *testing.T) 
 			}})
 			client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter()))
 			var written logtest.Buffer
-			lines := readPasses(t, client, &written, &steppedClock{at: time.Now(), passes: 1})
+			lines := readPasses(t, client, &written, &passClock{fake: clocktest.New(time.Now()), passes: 1})
 			if len(lines) != 1 {
 				t.Fatalf("the pass logged %d lines, want 1:\n%s", len(lines), written.String())
 			}
@@ -1154,7 +1214,7 @@ func TestARefusedListWritesALineForEachHeldInstallation(t *testing.T) {
 		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreUsed: 21, coreLimit: 5000, graphQLLimit: 5000,
 			coreReset: start.Add(time.Hour).Unix(), permissions: map[string]string{"metadata": "read"}},
 	)
-	clock := &steppedClock{at: start, passes: 2, between: func(int) {
+	clock := &passClock{fake: clocktest.New(start), passes: 2, between: func(int) {
 		github.mu.Lock()
 		defer github.mu.Unlock()
 		github.listRefused = true
@@ -1248,7 +1308,7 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 			held := heldInstallation{scope: githubapp.InstallationScope(101)}
 			client := rateReadingClient(t, base, githubapp.WithLimits(held), githubapp.WithRateCounter(githubrate.NewCounter()))
 			var written logtest.Buffer
-			lines := readPasses(t, client, &written, &steppedClock{at: time.Now(), passes: 1})
+			lines := readPasses(t, client, &written, &passClock{fake: clocktest.New(time.Now()), passes: 1})
 			if len(lines) != 1 {
 				t.Fatalf("the pass logged %d lines, want 1:\n%s", len(lines), written.String())
 			}
@@ -1554,7 +1614,7 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	github, base := newRateReadingGitHub(t, reset, start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 5076, coreLimit: 15000, graphQLUsed: 10, graphQLLimit: 5000})
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter()))
-	clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
+	clock := &passClock{fake: clocktest.New(start), passes: 3, between: func(pass int) {
 		github.change(func(installations []rateInstallation) []rateInstallation {
 			if pass == 1 {
 				installations[0].coreReset = start.Add(70 * time.Minute).Unix()
