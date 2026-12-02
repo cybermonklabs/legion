@@ -225,6 +225,7 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import {
   ANCHOR,
+  REFERENCE_AGENT_TITLE,
   type ReferenceWorld,
   referenceAgent,
   seedReferenceWorld,
@@ -2210,8 +2211,11 @@ test("on a phone, a reader who leaves the conversation while it loads lands on i
 
 // ---- from 750e2716:packages/dispatch/e2e/ask-part-references.e2e.ts
 
+/** The session the asks are written as, its write carrying its title, which names it in a
+ *  citation of a part it made on every surface alike. */
+const AGENT_TITLE = "Ask planner";
 const agent = {
-  actor: { id: "e2e-ask-parts", kind: "session" as const },
+  actor: { id: "e2e-ask-parts", kind: "session" as const, origin: { session_title: AGENT_TITLE } },
   as: "agent" as const,
 };
 
@@ -2227,6 +2231,7 @@ async function openCard(page: Page, link: Locator): Promise<Locator> {
   return card;
 }
 
+// Reads as #6350 rewrote its twin, `ask-part-references.e2e.ts`'s row of this title.
 // Off the pull-request lane: `main`'s source row in `ask-part-references.e2e.ts` runs there, and
 // the lane's real-stack budget (`e2e/__tests__/pull-request-lane.test.ts`) has no room for this
 // copy.
@@ -2268,9 +2273,10 @@ test("a reference to an ask's option in a comment is a link that opens the ask a
   // in Details, which `/activity` opens (the root spec's R15).
   await page.goto(`/issues/${issue.key}/activity`);
   const turns = historyItem(page, comment.id);
-  // The link's text is the part's own text, read from the graph, not the reference it was
-  // written as.
-  const link = turns.getByRole("link", { name: optionText });
+  // The link's text is the option's citation: its issue's key, "question", since an option is a
+  // part of the question as it was asked, and its maker, the asker. The part's own text is its
+  // peek's.
+  const link = turns.getByRole("link", { name: `${issue.key} · question by ${AGENT_TITLE}` });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("data-dispatch-ref", reference);
   await expect(link).toHaveAttribute(
@@ -2690,7 +2696,11 @@ test("a document address whose block fragment writes the block's id short opens 
   }
 });
 
-test("a comment that writes an ask's id short reads as the ask's title, opens it, and follows an edit of the question with no reload", async ({
+// Reads as #6350 rewrote its twin, `prefix-links.e2e.ts`'s row of this title.
+// The ask a short id names reads as its citation - its issue's key, "question" and its asker -
+// which an edit of the question leaves as it is; the question is the peek's, which follows the
+// edit with no reload.
+test("a comment that writes an ask's id short reads as the ask's citation, opens it, and its peek follows an edit of the question with no reload", async ({
   browser,
 }) => {
   const world = await seedReferenceWorld();
@@ -2712,13 +2722,17 @@ test("a comment that writes an ask's id short reads as the ask's title, opens it
     const link = historyItem(page, comment.id).locator(
       `a[data-dispatch-ref="${world.items.ask.reference}"]`
     );
-    await expect(link).toHaveText("Which cache backs the rollout?");
+    const citation = `${world.host.key} · question by ${REFERENCE_AGENT_TITLE}`;
+    await expect(link).toHaveText(citation);
     // A reload would drop this mark.
     await page.evaluate(() => {
       document.documentElement.dataset.e2eNoReload = "kept";
     });
     await editAsk(ask.id, { question: "Which cache backs the rollout now?" }, referenceAgent);
-    await expect(link).toHaveText("Which cache backs the rollout now?");
+    // The new page's frame opens no card on hover (R6): the keyboard opens it (`openCard`).
+    const card = await openCard(page, link);
+    await expect(card).toContainText("Which cache backs the rollout now?");
+    await expect(link).toHaveText(citation);
     await expect(page.locator("html")).toHaveAttribute("data-e2e-no-reload", "kept");
 
     await link.click();
