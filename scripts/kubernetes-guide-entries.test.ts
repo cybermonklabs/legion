@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { GUIDE, type Layout, STUBBED, splitGuide } from "./kubernetes-guide-entries.ts";
+import { GUIDE, type Layout, STUBBED, splitGuide } from "./kubernetes-rollback-layout.ts";
 
 const SCRIPT = resolve(import.meta.dir, "kubernetes-guide-entries.ts");
 

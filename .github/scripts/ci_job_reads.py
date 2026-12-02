@@ -2866,7 +2866,8 @@ GUIDE_LAYOUT_READS = reads(
     ("scripts/kubernetes-guide-entries.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
 ) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
-    ("scripts/kubernetes-guide-entries.ts", "`scripts/semantic-line-breaks.guides.test.ts` splits the guide to detect inline rollback content"),
+    ("scripts/kubernetes-guide-entries.ts", "`scripts/kubernetes-guide-entries.test.ts#SCRIPT` runs the guide conversion and carry command"),
+    ("scripts/kubernetes-rollback-layout.ts", "`scripts/semantic-line-breaks.guides.test.ts#splitGuide` checks the pure rollback layout"),
     ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),

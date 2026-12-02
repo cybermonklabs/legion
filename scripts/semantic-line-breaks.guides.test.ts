@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
-import { STUBBED, splitGuide } from "./kubernetes-guide-entries.ts";
+import { STUBBED, splitGuide } from "./kubernetes-rollback-layout.ts";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
