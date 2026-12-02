@@ -129,7 +129,9 @@ func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *te
 			publish()
 			return
 		}
-		reader, err := bus.Connect([]string{url}, answeredRequests(t))
+		// The reader's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so
+		// its connect's reads end when the server answers them.
+		reader, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)))
 		if err != nil {
 			t.Fatalf("connect the reader of what the stream holds: %v", err)
 		}
@@ -155,7 +157,12 @@ func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *te
 // and reads what crossed the bus on a core subscriber of readURL, one message for each report.
 func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), as its
+	// acknowledgement wait is: the stream's ensure and the bucket opens of its start end when the
+	// server answers them. The proxy of the late row holds the server's replies and cuts nothing, so
+	// the client never reconnects.
+	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -177,23 +184,24 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		{Kind: wakeKindFollowed, Session: "session-1", Topic: "notifications.team.example"},
 		{Kind: wakeKindReady},
 	} {
-		// The report's attempt, budget and retry waits and the client's acknowledgement wait run on
-		// a clock nothing moves, so each report is one attempt that ends when the stream answers it,
-		// however late, and the row reads one message per report. A followed-topic report is stored
-		// once under its key (storeKeyedWake), as the delivery stores it.
+		// The report's attempt, budget and retry waits and the client's acknowledgement wait are held
+		// to the give-up (heldToTheGiveUp), so each report is one attempt that ends when the stream
+		// answers it, however late, and the row reads one message per report. A followed-topic report
+		// is stored once under its key (storeKeyedWake), as the delivery stores it.
+		reportClock := heldToTheGiveUp(t)
 		logger := logging.New("test")
 		var key string
 		var stored error
 		testwait.Returns(t, "the "+report.Kind+" report to be published", func() {
 			around(i, func() {
 				if report.Kind != wakeKindFollowed {
-					publishWakeReport(context.Background(), unmovedClock(), client, logger, report)
+					publishWakeReport(context.Background(), reportClock, client, logger, report)
 					return
 				}
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = storeKeyedWake(context.Background(), unmovedClock(), client, logger, report, key)
+				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key)
 			})
 		})
 		if stored != nil {
@@ -293,11 +301,13 @@ func TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRet
 // exists and before the report's clock moves to the retry, and afterRetry once it has moved, with
 // the stream's owner. The retried attempt's outcome is read off the report's log before the row
 // waits for its goroutine, so an attempt that failed fails the row by name. The report client's
-// acknowledgement wait runs on a clock nothing moves, while the first attempt finds no stream and
-// is answered at once (no responders) so it still fails and retries.
+// acknowledgement wait and its own timers (bus.WithClock), and the stream owner's own timers, are
+// held to the give-up (heldToTheGiveUp), while the first attempt finds no stream and is answered
+// at once (no responders) so it still fails and retries. The proxy of the late row holds the
+// server's replies and cuts nothing, so no client reconnects.
 func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url string, beforeRetry func(), afterRetry func(owner *bus.Client)) {
 	t.Helper()
-	client, err := bus.Connect([]string{clientURL}, answeredRequests(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client, err := bus.Connect([]string{clientURL}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -327,7 +337,7 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 	// The stream arrives only once the first attempt has ended, as a reconnect or a deployment's
 	// first reconcile brings it back: a report published once, however long its own bound, is gone
 	// by then, and only a retry still has it to send.
-	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
@@ -372,15 +382,18 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 // of the reports in flight held all that time: the grant refuses it again however often it is
 // sent.
 //
-// The report runs on a fake clock the row never moves, and the client's acknowledgement wait runs
-// on a clock nothing moves too: its attempt's bound, its budget, its wait before a retry and the
-// client's acknowledgement wait never end, so the refusal is what answers the publish
-// (bus.ErrPublishDenied), and a report that waited for any of them instead would never return and
-// the shared wait fails it. The admin's client that creates the stream takes the time left to the
-// shared give-up as its start's hang guard (startGuardAtGiveUp) and keeps its own clock.
+// The report runs on a fake clock the row never moves, and the client's acknowledgement wait is
+// held to the give-up (heldToTheGiveUp): its attempt's bound, its budget, its wait before a retry
+// and the client's acknowledgement wait end at no moment before the give-up, so the refusal is what
+// answers the publish (bus.ErrPublishDenied), and a report that waited for any of them instead
+// would not return before the shared wait fails it. The admin's client that creates the stream,
+// and the listener's client, hold their own timers to the give-up (bus.WithClock), the admin's
+// start's hang guard (startGuardAtGiveUp) among them, so the stream's creation and each client's
+// start end when the server answers them.
 func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Parallel()
-	client := deniedGrantClientOwnedWith(t, []bus.ConnectOption{startGuardAtGiveUp(t)}, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(unmovedClock())}, bus.LegionWakeTopic)
+	client := deniedGrantClientOwnedWith(t, []bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t))},
+		[]bus.ConnectOption{bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))}, bus.LegionWakeTopic)
 	logs := &lockedBuffer{}
 	lifetime, stopListener := context.WithCancel(context.Background())
 	t.Cleanup(stopListener)
@@ -413,7 +426,9 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so its
+	// start ends when the server answers it. The close that follows is the outage the row needs.
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

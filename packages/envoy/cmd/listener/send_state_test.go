@@ -68,7 +68,16 @@ func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessio
 // give-up, so no call its rows need answered ends at 10 s.
 func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSessionRig {
 	t.Helper()
-	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOn(t, client, url), url: url, clock: &listenerClock{now: time.Now()}}
+	return newKnownSessionRigWith(t, client, url, nil)
+}
+
+// newKnownSessionRigWith is newKnownSessionRigOn with deliveryOptions on the rig's
+// session-consumer connection (newSessionConsumerRigWithConnections), such as the bound on an
+// acknowledgement of the resume record a stop's consumer delete writes over it
+// (bus.SessionConsumers.Delete).
+func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, deliveryOptions []bus.ConnectOption) *knownSessionRig {
+	t.Helper()
+	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigWithConnections(t, client, url, url, nil, deliveryOptions), url: url, clock: &listenerClock{now: time.Now()}}
 	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	// The routes read the deps they were built over at each request, so the store set here is the
 	// one every route below answers from. The confirmation record is the publish route's own, as
@@ -109,6 +118,13 @@ const backgroundReadsHeld = time.Hour
 // their own.
 func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
+	return newQuietKnownSessionRigWith(t, options, nil)
+}
+
+// newQuietKnownSessionRigWith is newQuietKnownSessionRig with deliveryOptions on the rig's
+// session-consumer connection (newKnownSessionRigWith).
+func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.ConnectOption) *knownSessionRig {
+	t.Helper()
 	url := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t),
 		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)
@@ -116,7 +132,7 @@ func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownS
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := newKnownSessionRigOn(t, client, url)
+	rig := newKnownSessionRigWith(t, client, url, deliveryOptions)
 	held := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
 	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.registry, "roleWatcher", "role claims", unwrappedKV, held)
@@ -402,7 +418,11 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 	// Not parallel: it requires the send to answer within 1.5 s of a session whose connection
 	// closed, half a second past the probe's 1 s connectionProbeTimeout.
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	// The routes keep the real clock: the row measures the probe's 1 s on it (INFRA-3149 is asked
+	// about these rows). The listener client's own timers and its bound on an acknowledgement are
+	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
+	// at a bound of the bus's on the machine's clock.
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
@@ -450,7 +470,12 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	// half a second past the probe's 1 s connectionProbeTimeout.
 	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	// The routes keep the real clock: the row measures the probe's 1 s on it (INFRA-3149 is asked
+	// about these rows). The listener client's own timers and its bound on an acknowledgement are
+	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
+	// at a bound of the bus's on the machine's clock.
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -486,7 +511,11 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	// Not parallel: it requires the send to an entry it must not probe to answer within 900 ms,
 	// just under the probe's 1 s connectionProbeTimeout.
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	// The routes keep the real clock: the row measures the probe's 1 s on it (INFRA-3149 is asked
+	// about these rows). The listener client's own timers and its bound on an acknowledgement are
+	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
+	// at a bound of the bus's on the machine's clock.
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
@@ -520,7 +549,11 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	// Not parallel: it requires the send to answer within the 3.5 s sendRequestBudget after a
 	// probe that waits out its 1 s connectionProbeTimeout.
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	// The routes keep the real clock: the row measures the probe's 1 s on it (INFRA-3149 is asked
+	// about these rows). The listener client's own timers and its bound on an acknowledgement are
+	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
+	// at a bound of the bus's on the machine's clock.
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
@@ -586,8 +619,11 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 // with a month-old last_seen.
 func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
+	// the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's clock.
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 
 	unknown := rig.send(t, "ses_never_registered", nil)
 	if unknown.status != http.StatusNotFound {
@@ -626,8 +662,11 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 // when it runs again.
 func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
+	// the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's clock.
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	const steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
 
 	for _, each := range []struct {
@@ -674,8 +713,14 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 // stores for a stopped target.
 func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
+	// the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's clock.
+	// The probe's bound (connectionProbeTimeout) among them: the probe of the target nothing holds the
+	// relay subject of reads the no-responders answer however late it comes, where a probe whose
+	// bound ended first would read connected.
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 
 	const cleanlyStopped = "ses_switch_stopped"
 	rig.register(t, cleanlyStopped, nil)
@@ -861,18 +906,18 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 // subjects and leaves the stream to the rig's own client, so no keeper of its own puts back what a
 // row changed on the stream. Each report's budget, its attempts' bounds and the waits between them
 // (publishWakeReport), and that client's bound on the stream's acknowledgement of each attempt
-// (bus.WithPublishAcknowledgementClock), run on one clock nothing moves (unmovedClock), so a report
-// is one attempt that ends when the stream answers it, however late: the stream stores it once, and
-// a row that reads it and then forbids another of the same name (awaitWake, then requireNoWake)
-// reads no second copy of it. The rig's own client keeps the bus's bound, which the rows that
-// freeze, cut or restart its server read. requireNoWake publishes its marker over the reporter's
-// client, so the reports and the marker go out on one connection. The reporter's lifetime, and
-// with it every report still in flight, ends with t. The client's JetStream requests wait to the
-// shared give-up (answeredRequests).
+// (bus.WithPublishAcknowledgementClock), are held to the give-up on one clock (heldToTheGiveUp),
+// so a report is one attempt that ends when the stream answers it, however late: the stream stores
+// it once, and a row that reads it and then forbids another of the same name (awaitWake, then
+// requireNoWake) reads no second copy of it. The rig's own client keeps the bus's bound, which the
+// rows that freeze, cut or restart its server read. requireNoWake publishes its marker over the
+// reporter's client, so the reports and the marker go out on one connection. The reporter's
+// lifetime, and with it every report still in flight, ends with t. The client's JetStream requests
+// wait to the shared give-up (answeredRequests).
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
-	unmoved := unmovedClock()
-	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithPublishAcknowledgementClock(unmoved))
+	held := heldToTheGiveUp(t)
+	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithPublishAcknowledgementClock(held))
 	if err != nil {
 		t.Fatalf("connect the wake reporter's client: %v", err)
 	}
@@ -880,7 +925,7 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	lifetime, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	reporter := newWakeReporter(lifetime, client)
-	reporter.clock = unmoved
+	reporter.clock = held
 	return reporter
 }
 
@@ -893,18 +938,20 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 // with its entry's age and last_seen. The routes raise their reports through the rigs' reporter
 // (newRigWakeReporter).
 //
-// The routes run on a clock nothing moves (unmovedClock), so the probe's bound
+// The routes are held to the give-up (heldToTheGiveUp), so the probe's bound
 // (connectionProbeTimeout) never ends on its own and the probe-stopped send reads the
 // no-responders answer however late it comes: a probe whose bound ended first would read
 // connected. No other bound the routes arm on that clock needs to end for any answer here, the
 // send route's budget (listenerSendRequestBudget) among them, so each answer is the route's own
-// and no bound of the route's ends it.
+// and no bound of the route's ends it. The listener client's own timers and its bound on an
+// acknowledgement are held to the give-up too, so no bucket call, read or publish the routes make
+// ends at a bound of the bus's on the machine's clock.
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
-	rig.deps.clock = unmovedClock()
+	rig.deps.clock = heldToTheGiveUp(t)
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
 	wakes, err := conn.SubscribeSync(bus.LegionWakeTopic)
@@ -967,8 +1014,17 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 // long the sends take.
 func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 	t.Parallel()
-	rig := newQuietKnownSessionRig(t, startGuardAtGiveUp(t))
+	// The listener client's own timers, its bound on an acknowledgement, the routes, the session
+	// delivery's consumer calls and the session-consumer connection's bound on an acknowledgement
+	// (the stop's resume record, bus.SessionConsumers.Delete) are held to the give-up
+	// (heldToTheGiveUp), so no answer the row reads, and no consumer delete the stop starts, ends at
+	// a bound on the machine's clock.
+	rig := newQuietKnownSessionRigWith(t,
+		[]bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))},
+		[]bus.ConnectOption{bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))})
 	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
+	rig.deps.consumers.clock = heldToTheGiveUp(t)
 	const gone = "ses_stopped_api_free"
 	rig.register(t, gone, nil)
 	rig.stop(t, gone)
@@ -1003,8 +1059,11 @@ func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 // neither store knows is still the 404.
 func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
+	// the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's clock.
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	const gone = "ses_registry_stopped"
 	rig.register(t, gone, map[string]any{
 		"title":        "the stopped one",

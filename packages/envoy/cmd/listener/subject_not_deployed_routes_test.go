@@ -26,10 +26,14 @@ import (
 // subscriber of every notification topic on a connection of its own: it is handed a core publish
 // of any notification topic, and the request of a JetStream publish of one too, so what it is
 // handed tells a send that went nowhere from one that went out over core NATS. The listener's
-// client reads the deployed subjects every 100 ms, and the rig waits for each such read it needs
-// through the shared wait (awaitDeployedCapture). The client's JetStream requests and its start's
-// hang guard wait to the shared give-up (answeredRequests, startGuardAtGiveUp), and it keeps its
-// own clock.
+// client reads the deployed subjects every 100 ms, on a ticker of its own and within a wait of
+// nats.go's, neither of which a clock of the module reaches, and the rig waits for each such read
+// it needs through the shared wait (awaitDeployedCapture). The client's JetStream requests wait
+// to the shared give-up (answeredRequests); its own timers, its start's hang guard
+// (startGuardAtGiveUp) among them, its bound on an acknowledgement and the rig's routes are held
+// to the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's
+// clock: each 503 a row reads is the bus's refusal before it sends, and the 504 the send's
+// window's end (publishDeliveryWindow), on the wall clock.
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -40,12 +44,14 @@ type notDeployedRig struct {
 func newNotDeployedRig(t *testing.T) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(100*time.Millisecond),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	rig := &notDeployedRig{senderLimitRig: newSenderLimitRigOn(t, client, url)}
+	rig.deps.clock = heldToTheGiveUp(t)
 	rig.limit(1, 1)
 	rig.conn = testnats.Connect(t, url)
 	t.Cleanup(rig.conn.Close)
@@ -318,12 +324,12 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 	handoff := listenerwire.LegionHandoffSubject("infra", agent)
 	rig := newNotDeployedRig(t)
 	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"), handoffRegistryOptions(t)...)
-	// The hand-off's read contexts (its leader read of the session, its registry reads) run on a
-	// clock nothing moves, and the registry store opens with handoffRegistryOptions: its listings'
-	// scan idle bound on a clock nothing moves, and the time left to the shared give-up as the
-	// JetStream MaxWait of each get and put it makes. withLegionAgent puts one hand-off on the
+	// The hand-off's read contexts (its leader read of the session, its registry reads) are held to
+	// the give-up (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its
+	// listings' scan idle bound on a clock nothing moves, and the time left to the shared give-up as
+	// the JetStream MaxWait of each get and put it makes. withLegionAgent puts one hand-off on the
 	// routes and the delivery both, so this sets the clock of that one.
-	rig.deps.handoff.clock = unmovedClock()
+	rig.deps.handoff.clock = heldToTheGiveUp(t)
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, handoff) })
 	awaitDeployedCapture(t, rig.harness.client, handoff, false)
 	if own := contracts.LegacyAgentSubject(agent); !rig.harness.client.DeployedStreamCaptures(own) {
@@ -441,6 +447,9 @@ func TestARoleMarkedSendKeptWhileTheDeployedStreamLacksTheKeptLaneAnswers503AndS
 		what   = "a role-marked send kept while the stream lacks the role's kept lane"
 	)
 	rig := newNotDeployedRig(t)
+	// The delivery configuration's clock is held to the give-up too (heldToTheGiveUp), so the keep's
+	// read of the role's holder (roleHolderReadTimeout) ends when the bus answers it.
+	rig.deps.delivery.clock = heldToTheGiveUp(t)
 	useDispatchPrincipal(rig.deps, notDeployedDispatchPrincipal)
 	rig.live(t, target, nil)
 	kept, original := rig.narrowKeptLane(t, role)
@@ -490,7 +499,14 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 				role   = "not-deployed-late"
 			)
 			kept := bus.KeptRoleSubject(role)
-			rig := newSenderLimitRig(t, startGuardAtGiveUp(t))
+			// The listener client's own timers, its bound on an acknowledgement, the routes and the
+			// delivery configuration are held to the give-up (heldToTheGiveUp), so no answer the row
+			// reads ends at a bound on the machine's clock: the keep's read of the role's holder
+			// (roleHolderReadTimeout) among them. The configuration's clock is set before the row
+			// copies it.
+			rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+			rig.deps.clock = heldToTheGiveUp(t)
+			rig.deps.delivery.clock = heldToTheGiveUp(t)
 			rig.limit(1, 1)
 			delivery := *rig.deps.delivery
 			publishes := 0

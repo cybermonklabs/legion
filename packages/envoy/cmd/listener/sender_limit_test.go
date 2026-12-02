@@ -69,6 +69,9 @@ func requireSenderLimit(t *testing.T, limit *senderLimit, perMinute, burst int) 
 // they are a burst that any limit taking fewer at once would refuse part of. The time they
 // took is logged and not held to a bound: with no limit no clock is read, so the time cannot
 // change an answer, and a bound would fail a slow run (the race detector's) rather than a limit.
+// It waits for the answers through the shared wait (testwait.Returns): its callers' routes and
+// bus clients are held to the give-up (heldToTheGiveUp), so no bound of theirs ends a publish
+// before the give-up, where this wait names what it waited for.
 func requireOneSenderAccepted(t *testing.T, deps *listenerDeps, messages int) {
 	t.Helper()
 	handler := publishHandler(deps, logging.NewWithWriter("test", io.Discard))
@@ -82,7 +85,7 @@ func requireOneSenderAccepted(t *testing.T, deps *listenerDeps, messages int) {
 		recorders[i] = httptest.NewRecorder()
 		sent.Go(func() { handler.ServeHTTP(recorders[i], request) })
 	}
-	sent.Wait()
+	testwait.Returns(t, fmt.Sprintf("the %d messages from one sender to be answered", messages), sent.Wait)
 	elapsed := time.Since(started)
 	for i, recorder := range recorders {
 		if recorder.Code != http.StatusOK {
@@ -90,6 +93,27 @@ func requireOneSenderAccepted(t *testing.T, deps *listenerDeps, messages int) {
 		}
 	}
 	t.Logf("%d messages from one sender, sent at once, all taken in %s", messages, elapsed)
+}
+
+// heldSessionStores is answeredSessionStores on a bus client whose own timers are held to the
+// give-up (bus.WithClock(heldToTheGiveUp(t))): the interest and session registries' opens,
+// their caches' first reads and every read a message makes of them end when the server answers,
+// not at the bus's RequestTimeout on the machine's clock. Their requests wait to the shared
+// give-up (untilGiveUp), as answeredSessionStores's do.
+func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	waitForSessions(t, sessions)
+	return registry, sessions
 }
 
 func TestSenderLimitSettings(t *testing.T) {
@@ -197,15 +221,21 @@ func TestSenderLimitSettings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("refused: %v", err)
 		}
-		client := setupPublishTestClient(t, startGuardAtGiveUp(t))
-		registry, sessions := answeredSessionStores(t)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit}, 100)
+		// The routes, their client's own timers and its bound on an acknowledgement, and the stores'
+		// client's own timers are held to the give-up (heldToTheGiveUp), so no publish of the burst
+		// ends at a bound on the machine's clock.
+		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		registry, sessions := heldSessionStores(t)
+		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
 	})
 
 	t.Run("listenerDeps with a zero senderLimit accepts 100 messages from one sender in one second", func(t *testing.T) {
-		client := setupPublishTestClient(t, startGuardAtGiveUp(t))
-		registry, sessions := answeredSessionStores(t)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions}, 100)
+		// The routes, their client's own timers and its bound on an acknowledgement, and the stores'
+		// client's own timers are held to the give-up (heldToTheGiveUp), so no publish of the burst
+		// ends at a bound on the machine's clock.
+		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		registry, sessions := heldSessionStores(t)
+		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, clock: heldToTheGiveUp(t)}, 100)
 	})
 }
 
@@ -648,8 +678,11 @@ func requireRoleSendLinesNameNoSender(t *testing.T, logs string) {
 // count.
 func TestSenderLimitRoutes(t *testing.T) {
 	t.Parallel()
-	rig := newSenderLimitRig(t, startGuardAtGiveUp(t))
+	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
+	// the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's clock.
+	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 
 	t.Run("send after the burst: 429, Retry-After, body, sentence, line naming the sender, nothing stored", func(t *testing.T) {
 		rig.limit(4, 2)
@@ -810,8 +843,12 @@ func TestSenderLimitRoutes(t *testing.T) {
 // sender's next message, and off the field sender on the message's own line.
 func TestSenderLimitCost(t *testing.T) {
 	t.Parallel()
-	rig := newSenderLimitRig(t, startGuardAtGiveUp(t))
+	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
+	// the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's clock.
+	// A row on a rig of its own says which of those clocks it holds, moves or keeps real.
+	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	logs := rig.harness.logs.String
 	steer := map[string]any{"payload": `{"delivery":{"mode":"steer"}}`}
 
@@ -819,7 +856,10 @@ func TestSenderLimitCost(t *testing.T) {
 	// liveSessionEntry), so the row moves a fake past that bound once the read has armed it, and the
 	// frozen bucket's silence ends the send there rather than a second later.
 	t.Run("send while the bus is down before any wake report (503) costs nothing", func(t *testing.T) {
-		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t))
+		// The freeze cuts no connection, so the listener client's own timers and its bound on an
+		// acknowledgement are held to the give-up (heldToTheGiveUp): the sender's next message, after
+		// the thaw, is answered when the stream answers it. The routes run on the row's own fake.
+		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		frozen.limit(4, 1)
 		routes := clocktest.New(senderLimitStart)
 		frozen.deps.clock = routes
@@ -850,6 +890,10 @@ func TestSenderLimitCost(t *testing.T) {
 		acks := clocktest.New(senderLimitStart)
 		down, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithPromptReconnect(), bus.WithPublishAcknowledgementClock(acks))
 		budgetsUntilTheDeadline(t, down.deps)
+		// The routes are held to the give-up (heldToTheGiveUp), so the publish ends at the request's
+		// end below and at no budget of the route's. The client keeps its own clock: the row stops and
+		// starts its server, and the client must reconnect.
+		down.deps.clock = heldToTheGiveUp(t)
 		down.limit(4, 1)
 		const sender = "ses_cost_reconnecting"
 		down.knownSender(t, sender)
@@ -859,7 +903,7 @@ func TestSenderLimitCost(t *testing.T) {
 			return !client.Connected() && client.Connection().IsReconnecting()
 		})
 		// The request's end stands in for the route's budget (listenerSendRequestBudget, on the
-		// routes' clock, the real one in this row): the same 503 that sent nothing wherever it lands.
+		// routes' clock, here held to the give-up): the same 503 that sent nothing wherever it lands.
 		ctx, end := endableRequest(t)
 		armed := len(acks.Armed())
 		pending := down.start(down.publishRequestFrom(t, sender, "notifications.team.sender-limit-reconnecting-"+id.New(), nil).WithContext(ctx))
@@ -981,11 +1025,12 @@ func TestSenderLimitCost(t *testing.T) {
 
 	t.Run("409 for a target with an entry costs nothing", func(t *testing.T) {
 		rig.limit(4, 1)
-		// The routes run on a clock nothing moves for this row alone (unmovedClock), so the probe's
-		// bound (connectionProbeTimeout) never ends on its own and the send reads the no-responders
-		// answer however late it comes: a probe whose bound ended first would read connected.
+		// The routes are held to the give-up (heldToTheGiveUp), a fake of this row's own in place
+		// of the rig's, so the probe's bound (connectionProbeTimeout) never ends on its own and the
+		// send reads the no-responders answer however late it comes: a probe whose bound ended first
+		// would read connected.
 		routes := rig.deps.clock
-		rig.deps.clock = unmovedClock()
+		rig.deps.clock = heldToTheGiveUp(t)
 		t.Cleanup(func() { rig.deps.clock = routes })
 		const sender, target = "ses_cost_entry_409", "ses_cost_entry_409_target"
 		// A registration in consumer mode that nothing holds the relay subject of: the probe meets
@@ -1151,8 +1196,12 @@ func TestSenderLimitCost(t *testing.T) {
 	})
 
 	t.Run("send to a session with only a record while the stream is full (503 stream_full after the wake) costs one", func(t *testing.T) {
-		client := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10), startGuardAtGiveUp(t))
+		// The listener client's own timers, its bound on an acknowledgement and the routes are held
+		// to the give-up (heldToTheGiveUp): the 503 is the full stream's refusal, not a bound's end.
+		client := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10), startGuardAtGiveUp(t),
+			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		full := newSenderLimitRigOn(t, client, testnats.URL(t))
+		full.deps.clock = heldToTheGiveUp(t)
 		full.limit(4, 1)
 		const sender, target = "ses_cost_full", "ses_cost_full_target"
 		full.recorded(t, target, nil)
@@ -1173,8 +1222,12 @@ func TestSenderLimitCost(t *testing.T) {
 	// publish and its acknowledgement waits in the relay. The request ends once the server holds
 	// the message, so it ends after the send however long the send took.
 	t.Run("topic publish answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
-		lost, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t))
+		// The listener client's own timers, its bound on an acknowledgement and the routes are held
+		// to the give-up (heldToTheGiveUp): the hold of the server's answers cuts no connection, and
+		// only the request's end below ends the publish.
+		lost, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		budgetsUntilTheDeadline(t, lost.deps)
+		lost.deps.clock = heldToTheGiveUp(t)
 		lost.limit(4, 1)
 		const sender = "ses_cost_publish_unacknowledged"
 		lost.knownSender(t, sender)
@@ -1182,7 +1235,7 @@ func TestSenderLimitCost(t *testing.T) {
 		thaw := server.FreezeReplies(t)
 		t.Cleanup(thaw)
 		// The request's end stands in for the route's budget (listenerSendRequestBudget, on the
-		// routes' clock, the real one in this row): the same 503 wherever it lands after the send.
+		// routes' clock, here held to the give-up): the same 503 wherever it lands after the send.
 		ctx, end := endableRequest(t)
 		pending := lost.start(lost.publishRequestFrom(t, sender, topic, nil).WithContext(ctx))
 		pending.awaitServerStored(t, server, topic)
@@ -1216,7 +1269,11 @@ func TestSenderLimitCost(t *testing.T) {
 	// server whose answers are held: the server stores the message and its acknowledgement waits in
 	// the relay.
 	t.Run("send to a live target answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
-		lost, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t))
+		// The listener client's own timers and its bound on an acknowledgement are held to the
+		// give-up (heldToTheGiveUp): the hold of the server's answers cuts no connection, and only the
+		// request's end below ends the send. The routes run on the row's own fake, which it moves
+		// past the probe's bound.
+		lost, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		budgetsUntilTheDeadline(t, lost.deps)
 		lost.limit(4, 1)
 		routes := clocktest.New(senderLimitStart)
@@ -1315,7 +1372,12 @@ func TestSenderLimitCost(t *testing.T) {
 	// resolved its holder live, so no acknowledgement arrives, and the next resolution waits on the
 	// frozen server until the send's window ends, which the request's end stands in for.
 	t.Run("role send whose receipt times out (504) costs one", func(t *testing.T) {
-		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t))
+		// The listener client's own timers, its bound on an acknowledgement and the routes are held
+		// to the give-up (heldToTheGiveUp): the freeze cuts no connection, the 504 is the send's
+		// window's end, which the request's end stands in for, and the sender's next message after
+		// the thaw is answered when the stream answers it.
+		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		frozen.deps.clock = heldToTheGiveUp(t)
 		frozen.limit(4, 1)
 		const sender, holder, role = "ses_cost_timed_out", "ses_cost_timed_out_holder", "cost-timed-out"
 		claimRoleFor(t, frozen.deps.registry, frozen.deps.sessions, holder, role, nil)
@@ -1368,7 +1430,11 @@ func TestSenderLimitCost(t *testing.T) {
 	// the next pass answers the steer 403 (settledBeforeForward). The same holds for every answer
 	// that pass can give after an attempt: an echo and a repeat as well as the 403.
 	t.Run("role send answered 403 by a later holder after a forward the stream stored costs one", func(t *testing.T) {
-		moved := newSenderLimitRig(t, startGuardAtGiveUp(t))
+		// The listener client's own timers, its bound on an acknowledgement and the routes are held
+		// to the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the
+		// machine's clock.
+		moved := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		moved.deps.clock = heldToTheGiveUp(t)
 		moved.limit(4, 1)
 		const sender, first, next, role = "ses_cost_moved", "ses_cost_moved_first", "ses_cost_moved_next", "cost-moved"
 		claimRoleFor(t, moved.deps.registry, moved.deps.sessions, first, role, []string{"steer"})
@@ -1393,7 +1459,11 @@ func TestSenderLimitCost(t *testing.T) {
 	// lost and the holder gives the role up, so the next pass finds the role unclaimed and answers
 	// the earlier attempt's kept copy.
 	t.Run("role send answered 202 for a repeat of a kept copy after a forward the stream stored costs one", func(t *testing.T) {
-		released := newSenderLimitRig(t, startGuardAtGiveUp(t))
+		// The listener client's own timers, its bound on an acknowledgement and the routes are held
+		// to the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the
+		// machine's clock.
+		released := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		released.deps.clock = heldToTheGiveUp(t)
 		released.limit(4, 1)
 		const sender, holder, role = "ses_cost_released", "ses_cost_released_holder", "cost-released"
 		idempotencyKey := uuid.NewString()
@@ -1434,7 +1504,11 @@ func TestSenderLimitCost(t *testing.T) {
 func TestSenderLimitSenders(t *testing.T) {
 	t.Parallel()
 	t.Run("a sender a secrets-broker token proves is counted and named in the field sender", func(t *testing.T) {
-		rig := newBrokerRigWith(t, startGuardAtGiveUp(t))
+		// The routes, their client's own timers and its bound on an acknowledgement are held to the
+		// give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's
+		// clock.
+		rig := newBrokerRigWith(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		rig.deps.clock = heldToTheGiveUp(t)
 		const bound, token = "ses_senders_broker", "access-token-of-a-counted-session"
 		rig.broker.Says(token, sessionAnswer(bound, "ada@example.com", rig.caller.JKT()))
 		for _, tc := range []struct {
@@ -1461,7 +1535,11 @@ func TestSenderLimitSenders(t *testing.T) {
 	})
 
 	t.Run("a secrets-broker token does not make a message with another source count", func(t *testing.T) {
-		rig := newBrokerRigWith(t, startGuardAtGiveUp(t))
+		// The routes, their client's own timers and its bound on an acknowledgement are held to the
+		// give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's
+		// clock.
+		rig := newBrokerRigWith(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		rig.deps.clock = heldToTheGiveUp(t)
 		const bound, token = "ses_senders_broker_sources", "access-token-of-a-session-sending-another-source"
 		rig.broker.Says(token, sessionAnswer(bound, "ada@example.com", rig.caller.JKT()))
 		for _, source := range []string{"dispatch", "envoy", "human"} {
@@ -1492,7 +1570,10 @@ func TestSenderLimitSenders(t *testing.T) {
 		}
 	})
 
-	rig := newSenderLimitRig(t, startGuardAtGiveUp(t))
+	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
+	// the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's clock.
+	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	rig.deps.clock = heldToTheGiveUp(t)
 	topic := func() string { return "notifications.team.sender-limit-senders-" + id.New() }
 
 	t.Run("a sender named by source_session alone is counted", func(t *testing.T) {

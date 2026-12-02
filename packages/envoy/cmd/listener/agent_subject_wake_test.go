@@ -28,6 +28,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -493,7 +494,17 @@ func startAloneRig(t *testing.T) *aloneRig {
 	})
 	rig.a.waitHealthy(t)
 	rig.b.waitHealthy(t)
-	rig.publisher = connectPublisher(t, uri)
+	// The rig's own client, as connectPublisher connects it, with its own timers and its bound on an
+	// acknowledgement held to the give-up (heldToTheGiveUp): the exception markers it publishes
+	// (publishExceptionMarker) are answered when the stream answers them, not at the bus's publish
+	// bound on the machine's clock.
+	publisher, err := bus.Connect([]string{uri}, bus.WithName("listener-test-publisher"), answeredRequests(t),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the publisher: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, publisher) })
+	rig.publisher = publisher
 	rig.readWakes(t)
 	exceptions, err := rig.publisher.Conn.Subscribe(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", func(msg *natsgo.Msg) {
 		rig.mu.Lock()
@@ -781,8 +792,41 @@ func (d *aloneDeliveries) awaitSeen(t *testing.T, n int) {
 // (bus.WithPublishAcknowledgementClock, the bus's publishBound) never end, so a row reads what the
 // stream stored, and the answer the handler sent, however late the acknowledgement comes. A
 // row that needs one of those bounds to end moves a fake of its own past it, or runs on clock.Real.
+// A row whose own wait must still end at the shared give-up holds its clock on heldToTheGiveUp,
+// which makes one of these and moves it there.
 func unmovedClock() *clocktest.Fake {
 	return clocktest.New(time.Unix(0, 0))
+}
+
+// heldToTheGiveUp is a clock nothing moves before the shared give-up (testwait.GiveUpAt), for a
+// clock of the test's own process whose bounds no verdict of the row reads: none of them ends a
+// call the row needs answered, however slowly the machine runs (INFRA-3149's R4). At the
+// give-up it moves past every bound armed on it since it was made, on a goroutine of its own
+// (clocktest.Fake.StartMove, which nobody joins), so a call that is never answered still ends
+// there and the row's own wait fails naming it: a start whose server never answers ends at its
+// hang guard (startGuardAtGiveUp), a route held open at its budget. A run that reaches no
+// give-up never moves it, and under -timeout 0 there is no give-up to move it.
+func heldToTheGiveUp(t testing.TB) *clocktest.Fake {
+	fake := unmovedClock()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return fake
+	}
+	// The fake stands still until the move, so a bound armed on it is due its own length after the
+	// fake's start: one no longer than the time left to the give-up falls inside span, and the move
+	// goes to the latest deadline still armed when that is further, so a longer bound (an hour's
+	// timer, a report's five-minute budget under a short -timeout) ends there too.
+	left := end.Sub(testwait.Now())
+	span := left + time.Minute
+	move := time.AfterFunc(left, func() {
+		target := fake.Now().Add(span)
+		if armed := fake.Armed(); len(armed) > 0 && armed[len(armed)-1].After(target) {
+			target = armed[len(armed)-1]
+		}
+		fake.StartMove("the move of a clock held to the give-up past every bound armed on it", target)
+	})
+	t.Cleanup(func() { move.Stop() })
+	return fake
 }
 
 // endUnansweredReads moves fake past the bound (deliverySessionReadTimeout) of reads of a
@@ -800,12 +844,13 @@ func endUnansweredReads(t *testing.T, fake *clocktest.Fake, reads int) {
 
 // startAloneDelivery runs one envelope for sessionID through the listener's own durable handler,
 // built from harness's configuration, its clock among it, with the agent wait set to aloneWindow,
-// over a durable of its own. A harness that carries no clock gets one nothing moves
-// (unmovedClock), so the handler's bounds on its read of the session's record and on its wake
-// report's one attempt never end: a row reads the report the stream stored and the answer the
-// handler sent however late the stream acknowledges the report (row k). A row that must cross one
-// of those bounds sets its own clock on the harness first (the fake of row j and of
-// unreadHandoffRig, which the row moves past each read that does not answer: endUnansweredReads).
+// over a durable of its own. A harness that carries no clock gets one held to the give-up
+// (heldToTheGiveUp), so the handler's bounds on its read of the session's record and on its wake
+// report's one attempt end at no moment before the give-up: a row reads the report the stream
+// stored and the answer the handler sent however late the stream acknowledges the report (row k).
+// A row that must cross one of those bounds sets its own clock on the harness first (the fake of
+// row j and of unreadHandoffRig, which the row moves past each read that does not answer:
+// endUnansweredReads).
 // before sees each delivery first and reports whether the handler takes it: one it keeps back, it
 // settles itself. after runs once the handler has settled a delivery. Both run on the
 // subscription's goroutine, so a delivery before holds holds every later one.
@@ -814,7 +859,7 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 	cfg := harness.config
 	cfg.unplaceableRetryWindow = aloneWindow
 	if cfg.clock == nil {
-		cfg.clock = unmovedClock()
+		cfg.clock = heldToTheGiveUp(t)
 	}
 	handler := jetStreamDeliveryHandler(cfg)
 	seen := &aloneDeliveries{}
@@ -897,21 +942,27 @@ func sessionReadDenied() string {
 // report the handler stores (lateAcknowledgement) while the handler's reads, its answers and the
 // test's own reads go over the harness's connection. The second client's bus bound runs on a
 // clock nothing moves, so the hold measures the handler's own bound on the report's one attempt
-// (wakeReportAttempt) and nothing else. Both clients' JetStream requests and their starts' hang
-// guards wait to the shared give-up (answeredRequests, startGuardAtGiveUp), and each keeps its own
-// clock. It returns the harness, its client, the proxy and a reader of the consumers' answers.
+// (wakeReportAttempt) and nothing else. Both clients' JetStream requests wait to the shared
+// give-up (answeredRequests), and each one's own timers, its start's hang guard
+// (startGuardAtGiveUp) among them, are held to the give-up (bus.WithClock(heldToTheGiveUp(t))),
+// as is the harness client's bound on an acknowledgement: no bucket call, read or publish the
+// rows need answered, the run's control exception among them (startEnvelopeDeliveryThrough), ends
+// at a bound of the bus's on the machine's clock. The proxy holds the server's replies and cuts
+// nothing, so neither client needs to reconnect. It returns the harness, its client, the proxy and
+// a reader of the consumers' answers.
 func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client, *testnats.Proxy, *ackWatch) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
 	proxy := testnats.StartProxy(t, uri)
 	publisher, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
-		bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
 	if err != nil {
 		t.Fatalf("connect the listener's publishing client through the proxy: %v", err)
 	}
@@ -952,9 +1003,14 @@ func lateAcknowledgement(t *testing.T, client *bus.Client, proxy *testnats.Proxy
 // grant change came between. Row j's handler reads the session record on a clocktest.Fake, which
 // the row moves past the read's bound once the read has armed it, and no further. In every
 // in-process row the bound on the handler's wake report and the bound on the stream's
-// acknowledgement of it run on clocks nothing moves past them (unmovedClock, row j's fake), as the
+// acknowledgement of it are held to the give-up (heldToTheGiveUp) or run on row j's fake, as the
 // process rigs' binary bounds them by an hour (aloneListenerBinary), so no row's count of reports
-// turns on how soon an acknowledgement comes (row k).
+// turns on how soon an acknowledgement comes (row k). The in-process rows' clients and the process
+// rigs' publisher hold their own timers to the give-up too (bus.WithClock(heldToTheGiveUp(t))),
+// and the publisher its bound on an acknowledgement, so no bucket call, read or publish of the
+// test's process that a row needs answered ends at a bound of the bus's. The routes and the
+// delivery bounds of the listener processes run in those processes, where no clock of the test
+// reaches them.
 func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	t.Parallel()
 	rig := startAloneRig(t)
@@ -1212,14 +1268,16 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	// Row g: the first report is refused by the server, so the stream does not store it. The
 	// message is sent back for the wait, and the delivery after it, which the row holds until the
 	// grant takes the wake subject again, stores its report. The handler's bounds
-	// (startAloneDelivery) and its client's bound on an acknowledgement run on clocks nothing moves
-	// (unmovedClock): the refused report is answered at the denial (bus.ErrPublishDenied), and the
-	// stored one once the stream acknowledges it, however late.
+	// (startAloneDelivery), its client's bound on an acknowledgement and the client's own timers
+	// (bus.WithClock) are held to the give-up (heldToTheGiveUp): the refused report is answered at
+	// the denial (bus.ErrPublishDenied), and the stored one once the stream acknowledges it, however
+	// late.
 	t.Run("g: a wake report the stream did not store is tried again after the wait", func(t *testing.T) {
 		t.Parallel()
 		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		if err != nil {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
@@ -1278,7 +1336,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		_, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		if err != nil {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
@@ -1347,7 +1406,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	// (deliverySessionReadTimeout), and the row moves the fake past that bound once the read has
 	// armed it. The fake is moved no further, so the one attempt of a wake report the last delivery
 	// makes never ends on it, and the client's bound on the stream's acknowledgement of that report
-	// runs on a clock nothing moves (unmovedClock).
+	// and the client's own timers (bus.WithClock) are held to the give-up (heldToTheGiveUp).
 	t.Run("j: an unanswered read of the record sends the message back and decides again", func(t *testing.T) {
 		t.Parallel()
 		// unreadRig is a delivery harness on a server of its own whose session bucket holds a live
@@ -1358,7 +1417,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Helper()
 			server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 			uri = asListenerUser(t, uri)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+				bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
 			}
