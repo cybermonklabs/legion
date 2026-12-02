@@ -484,18 +484,17 @@ func TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone(t *testing
 	}
 }
 
-// R5 of dispatch://INFRA-7236: a daemon run inside `agent-secrets NAME -- command` hands its roles
-// gh directories whose token is the airlock's placeholder (cipheraddr.PlaceholderPrefix), which
-// only the airlock swaps for the real token. Under HTTPS_PROXY and https_proxy that name the
-// airlock, the curl read of such a token keeps both, the caller's ALL_PROXY and all_proxy, and
-// SSL_CERT_FILE, the airlock's bundle, by which curl verifies the airlock, and sends the
-// placeholder; it keeps no other trust store, no TLS key log and no token variable. Every other
-// token keeps what it kept before the placeholder rule (TokenChildKeeps): a directory's token that
+// A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
+// the airlock's placeholder (cipheraddr.PlaceholderPrefix), which only the airlock swaps for the
+// real token. Under HTTPS_PROXY and https_proxy that name the airlock, the curl read of such a
+// token keeps both, the caller's ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle,
+// by which curl verifies the airlock, and sends the placeholder; it keeps no other trust store, no
+// TLS key log and no token variable. Every other token (TokenChildKeeps): a directory's token that
 // is no placeholder, and one that holds the prefix past its start, keep neither the airlock's
 // proxy, nor ALL_PROXY, nor SSL_CERT_FILE, as the directory's row of
 // TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone does; a placeholder under a
-// proxy that is not the airlock keeps the caller's proxies and no trust store; and the caller's
-// own GH_TOKEN, a placeholder too here, keeps the airlock's proxy and ALL_PROXY and no trust store.
+// proxy that is not the airlock keeps the caller's proxies and no trust store; and the caller's own
+// GH_TOKEN, a placeholder too here, keeps the airlock's proxy and ALL_PROXY and no trust store.
 // Each keeps NO_PROXY and no_proxy as they are.
 func TestTheCurlReadKeepsTheAirlockAndItsBundleForAPlaceholderDirectoryToken(t *testing.T) {
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"

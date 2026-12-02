@@ -825,8 +825,8 @@ report_agent_reads_refused() {
 }
 # assert_claim_endpoints ISSUE ROLE reads the agent of ROLE's pane and fails where its environment
 # names an endpoint outside the rig (endpoint_mismatch). A read of the pane's tree that finds no
-# agent is read again for up to 30 s: in an issue pod on 2026-12-02 the read found none about 3 s
-# after the pane watcher had checked that same pane's agent, as the implementer's first turn began.
+# agent is read again for up to 30 s: in an issue pod the read found none about 3 s after the pane
+# watcher had checked that same pane's agent, as the implementer's first turn began.
 # Each refused read is kept in the evidence, and a wait that runs out names the last ones.
 assert_claim_endpoints() {
   local issue=$1 role=$2 pane_pid agent found status=0 hook
@@ -1093,9 +1093,8 @@ write_step_models_agents() {
 # the first output holds the comparator's PASS line for the harness claude and the second its FAIL
 # line for that harness, since the second's c-real verdict, `c-real: FAIL`, covers every harness
 # and an Oh My Pi step's fault alone would make it. The first reading's own c-real verdict
-# covers every harness of the agents file and is noted whatever it is, failing nothing: c-real's Oh
-# My Pi half passed in production on 2026-11-30, and this run exists for the Claude Code half. The
-# notes hold both outputs whole.
+# covers every harness of the agents file and is noted whatever it is, failing nothing: this run
+# exists for c-real's Claude Code half. The notes hold both outputs whole.
 read_step_models() {
   local dir=$1 reader=$work/step-models-reader plain=$evidence/step-models-check.txt
   local lower=$evidence/step-models-check-lower-one.txt file line plain_status=0 lower_status=0
@@ -1214,7 +1213,7 @@ realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 route_proof_human_gh
 require_proof_human
 note_github_route
-gh repo view "$repo" --json name >/dev/null || fail "the devbox's ordinary gh cannot read $repo"
+gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
 # The Claude Code the run runs, installed only once the refusals above, which download nothing,
 # have passed (resolve_claude_code).
 resolve_claude_code
@@ -1305,9 +1304,7 @@ note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .versio
 # The watcher leads a process group of its own, as start_process starts each service (lib/rig.sh):
 # the teardown stops it with stop_tree, which stops it with SIGSTOP first, and a stopped member of
 # this shell's own group has the kernel hang up every member of that group once the group is
-# orphaned. In an issue pod on 2026-12-02, a run started from a Legion role's bash tool was hung up
-# (exit 129) at the first step of its teardown, which left every service and the smoke branch
-# behind. Its stdin is /dev/null, which monitor mode would otherwise not give it.
+# orphaned. Its stdin is /dev/null, which monitor mode would otherwise not give it.
 set -m
 pane_watcher </dev/null &
 watcher_pid=$!
@@ -1503,11 +1500,10 @@ until_true 300 "the implementer's answer to that task to end" implementer_at_res
 # The completion ends the step, and the daemon reads the implementer's calls then (the end read).
 # Claude Code answers the tool's result with one more response, and step-models-check.sh refuses a
 # step one of whose reads has a response ending within 2 s on either side of it (NEAR and gapsOf,
-# lib/step-models-check.ts), past the one that holds the completion call. In an issue pod on
-# 2026-12-02 a closing reply of one line ended 1.310 s after the end read. So the instruction asks
-# for a closing reply of some length, which ends well past that margin, as the Go live proof's
-# stand-ins wait 3 s before each answer (stepModelsAnswerDelay,
-# packages/daemon/internal/daemon/step_models_live_test.go).
+# lib/step-models-check.ts), past the one that holds the completion call. In an issue pod a closing
+# reply of one line ended 1.310 s after the end read. So the instruction asks for a closing reply of
+# some length, which ends well past that margin, as the Go live proof's stand-ins wait 3 s before
+# each answer (stepModelsAnswerDelay, packages/daemon/internal/daemon/step_models_live_test.go).
 send_agent "$issue" implementer "Claude backend proof correction operation: the tester failed your change and names one correction: append the line \`$correction\` to the end of $smoke_file in your $repo workspace, below the lines already there, and change nothing else. Commit it on legion/$issue, push the branch to origin, which updates the existing pull request #$pr_number, write the required implementation handoff with dispatch handoff-write, then call the legion tool's handoff_complete with a concise summary: a push alone does not complete the phase. Do not merge. Once handoff_complete answers, call no other tool, and end your turn with a plain-prose reply of about 200 words that says what the correction changed, how you checked it, and what the legion tool answered."
 # The correction runs the implementer's whole loop (the edit, the push, the handoff record, the
 # completion), as a Stage 3 correction round does: 1200 s.

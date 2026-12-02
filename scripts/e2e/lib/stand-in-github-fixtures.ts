@@ -6,7 +6,7 @@
 // that App's own key; it refuses every other request, the rest of /app (GET /app among them)
 // included. Its implement App holds checks: read alone, so a row can swap the two Apps and be
 // refused by the permission check; the real implement App holds checks: write (GitHub's
-// GET /apps/legion-implementer, read 2026-12-01).
+// GET /apps/legion-implementer).
 import { afterAll, expect } from "bun:test";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
