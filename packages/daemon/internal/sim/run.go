@@ -23,6 +23,10 @@ type Options struct {
 	Priority  string
 	// Seed seeds every draw of the run.
 	Seed uint64
+	// Conflicts is the model a conflict question git cannot answer is decided by: the model
+	// R5's forecast fits on the other windows. A run that is given none fits the model on the
+	// window's own recorded conflicts (R2).
+	Conflicts *ConflictModel
 }
 
 // Run runs the window w under the rules opts names and answers what became of each of its
@@ -50,7 +54,7 @@ func Run(w window.Window, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("sim: %w", err)
 	}
 	// ForRun drops the window's validation section, which no run reads.
-	r := newRun(w.ForRun(), admission, merge, priority, opts.Seed)
+	r := newRun(w.ForRun(), admission, merge, priority, opts)
 	r.loop()
 	return r.result(opts), nil
 }
@@ -68,8 +72,10 @@ type event struct {
 	// carries neither.
 	source string
 	gen    uint64
-	// enter is the entry that joins a queue, nil for a fact that joins none.
+	// enter is the entry that joins a queue, nil for a fact that joins none, and read the
+	// recorded read of a pull request's merge state the fact is of, nil for a fact of none.
 	enter *queueEntry
+	read  *window.MergeStateRead
 	// seq is the order the run made the fact in: the last tie between two facts of one instant
 	// and kind.
 	seq uint64
@@ -193,6 +199,9 @@ type run struct {
 	// no run asks twice.
 	stops bool
 	draws draws
+	// conflicts is the run's conflict oracle: the answer to each conflict question it meets,
+	// and the count of each kind of decision its result gives (R2).
+	conflicts *conflicts
 
 	now    time.Time
 	events eventQueue
@@ -213,8 +222,8 @@ type run struct {
 	deadline time.Time
 }
 
-// newRun reads w into the state a run runs over.
-func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority PriorityRule, seed uint64) *run {
+// newRun reads w into the state a run runs over, under the rules and the options given.
+func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority PriorityRule, opts Options) *run {
 	r := &run{
 		w:         w,
 		end:       w.End(),
@@ -222,12 +231,13 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		merge:     merge,
 		priority:  priority,
 		stops:     admission.WaitStopsPhase(),
-		draws:     newDraws(seed),
+		draws:     newDraws(opts.Seed),
 		issues:    make(map[string]*issueRun, len(w.Issues)),
 		queues:    make(map[string]*queueRun, len(w.Repositories)),
 		children:  map[string][]childLink{},
 		blocking:  map[string][]blockLink{},
 	}
+	r.conflicts = newConflicts(w, opts.Conflicts, r.draws.of(DrawConflict))
 	r.keys = slices.Sorted(maps.Keys(w.Issues))
 	for _, key := range r.keys {
 		r.issues[key] = newIssueRun(w.Issues[key], r.end)
@@ -242,6 +252,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	}
 	r.repos = slices.Sorted(maps.Keys(w.Repositories))
 	r.readQueues()
+	r.readReads()
 	r.readFilings()
 	r.scheduleFacts()
 	return r
@@ -268,6 +279,25 @@ func (r *run) readQueues() {
 				stage := markStage(iss, stay.Entered)
 				stage.marks = append(stage.marks, mark{rec: stay.Entered, entry: entry})
 			}
+		}
+	}
+}
+
+// readReads reads each recorded read of a pull request's merge state as a fact of the work of
+// the issue whose read it is: a rule that moves that work moves the read with it, and the run
+// answers the read where the work puts it (decideRead). A read of an issue the run runs no
+// work of falls at the moment the record shows.
+func (r *run) readReads() {
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		for at := range iss.in.Timeline.MergeStateReads {
+			read := &iss.in.Timeline.MergeStateReads[at]
+			if len(iss.stages) == 0 {
+				r.schedule(event{at: read.At, kind: PassMergeState, issue: key, read: read})
+				continue
+			}
+			stage := markStage(iss, read.At)
+			stage.marks = append(stage.marks, mark{rec: read.At, read: read})
 		}
 	}
 }
@@ -414,6 +444,14 @@ func (r *run) apply(ev event) bool {
 		if ev.source != "" {
 			r.fileChild(ev.issue, ev.at)
 		}
+	case PassMergeState:
+		iss := r.issues[ev.issue]
+		if iss == nil || !r.placed(ev) {
+			return false
+		}
+		r.decideRead(iss, ev.read)
+		// The answer moves nothing an admission rule reads, so no pass follows it.
+		return false
 	case PassMerge:
 		queue := r.queues[ev.repo]
 		if queue == nil {
@@ -435,10 +473,11 @@ func (r *run) apply(ev event) bool {
 }
 
 // placed says whether the work that placed a fact still stands behind it: a fact a piece of
-// work placed is stale once a wait has stopped that piece, and a fact no work of the run placed
-// stands whatever the work does.
+// work placed (its generation, from 1 up) is stale once a wait has stopped that piece, and a fact
+// no work of the run placed, or one placed from a piece's end before the next piece (generation
+// 0, endPiece), stands whatever the work does: no later stop can unmake work already done.
 func (r *run) placed(ev event) bool {
-	if ev.source == "" {
+	if ev.source == "" || ev.gen == 0 {
 		return true
 	}
 	source := r.issues[ev.source]
@@ -686,6 +725,13 @@ func (r *run) startIssue(key string, slot bool) {
 func (r *run) startPiece(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
 	iss.running, iss.out = true, false
+	// The stretch the conflict model reads begins at the first of the pieces past implementing
+	// the issue runs, and a piece of any other phase ends it.
+	if !stretchPhase(current.phase) {
+		iss.stretch = time.Time{}
+	} else if iss.stretch.IsZero() {
+		iss.stretch = r.now
+	}
 	iss.since = r.now
 	iss.gen++
 	first := iss.piece == 0 && iss.ran == 0
@@ -788,6 +834,8 @@ func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, l
 			r.schedule(event{at: arrival, kind: PassArrival, issue: each.child, source: iss.key, gen: gen})
 		case each.entry != nil:
 			r.schedule(event{at: when, kind: PassMerge, repo: each.entry.repo, enter: each.entry, source: iss.key, gen: gen})
+		case each.read != nil:
+			r.schedule(event{at: when, kind: PassMergeState, issue: iss.key, read: each.read, source: iss.key, gen: gen})
 		}
 	}
 }
@@ -854,7 +902,7 @@ func (r *run) ask(queue *queueRun) Queue {
 		Settings:  r.queueSettings(queue.repo),
 		Record:    repo,
 		Pulls:     func() []QueuePull { return r.pulls(queue, repo) },
-		Conflicts: pairVerdicts{repo: repo},
+		Conflicts: repoConflicts{run: r, repo: queue.repo},
 		Draw:      r.draws.of(DrawMerge),
 	}
 	for at, entry := range queue.entries {
@@ -987,50 +1035,6 @@ func headAt(pull window.PullRequest, at time.Time) string {
 	return head
 }
 
-// pairVerdicts answers a merge rule's conflict question from the verdicts the window holds
-// between two heads, which git's merge of the one with the other decided. A pair the window
-// holds no verdict of at those heads adds no conflict.
-type pairVerdicts struct{ repo *window.Repository }
-
-func (v pairVerdicts) Adds(pull, to int, at time.Time) bool {
-	if v.repo == nil {
-		return false
-	}
-	head, other := "", ""
-	for _, each := range v.repo.PullRequests {
-		switch each.Number {
-		case pull:
-			head = headAt(each, at)
-		case to:
-			other = headAt(each, at)
-		}
-	}
-	if head == "" || other == "" {
-		return false
-	}
-	for _, verdict := range v.repo.PairVerdicts {
-		if !verdict.Conflict {
-			continue
-		}
-		first, second := v.sha(verdict.Head1), v.sha(verdict.Head2)
-		if verdict.PR1 == pull && verdict.PR2 == to && first == head && second == other {
-			return true
-		}
-		if verdict.PR1 == to && verdict.PR2 == pull && first == other && second == head {
-			return true
-		}
-	}
-	return false
-}
-
-// sha is the commit the repository's heads hold at that place, "" for a place it has none at.
-func (v pairVerdicts) sha(place int) string {
-	if place < 0 || place >= len(v.repo.HeadSHAs) {
-		return ""
-	}
-	return v.repo.HeadSHAs[place]
-}
-
 // queueSettings is the settings in force over a repository's queue at the run's moment, the zero
 // settings for a window that holds none.
 func (r *run) queueSettings(name string) window.QueueParams {
@@ -1061,7 +1065,7 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	iss.done = r.now
 	iss.out = true
 	iss.stage++
-	iss.started, iss.piece, iss.ran, iss.left = false, 0, 0, 0
+	iss.started, iss.piece, iss.ran, iss.left, iss.stretch = false, 0, 0, 0, time.Time{}
 	iss.dueAt = time.Time{}
 	if next := iss.current(); next != nil {
 		iss.dueAt = next.arrive
@@ -1112,12 +1116,13 @@ func (r *run) boundAt(at time.Time) int {
 	return inForce(r.w.P0Bounds, at, func(b window.BoundAt) (time.Time, int) { return b.At, b.Bound })
 }
 
-// result is what the run answers of each issue of the window.
+// result is what the run answers of each issue of the window, with the conflicts it decided.
 func (r *run) result(opts Options) Result {
 	out := Result{
-		Rules:  map[Kind]string{Admission: opts.Admission, Merge: opts.Merge, Priority: opts.Priority},
-		Seed:   opts.Seed,
-		Issues: make(map[string]IssueResult, len(r.keys)),
+		Rules:     map[Kind]string{Admission: opts.Admission, Merge: opts.Merge, Priority: opts.Priority},
+		Seed:      opts.Seed,
+		Issues:    make(map[string]IssueResult, len(r.keys)),
+		Conflicts: r.conflicts.report(),
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]

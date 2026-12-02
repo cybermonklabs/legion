@@ -46,12 +46,14 @@ type piece struct {
 }
 
 // mark is one fact of an issue's work that the run places where the work puts it: a child filed
-// by the issue, or a pull request of it entering a merge queue. Its moment moves with the work,
-// so a rule that moves the issue's start moves its children's filing (R2).
+// by the issue, a pull request of it entering a merge queue, or a read of a pull request's
+// merge state. Its moment moves with the work, so a rule that moves the issue's start moves
+// its children's filing and its conflicts with it (R2).
 type mark struct {
 	rec   time.Time
 	child string
 	entry *queueEntry
+	read  *window.MergeStateRead
 }
 
 // stage is one stretch of an issue's recorded work that runs from one arrival: the work from
@@ -98,6 +100,9 @@ type issueRun struct {
 	dueAt time.Time
 	// inQueue is how many pull requests of the issue stand in a merge queue.
 	inQueue int
+	// stretch is the moment the run began the run of pieces past implementing the issue is
+	// running, in which its head can conflict with its base; the zero time where it runs none.
+	stretch time.Time
 	// slot says the issue holds one of the cap's slots and slotSince when it took it.
 	slot      bool
 	slotSince time.Time
@@ -228,6 +233,20 @@ func (iss *issueRun) standsAt() phase.Phase {
 		return stage.pieces[iss.piece].phase
 	}
 	return stage.pieces[len(stage.pieces)-1].phase
+}
+
+// stretchFrom is the moment the run began the stretch the issue stands in, which the conflict
+// model reads the merges and the boots of: the first piece of the run of pieces past
+// implementing it is running, the start of the piece under way for an issue running work of
+// another phase, and the run's own moment for one running none.
+func (iss *issueRun) stretchFrom(now time.Time) time.Time {
+	switch {
+	case !iss.stretch.IsZero():
+		return iss.stretch
+	case iss.running && !iss.since.IsZero():
+		return iss.since
+	}
+	return now
 }
 
 // lastRun is the last piece of the issue's last stage, nil for an issue with no recorded work.

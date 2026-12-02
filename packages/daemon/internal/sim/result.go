@@ -13,6 +13,9 @@ type Result struct {
 	Seed uint64 `json:"seed"`
 	// Issues is what became of each issue the window holds, by key.
 	Issues map[string]IssueResult `json:"issues"`
+	// Conflicts is what the run decided of each conflict question it met, with the count of
+	// each kind of decision (R2).
+	Conflicts ConflictReport `json:"conflicts"`
 }
 
 // IssueResult is one issue's run: when it first started, each of the cap's slots it took and

@@ -11,7 +11,9 @@ import (
 // PassKind is why an admission pass runs: the kind of fact that changed what admission can
 // decide. The loop runs a pass at each such fact, in the same instant as the fact, and a rule
 // reads the kind to tell a pass a deadline of its own asked for from a pass the window's facts
-// made.
+// made. One kind of fact, a read of a pull request's merge state (PassMergeState), changes
+// nothing an admission rule reads and makes no pass; the loop takes it in the same order as
+// the rest.
 type PassKind string
 
 const (
@@ -38,6 +40,10 @@ const (
 	PassSegment PassKind = "segment"
 	// PassMerge is an entry of a merge queue leaving it, merged or removed.
 	PassMerge PassKind = "merge"
+	// PassMergeState is a recorded read of a pull request's merge state, at the moment the
+	// work that holds it puts it: the moment a run decides whether that head conflicts with
+	// its base (R2). It makes no pass of its own.
+	PassMergeState PassKind = "merge-state"
 	// PassDeadline is the moment an admission rule asked for (AdmissionRule.NextDeadline): the
 	// next moment a signal it reads would cross its limit.
 	PassDeadline PassKind = "deadline"
@@ -45,13 +51,13 @@ const (
 	PassTick PassKind = "tick"
 )
 
-// PassKinds is every kind of pass, in the fixed order the loop takes two facts of one instant
-// in: what the daemon was told first, then the work's own ends, then the deadline a rule asked
-// for, then the tick. The order decides nothing but which pass of an instant runs first, and it
-// never changes, so one window and one seed give one run.
+// PassKinds is every kind of fact the loop takes, in the fixed order it takes two facts of one
+// instant in: what the daemon was told first, then the work's own ends, then the deadline a
+// rule asked for, then the tick. The order decides nothing but which fact of an instant the
+// loop takes first, and it never changes, so one window and one seed give one run.
 var PassKinds = []PassKind{
 	PassBoot, PassArrival, PassLink, PassGate, PassHold, PassPriority,
-	PassWaitEnd, PassWaitStart, PassDue, PassSegment, PassMerge, PassDeadline, PassTick,
+	PassWaitEnd, PassWaitStart, PassDue, PassSegment, PassMerge, PassMergeState, PassDeadline, PassTick,
 }
 
 // IssueState is what a rule reads of one issue at a pass.
@@ -274,6 +280,8 @@ const (
 	DrawAdmission DrawKind = "admission"
 	// DrawMerge is what a merge rule draws.
 	DrawMerge DrawKind = "merge"
+	// DrawConflict is the run's draw of a conflict a model decides (R2).
+	DrawConflict DrawKind = "conflict"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
@@ -281,6 +289,7 @@ const (
 var streams = map[DrawKind]uint64{
 	DrawAdmission: 0x61646d6974, // "admit"
 	DrawMerge:     0x6d65726765, // "merge"
+	DrawConflict:  0x636f6e666c, // "confl"
 }
 
 // draws is a run's sources, one for each kind of draw.

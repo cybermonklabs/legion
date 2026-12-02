@@ -221,3 +221,24 @@ func TestADownSpanHoldsEveryStart(t *testing.T) {
 		"ACME-2": ran(t, "10:00", []string{"10:00-13:00"}, "13:00"),
 	})
 }
+
+// A fact the record places between two pieces of an issue's work stands once the piece before
+// it has ended: here the parent files its child at 10:45, after its planning ended at 10:30 and
+// before its implementing starts at 11:00, and the child arrives then (and is done at 10:55, so
+// the parent's next start waits for no open child). A later stop of the next
+// piece cannot unmake work already done.
+func TestAChildFiledBetweenTwoPiecesOfWorkArrives(t *testing.T) {
+	t.Parallel()
+	parent := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Planning, "10:00", "10:30"), work(t, phase.Implementing, "11:00", "11:30"))
+	parent.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "10:45")}}
+	child := fixtureIssue(t, "ACME-2", "10:45", work(t, phase.Planning, "10:45", "10:55"))
+	child.Parents = []window.ParentLink{{Parent: "ACME-1", From: at(t, "10:45")}}
+	got := runFixture(t, fixtureWindow(t, 2, parent, child), Options{
+		Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1,
+	})
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-11:30"}, "11:30"),
+		"ACME-2": ran(t, "10:45", []string{"10:45-10:55"}, "10:55"),
+	})
+}

@@ -1,0 +1,665 @@
+package sim
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// The repository of these fixtures and the pull request of each merger of it.
+const (
+	conflictRepo = "acme/repo-1"
+	firstPull    = 10
+	secondPull   = 20
+	thirdPull    = 30
+)
+
+// conflictWindow is the window of these tests: the fixtures' day with slots of the cap, a
+// repository whose base branch takes four first-parent commits, each at the moment GitHub
+// merged it and with an earlier committer's moment, and two paths a commit or a head may
+// change. The commit c3 is the one that tells the two moments apart: a committer wrote it at
+// 12:08 and GitHub merged it at 13:30, so it is the base of no read before 13:30.
+func conflictWindow(t *testing.T, slots int, issues ...*window.Issue) window.Window {
+	t.Helper()
+	w := fixtureWindow(t, slots, issues...)
+	w.Paths = []string{"a.go", "b.go"}
+	w.PathSets = [][]int{{0}, {1}}
+	w.Repositories = map[string]*window.Repository{conflictRepo: {
+		BaseBranch: "main",
+		BaseCommits: []window.BaseCommit{
+			{SHA: "c0", At: at(t, "09:00"), Committed: at(t, "08:55"), PathSet: 1},
+			{SHA: "c1", At: at(t, "11:05"), Committed: at(t, "11:00"), PathSet: 0},
+			{SHA: "c2", At: at(t, "12:05"), Committed: at(t, "12:00"), PathSet: 0},
+			{SHA: "c3", At: at(t, "13:30"), Committed: at(t, "12:08"), PathSet: 0},
+		},
+	}}
+	return w
+}
+
+// merger is one issue of these fixtures whose recorded work implements for an hour from ten
+// o'clock and merges for half an hour after it, with its pull request on the fixtures'
+// repository: a rule that moves its start moves the read of its merge state with it.
+func merger(t *testing.T, key string) *window.Issue {
+	t.Helper()
+	iss := fixtureIssue(t, key, "10:00",
+		work(t, phase.Implementing, "10:00", "11:00"),
+		work(t, phase.Merging, "11:00", "11:30"))
+	iss.Repo = conflictRepo
+	return iss
+}
+
+// reads gives the issue the daemon's recorded reads of its pull request's merge state.
+func reads(iss *window.Issue, each ...window.MergeStateRead) *window.Issue {
+	iss.Timeline.MergeStateReads = append(iss.Timeline.MergeStateReads, each...)
+	return iss
+}
+
+// stateRead is one recorded read of a pull request's merge state at a moment of the fixtures'
+// day, against the head and the base commit the record names, which GitHub answered conflicting
+// where conflict says so.
+func stateRead(t *testing.T, clock string, pull int, head, base string, conflict bool) window.MergeStateRead {
+	t.Helper()
+	read := window.MergeStateRead{
+		At: at(t, clock), ReadAt: at(t, clock), Repo: conflictRepo, PullRequest: pull,
+		HeadSHA: head, Base: "main", BaseSHA: base, Mergeable: "MERGEABLE", MergeState: "clean",
+	}
+	if conflict {
+		read.Mergeable, read.MergeState = "CONFLICTING", "dirty"
+	}
+	return read
+}
+
+// readHead is a head of a pull request that git read: the commit it stands on from 09:30, its
+// merge base on the base branch, the paths it changes (a.go alone) and git's verdict of merging
+// it with the base at each commit after that merge base that changes a path of its own, oldest
+// first.
+func readHead(t *testing.T, sha string, verdicts ...window.HeadVerdict) window.PRHead {
+	t.Helper()
+	return window.PRHead{SHA: sha, At: at(t, "09:30"), MergeBase: "c0", Tip: "c3", PathSet: 0, Verdicts: verdicts}
+}
+
+// verdict is git's verdict of a head against the base commit at place of the repository's base
+// commits.
+func verdict(base int, conflict bool) window.HeadVerdict {
+	answer := window.HeadVerdict{Base: base, Conflict: conflict}
+	if conflict {
+		answer.PathCount = 1
+	}
+	return answer
+}
+
+// pull is one pull request of the fixtures' repository: the issue whose work it is, the heads
+// git read of it, and the stays in the merge queue the record shows.
+func pull(number int, issue string, heads []window.PRHead, stays ...window.QueueStay) window.PullRequest {
+	return window.PullRequest{Number: number, Issue: issue, Base: "main", Heads: heads, QueueStays: stays}
+}
+
+// withPulls gives the window's repository its pull requests.
+func withPulls(w window.Window, pulls ...window.PullRequest) window.Window {
+	w.Repositories[conflictRepo].PullRequests = pulls
+	return w
+}
+
+// ahead is the issue that stands ahead of the mergers in the line: it reaches todo with them
+// and tests until the moment given, holding the cap's one slot until then, so each merger's
+// work starts when it gives the slot back. Its recorded stretch ends at that moment, in a
+// conflict where conflict says so, which is what the window's own conflict model is fitted on.
+func ahead(t *testing.T, until string, conflict bool) *window.Issue {
+	t.Helper()
+	iss := fixtureIssue(t, "ACME-0", "10:00", work(t, phase.Testing, "10:00", until))
+	iss.Repo = conflictRepo
+	move := window.PhaseMove{At: at(t, until), From: string(phase.Testing), To: string(phase.Merging), Trigger: "tester_passed"}
+	if conflict {
+		move = window.PhaseMove{
+			At: at(t, until), From: string(phase.Testing), To: string(phase.Implementing),
+			Trigger: "conflict", Cause: "conflict",
+		}
+	}
+	iss.Timeline.Moves = []window.PhaseMove{move}
+	return iss
+}
+
+// showDecision is one conflict decision of a run on one line: the moment the run answered it,
+// the pull request it is of with the base commit it was read against or the pull request its
+// merge would add a conflict to, the answer, how it was decided and, where git's verdicts could
+// not answer, why.
+func showDecision(d ConflictDecision) string {
+	what := fmt.Sprintf("#%d base %s", d.PullRequest, d.Base)
+	if d.With != 0 {
+		what = fmt.Sprintf("#%d+#%d", d.PullRequest, d.With)
+	}
+	answer := "clean"
+	if d.Conflict {
+		answer = "conflict"
+	}
+	line := fmt.Sprintf("%s %s %s %s", clock(d.At), what, answer, d.Source)
+	if d.Reason != "" {
+		line += " (" + d.Reason + ")"
+	}
+	return line
+}
+
+// requireDecisions fails t where the run did not answer the conflict questions want names, in
+// that order, each written as showDecision writes it.
+func requireDecisions(t *testing.T, got Result, want []string) {
+	t.Helper()
+	lines := make([]string, 0, len(got.Conflicts.Decisions))
+	for _, decision := range got.Conflicts.Decisions {
+		lines = append(lines, showDecision(decision))
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the run decided\n  %s\nwant\n  %s", strings.Join(lines, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// A read of a head's merge state that the run's rule does not move keeps the time and the
+// outcome the record gave it: the head stands on the commit the record's read names and the
+// base branch stands at the commit it names, so the run asks git nothing, and the conflict the
+// record holds stands although git's verdict of that head against that base is clean.
+func TestAConflictKeepsItsRecordedTimeWhereTheRuleDoesNotMoveTheWait(t *testing.T) {
+	t.Parallel()
+	w := withPulls(
+		conflictWindow(t, 2, reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
+		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1", verdict(1, false), verdict(2, false), verdict(3, true))}),
+	)
+	got := runFixture(t, w, Options{Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1})
+	requireDecisions(t, got, []string{"11:10:00 #10 base c1 conflict kept-as-recorded"})
+	if len(got.Conflicts.Decisions) == 1 {
+		if kept := got.Conflicts.Decisions[0]; !kept.Recorded.Equal(at(t, "11:10")) || !kept.At.Equal(kept.Recorded) {
+			t.Errorf("the kept conflict falls at %s of a read recorded at %s; want both at 11:10:00",
+				clock(kept.At), clock(kept.Recorded))
+		}
+	}
+	if counts := got.Conflicts.Counts[FromRecord]; counts != 1 {
+		t.Errorf("the run kept %d conflicts as recorded; want 1", counts)
+	}
+}
+
+// Where the rule moves the wait of a head, git's verdict of that head against the base the
+// branch stands at then decides the conflict, and that base is the first-parent commit GitHub
+// had merged by the new moment: at 12:10 the branch stands at c2, which GitHub merged at 12:05,
+// and not at c3, which its committer wrote at 12:08 and GitHub merged only at 13:30.
+func TestGitsVerdictDecidesAConflictWhereTheRuleMovesTheWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		until string
+		want  []string
+	}{
+		{
+			// The issue ahead gives the slot back at 11:00, so the merger implements from
+			// 11:00 and reads its merge state at 12:10, against c2: git read that merge clean,
+			// although the record's read at 11:10 conflicted.
+			name: "the base GitHub had merged by then", until: "11:00",
+			want: []string{"12:10:00 #10 base c2 clean git-with-the-base"},
+		},
+		{
+			// The issue ahead holds the slot to 12:30, so the read falls at 13:40, against c3,
+			// which git read as a conflict.
+			name: "a later base that conflicts", until: "12:30",
+			want: []string{"13:40:00 #10 base c3 conflict git-with-the-base"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := withPulls(
+				conflictWindow(t, 1,
+					ahead(t, row.until, false),
+					reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
+				pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1", verdict(1, false), verdict(2, false), verdict(3, true))}),
+			)
+			got := runFixture(t, w, Options{Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1})
+			requireDecisions(t, got, row.want)
+			if counts := got.Conflicts.Counts[FromGitBase]; counts != 1 {
+				t.Errorf("git decided %d conflicts against the base; want 1", counts)
+			}
+		})
+	}
+}
+
+// A read the window's git verdicts cannot answer goes to the model fitted on the window's own
+// recorded conflicts, which names why git could not answer: the window holds no reading of the
+// head, the merges the base took are not the merges git read the head against, a merge landed
+// after the pull request's own, or the record holds no pull request of the issue at all.
+func TestTheModelDecidesAReadGitCannotAnswer(t *testing.T) {
+	t.Parallel()
+	unread := window.PRHead{SHA: "h1", At: at(t, "09:30"), PathSet: -1}
+	for _, row := range []struct {
+		name     string
+		heads    []window.PRHead
+		conflict bool
+		want     []string
+	}{
+		{
+			// No reading of the head: the window holds the head alone, with no merge base, no
+			// paths and no verdict.
+			name: "git never read the head", heads: []window.PRHead{unread}, conflict: true,
+			want: []string{"12:10:00 #10 base c2 conflict the-window's-model (missing)"},
+		},
+		{
+			// Git read the head against c1 alone, and by 12:10 the base has taken c2 as well,
+			// which changes a path of the head: the merges the run's base holds are not the
+			// first of the merges git read.
+			name:  "the merges are not the ones git read",
+			heads: []window.PRHead{readHead(t, "h1", verdict(1, false))}, conflict: true,
+			want: []string{"12:10:00 #10 base c2 conflict the-window's-model (order)"},
+		},
+		{
+			// A window whose recorded stretches hold no conflict gives a chance of none, so the
+			// model reads the moved head as clean.
+			name:  "a window that records no conflict",
+			heads: []window.PRHead{unread}, conflict: false,
+			want: []string{"12:10:00 #10 base c2 clean the-window's-model (missing)"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := withPulls(
+				conflictWindow(t, 1,
+					ahead(t, "11:00", row.conflict),
+					reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
+				pull(firstPull, "ACME-1", row.heads),
+			)
+			got := runFixture(t, w, Options{Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1})
+			requireDecisions(t, got, row.want)
+			if counts := got.Conflicts.Counts[FromWindowModel]; counts != 1 {
+				t.Errorf("the window's model decided %d conflicts; want 1", counts)
+			}
+		})
+	}
+}
+
+// A read of an issue whose repository holds a merge of its own pull request after the merges
+// the run's base took goes to the model as well, and so does one of an issue the record holds
+// no pull request of.
+func TestTheModelDecidesAReadOfAMergeThatLandedOrOfNoPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		pulls []window.PullRequest
+		reads []window.MergeStateRead
+		want  []string
+	}{
+		{
+			// The pull request's own merge is c1, and by 12:10 the base has taken c2 after it.
+			name: "a merge after the pull request's own",
+			pulls: []window.PullRequest{{
+				Number: firstPull, Issue: "ACME-1", Base: "main", MergeCommit: "c1",
+				Heads: []window.PRHead{readHead(t, "h1", verdict(2, false), verdict(3, true))},
+			}},
+			reads: []window.MergeStateRead{stateRead(t, "11:10", firstPull, "h1", "c1", true)},
+			want:  []string{"12:10:00 #10 base c2 conflict the-window's-model (after-merge)"},
+		},
+		{
+			// The record holds no pull request numbered 99, so no read of it ever ran.
+			name:  "no pull request of the record",
+			pulls: nil,
+			reads: []window.MergeStateRead{stateRead(t, "11:10", 99, "h9", "c1", true)},
+			want:  []string{"12:10:00 #99 base c2 conflict the-window's-model (never-ran)"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := withPulls(
+				conflictWindow(t, 1, ahead(t, "11:00", true), reads(merger(t, "ACME-1"), row.reads...)),
+				row.pulls...,
+			)
+			got := runFixture(t, w, Options{Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1})
+			requireDecisions(t, got, row.want)
+		})
+	}
+}
+
+// Two pull requests standing in one queue conflict by git's merge of their two heads: the rule
+// asks the run whether the merge of the one would add a conflict to the other, the window's
+// pair verdict answers, and the entry the answer holds waits for the other to leave the queue.
+func TestTwoPullRequestsOfOneQueueConflictByTheirHeadsVerdict(t *testing.T) {
+	t.Parallel()
+	w := withPulls(
+		conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
+		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
+			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+		pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
+			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+	)
+	w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
+	w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
+		{PR1: secondPull, Head1: 1, PR2: firstPull, Head2: 0, Conflict: true, PathCount: 1},
+	}
+	got := runFixture(t, w, Options{
+		Admission: "test-cap+cap=2", Merge: "test-conflict-queue", Priority: "test-arrival", Seed: 1,
+	})
+	requireDecisions(t, got, []string{"11:10:00 #20+#10 conflict git-between-two-heads"})
+	// #10 entered at 11:10 and leaves at the recorded 13:00; #20, whose merge would add a
+	// conflict to it, waits for it, enters at 13:00 and leaves at once, since the record ends
+	// its stay before then. Its issue is done when its pull request leaves the queue.
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "13:00"),
+		"ACME-2": ran(t, "10:00", []string{"10:00-11:00"}, "13:00"),
+	})
+	if counts := got.Conflicts.Counts[FromGitHeads]; counts != 1 {
+		t.Errorf("git decided %d conflicts between two heads; want 1", counts)
+	}
+}
+
+// Two pull requests of one merge window conflict by git's merge of their two heads as well:
+// the window holds the entry of the pull request of lower delivery rank while the one above
+// it, whose merge it would add a conflict to, has not merged, although that one stands in no
+// queue yet, which is what sets the window's question apart from the queue's.
+func TestTwoPullRequestsOfOneMergeWindowConflictByTheirHeadsVerdict(t *testing.T) {
+	t.Parallel()
+	// The record shows the first merger merging from eleven o'clock and its pull request
+	// entering the queue at one, so between the two nothing of it stands in the queue and the
+	// window holds the second merger out on its rank alone.
+	first := merger(t, "ACME-1")
+	first.Timeline.Segments[1] = work(t, phase.Merging, "11:00", "13:30")
+	w := withPulls(
+		conflictWindow(t, 2, first, merger(t, "ACME-2")),
+		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
+			window.QueueStay{Entered: at(t, "13:00"), Exited: at(t, "13:30"), Merged: true, ExitCause: "merged"}),
+		pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
+			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+	)
+	w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
+	w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
+		{PR1: firstPull, Head1: 0, PR2: secondPull, Head2: 1, Conflict: true, PathCount: 2},
+	}
+	got := runFixture(t, w, Options{
+		Admission: "test-cap+cap=2", Merge: "test-conflict-window", Priority: "test-arrival", Seed: 1,
+	})
+	// The window asks of #20 at 11:10, when it asks to enter; from 13:30, when #10 has merged,
+	// the answer holds it no longer, and it enters and leaves at once, since the record ends
+	// its stay before then.
+	requireDecisions(t, got, []string{"11:10:00 #20+#10 conflict git-between-two-heads"})
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "13:30"),
+		"ACME-2": ran(t, "10:00", []string{"10:00-11:00"}, "13:30"),
+	})
+}
+
+// A run's output counts each kind of conflict decision, naming every kind whether the run
+// reached it or not: the reads it kept as the record gave them, those git decided against the
+// base, those git decided between two heads, and those the model decided, the window's own or
+// the one a forecast gives it, fitted on the other windows.
+func TestTheOutputCountsEachKindOfConflictDecision(t *testing.T) {
+	t.Parallel()
+	build := func() window.Window {
+		// Under a cap of one the first merger runs at its recorded times and its read stands as
+		// the record gave it; the second starts when the first gives the slot back at 11:00, so
+		// its read moves to 12:20 and git decides it against c2; the third starts at 12:00 and
+		// its read moves to 13:10, where the window holds no reading of its head, so the model
+		// decides it. The first two pull requests enter one queue, and git's verdict between
+		// their heads decides whether the one may enter while the other stands in it.
+		w := withPulls(
+			conflictWindow(t, 1,
+				reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true)),
+				reads(merger(t, "ACME-2"), stateRead(t, "11:20", secondPull, "h2", "c1", false)),
+				reads(merger(t, "ACME-3"), stateRead(t, "11:10", thirdPull, "h3", "c1", false))),
+			pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1", verdict(1, false), verdict(2, false), verdict(3, true))},
+				window.QueueStay{Entered: at(t, "11:15"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+			pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2", verdict(1, false), verdict(2, true), verdict(3, true))},
+				window.QueueStay{Entered: at(t, "11:25"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+			pull(thirdPull, "ACME-3", []window.PRHead{{SHA: "h3", At: at(t, "09:30"), PathSet: -1}}),
+		)
+		w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
+		w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
+			{PR1: firstPull, Head1: 0, PR2: secondPull, Head2: 1, Conflict: false},
+		}
+		return w
+	}
+	options := Options{Admission: "test-cap+cap=1", Merge: "test-conflict-queue", Priority: "test-arrival", Seed: 1}
+
+	own := runFixture(t, build(), options)
+	wantOwn := map[ConflictSource]int{FromRecord: 1, FromGitBase: 1, FromGitHeads: 1, FromWindowModel: 1, FromOtherModel: 0}
+	if !reflect.DeepEqual(own.Conflicts.Counts, wantOwn) {
+		t.Errorf("the run counted %v; want %v", showCounts(own.Conflicts.Counts), showCounts(wantOwn))
+	}
+
+	// The same window run with a model of its own gives the same answers, counted as the other
+	// windows' model: that is what a forecast of R5 gives the run, fitted on the other windows.
+	elsewhere := FitConflicts([]ConflictStretch{{Phase: phase.Merging, Conflict: true}, {Phase: phase.Merging}})
+	options.Conflicts = &elsewhere
+	given := runFixture(t, build(), options)
+	wantGiven := map[ConflictSource]int{FromRecord: 1, FromGitBase: 1, FromGitHeads: 1, FromWindowModel: 0, FromOtherModel: 1}
+	if !reflect.DeepEqual(given.Conflicts.Counts, wantGiven) {
+		t.Errorf("the run under the other windows' model counted %v; want %v",
+			showCounts(given.Conflicts.Counts), showCounts(wantGiven))
+	}
+}
+
+// showCounts is the count of each kind of decision in the fixed order of the kinds.
+func showCounts(counts map[ConflictSource]int) string {
+	var text []string
+	for _, source := range ConflictSources {
+		text = append(text, fmt.Sprintf("%s %d", source, counts[source]))
+	}
+	return strings.Join(text, ", ")
+}
+
+// The conflict model is fitted by maximum likelihood on terms that carry from one window to
+// another: the phase a stretch ended in, the merges its base took while it stood (log2 of one
+// and them), whether those merges change a path its head changes, and whether the daemon came
+// up inside it. It holds no term for a release part or a day, so the same recorded work a day
+// later and under another release gives the same model, and a model fitted on one window
+// decides the reads of another.
+func TestTheConflictModelFitsOnTermsThatCarryAcrossWindows(t *testing.T) {
+	t.Parallel()
+	// merging is the base of the model's phases, so a stretch of merging reads the base term
+	// alone. Each row's stretches make a fit whose chances are the rates of the groups the
+	// terms set apart, which is what a saturated logistic fit gives.
+	for _, row := range []struct {
+		name      string
+		stretches []ConflictStretch
+		want      map[string]float64
+	}{
+		{
+			name:      "no recorded conflict gives a chance of none",
+			stretches: conflictRows(phase.Merging, 0, false, false, 4, 0),
+			want:      map[string]float64{"merging 0": 0, "merging 3": 0},
+		},
+		{
+			name:      "every recorded stretch a conflict gives a chance of one",
+			stretches: conflictRows(phase.Merging, 0, false, false, 4, 4),
+			want:      map[string]float64{"merging 0": 1, "merging 3": 1},
+		},
+		{
+			// One of four stretches at no merge conflicted and three of four at three merges,
+			// so the base is the logit of 0.25 and the merges term the half of the distance to
+			// the logit of 0.75: at one merge, log2(2) of that term, the chance is a half.
+			name: "the merges term reads log2 of one and the merges",
+			stretches: slices.Concat(
+				conflictRows(phase.Merging, 0, false, false, 4, 1),
+				conflictRows(phase.Merging, 3, false, false, 4, 3)),
+			want: map[string]float64{"merging 0": 0.25, "merging 1": 0.5, "merging 3": 0.75},
+		},
+		{
+			// Two of the four stretches that ended in testing conflicted, so testing takes a
+			// term of its own beside the base's merging: at three merges its chance is 0.9.
+			name: "a phase takes a term of its own",
+			stretches: slices.Concat(
+				conflictRows(phase.Merging, 0, false, false, 4, 1),
+				conflictRows(phase.Merging, 3, false, false, 4, 3),
+				conflictRows(phase.Testing, 0, false, false, 4, 2)),
+			want: map[string]float64{"merging 0": 0.25, "testing 0": 0.5, "testing 3": 0.9},
+		},
+		{
+			name: "merges that share a path with the head take a term",
+			stretches: slices.Concat(
+				conflictRows(phase.Merging, 1, false, false, 4, 1),
+				conflictRows(phase.Merging, 1, true, false, 4, 3)),
+			want: map[string]float64{"merging 1": 0.25, "merging 1 shares": 0.75},
+		},
+		{
+			name: "a stretch the daemon came up inside takes a term",
+			stretches: slices.Concat(
+				conflictRows(phase.Merging, 1, false, false, 4, 1),
+				conflictRows(phase.Merging, 1, false, true, 4, 3)),
+			want: map[string]float64{"merging 1": 0.25, "merging 1 boot": 0.75},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			model := FitConflicts(row.stretches)
+			for _, name := range slices.Sorted(maps.Keys(row.want)) {
+				in, merges, shares, boot := readChance(t, name)
+				if got := model.Chance(in, merges, shares, boot); math.Abs(got-row.want[name]) > 1e-6 {
+					t.Errorf("the chance of %s is %.6f; want %.6f", name, got, row.want[name])
+				}
+			}
+		})
+	}
+
+	// The same recorded work a day later, under another release, gives the same model: no term
+	// of it reads a part of the window or a day.
+	first := FitConflicts(WindowStretches(stretchWindow(t, 0, "legion-v1.0.0")))
+	later := FitConflicts(WindowStretches(stretchWindow(t, 25*time.Hour, "legion-v2.0.0")))
+	if !reflect.DeepEqual(first, later) {
+		t.Errorf("the model of the same work a day later differs:\n  %+v\n  %+v", first, later)
+	}
+	if first.Stretches != 2 || first.Conflicts != 1 {
+		t.Errorf("the window's model was fitted on %d stretches, %d of them conflicts; want 2 and 1",
+			first.Stretches, first.Conflicts)
+	}
+
+	// A model fitted on one window decides the reads of another, which is what R5's forecast
+	// gives a run: every term it reads is a fact of the run, not of the window it was fitted on.
+	w := withPulls(
+		conflictWindow(t, 1,
+			ahead(t, "11:00", false),
+			reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", false))),
+		pull(firstPull, "ACME-1", []window.PRHead{{SHA: "h1", At: at(t, "09:30"), PathSet: -1}}),
+	)
+	certain := FitConflicts(conflictRows(phase.Merging, 0, false, false, 2, 2))
+	got := runFixture(t, w, Options{
+		Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1, Conflicts: &certain,
+	})
+	requireDecisions(t, got, []string{"12:10:00 #10 base c2 conflict the-other-windows-model (missing)"})
+}
+
+// conflictRows is count stretches of one phase, merges and kind, conflicts of them conflicts.
+func conflictRows(in phase.Phase, merges int, shares, boot bool, count, conflicts int) []ConflictStretch {
+	rows := make([]ConflictStretch, count)
+	for i := range rows {
+		rows[i] = ConflictStretch{Phase: in, Merges: merges, Shares: shares, Boot: boot, Conflict: i < conflicts}
+	}
+	return rows
+}
+
+// readChance reads a name of the chances a fit test names: the phase, the merges and whether
+// the merges share a path with the head or the daemon came up inside the stretch.
+func readChance(t *testing.T, name string) (in phase.Phase, merges int, shares, boot bool) {
+	t.Helper()
+	words := strings.Fields(name)
+	if len(words) < 2 {
+		t.Fatalf("the chance %q names no phase and merges", name)
+	}
+	count, err := strconv.Atoi(words[1])
+	if err != nil {
+		t.Fatalf("the chance %q names no number of merges: %v", name, err)
+	}
+	return phase.Phase(words[0]), count, slices.Contains(words, "shares"), slices.Contains(words, "boot")
+}
+
+// stretchWindow is a window of two recorded stretches of one issue, the first ended by a
+// conflict and the second by its merge, moved on by offset and run under the release given: the
+// model fitted on it reads neither.
+func stretchWindow(t *testing.T, offset time.Duration, release string) window.Window {
+	t.Helper()
+	moment := func(clock string) time.Time { return at(t, clock).Add(offset) }
+	iss := &window.Issue{
+		Key: "ACME-1", Project: "ACME", Repo: conflictRepo,
+		Status: []window.StatusAt{{At: moment("09:00"), Status: "todo"}},
+		Labels: []window.LabelsAt{{At: moment("09:00"), Labels: []string{"legion"}}},
+		Timeline: window.IssueTimeline{
+			Segments: []window.WorkSegment{
+				{Phase: string(phase.Testing), Start: moment("10:00"), End: moment("10:30"), EndedBy: "move"},
+				{Phase: string(phase.Implementing), Start: moment("10:30"), End: moment("11:00"), EndedBy: "move"},
+				{Phase: string(phase.Merging), Start: moment("11:00"), End: moment("11:30"), EndedBy: "move"},
+			},
+			Moves: []window.PhaseMove{
+				{At: moment("10:30"), From: string(phase.Testing), To: string(phase.Implementing), Trigger: "conflict", Cause: "conflict"},
+				{At: moment("11:00"), From: string(phase.Implementing), To: string(phase.Merging), Trigger: "implementation_ready"},
+				{At: moment("11:30"), From: string(phase.Merging), To: string(phase.Done), Trigger: "pull_request_merged"},
+			},
+		},
+	}
+	w := conflictWindow(t, 2, iss)
+	w.From, w.To = w.From.Add(offset), w.To.Add(offset)
+	w.Parts = []window.Part{{From: w.From, Release: release}}
+	for i := range w.Repositories[conflictRepo].BaseCommits {
+		commit := &w.Repositories[conflictRepo].BaseCommits[i]
+		commit.At, commit.Committed = commit.At.Add(offset), commit.Committed.Add(offset)
+	}
+	return withPulls(w, pull(firstPull, "ACME-1", []window.PRHead{{
+		SHA: "h1", At: moment("09:30"), MergeBase: "c0", Tip: "c3", PathSet: 0,
+	}}))
+}
+
+// conflictHoldRule is the merge rule of the conflict tests: it asks the run's oracle the
+// question a merge queue and a merge window each ask of two pull requests, and holds back the
+// entry whose answer is a conflict. Where window is false, a pull request waits while its merge
+// would add a conflict to an entry standing in the queue; where it is true, it waits while its
+// merge would add a conflict to an unmerged pull request of higher delivery rank, which is the
+// merge window's own question (R3 of its spec, version 25). Each entry leaves at the moment the
+// record shows, as the recorded rule has it.
+type conflictHoldRule struct{ window bool }
+
+func (r conflictHoldRule) Step(q Queue, at time.Time) MergeStep {
+	step := recordedMergeRule{}.Step(q, at)
+	step.Enters = nil
+	for _, entry := range q.Waiting {
+		if !r.holds(q, entry.PullRequest, at) {
+			step.Enters = append(step.Enters, entry.PullRequest)
+		}
+	}
+	return step
+}
+
+func (r conflictHoldRule) holds(q Queue, number int, at time.Time) bool {
+	if q.Conflicts == nil {
+		return false
+	}
+	if !r.window {
+		return slices.ContainsFunc(q.Entries, func(entry QueueEntry) bool {
+			return q.Conflicts.Adds(number, entry.PullRequest, at)
+		})
+	}
+	pulls := q.Pulls()
+	place := 0
+	for _, each := range pulls {
+		if each.Number == number {
+			place = each.Rank
+		}
+	}
+	for _, other := range pulls {
+		if other.Number == number || other.Merged || other.Rank >= place {
+			continue
+		}
+		if q.Conflicts.Adds(number, other.Number, at) {
+			return true
+		}
+	}
+	return false
+}
+
+func init() {
+	registerOrPanic(Merge, Rule[MergeRule]{
+		Name: "test-conflict-queue",
+		Doc:  "hold a pull request out of a queue while its merge would add a conflict to an entry standing in it",
+		New:  func(Params) (MergeRule, error) { return conflictHoldRule{}, nil },
+	})
+	registerOrPanic(Merge, Rule[MergeRule]{
+		Name: "test-conflict-window",
+		Doc:  "hold a pull request out of a queue while its merge would add a conflict to unmerged work of higher rank",
+		New:  func(Params) (MergeRule, error) { return conflictHoldRule{window: true}, nil },
+	})
+}
