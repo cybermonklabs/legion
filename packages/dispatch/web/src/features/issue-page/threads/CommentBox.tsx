@@ -83,6 +83,7 @@ export function CommentBox({
         }}
         owner={owner}
         palette="page"
+        reasonOnPress
         replyParent={parent}
         replyTo={replyTo}
         standing={onLeave === undefined}
@@ -129,6 +130,7 @@ export function CommentEditBox({
       onSent={onLeave}
       owner={owner}
       palette="page"
+      reasonOnPress
       saveEdit={async (comment, words, carried, bounds) => {
         const saved = await saveCommentEdit(comment, words, carried, bounds);
         await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });

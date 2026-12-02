@@ -775,6 +775,12 @@ interface MentionComposerProps {
    *  composer's muted lines draw in (`TONES`): `main`'s, unless the host hands the new issue
    *  page's, as Dashboard's thread items there do (dispatch://INFRA-3940 R13). */
   readonly palette?: keyof typeof TONES;
+  /** Draws Send's reason in the plain look only once the reader presses Send - a press of it, or
+   *  a submit of the form, as Ctrl/Cmd+Enter is. Until then the line under Send (`footId`) is
+   *  clipped off screen as `sr-only` clips it, and Send names it as its description; after the
+   *  press the line draws the reason until the reason changes or goes (`pressed`), as the issue
+   *  page's own look (`outline`) draws each reason but the two it says from the load on. */
+  readonly reasonOnPress?: boolean;
   readonly replyTo?: ReplyTarget | null;
   /** The post `replyTo` quotes, as the host's read of it stands now (`ReplyParent`), whose
    *  deletion and edit the quote marks. `replyTo` is a copy taken when Reply was pressed, which a
@@ -861,6 +867,7 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  reasonOnPress = false,
   replyParent,
   replyTo = null,
   saveEdit,
@@ -1468,6 +1475,10 @@ export function MentionComposer({
     if (outlined && submitReason !== undefined && submitReason !== outlineReason) {
       setPressed({ at: pressedAt, said: submitReason });
     }
+    // The plain look keeps a press only where its host draws Send's reason at the press.
+    if (reasonOnPress && !outlined && submitReason !== undefined) {
+      setPressed({ at: pressedAt, said: submitReason });
+    }
   };
   /** Sends the draft as it stands, its whole request frozen here (`sentRequest`), so nothing done
    *  after this call can change where it goes. Until the server answers, one fieldset holds every
@@ -2020,6 +2031,19 @@ export function MentionComposer({
       {sendState}
     </fieldset>
   ) : null;
+  // With `reasonOnPress`, the plain look's line under Send (`footId`), its fieldset's last child,
+  // is clipped off screen as `sr-only` clips it while Send refuses and the reader has not pressed
+  // it: Send names that line as its description all the while, and a press (`refusedPress`)
+  // draws it. The clip rides on the fieldset's look, which `plainControlsLook` repeats.
+  const footOffScreen = reasonOnPress && submitReason !== undefined && pressedReason === undefined;
+  const plainControlsLook = compact
+    ? "min-w-0 space-y-2 border-0 p-0"
+    : docked
+      ? "min-w-0 border-0 p-0"
+      : "min-w-0 space-y-3 border-0 p-0";
+  const footClip: { readonly className?: string } = footOffScreen
+    ? { className: `${plainControlsLook} [&>p:last-child]:sr-only` }
+    : {};
   const composerControls = outlined ? null : (
     <fieldset
       className={
@@ -2030,6 +2054,7 @@ export function MentionComposer({
             : "min-w-0 space-y-3 border-0 p-0"
       }
       {...heldFieldset}
+      {...footClip}
     >
       {/* The title repeats the submit button two rows below it, so the row exists only where it
           also carries Close - an anchored composer floating over a quote, where naming what is
@@ -2273,6 +2298,7 @@ export function MentionComposer({
       {sendState}
       <RefusableButton
         busy={sendBusy}
+        onRefusedPress={refusedPress}
         refusal={submitReason ?? null}
         refusalShownBy={footId}
         type="submit"

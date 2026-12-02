@@ -187,6 +187,8 @@ function ReplyThread({
 }): ReactNode {
   const queryClient = useQueryClient();
   const { agents, reach } = useReachedAgents();
+  // The new page's reply box draws Send's reason only once the reader presses Send.
+  const [page] = useIssuePageChoice();
   const entry = (post: CommentWithTrees | MessageWithTrees) => (
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
@@ -231,6 +233,7 @@ function ReplyThread({
             }}
             owner={{ issueKey, kind: "issue" }}
             palette={palette}
+            reasonOnPress={page === "outline"}
             replyParent={root}
             replyTo={{
               actor: root.author,

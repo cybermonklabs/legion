@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import type { Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { usePageWords } from "../../components/tooltips";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   calloutSuccessBorder,
@@ -431,6 +432,9 @@ export function ThreadCard({
   // whatever held one open: the comment reads as deleted, and an edit kept for it waits under it
   // (`DeletedCommentEdit`).
   const heldEdits = useHeldSendsUnder(COMMENT_EDIT_SEND_KEY);
+  // Inside the new issue page's `NoTooltips` (`usePageWords`), the card's editor and reply box
+  // draw Send's reason only once the reader presses Send.
+  const reasonOnPress = usePageWords() !== null;
   const editing = (comment: ThreadComment) =>
     postDeletion(comment) === null &&
     (editingId === comment.id || heldEdits.some((held) => held.request.edit?.id === comment.id));
@@ -443,6 +447,7 @@ export function ThreadCard({
       onClose={() => setEditingId(undefined)}
       onSent={() => setEditingId(undefined)}
       owner={composerOwner(owner)}
+      reasonOnPress={reasonOnPress}
       saveEdit={onEdit}
     />
   );
@@ -491,6 +496,7 @@ export function ThreadCard({
           onClose={onToggle}
           onSent={() => {}}
           owner={composerOwner(owner)}
+          reasonOnPress={reasonOnPress}
           replyParent={root}
           replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
         />
