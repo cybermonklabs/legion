@@ -8,10 +8,15 @@ The Delivery page's record of pull requests, workflow runs and deploys, kept fro
 
 With `DISPATCH_CLOSE_PULL_REQUESTS=on`, `prclose` runs after the head refresh even without delivery settings.
 It considers attributed pull requests from branches in the same repository: those whose own issue is `done` or has been in `backlog` for at least an hour and has no unfinished Legion phase, and those of other issues that advance a live priority, have no running Legion tree or live or unresponsive session claim, and have not changed on GitHub for more than seven days.
+Locked conversations and archived repositories cannot be closed by the step.
 An idle priority close needs the Envoy client to check session claims.
 Each pass reads at most 20 pull requests afresh and records at most five closes.
+It tries unfinished attempts with no refused write first, then new status and idle entries, then attempts in order of their oldest last refusal.
 Before writing, it rechecks the GitHub state and attribution and reads the issue's eligibility again.
-`pull_request_closes` records one attempt per pull request and status entry or idle timestamp, so a retry can find the same comment and a completed entry is not closed again.
+`pull_request_closes` records one attempt per pull request and status entry or idle timestamp.
+A retry uses the saved comment ID or searches for the same marker in comments by the App, starting one minute before the attempt.
+An unfinished attempt with a comment can record a close already made on GitHub even if the issue no longer qualifies; if the pull request is still open and no longer eligible, the step marks the attempt dropped.
+Neither a closed nor a dropped attempt is retried.
 The comment explains the reason and how to keep the pull request; Dispatch posts it before closing and records the close and the issue's `issue.pull_request_closed` event in one transaction.
 The two GitHub writes use a token for one repository with `pull_requests: write` alone, apart from GitHub's implicit `metadata: read`, minted only after checking the installation's grant.
 A missing write grant is logged once per affected installation per pass and does not fail the pass.

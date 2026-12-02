@@ -6,12 +6,11 @@ import (
 	"time"
 )
 
-// GitHub moves a pull request's updated_at when a comment lands on it, and the moved time can be
-// a second after the comment's own created_at with nothing else in the pull request's timeline
-// (cybermonklabs/legion#6335: comment 7340448682 created and updated at 09:08:55Z, the pull
-// request's updated_at 09:08:56Z). An idle close whose comment landed and whose close did not
-// (a refused PATCH, or a POST whose answer was lost) must still close at a later pass, with no
-// second comment: the second change is GitHub's answer to Dispatch's own comment, not a person's.
+// GitHub moves a pull request's updated_at when a comment is posted, and that time can be a
+// second after the comment's own created_at with no other change in the timeline.
+// If the comment was posted but the close was refused or the POST's answer was lost, the next
+// pass should close the pull request without a second comment. The new updated_at came from
+// Dispatch's own comment, not a person's change.
 func TestAnIdleCloseRetriedAfterItsCommentClosesWhenGitHubMovedTheUpdateTimeByASecond(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

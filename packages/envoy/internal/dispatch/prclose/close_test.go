@@ -271,10 +271,10 @@ func TestAnIdleCloseRecoversTheCommentBeforeJudgingTheUpdatedHead(t *testing.T) 
 			const commentID = 23
 			if tc.found {
 				r.github.mu.Lock()
-				r.github.comments = map[int][]githubapp.IssueComment{1: {{
+				r.github.comments[1] = []rulesComment{appComment(githubapp.IssueComment{
 					ID: commentID, Body: fmt.Sprintf("Closed by Dispatch.\n\n<!-- dispatch-close: %d -->", id),
 					CreatedAt: commentedAt, HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-23",
-				}}}
+				})}
 				r.github.mu.Unlock()
 			}
 
@@ -345,6 +345,59 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			}
 		})
 	}
+
+	for _, tc := range []struct {
+		name         string
+		makeReadOnly func(*rulesPull)
+	}{
+		{"a locked pull request is no candidate", func(p *rulesPull) { p.locked = true }},
+		{"a pull request of an archived repository is no candidate", func(p *rulesPull) { p.baseArchived = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, key := done(t)
+			r.github.amendPull(1, tc.makeReadOnly)
+			r.pass()
+			r.assertGitHubState(1, "open")
+			r.assertPullMethods(1, http.MethodGet)
+			r.assertCloseCounts(1, key, 0, 0, 0)
+		})
+	}
+
+	t.Run("more refused attempts than the read bound do not stop a new close", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		const refused = freshReadsPerPass + 1
+		for n := 1; n <= refused; n++ {
+			r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
+			r.github.amendPull(n, func(p *rulesPull) { p.refuseClose = true })
+		}
+		r.pass()
+		// Give the final pull request a pass to get its own refusal even without retry ordering.
+		r.exec(`update pull_request_heads set state = 'merged' where number <= $1`, freshReadsPerPass)
+		r.pass()
+		r.exec(`update pull_request_heads set state = 'open' where number <= $1`, freshReadsPerPass)
+		var attempted int
+		must(t, r.pool.QueryRow(r.ctx, `select count(*) from pull_request_closes where comment_id is not null and refused_at is not null`).Scan(&attempted))
+		if attempted != refused {
+			t.Fatalf("attempted %d pull requests before the new entry, want %d", attempted, refused)
+		}
+		newPull := refused + 1
+		key := r.seedClose(newPull, "done", r.now)
+		before := len(r.github.patches())
+		r.pass()
+		r.assertGitHubState(newPull, "closed")
+		r.assertPull(newPull, key, true)
+		got := r.github.patches()[before:]
+		want := make([]int, freshReadsPerPass)
+		want[0] = newPull
+		for n := 1; n < len(want); n++ {
+			want[n] = n
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("PATCH order = %v, want the new entry followed by the oldest refusals: %v", got, want)
+		}
+	})
 
 	t.Run("issue left backlog between the list and the close", func(t *testing.T) {
 		t.Parallel()
@@ -541,6 +594,34 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
+	t.Run("an attempt whose issue left done before the close is dropped and stays open", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.amendPull(1, func(p *rulesPull) { p.refuseClose = true })
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertCloseCounts(1, key, 1, 1, 0)
+
+		r.now = r.now.Add(5 * time.Minute)
+		r.move(key, "todo", r.now, true)
+		r.pass()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
+		r.assertCloseCounts(1, key, 1, 1, 0)
+		var dropped bool
+		must(t, r.pool.QueryRow(r.ctx, `select dropped_at is not null from pull_request_closes where number = 1`).Scan(&dropped))
+		if !dropped {
+			t.Error("the unfinished attempt was not marked dropped")
+		}
+		r.github.amendPull(1, func(p *rulesPull) { p.refuseClose = false })
+		r.move(key, "done", r.now.Add(time.Minute), true)
+		r.now = r.now.Add(5 * time.Minute)
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertCloseCounts(1, key, 2, 2, 1)
+	})
+
 	t.Run("comment answer lost: the marker is found and no second comment is posted", func(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
@@ -568,6 +649,66 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		}
 	})
 
+	t.Run("another author's comment with the marker is not taken as Dispatch's own", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.loseUnstoredAnswer = true
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertCloseCounts(1, key, 1, 0, 0)
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost)
+
+		var id int64
+		var attemptedAt time.Time
+		must(t, r.pool.QueryRow(r.ctx, `select id, attempted_at from pull_request_closes where number = 1`).Scan(&id, &attemptedAt))
+		r.github.mu.Lock()
+		other := rulesComment{IssueComment: githubapp.IssueComment{
+			ID: 42, Body: fmt.Sprintf("Not the close comment.\n\n<!-- dispatch-close: %d -->", id),
+			CreatedAt: attemptedAt.Add(time.Second), HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-42",
+		}}
+		other.User.Login = "someone"
+		r.github.comments[1] = []rulesComment{other}
+		r.github.mu.Unlock()
+
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+		var commentID int64
+		var commentURL string
+		must(t, r.pool.QueryRow(r.ctx, `select comment_id from pull_request_closes where number = 1`).Scan(&commentID))
+		must(t, r.pool.QueryRow(r.ctx, `
+			select payload->>'comment_url' from events where issue_key = $1 and type = 'issue.pull_request_closed'`, key).Scan(&commentURL))
+		if commentID != 1901 || commentURL != "https://github.com/acme/widgets/pull/1#issuecomment-1901" {
+			t.Errorf("recorded comment = %d and event URL = %q, want the App's comment 1901", commentID, commentURL)
+		}
+	})
+
+	t.Run("a comment created one second before the attempt is still found", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.loseCommentAnswer = true
+		r.github.commentCreatedAt = r.now.Add(-time.Second)
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertCloseCounts(1, key, 1, 0, 0)
+		r.exec(`update pull_request_closes set attempted_at = $1 where number = 1`, r.now)
+
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodGet, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+		var commentID int64
+		must(t, r.pool.QueryRow(r.ctx, `select comment_id from pull_request_closes where number = 1`).Scan(&commentID))
+		if commentID != 901 {
+			t.Errorf("recorded comment = %d, want the original GitHub comment 901", commentID)
+		}
+	})
+
 	t.Run("an attempt inserted since the candidate list still searches for its marker", func(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
@@ -582,10 +723,11 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			r.github.comments[1] = []githubapp.IssueComment{{
+			r.github.comments[1] = []rulesComment{appComment(githubapp.IssueComment{
 				ID: commentID, Body: fmt.Sprintf("<!-- dispatch-close: %d -->", id),
 				CreatedAt: r.now, HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-901",
-			}}
+			})}
+			r.github.comments[1][0].App = nil // GitHub sometimes reports only the App's bot login.
 			return nil
 		}
 		r.github.mu.Unlock()
@@ -594,30 +736,41 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
-	t.Run("crash after the close: the next pass records the close and its event", func(t *testing.T) {
-		t.Parallel()
-		r, key := done(t)
-		// Only saving the close fails: the comment and PATCH have both succeeded when this
-		// constraint rejects the write. The next pass sees the same store and GitHub.
-		r.exec(`alter table pull_request_closes add constraint refuse_close_record check (closed_at is null)`)
-		err := r.closePass()
-		var rejected *pgconn.PgError
-		if !errors.As(err, &rejected) || rejected.Code != "23514" || rejected.ConstraintName != "refuse_close_record" {
-			t.Fatalf("pass error = %v, want the close record refused", err)
-		}
-		r.assertGitHubState(1, "closed")
-		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
-		r.assertCloseCounts(1, key, 1, 1, 0)
-		r.exec(`alter table pull_request_closes drop constraint refuse_close_record`)
+	for _, tc := range []struct {
+		name       string
+		nextStatus string
+	}{
+		{name: "crash after the close: the next pass records the close and its event"},
+		{name: "the issue leaves done between the close and its record: the next pass records the close and its event", nextStatus: "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, key := done(t)
+			// Only saving the close fails: the comment and PATCH have both succeeded when this
+			// constraint rejects the write. The next pass sees the same store and GitHub.
+			r.exec(`alter table pull_request_closes add constraint refuse_close_record check (closed_at is null)`)
+			err := r.closePass()
+			var rejected *pgconn.PgError
+			if !errors.As(err, &rejected) || rejected.Code != "23514" || rejected.ConstraintName != "refuse_close_record" {
+				t.Fatalf("pass error = %v, want the close record refused", err)
+			}
+			r.assertGitHubState(1, "closed")
+			r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
+			r.assertCloseCounts(1, key, 1, 1, 0)
+			r.exec(`alter table pull_request_closes drop constraint refuse_close_record`)
 
-		r.now = r.now.Add(time.Minute)
-		r.github.amendPull(1, func(p *rulesPull) { p.updated = r.now })
-		r.pass()
-		r.pass()
-		r.assertGitHubState(1, "closed")
-		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
-		r.assertCloseCounts(1, key, 1, 1, 1)
-	})
+			r.now = r.now.Add(time.Minute)
+			if tc.nextStatus != "" {
+				r.move(key, tc.nextStatus, r.now, true)
+			}
+			r.github.amendPull(1, func(p *rulesPull) { p.updated = r.now })
+			r.pass()
+			r.pass()
+			r.assertGitHubState(1, "closed")
+			r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
+			r.assertCloseCounts(1, key, 1, 1, 1)
+		})
+	}
 
 	t.Run("the comment is posted before the close", func(t *testing.T) {
 		t.Parallel()

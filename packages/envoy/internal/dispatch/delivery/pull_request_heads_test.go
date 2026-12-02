@@ -1414,15 +1414,21 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 		state     string
 		wantIssue string
 		wantFork  bool
+		locked    bool
+		archived  bool
 	}{
-		{"same repository", 526, gadgetsRepo, "open", issue, false},
-		{"fork", 527, "octocat/gadgets", "closed", "", true},
-		{"deleted fork", 528, "", "open", "", true},
+		{name: "same repository", number: 526, headRepo: gadgetsRepo, state: "open", wantIssue: issue},
+		{name: "fork", number: 527, headRepo: "octocat/gadgets", state: "closed", wantFork: true},
+		{name: "deleted fork", number: 528, state: "open", wantFork: true},
+		{name: "locked pull request", number: 531, headRepo: gadgetsRepo, state: "open", wantIssue: issue, locked: true},
+		{name: "archived base repository", number: 532, headRepo: gadgetsRepo, state: "open", wantIssue: issue, archived: true},
 	}
 	for _, tt := range answered {
 		fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", gadgetsRepo, tt.number), func(w http.ResponseWriter, _ *http.Request) {
 			payload := gadgetsPullPayload(tt.number, issue+": the work", sha)
 			payload["state"] = tt.state
+			payload["locked"] = tt.locked
+			payload["base"].(map[string]any)["repo"] = map[string]any{"archived": tt.archived}
 			head := payload["head"].(map[string]any)
 			if tt.headRepo == "" {
 				head["repo"] = nil
@@ -1455,6 +1461,9 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 			}
 			if got := head.FromFork(); got != tt.wantFork {
 				t.Errorf("FromFork = %v, want %v", got, tt.wantFork)
+			}
+			if head.Locked != tt.locked || head.BaseArchived != tt.archived {
+				t.Errorf("fresh head: locked = %v, base archived = %v; want %v, %v", head.Locked, head.BaseArchived, tt.locked, tt.archived)
 			}
 			var state string
 			var issueKey *string

@@ -59,56 +59,54 @@ func priorityTerms(seed string) string {
 
 const hasPriority = `(cardinality(a.ids) > 0 or cardinality(a.inherited) > 0)`
 
-// candidateStatement names unfinished attempts before new work, then status entries (R1) before
-// idle entries (R2). The same entry cannot close twice (R3). A quiet pass does only this read.
-var candidateStatement = `with recursive heads as materialized (
-	select h.repo, h.number, h.issue_key, h.state, h.event_at, h.url
+// candidateStatement reads unfinished attempts independently of eligibility so a close made on
+// GitHub can be recorded after the issue moves. Refused attempts take turns after new work.
+// A quiet pass does only this read.
+var candidateStatement = `with recursive attempts as materialized (
+	select h.repo, h.number, h.issue_key, i.status, p.rule, h.url, p.entry_event,
+		p.entered_at, p.idle_since, p.id, p.comment_id, p.commented_at, p.attempted_at, p.refused_at
+	from pull_request_closes p
+	join pull_request_heads h on h.repo = p.repo and h.number = p.number and h.issue_key = p.issue_key
+	join issues i on i.key = p.issue_key
+	where p.closed_at is null and p.dropped_at is null
+		and (h.state = 'open' or (h.state = 'closed' and p.comment_id is not null))
+), new_heads as materialized (
+	select h.repo, h.number, h.issue_key, h.event_at, h.url
 	from pull_request_heads h
-	where h.issue_key is not null and (h.state = 'open' or (h.state = 'closed' and exists (
-		select 1 from pull_request_closes p where p.repo = h.repo and p.number = h.number
-			and p.closed_at is null and p.comment_id is not null
-	)))
+	where h.state = 'open' and h.issue_key is not null
+		and not exists (select 1 from attempts p where p.repo = h.repo and p.number = h.number)
 ), idle_subjects as (
-	select distinct h.issue_key from heads h
-	where $3::boolean and (h.event_at < $2 or exists (
-		select 1 from pull_request_closes p where p.repo = h.repo and p.number = h.number
-			and p.rule = 'idle' and p.closed_at is null
-	))
+	select distinct h.issue_key from new_heads h where $3::boolean and h.event_at < $2
 ), ` + priorityTerms(`idle_subjects s join issues i on i.key = s.issue_key where i.status not in ('done', 'backlog')`) + `, entries as (
-	select h.*, i.project_key, i.status, i.claimed_by, entry.id as entry_event,
+	select h.repo, h.number, h.issue_key, i.status, h.url, entry.id as entry_event,
 		case when i.status in ('done', 'backlog') then i.status else 'idle' end as rule,
 		case when i.status in ('done', 'backlog') then ` + entryTime + ` else h.event_at end as entered_at,
 		case when i.status not in ('done', 'backlog') then h.event_at end as idle_since
-	from heads h join issues i on i.key = h.issue_key
+	from new_heads h join issues i on i.key = h.issue_key
 	left join advances a on a.issue_key = i.key collate "C"
 	` + statusEntry + `
 	where i.status = 'done' or (i.status = 'backlog' and ` + entryTime + ` <= $1)
-		or (i.status not in ('done', 'backlog') and ` + hasPriority + `)
+		or (i.status not in ('done', 'backlog') and h.event_at < $2 and ` + hasPriority + `)
+), candidates as (
+	select repo, number, issue_key, status, rule, url, entry_event, entered_at, idle_since,
+		id, comment_id, commented_at, attempted_at, refused_at from attempts
+	union all
+	select e.repo, e.number, e.issue_key, e.status, e.rule, e.url, e.entry_event, e.entered_at, e.idle_since,
+		null, null, null, null, null from entries e
+	where not exists (
+		select 1 from pull_request_closes p
+		where p.repo = e.repo and p.number = e.number and p.rule = e.rule
+			and p.entry_event is not distinct from e.entry_event and p.idle_since is not distinct from e.idle_since
+			and (p.closed_at is not null or p.dropped_at is not null)
+	)
 )
-select e.repo, e.number, e.issue_key, e.project_key, e.status, e.rule, e.url, e.entry_event,
-	coalesce(p.entered_at, e.entered_at), coalesce(p.idle_since, e.idle_since),
-	e.claimed_by, p.id, p.comment_id, p.commented_at, p.attempted_at
-from entries e
-left join lateral (
-	select p.id, p.entered_at, p.idle_since, p.comment_id, p.commented_at, p.attempted_at
-	from pull_request_closes p
-	where p.repo = e.repo and p.number = e.number and p.issue_key = e.issue_key and p.rule = e.rule
-		and p.closed_at is null and p.entry_event is not distinct from e.entry_event
-		and ((e.state = 'closed' and p.comment_id is not null) or
-			(e.state = 'open' and (e.rule <> 'idle' or p.comment_id is null or
-				e.event_at <= p.commented_at + make_interval(secs => $4))))
-	order by p.attempted_at desc, p.id desc limit 1
-) p on true
-where p.id is not null or (e.state = 'open' and (e.rule <> 'idle' or e.event_at < $2) and not exists (
-	select 1 from pull_request_closes recorded
-	where recorded.repo = e.repo and recorded.number = e.number and recorded.rule = e.rule
-		and recorded.entry_event is not distinct from e.entry_event
-		and recorded.idle_since is not distinct from e.idle_since and recorded.closed_at is not null
-))
-order by (p.id is null), (e.rule = 'idle'), coalesce(p.entered_at, e.entered_at) desc, e.repo, e.number`
+select repo, number, issue_key, status, rule, url, entry_event, entered_at, idle_since,
+	id, comment_id, commented_at, attempted_at
+from candidates
+order by (refused_at is not null), refused_at, (id is null), (rule = 'idle'), entered_at desc, repo, number, id`
 
 func (c *Closer) candidates(ctx context.Context, now time.Time) ([]candidate, error) {
-	rows, err := c.pool.Query(ctx, candidateStatement, now.Add(-backlogWait), now.Add(-idleAfter), c.envoy != nil, ownCommentEcho.Seconds())
+	rows, err := c.pool.Query(ctx, candidateStatement, now.Add(-backlogWait), now.Add(-idleAfter), c.envoy != nil)
 	if err != nil {
 		return nil, fmt.Errorf("list pull request close candidates: %w", err)
 	}
@@ -118,8 +116,8 @@ func (c *Closer) candidates(ctx context.Context, now time.Time) ([]candidate, er
 		var row candidate
 		var id *int64
 		var attemptedAt *time.Time
-		if err := rows.Scan(&row.repo, &row.number, &row.issue, &row.project, &row.status, &row.rule, &row.url,
-			&row.entryEvent, &row.enteredAt, &row.idleSince, &row.claim,
+		if err := rows.Scan(&row.repo, &row.number, &row.issue, &row.status, &row.rule, &row.url,
+			&row.entryEvent, &row.enteredAt, &row.idleSince,
 			&id, &row.attempt.commentID, &row.attempt.commentedAt, &attemptedAt); err != nil {
 			return nil, fmt.Errorf("scan a pull request close candidate: %w", err)
 		}

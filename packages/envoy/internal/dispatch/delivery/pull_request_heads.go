@@ -1896,6 +1896,10 @@ type FreshHead struct {
 	PullRequestHead
 	// HeadRepository is the repository GitHub names for the head branch, "" where it names none (a deleted fork).
 	HeadRepository string
+	// Locked reports whether the pull request conversation is locked.
+	Locked bool
+	// BaseArchived reports whether the base repository is archived.
+	BaseArchived bool
 }
 
 // FromFork reports whether the head is outside the pull request's own repository, including a deleted fork.
@@ -1919,12 +1923,18 @@ func (a *Attributor) FreshPullRequestHead(
 	if _, err := StoreCommitPulls(ctx, pool, broker, pulls); err != nil {
 		return FreshHead{}, false, err
 	}
-	return FreshHead{PullRequestHead: read.head, HeadRepository: read.headRepo}, true, nil
+	return FreshHead{
+		PullRequestHead: read.head, HeadRepository: read.headRepo, Locked: read.locked, BaseArchived: read.baseArchived,
+	}, true, nil
 }
 
 type headRead struct {
 	head     PullRequestHead
 	headRepo string
+	// locked is the conversation lock from the fresh GitHub answer.
+	locked bool
+	// baseArchived is the base repository's archive flag from the fresh GitHub answer.
+	baseArchived bool
 }
 
 // readPullRequestHead is the shared GitHub read of a refresh. stamp means that the caller
@@ -1957,8 +1967,10 @@ func (a *Attributor) readPullRequestHead(
 		return headRead{}, false, err
 	}
 	return headRead{
-		head:     headRow(canonical, payload, attributed, &now),
-		headRepo: headRepositoryOf(payload),
+		head:         headRow(canonical, payload, attributed, &now),
+		headRepo:     headRepositoryOf(payload),
+		locked:       payload.Locked,
+		baseArchived: payload.Base.Repo.Archived,
 	}, false, nil
 }
 

@@ -38,7 +38,8 @@ func TestCreateIssueComment(t *testing.T) {
 	got, err := client.CreateIssueComment(t.Context(), closeTestWriteToken, "acme", "web", 59, comment)
 	want := IssueComment{
 		ID: 3962233679, Body: "what do you recommend?\r\n", CreatedAt: time.Date(2026, 2, 25, 21, 34, 26, 0, time.UTC),
-		HTMLURL: "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962233679",
+		HTMLURL:   "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962233679",
+		UserLogin: "revmischa",
 	}
 	if err != nil || got != want {
 		t.Fatalf("CreateIssueComment = %+v, %v; want %+v", got, err, want)
@@ -47,6 +48,29 @@ func TestCreateIssueComment(t *testing.T) {
 		_, err := client.CreateIssueComment(ctx, closeTestWriteToken, "acme", "web", 59, comment)
 		return err
 	})
+}
+
+func TestIssueCommentNamesItsAuthor(t *testing.T) {
+	t.Parallel()
+	// Captured with gh api repos/<owner>/<repo>/issues/comments/<id> on 2026-12-02T17:20:52Z.
+	for _, tt := range []struct {
+		fixture string
+		login   string
+		appID   int64
+	}{
+		{"app-comment.json", "legion-implementer[bot]", 5341240},
+		{"issue-comment.json", "revmischa", 0},
+	} {
+		t.Run(tt.fixture, func(t *testing.T) {
+			var comment IssueComment
+			if err := json.Unmarshal(readCloseFixture(t, tt.fixture), &comment); err != nil {
+				t.Fatal(err)
+			}
+			if comment.UserLogin != tt.login || comment.AppID != tt.appID {
+				t.Errorf("comment author = %q (App %d), want %q (App %d)", comment.UserLogin, comment.AppID, tt.login, tt.appID)
+			}
+		})
+	}
 }
 
 func TestListIssueCommentsSince(t *testing.T) {
@@ -81,8 +105,8 @@ func TestListIssueCommentsSince(t *testing.T) {
 	})
 	got, err := client.ListIssueCommentsSince(t.Context(), closeTestReadToken, "acme", "web", 59, since)
 	want := []IssueComment{
-		{ID: 3962232600, Body: "cool", CreatedAt: time.Date(2026, 2, 25, 21, 34, 11, 0, time.UTC), HTMLURL: "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962232600"},
-		{ID: 3962233679, Body: "what do you recommend?\r\n", CreatedAt: time.Date(2026, 2, 25, 21, 34, 26, 0, time.UTC), HTMLURL: "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962233679"},
+		{ID: 3962232600, Body: "cool", CreatedAt: time.Date(2026, 2, 25, 21, 34, 11, 0, time.UTC), HTMLURL: "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962232600", UserLogin: "revmischa"},
+		{ID: 3962233679, Body: "what do you recommend?\r\n", CreatedAt: time.Date(2026, 2, 25, 21, 34, 26, 0, time.UTC), HTMLURL: "https://github.com/cybermonklabs/legion/pull/59#issuecomment-3962233679", UserLogin: "revmischa"},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("ListIssueCommentsSince = %+v, %v; want %+v", got, err, want)

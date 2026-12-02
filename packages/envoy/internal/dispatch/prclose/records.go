@@ -53,57 +53,67 @@ func (c *Closer) recordAttempt(ctx context.Context, row *candidate) (eligible, i
 		return false, false, err
 	}
 	var issue string
-	var closedAt *time.Time
+	var finished bool
 	err = c.pool.QueryRow(ctx, `
-		select id, issue_key, entered_at, attempted_at, comment_id, commented_at, closed_at
+		select id, issue_key, entered_at, attempted_at, comment_id, commented_at, closed_at is not null or dropped_at is not null
 		from pull_request_closes where repo = $1 and number = $2 and rule = $3
 			and entry_event is not distinct from $4 and idle_since is not distinct from $5`, row.repo, row.number, row.rule, row.entryEvent, row.idleSince,
-	).Scan(&row.attempt.id, &issue, &row.enteredAt, &row.attempt.attemptedAt, &row.attempt.commentID, &row.attempt.commentedAt, &closedAt)
-	return err == nil && closedAt == nil && issue == row.issue, false, err
+	).Scan(&row.attempt.id, &issue, &row.enteredAt, &row.attempt.attemptedAt, &row.attempt.commentID, &row.attempt.commentedAt, &finished)
+	return err == nil && !finished && issue == row.issue, false, err
 }
 
 func (row candidate) marker() string {
 	return fmt.Sprintf("<!-- dispatch-close: %d -->", row.attempt.id)
 }
 
-// discardEmptyAttempt stops an idle retry that found no comment and no longer qualifies (R3, R4).
-func (c *Closer) discardEmptyAttempt(ctx context.Context, id int64) error {
-	_, err := c.pool.Exec(ctx, `delete from pull_request_closes where id = $1 and comment_id is null and closed_at is null`, id)
+// abandonAttempt keeps the record of a posted comment but deletes an attempt that posted nothing.
+func (c *Closer) abandonAttempt(ctx context.Context, row candidate) error {
+	if row.attempt.id == 0 {
+		return nil
+	}
+	if row.attempt.commentID != nil {
+		_, err := c.pool.Exec(ctx, `
+			update pull_request_closes set dropped_at = now() where id = $1 and closed_at is null and dropped_at is null`,
+			row.attempt.id)
+		return err
+	}
+	_, err := c.pool.Exec(ctx, `delete from pull_request_closes where id = $1 and comment_id is null and closed_at is null`, row.attempt.id)
 	return err
 }
 
-// findCloseComment looks for the marker with the read token. A POST GitHub kept but did not
-// answer must not make the next pass post a second comment (R4, R5).
-func (c *Closer) findCloseComment(ctx context.Context, row candidate, owner, repo string) (githubapp.IssueComment, error) {
-	reader, err := c.github.RepositoryToken(ctx, owner, repo)
+// markerSearchSlack allows for the database clock in attempted_at and GitHub's whole-second
+// clock in the since filter. A wider window cannot match another attempt's unique marker.
+const markerSearchSlack = time.Minute
+
+// findCloseComment looks for the App's marker with the read token. A POST GitHub kept but did not
+// answer must not make the next pass post another comment.
+func (p *pass) findCloseComment(ctx context.Context, row candidate, owner, repo string) (githubapp.IssueComment, error) {
+	if p.appID == 0 && p.appIdentityErr == nil {
+		var slug string
+		p.appID, slug, p.appIdentityErr = p.github.AppIdentity(ctx)
+		if p.appIdentityErr == nil {
+			p.appBot = slug + "[bot]"
+		}
+	}
+	if p.appIdentityErr != nil {
+		return githubapp.IssueComment{}, p.appIdentityErr
+	}
+	reader, err := p.github.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return githubapp.IssueComment{}, err
 	}
-	comments, err := c.github.ListIssueCommentsSince(ctx, reader, owner, repo, row.number, row.attempt.attemptedAt)
+	comments, err := p.github.ListIssueCommentsSince(ctx, reader, owner, repo, row.number, row.attempt.attemptedAt.Add(-markerSearchSlack))
 	if err != nil {
 		return githubapp.IssueComment{}, err
 	}
 	marker := row.marker()
 	for _, comment := range comments {
-		if strings.HasSuffix(strings.TrimSpace(comment.Body), marker) {
+		own := comment.AppID == p.appID || (comment.AppID == 0 && comment.UserLogin == p.appBot)
+		if own && strings.HasSuffix(strings.TrimSpace(comment.Body), marker) {
 			return comment, checkCommentReceipt(comment)
 		}
 	}
 	return githubapp.IssueComment{}, nil
-}
-
-func (c *Closer) closeComment(ctx context.Context, row candidate, token, owner, repo string, search bool) (githubapp.IssueComment, error) {
-	if search {
-		comment, err := c.findCloseComment(ctx, row, owner, repo)
-		if err != nil || comment.ID != 0 {
-			return comment, err
-		}
-	}
-	comment, err := c.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody())
-	if err != nil {
-		return githubapp.IssueComment{}, err
-	}
-	return comment, checkCommentReceipt(comment)
 }
 
 func checkCommentReceipt(comment githubapp.IssueComment) error {
@@ -155,7 +165,7 @@ func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL stri
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(row.issue)); err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, `update pull_request_closes set closed_at = now() where id = $1 and closed_at is null`, row.attempt.id)
+	tag, err := tx.Exec(ctx, `update pull_request_closes set closed_at = now() where id = $1 and closed_at is null and dropped_at is null`, row.attempt.id)
 	if err != nil {
 		return false, fmt.Errorf("record the close: %w", err)
 	}

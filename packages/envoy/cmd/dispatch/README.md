@@ -712,6 +712,7 @@ Leave it unset on test, development and load-run servers that use real GitHub Ap
 Dispatch logs whether the step is enabled at startup.
 
 The step considers open pull requests that Dispatch attributes to an issue and whose head branch is in the same repository as the base.
+It skips locked conversations and pull requests in archived repositories.
 It closes a pull request of a `done` issue, or an issue in `backlog` for at least an hour, unless the issue has an unfinished Legion phase.
 If no event records the move to `backlog`, the hour starts at the issue's last update (`issues.updated_at`).
 The status of a parent issue does not make a pull request eligible.
@@ -719,13 +720,16 @@ For other statuses, the issue must advance a live priority, its own or inherited
 An active Legion phase or an admission entry of the issue or its nearest ancestor labelled `legion` keeps the pull request open, as does a live or unresponsive session's claim on the issue.
 Without an Envoy client the step skips idle priority closes; if the listener cannot answer a session lookup, it skips the remaining idle priority closes in that pass.
 
-The step first tries to finish incomplete attempts, then takes `done` and `backlog` candidates before idle priority ones, newest entry first within each group.
+The step tries unfinished attempts that GitHub has never refused, then new `done` and `backlog` entries before new idle priority entries, newest entry first within each group.
+Attempts with a refused write use the remaining reads, oldest last refusal first.
 Each pass reads at most 20 pull requests afresh and records at most five closes.
 Before writing to GitHub it reads the pull request and issue again to confirm that the pull request is still open, attributed to the same issue and eligible for the same entry.
 It records the attempt in `pull_request_closes` before writing.
 It posts one comment before the close, naming the Dispatch issue, the rule and how to keep the pull request.
-A retry uses the row's comment ID or finds the marker in GitHub's comments instead of posting again.
-Dispatch records the close and the issue's `issue.pull_request_closed` event in one transaction; a later pass can record both if GitHub closed the pull request but the previous pass did not record it.
+A retry uses the row's comment ID or looks for its marker in comments by the App, starting one minute before the attempt to allow for differences between the database and GitHub clocks.
+Dispatch records the close and the issue's `issue.pull_request_closed` event in one transaction.
+If GitHub closed the pull request but the previous pass did not record it, a later pass can record both even if the issue no longer qualifies.
+If the pull request is still open but the entry no longer qualifies, the step drops an attempt with a posted comment and deletes one without a comment.
 A reopen after a `done` or `backlog` close stays open until the issue enters one of those statuses again.
 Reopening an idle pull request counts as a GitHub update and starts the seven-day wait over.
 
@@ -3884,7 +3888,7 @@ a recorded result makes one, and so does the read of an issue's results, which s
 whether any open or merged stored pull request has this commit of this repository as its head.
 A new table, as above; its census answers `0`.
 
-Migration `20261202061244_pull_request_closes` adds the close step's record of attempts, comment IDs and close times.
+Migration `20261202061244_pull_request_closes` adds the close step's record of attempts, comment IDs, write refusals, dropped attempts and close times.
 It keeps one row per pull request, rule and entry, using the issue's status-entry event for `done` and `backlog` or GitHub's last update time for `idle`.
 Its census answers `0`; the previous release neither reads nor writes the table.
 

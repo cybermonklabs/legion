@@ -57,7 +57,7 @@ type rulesRig struct {
 func newRulesRig(t *testing.T) *rulesRig {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull), comments: make(map[int][]githubapp.IssueComment)}
+	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull), comments: make(map[int][]rulesComment)}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
 	key, err := fixtureKey()
 	must(t, err)
@@ -247,11 +247,38 @@ func encodeFixture(t *testing.T, w http.ResponseWriter, value any) {
 	}
 }
 
+const (
+	rulesAppID   = 1234
+	rulesAppSlug = "widgets-dispatch"
+)
+
+// rulesComment supplies the wire fields that identify the author of a stored comment.
+type rulesComment struct {
+	githubapp.IssueComment
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	App *struct {
+		ID int64 `json:"id"`
+	} `json:"performed_via_github_app"`
+}
+
+func appComment(comment githubapp.IssueComment) rulesComment {
+	c := rulesComment{IssueComment: comment}
+	c.User.Login = rulesAppSlug + "[bot]"
+	c.App = &struct {
+		ID int64 `json:"id"`
+	}{ID: rulesAppID}
+	return c
+}
+
 type rulesPull struct {
 	number               int
 	key, headRepo, state string
 	updated              time.Time
 	missing              bool
+	locked, baseArchived bool
+	refuseClose          bool
 }
 
 func (p rulesPull) sha() string   { return fmt.Sprintf("%040x", p.number) }
@@ -267,17 +294,19 @@ type rulesRequest struct {
 }
 
 type rulesGitHub struct {
-	t                 *testing.T
-	mu                sync.Mutex
-	pulls             map[int]rulesPull
-	comments          map[int][]githubapp.IssueComment
-	log               []rulesRequest
-	noWriteGrant      bool
-	noInstallation    bool
-	beforePullRead    func(int) error
-	commentRefusal    int // Refuse the next POST without storing a comment.
-	patchRefusal      int // Refuse the next PATCH without closing the pull request.
-	loseCommentAnswer bool
+	t                  *testing.T
+	mu                 sync.Mutex
+	pulls              map[int]rulesPull
+	comments           map[int][]rulesComment
+	log                []rulesRequest
+	noWriteGrant       bool
+	noInstallation     bool
+	beforePullRead     func(int) error
+	commentRefusal     int // Refuse the next POST without storing a comment.
+	patchRefusal       int // Refuse the next PATCH without closing the pull request.
+	loseCommentAnswer  bool
+	loseUnstoredAnswer bool
+	commentCreatedAt   time.Time
 }
 
 func (f *rulesGitHub) requests() []rulesRequest {
@@ -337,6 +366,9 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	repo := map[string]any{"id": 37, "full_name": testRepo}
 	switch r.Method + " " + r.URL.Path {
+	case "GET /app":
+		encodeFixture(f.t, w, map[string]any{"id": rulesAppID, "slug": rulesAppSlug})
+		return
 	case "GET /repos/" + testRepo + "/installation":
 		if f.noInstallation {
 			w.WriteHeader(http.StatusNotFound)
@@ -387,17 +419,29 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				state = "closed" // GitHub reports a merged pull as closed with merged=true.
 			}
 			encodeFixture(f.t, w, map[string]any{"number": n, "title": pull.title(), "html_url": pull.url(), "state": state,
-				"merged": merged, "updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
-				"base": map[string]string{"ref": "main"}})
+				"merged": merged, "locked": pull.locked, "updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
+				"base": map[string]any{"ref": "main", "repo": map[string]any{"archived": pull.baseArchived}}})
 			return
 		case "GET " + commentsPath(n):
-			comments := f.comments[n]
-			if comments == nil {
-				comments = []githubapp.IssueComment{}
+			since, err := time.Parse(time.RFC3339, r.URL.Query().Get("since"))
+			if err != nil {
+				f.t.Errorf("decode comments since: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			comments := []rulesComment{}
+			for _, comment := range f.comments[n] {
+				if comment.CreatedAt.After(since) {
+					comments = append(comments, comment)
+				}
 			}
 			encodeFixture(f.t, w, comments)
 			return
 		case "POST " + commentsPath(n):
+			if f.loseUnstoredAnswer {
+				f.loseUnstoredAnswer = false
+				panic(http.ErrAbortHandler)
+			}
 			if f.commentRefusal != 0 {
 				w.WriteHeader(f.commentRefusal)
 				f.commentRefusal = 0
@@ -410,8 +454,12 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			comment.ID, comment.CreatedAt = int64(n)+900+1000*int64(len(f.comments[n])), time.Now().UTC().Truncate(time.Second)
+			if !f.commentCreatedAt.IsZero() {
+				comment.CreatedAt = f.commentCreatedAt
+			}
 			comment.HTMLURL = fmt.Sprintf("%s#issuecomment-%d", pull.url(), comment.ID)
-			f.comments[n] = append(f.comments[n], comment)
+			stored := appComment(comment)
+			f.comments[n] = append(f.comments[n], stored)
 			pull.updated = comment.CreatedAt
 			f.pulls[n] = pull
 			if f.loseCommentAnswer {
@@ -420,9 +468,13 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
-			encodeFixture(f.t, w, comment)
+			encodeFixture(f.t, w, stored)
 			return
 		case "PATCH " + pullPath(n):
+			if pull.refuseClose {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			if f.patchRefusal != 0 {
 				w.WriteHeader(f.patchRefusal)
 				f.patchRefusal = 0

@@ -17,6 +17,28 @@ type IssueComment struct {
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
 	HTMLURL   string    `json:"html_url"`
+	UserLogin string    `json:"-"`
+	AppID     int64     `json:"-"` // Zero when GitHub does not name an App.
+}
+
+// UnmarshalJSON reads the author from GitHub's nested user and App objects.
+func (c *IssueComment) UnmarshalJSON(data []byte) error {
+	type fields IssueComment
+	var wire struct {
+		fields
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		App struct {
+			ID int64 `json:"id"`
+		} `json:"performed_via_github_app"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*c = IssueComment(wire.fields)
+	c.UserLogin, c.AppID = wire.User.Login, wire.App.ID
+	return nil
 }
 
 // CreateIssueComment posts a comment on the pull request before Dispatch closes it.

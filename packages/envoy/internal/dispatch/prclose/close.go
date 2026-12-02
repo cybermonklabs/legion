@@ -23,8 +23,8 @@ const (
 )
 
 // ownCommentEcho is how far after its own comment an idle retry treats GitHub's updated_at
-// as an echo of that comment. In sampled pull requests, GitHub wrote updated_at up to one
-// second after the comment's created_at (cybermonklabs/legion#6335).
+// as an echo of that comment. GitHub can write a pull request's updated_at up to a second
+// after a comment's created_at.
 // A person who changes the pull request within this minute can still reopen it after the
 // retry closes it; reopening counts as a change under R2. A shorter allowance can leave
 // the pull request open under a comment that says it closed, then post again seven days later.
@@ -48,12 +48,15 @@ var _ delivery.PullRequestCloses = (*Closer)(nil)
 
 type pass struct {
 	*Closer
-	now                                                                             time.Time
-	envoyUnavailable                                                                bool
-	tokens                                                                          map[string]string // empty means the repository was refused for a missing grant
-	unreadableRepos                                                                 map[string]struct{}
-	missingGrants                                                                   map[int64]struct{}
-	reads, closes, rateLimits, missing, unreadable, githubRefusals, forks, rejudged int
+	now                                                                                         time.Time
+	envoyUnavailable                                                                            bool
+	tokens                                                                                      map[string]string // empty means the repository was refused for a missing grant
+	unreadableRepos                                                                             map[string]struct{}
+	missingGrants                                                                               map[int64]struct{}
+	appID                                                                                       int64
+	appBot                                                                                      string
+	appIdentityErr                                                                              error
+	reads, closes, rateLimits, missing, unreadable, githubRefusals, forks, unwritable, rejudged int
 }
 
 // ClosePass limits GitHub reads and writes during both the first sweep and later passes.
@@ -65,7 +68,7 @@ func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
 		slog.InfoContext(ctx, "dispatch pull request close: pass",
 			"candidates", len(rows), "fresh_reads", p.reads, "closes", p.closes,
 			"rate_limit", p.rateLimits, "missing_grant", p.missing, "unreadable", p.unreadable, "github_refusal", p.githubRefusals,
-			"fork", p.forks, "rejudge", p.rejudged)
+			"fork", p.forks, "unwritable", p.unwritable, "rejudge", p.rejudged)
 	}()
 	if err != nil {
 		return err
@@ -86,9 +89,8 @@ func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
 
 func (p *pass) try(ctx context.Context, row candidate) error {
 	key := strings.ToLower(row.repo)
-	// A repository an earlier candidate found without the grant needs no eligibility check or fresh
-	// read: nothing can close there until a person grants pull_requests: write (R5).
-	if token, known := p.tokens[key]; known && token == "" {
+	// An attempt can still need repair or cleanup even without the write grant.
+	if token, known := p.tokens[key]; row.attempt.id == 0 && known && token == "" {
 		p.missing++
 		return nil
 	}
@@ -96,9 +98,18 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		p.unreadable++
 		return nil
 	}
-	ok, err := p.eligible(ctx, &row)
-	if err != nil || !ok {
-		return err
+	if row.attempt.id == 0 {
+		// Save a fresh read for a new candidate that can still qualify.
+		if row.rule == ruleIdle && p.envoyUnavailable {
+			return nil
+		}
+		ok, err := p.eligible(ctx, &row)
+		if errors.Is(err, envoy.ErrUnavailable) {
+			return nil
+		}
+		if err != nil || !ok {
+			return err
+		}
 	}
 	p.reads++
 	head, answered, err := p.attributor.FreshPullRequestHead(ctx, p.pool, p.github, p.broker, row.repo, row.number, p.now)
@@ -128,7 +139,11 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	if head.FromFork() {
 		p.forks++
 		slog.DebugContext(ctx, "dispatch pull request close: fork", "repo", row.repo, "number", row.number, "head_repo", head.HeadRepository)
-		return nil
+		return p.abandonAttempt(ctx, row)
+	}
+	if head.Locked || head.BaseArchived {
+		p.unwritable++
+		return p.abandonAttempt(ctx, row)
 	}
 	if !strings.EqualFold(head.Repo, row.repo) || head.Number != row.number {
 		p.rejudged++
@@ -141,9 +156,9 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	if head.URL != "" {
 		row.url = head.URL
 	}
-	// An idle attempt may have lost the POST response after its comment changed GitHub's
-	// updated_at. Recover the marker before treating that timestamp as a new change (R2–R4).
-	probed := row.rule == ruleIdle && row.attempt.id != 0 && row.attempt.commentID == nil
+	// Recover a POST whose answer was lost before re-judging. On idle retries its
+	// comment may explain a new updated_at.
+	probed := row.attempt.id != 0 && row.attempt.commentID == nil
 	commentURL := ""
 	if probed {
 		comment, err := p.findCloseComment(ctx, row, owner, repo)
@@ -157,21 +172,31 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 			commentURL = comment.HTMLURL
 		}
 	}
-	repair := head.State == "closed" && row.attempt.commentID != nil
-	ok = head.IssueKey != nil && *head.IssueKey == row.issue &&
-		(repair || (head.State == "open" && row.acceptFreshTime(head.EventAt, p.now)))
-	if ok {
-		ok, err = p.eligible(ctx, &row)
-	}
-	if err != nil || !ok {
+	if head.IssueKey == nil || *head.IssueKey != row.issue {
 		p.rejudged++
-		if err == nil && probed && row.attempt.commentID == nil {
-			return p.discardEmptyAttempt(ctx, row.attempt.id)
+		return p.abandonAttempt(ctx, row)
+	}
+	if head.State == "closed" && row.attempt.commentID != nil {
+		// A completed GitHub close belongs to its original entry, even if the issue has moved.
+		if row.rule != ruleIdle {
+			row.status = row.rule
 		}
+		return p.finish(ctx, row, commentURL)
+	}
+	if head.State != "open" || !row.acceptFreshTime(head.EventAt, p.now) {
+		p.rejudged++
+		return p.abandonAttempt(ctx, row)
+	}
+	ok, err := p.eligible(ctx, &row)
+	if errors.Is(err, envoy.ErrUnavailable) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	if repair {
-		return p.finish(ctx, row, commentURL)
+	if !ok {
+		p.rejudged++
+		return p.abandonAttempt(ctx, row)
 	}
 	if row.rule == ruleIdle && row.attempt.id == 0 {
 		row.idleSince, row.enteredAt = head.EventAt, *head.EventAt
@@ -188,9 +213,21 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 	}
 	if row.attempt.commentID == nil {
-		comment, err := p.closeComment(ctx, row, token, owner, repo, !probed && !inserted)
-		if err != nil {
-			return p.githubRefusal(ctx, row, "find or post the close comment", err)
+		var comment githubapp.IssueComment
+		if !probed && !inserted {
+			comment, err = p.findCloseComment(ctx, row, owner, repo)
+			if err != nil {
+				return p.githubRefusal(ctx, row, "find the close comment", err)
+			}
+		}
+		if comment.ID == 0 {
+			comment, err = p.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody())
+			if err != nil {
+				return p.githubWriteRefusal(ctx, row, "post the close comment", err)
+			}
+			if err := checkCommentReceipt(comment); err != nil {
+				return p.githubRefusal(ctx, row, "read the close comment receipt", err)
+			}
 		}
 		if err := p.recordComment(ctx, &row, comment); err != nil {
 			return err
@@ -198,7 +235,7 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		commentURL = comment.HTMLURL
 	}
 	if err := p.github.ClosePullRequest(ctx, token, owner, repo, row.number); err != nil {
-		return p.githubRefusal(ctx, row, "close the pull request", err)
+		return p.githubWriteRefusal(ctx, row, "close the pull request", err)
 	}
 	return p.finish(ctx, row, commentURL)
 }
@@ -228,12 +265,15 @@ func (row *candidate) acceptFreshTime(updated *time.Time, now time.Time) bool {
 // eligible checks that the store still covers this entry before and after the GitHub read (R3).
 // An unavailable Envoy listener prevents later R2 closes in this pass, not R1 closes (R2).
 func (p *pass) eligible(ctx context.Context, row *candidate) (bool, error) {
-	if row.rule == ruleIdle && p.envoyUnavailable {
-		return false, nil
-	}
 	ok, err := p.storeEligible(ctx, row, p.now)
-	if err != nil || !ok || row.rule != ruleIdle || row.claim == nil || row.claim.Kind != "session" {
+	if err != nil || !ok || row.rule != ruleIdle {
 		return ok, err
+	}
+	if p.envoyUnavailable {
+		return false, envoy.ErrUnavailable
+	}
+	if row.claim == nil || row.claim.Kind != "session" {
+		return true, nil
 	}
 	session, err := p.envoy.Session(ctx, row.claim.ID)
 	switch {
@@ -243,7 +283,7 @@ func (p *pass) eligible(ctx context.Context, row *candidate) (bool, error) {
 		p.envoyUnavailable = true
 		slog.WarnContext(ctx, "dispatch pull request close: no more idle closes; cannot read session liveness",
 			"repo", row.repo, "number", row.number, "error", err)
-		return false, nil
+		return false, envoy.ErrUnavailable
 	case err != nil:
 		return false, err
 	default:
@@ -256,6 +296,9 @@ func (p *pass) eligible(ctx context.Context, row *candidate) (bool, error) {
 // logged once per installation, even when several of its repositories need the permission.
 func (p *pass) closeToken(ctx context.Context, row candidate, key, owner, repo string) (string, error) {
 	if token, ok := p.tokens[key]; ok {
+		if token == "" {
+			p.missing++
+		}
 		return token, nil
 	}
 	token, _, err := p.github.RepositoryPullRequestsToken(ctx, owner, repo)
@@ -288,6 +331,19 @@ func (p *pass) githubRefusal(ctx context.Context, row candidate, operation strin
 	p.githubRefusals++
 	slog.WarnContext(ctx, "dispatch pull request close: could not "+operation, "repo", row.repo, "number", row.number, "error", err)
 	return nil
+}
+
+// githubWriteRefusal defers a retry only when GitHub refused a write with a non-limit status.
+func (p *pass) githubWriteRefusal(ctx context.Context, row candidate, operation string, err error) error {
+	if limit := p.githubRefusal(ctx, row, operation, err); limit != nil {
+		return limit
+	}
+	var status *githubapp.StatusError
+	if !errors.As(err, &status) {
+		return nil
+	}
+	_, err = p.pool.Exec(ctx, `update pull_request_closes set refused_at = now() where id = $1`, row.attempt.id)
+	return err
 }
 
 func (p *pass) finish(ctx context.Context, row candidate, commentURL string) error {

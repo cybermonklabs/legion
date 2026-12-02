@@ -6,10 +6,10 @@
 -- marker (<!-- dispatch-close: <id> -->), so a retry can find the same comment.
 --
 -- A done or backlog entry is identified by the event that entered the status,
--- or by null if no event records it. Once closed_at is set for that entry, the
--- pass skips it: reopening the pull request does not close it again until the
--- issue enters done or backlog again. An idle entry is identified by GitHub's
--- updated_at, stored as both idle_since and entered_at.
+-- or by null if no event records it. The pass skips an entry once it closes
+-- the pull request or drops the attempt after posting a comment. An idle entry
+-- is identified by GitHub's updated_at, stored as both idle_since and entered_at.
+-- Refused writes are retried after new work, oldest refusal first.
 -- The boot's repository rename pass rewrites repo so attempts follow the pull
 -- request under its new name.
 --
@@ -29,11 +29,17 @@ create table pull_request_closes (
     comment_id bigint,
     commented_at timestamptz,
     closed_at timestamptz,
+    refused_at timestamptz,
+    dropped_at timestamptz,
     attempted_at timestamptz not null default now(),
     check (
         (rule in ('done', 'backlog') and idle_since is null)
         or (rule = 'idle' and entry_event is null and idle_since is not null)
     ),
     check ((commented_at is null) = (comment_id is null)),
+    check (closed_at is null or dropped_at is null),
     unique nulls not distinct (repo, number, rule, entry_event, idle_since)
 );
+
+create index pull_request_closes_unfinished on pull_request_closes (repo, number)
+    where closed_at is null and dropped_at is null;
