@@ -409,7 +409,7 @@ async function openPreset(name: string): Promise<void> {
 // The root spec's R10, R19: a reader who follows a link to a node lands on that node's row, or the
 // chain is out of their reach: the address moving to the Spec filter's `#b-r1` puts the focus on
 // the statement's row, and so does a fresh load of that same address, which is how a citation
-// pasted elsewhere arrives (the reviewer's finding on `/spec#b-<statement>`).
+// pasted elsewhere arrives (`/spec#b-<statement>`).
 test("IssuePage focuses the node its address names, followed on the page or freshly loaded", async () => {
   const restore = stubIssuePage(issue);
   answerRequests(
@@ -1029,9 +1029,9 @@ test("IssuePage shows its not-found view for an id prefix that names nothing", a
 
 // R20: an item's own address, and an address naming it beside a document (`?comment=`,
 // `?ask=`), opens that node, focused, in the outline, wherever the item is anchored. An
-// anchored comment, an anchored ask and an ask indexed from a block of the spec used to be sent
-// on to the spec's address (`/spec?comment=`, `/spec?ask=`, `/spec#b-`), and those opened the
-// spec in place of the outline, so the node the address named was drawn nowhere.
+// anchored comment, an anchored ask and an ask indexed from a block of the spec are not sent on
+// to the spec's address (`/spec?comment=`, `/spec?ask=`, `/spec#b-`), since that address opens
+// the spec in place of the outline, where the node the address names is drawn nowhere.
 test("IssuePage opens an item anchored in a document on its node in the outline, focused", async () => {
   const anchoredAsk: IssueAskThreadRow = {
     ...landingAsk,

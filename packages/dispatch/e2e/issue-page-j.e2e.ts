@@ -2461,9 +2461,9 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
 
 // A press on Decisions before the counts arrive opens Decisions, at 1440 px, and once the held
 // reads - coverage, decisions and results - are let go, every filter draws its count at 1440 px
-// and in the one control's open menu at 390 px. A control may now grow by its count's digits when
-// the counts arrive, on the owner's answer of 2026-11-30 23:01Z, so this row no longer holds each
-// control's left edge or width to what it measured before the counts arrived.
+// and in the one control's open menu at 390 px. A control may grow by its count's digits when
+// the counts arrive, so this row does not hold each control's left edge or width to what it
+// measured before the counts arrived.
 // SLOW(>=2s): the whole issue, and two loads of the page, each with three reads held.
 test("a press on Decisions before the counts arrive opens Decisions", async ({ browser }) => {
   test.setTimeout(120_000);

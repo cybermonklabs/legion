@@ -696,9 +696,6 @@ const VIEW_CHORDS = { decisions: "d", plan: "p", spec: "s", verification: "k" } 
 // address, or a press that turns a view on, scrolls the page 0 px". The row above presses a
 // view's control from Conversation at the page's top. This row presses it, and the view's t
 // chord, from Conversation scrolled 900 px down, as a reader who read down the conversation does.
-// Written by the tester of round 5, who read at the tested tree (8cfcc805): at 1440 px Spec's
-// control opens Spec at 0 px, and `t s` leaves the page at 372 px; at 390 px Spec's control
-// leaves it at 784 px and `t s` at 512 px.
 // SLOW(>=2s): R7's seed with long counts, then at one width for each of four views two loads of
 // Conversation, each waited out until it has stopped reading for 1.5 s, and two openings.
 test("a view opens at the top of the page from a scrolled Conversation, by its control and by its chord @phone", async ({
@@ -1064,9 +1061,8 @@ test("every way a view opens starts it at the top of a scrolled page @phone", as
 // turn Plan or Verification on. Since part N draws the sheet with a view on too (R4), the sheet a
 // brief row was pressed in stays open over the view it opened, over the title and the view row,
 // where a Contents entry of the same sheet closes it (`contents-chosen.ts`), and where `main`,
-// which draws the sheet beside Conversation alone, takes it away as the view opens. Written by
-// the tester of round 6, who saw it on a preview of the tested tree; INV-14's row presses the
-// sheet's Close before it reads, so it does not read this.
+// which draws the sheet beside Conversation alone, takes it away as the view opens. INV-14's row
+// presses the sheet's Close before it reads, so it does not read this.
 // SLOW(>=2s): R7's seed with long counts, then at 390 px two loads of Conversation, each waited
 // out until it has stopped reading for 1.5 s, and two openings.
 test("a brief row of the Outline sheet that turns a view on closes the sheet @phone", async ({

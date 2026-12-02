@@ -32,7 +32,7 @@ export const PAGE_INSET = "px-3.5 md:px-7";
  * The Contents pane at the left of the issue page (R14, R8, the
  * prototype's `#left`), which draws `slots/contents.tsx`. It is drawn from 1024 px up with no
  * view on, beside the outline; under a view it is not drawn, and the view has the whole of the
- * box below (the architect's ruling 5), and neither is it on Dashboard, which draws no outline
+ * box below, and neither is it on Dashboard, which draws no outline
  * (dispatch://INFRA-5702/spec#b-r-new-page). Below 1024 px the same slot is in the sheet the
  * Outline control opens (`OutlineSheet`).
  *

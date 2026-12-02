@@ -502,16 +502,16 @@ export async function assertInventoryCarried(
  * as the `role "name"` a failure prints it as, mapped to what the new page offers in its place,
  * from the Design's table "Where each thing goes" and ruling 5, and with root version 183's
  * renames: tab Artifacts to Documents (R2); part M's four, the Activity tab to History, the
- * Collaborators tab, the Steps tab to the runs in Details' History (`main`'s #5759, which drew
- * each run as an entry of the history in place of a Steps section) and a block's "Referenced by" to
+ * Collaborators tab, the Steps tab to the runs in Details' History (`main` draws each run as an
+ * entry of the history, with no Steps section) and a block's "Referenced by" to
  * "What references this row"; the margin's Comments to the margin beside their node; part L's,
- * today's composer's form to the box at the foot's, Draft; and Dashboard's (#5545), today's
+ * today's composer's form to the box at the foot's, Draft; and Dashboard's, today's
  * Dashboard tab to the view row's Dashboard control, its first. Each rename's reason is in
  * `INVENTORY_RENAME_REASONS`, under the same key. The fixture is recorded again after each merge
  * of `main`; the table is declared here, so a new recording does not lose it.
  *
  * The ask body of Dashboard's part, which this stack holds, draws an ask on every surface of
- * the new page, and since #5545 `main`'s today page draws the same ask body: both pages offer
+ * the new page, and `main`'s today page draws the same ask body: both pages offer
  * its Decline ("Decline to answer"), Hand on ("Hand this question to"), settled ask's record
  * ("Change answer") and answer box under the options by the same names, so each of its
  * controls stands unrenamed. Part M's Details facts of the focused ask carry an ask's edit
@@ -567,7 +567,7 @@ export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
 
 /** Why a child of the issue's link is the child's row on the new page. */
 const CHILD_ROW_REASON =
-  "The children are rows of the outline, not a section of their own (the architect's ruling that no children's section is drawn, root version 183's 'Children tab → the children's section'): a child's link is carried by the child's row, whose words are its title.";
+  "The children are rows of the outline, not a section of their own (no children's section is drawn, root version 183's 'Children tab → the children's section'): a child's link is carried by the child's row, whose words are its title.";
 
 /** Why the conversation's All, Open and Closed are one control on the new page. */
 const FILTER_REASON =
@@ -592,15 +592,15 @@ const COPY_REFERENCE_REASON =
 /** Why a rename is the same control under a new name, keyed as `INVENTORY_RENAMES` is. */
 export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
   'tab "Dashboard"':
-    "Today's Dashboard tab (#5545) is the Dashboard control of the view row, its first control, which the issue's bare address opens (R2, Dashboard's spec): a button in the toolbar and a menu item in the one control.",
+    "Today's Dashboard tab is the Dashboard control of the view row, its first control, which the issue's bare address opens (R2, Dashboard's spec): a button in the toolbar and a menu item in the one control.",
   'tab "Spec"':
     "The Spec tab is the Spec view of the view row (R2), a button in the toolbar and a menu item in the one control.",
   'tab "Verification"': "The Verification tab is the Verification view of the view row (R2).",
   'tab "Plan"': "The Plan tab is the Plan view of the view row (R2).",
   'tab "Steps"':
-    "The Steps tab is the runs of the issue's steps, each an entry of Details' History, which `/steps` and `t e` open at the newest run (`main`'s #5759, `IssueHistory.tsx`).",
+    "The Steps tab is the runs of the issue's steps, each an entry of Details' History, which `/steps` and `t e` open at the newest run (`IssueHistory.tsx`).",
   'region "Steps empty state"':
-    "The Steps tab's empty line is Details' History with no run among its entries, which `/steps` opens at its heading (`main`'s #5759).",
+    "The Steps tab's empty line is Details' History with no run among its entries, which `/steps` opens at its heading.",
   'tab "Conversation"':
     "The Conversation tab is Conversation, the control of the view row that turns every view off (R2).",
   'region "Conversation"':
@@ -689,7 +689,7 @@ const REPLY_ROW_REASON =
 export const INVENTORY_ROWS: Readonly<Record<string, CarriedByRow>> = {
   'tab "Children"': {
     reason:
-      "The Children tab is the issue's children as rows of the outline (the architect's ruling that no children's section is drawn, root version 183's 'The children's section').",
+      "The Children tab is the issue's children as rows of the outline (no children's section is drawn, root version 183's 'The children's section').",
     words: "Child 1 of the redesign",
   },
   'button "Expand thread"': { reason: THREAD_ROW_REASON, words: "Thread 1 opens here." },
@@ -1771,9 +1771,9 @@ export type PhoneView = Preset | "document";
  * phone rules, so the row "each view keeps its phone column below 762 px"
  * (`e2e/issue-page-n-views.e2e.ts`) finds each edge here, within 1 px.
  *
- * The numbers are that row's own readings, recorded at the head before R24's change in an
- * e2e-rows builds Job: at `c5275af3`, with this row and the marks it reads carried as a patch,
- * which move no box, on 2026-11-30. To record them again, run the row with
+ * The numbers are that row's own readings from before R24's change, recorded in an e2e-rows
+ * builds Job with this row and the marks it reads carried as a patch, which move no box. To
+ * record them again, run the row with
  * `RECORD_PHONE_COLUMNS=1`: it compares nothing and prints one line, `PHONE-COLUMNS <json>`,
  * whose object, each edge rounded to one decimal, is this table. A view the table has no entry
  * for fails the row, which says to record it.

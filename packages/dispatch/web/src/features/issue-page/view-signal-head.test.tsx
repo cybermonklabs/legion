@@ -33,10 +33,11 @@ const SIGNALS: Readonly<Record<Filter, PresetSignal>> = {
 };
 
 const THREADS_SIGNAL: PresetSignal = { count: 2, unit: "new_replies" };
-// Each view whose control used to draw words beside its count draws those words in its own header
-// above its content, from the same signals the view row reads, while Dashboard, Conversation,
-// Documents and Spec draw none.
-test("the open view's header draws the words its control no longer draws", () => {
+// Each view whose signal has words beside its count (Verification, Decisions, Plan, Threads)
+// draws those words in its own header above its content, and not on its control in the view
+// row, from the same signals the view row reads, while Dashboard, Conversation, Documents and
+// Spec draw none.
+test("the open view's header draws the words its control does not draw", () => {
   const cases: readonly {
     readonly accent?: string;
     readonly flag?: string;

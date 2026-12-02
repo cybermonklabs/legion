@@ -42,10 +42,10 @@ import { ViewSignalsContext } from "../view-signal-head";
  * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
  *
- * Part N adds the row's two small controls, the version control and the filter by words, before
- * Keys (`view-row-tools.tsx`), and below 1024 px the Outline sheet that holds them, with a view on
- * too, in place of D's Outline control. Documents draws no outline and so no sheet (root R14),
- * and neither do Dashboard (Dashboard's spec) and a document drawn as the stage.
+ * Before Keys the row draws part N's two small controls, the version control and the filter by
+ * words (`view-row-tools.tsx`), and below 1024 px the Outline sheet that holds them, with a view
+ * on too. Documents draws no outline and so no sheet (root R14), and neither do Dashboard
+ * (Dashboard's spec) and a document drawn as the stage.
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;

@@ -285,9 +285,8 @@ export function sentenceCase(name: string): string {
 
 /** The eight controls of the filter row in the order the row draws them (R2): Dashboard, which the
  *  page opens on (dispatch://INFRA-5702/spec#b-r-new-page), then Conversation, which is the page
- *  with no filter on, then the four filters in the order of his answer of 2026-11-11 20:57Z, "the
- *  spec, the verification, the plan, the decisions"
- *  (the owner's answer), then Threads and Documents. */
+ *  with no filter on, then the four filters (the spec, the verification, the plan, the
+ *  decisions), then Threads and Documents. */
 export const PRESET_ORDER = freeze([
   "dashboard",
   "conversation",

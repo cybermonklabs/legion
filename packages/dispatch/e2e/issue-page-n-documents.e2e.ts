@@ -284,13 +284,12 @@ function expectNoIssueNodeRows(
   ).toEqual([]);
 }
 
-// The first screen, as the architect's rulings 5 and 8 measure it (build-rulings-md): at
-// 1440 x 900 the first node of the conversation starts at most 150 px down and at least six nodes
-// have their words on the first screen in full; at 390 px, in the tests' browser, it starts at
-// most 335 px down, whether or not an approval request waits on the reader: ruling 8's limit for
-// a 280 px header, which root R13 now allows a title of more than two lines (the parts' decision
-// 617, which replaces ruling 8's 305 px with no request waiting). Read on this issue's own
-// 115-character title with twenty labels, with the page at its top.
+// The first screen: at 1440 x 900 the first node of the conversation starts at most 150 px down
+// and at least six nodes have their words on the first screen in full; at 390 px, in the tests'
+// browser, it starts at most 335 px down, whether or not an approval request waits on the
+// reader: the limit for a 280 px header, since root R13 allows a title of more than two lines
+// (the parts' decision 617). Read on this issue's own 115-character title with twenty labels,
+// with the page at its top.
 test("the first node starts on the first screen, with six nodes in full at 1440 px @phone", async ({
   browser,
 }) => {
@@ -419,7 +418,7 @@ test("the filter row is one line at every width @phone", async ({ browser }) => 
           width >= 1280 ? 36 : 51
         );
         // Each control, the view's and the small ones alike, takes WCAG 2.2's 24 px target at
-        // least (the tester's F13).
+        // least.
         expect(
           row.controls.filter((_, index) => (row.heights[index] ?? 0) < 24),
           `a control of the filter row is under 24 px tall ${at}: ${JSON.stringify(row.heights)}`
@@ -902,7 +901,7 @@ async function drawnAs(page: Page, control: string): Promise<string> {
 // 1280 px the view row draws each control that fits whole, with its count and its words, and the
 // controls that do not fit move, from the row's end, into More at its end, whose menu draws each
 // with its count and its words and opens each as the row does. Here every control holds a long
-// signal, as a large issue's does: every count is four digits (`fourDigitCounts`) on the tester's
+// signal, as a large issue's does: every count is four digits (`fourDigitCounts`) on the
 // long-count seed (`seedLongCounts`). At 1440 x 900 and at 1280 px, each with Details shut and
 // open, with the Spec view on and then with a document opened from Documents' list, each loaded
 // in each of those four states, and with no view on, whose Conversation is loaded once and read
@@ -2720,11 +2719,11 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
         `the clipping walk covered no row with ${at}: the page draws none`
       ).toBeGreaterThan(0);
       // R17's reading of a row, which is of its box and not of its words: a row draws its
-      // node's words whole, cut only where an agent's words run past six lines (the
-      // architect's ruling 1 on R1), and a folded branch draws its one line, so no row may
-      // reach past the box it is drawn in or hold a box that scrolls inside it, which is what
-      // `assertFitsItsBox` reads (`e2e/unclipped.ts` has both readings and why a row takes the
-      // weaker one for its box). c-tree reads the one line against R1.
+      // node's words whole, cut only where an agent's words run past six lines (R1), and a
+      // folded branch draws its one line, so no row may reach past the box it is drawn in or
+      // hold a box that scrolls inside it, which is what `assertFitsItsBox` reads
+      // (`e2e/unclipped.ts` has both readings and why a row takes the weaker one for its box).
+      // c-tree reads the one line against R1.
       for (const row of walked) {
         await assertFitsItsBox(row);
       }
@@ -2778,8 +2777,7 @@ const WIDE_TABLE = [
 // planner's reply with a table of sixteen columns, as an agent's report does. A node's words
 // scroll such a table inside themselves (`styles.css`, `[data-node-words]`); Dashboard's thread
 // item draws the reply's words outside that rule (`dashboard/ThreadItem.tsx`), so the table runs
-// past the item and the page. Written by the tester of round 6, who saw the root issue's copy's
-// Dashboard at 390 px 637 px wide on a preview of the tested tree.
+// past the item and the page.
 // SLOW(>=2s): the whole issue seeded with a thread, then a load of Dashboard at two widths.
 test("a wide table in a thread Dashboard lists scrolls inside itself, and the page does not @phone", async ({
   browser,
@@ -2821,8 +2819,7 @@ test("a wide table in a thread Dashboard lists scrolls inside itself, and the pa
 // the record draws each comment's words (`threads/RecordEntry.tsx`, `li[data-thread-entry]`)
 // outside the node words' rule that scrolls a wide table inside itself (`styles.css`,
 // `[data-node-words]`), so the planner's table of sixteen columns runs past the record and the
-// page. Written by the tester of round 7, whose real-use agent saw the root issue's copy's
-// Threads at 390 px 948 px wide on a preview of the head.
+// page.
 // SLOW(>=2s): the whole issue seeded with a thread, then a load of its record at two widths.
 test("a wide table in a reply that Threads draws scrolls inside itself, and the page does not @phone", async ({
   browser,
@@ -3487,8 +3484,7 @@ const LONG_DOCUMENT_BLOCKS = 500;
  *  Verification, the plan and the decisions documents, whose blocks no load may read until the
  *  reader opens it from Documents (part N's R8). A typed block is what the tree draws a node of,
  *  so a page that built its tree out of every document's blocks would read these on every first
- *  load, as the checkpoint did: 25 of its 47 reads on the recipe's copy of the root issue were one
- *  document's blocks each (the tester's finding F17). */
+ *  load. */
 async function seedLongDocument(key: string): Promise<SeededDocument> {
   const blocks = Array.from(
     { length: LONG_DOCUMENT_BLOCKS },
@@ -4011,9 +4007,9 @@ test("live: a fresh page load opens the socket at the current head and stays wit
       // `/api/v1/projects/CORE/architecture`, is fetched only once the picker opens, never on
       // load, which is why it is absent from this set.
       "/api/v1/projects/CORE/architecture-sources",
-      // No read of the repository mappings (`/api/v1/settings/repo-projects`): `main` dropped them
-      // at #4457 (85f90626), and the header's `Repository:` item reads the project's default
-      // repository from the Projects query above.
+      // No read of the repository mappings (`/api/v1/settings/repo-projects`): the page makes
+      // none, and the header's `Repository:` item reads the project's default repository from
+      // the Projects query above.
       // me/agents/state, whose unread replies the Agents badge counts on every page (the
       // sidebar's on desktop, the compact header's on phone).
       "/api/v1/me/agents/state",
@@ -4747,9 +4743,9 @@ test("every way a document opens but a chip's makes Documents the active control
       );
     };
     // Each way is a step of its own, so a way that fails does not stop the row, and a negative
-    // control's failures name every way it reaches (the architect, 2026-11-30 20:19Z). A press or
-    // a shared helper's reading (`expectActiveControl`) that throws ends its own way alone, and
-    // is recorded as that way's soft failure.
+    // control's failures name every way it reaches. A press or a shared helper's reading
+    // (`expectActiveControl`) that throws ends its own way alone, and is recorded as that way's
+    // soft failure.
     for (const opening of DOCUMENT_OPENINGS) {
       const where = `INV-10's (${opening.way}), ${opening.name}, at ${size.width} px`;
       await test.step(where, async () => {

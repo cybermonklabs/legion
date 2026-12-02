@@ -407,7 +407,7 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   // artifact is drawn open, in the page's own words (part N's R2, R12): a comment of the issue's
   // own is named by its words, beside the page's word for a comment, with no issue named, and the
   // words name the document they cite by the name the page's one batched read gave it, its file
-  // name, as a plain line reads a link to it (main's one reference framework, #3125); the page's
+  // name, as a plain line reads a link to it (main's one reference framework); the page's
   // word for a document stands only until that read answers.
   const diagramWords = "See diagram.png before deciding.";
   const diagramRow = openedArtifact(page)
@@ -587,14 +587,13 @@ test("the node menu's upload stages a file with a Summary for its version, and C
 // SLOW(>=2s): a real upload the history links, and the keyboard tour of the seven presets with
 // each tab's box measured, at 1440 px and at 390 px.
 //
-// The nine tabs are gone (the root spec's R3): the row is the views' controls, Documents
-// among them (part N's R4), and how many artifacts an issue carries is Documents' list's, not a
-// tab's badge, so the `Artifacts (N)` assertions this test carried are retired with it - what
-// they proved, that the live feed refreshes the page's own counts without a reload, is proved
-// here on the history, in Details.
+// The page draws no tabs (the root spec's R3): the row is the views' controls, Documents among
+// them (part N's R4), and how many artifacts an issue carries is Documents' list's, not a tab's
+// badge. That the live feed refreshes the page's own counts without a reload is proved here on
+// the history, in Details.
 //
 // It is not tagged `@phone`: the row sets 390 px itself, so the iphone project would run the
-// same assertions a second time (#2866, no browser row runs twice).
+// same assertions a second time, and no browser row runs twice.
 test("an uploaded document is linked from the history and the presets fit every width", async ({
   page,
 }, testInfo) => {
@@ -1236,8 +1235,7 @@ test("every chord the page bound before the redesign brings a target on screen w
     await page.keyboard.press("Escape");
     await expect(marginShell(page), "Escape does not close Details").toBeHidden();
 
-    // The children's group of rows in the outline: `t h` puts the focus on its first row
-    // (the architect's ruling 5 on R12).
+    // The children's group of rows in the outline: `t h` puts the focus on its first row (R12).
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("h");
@@ -1727,9 +1725,8 @@ function trackDocumentLoads(page: Page): string[] {
 // do over a window is that window's own real time, and the two must stay equal for the counts
 // to compare.
 // Both tags in the title are what select this row: `@phone` puts it in `iphone`, and `@firefox`
-// in `firefox`, which takes rows by title tag rather than by file name since
-// cybermonklabs/legion#2866. The rotation's faults this row reads were seen in exactly those
-// two projects, so the row keeps both.
+// in `firefox`, which takes rows by title tag rather than by file name. The rotation's faults
+// this row reads are those of these two projects, so the row keeps both.
 test("a rotation loses no event and makes no extra read of the issue @phone @firefox", async ({
   browser,
 }) => {
@@ -2232,7 +2229,7 @@ async function openCard(page: Page, link: Locator): Promise<Locator> {
   return card;
 }
 
-// Reads as #6350 rewrote its twin, `ask-part-references.e2e.ts`'s row of this title.
+// Reads as its twin, `ask-part-references.e2e.ts`'s row of this title, does.
 // Off the pull-request lane: `main`'s source row in `ask-part-references.e2e.ts` runs there, and
 // the lane's real-stack budget (`e2e/__tests__/pull-request-lane.test.ts`) has no room for this
 // copy.
@@ -2748,7 +2745,7 @@ test("a document address whose ?mark= two comments share lists both, and a press
   });
 });
 
-// Reads as #6350 rewrote its twin, `prefix-links.e2e.ts`'s row of this title.
+// Reads as its twin, `prefix-links.e2e.ts`'s row of this title, does.
 // The ask a short id names reads as its citation - its issue's key, "question" and its asker -
 // which an edit of the question leaves as it is; the question is the peek's, which follows the
 // edit with no reload.
@@ -4517,9 +4514,8 @@ test("a link pressed in phone Details is followed in the page @phone", async ({ 
 // the sheet, and that seed's history holds no turn whose words hold a link. Here the history holds
 // an agents' comment (no anchor, no person in its thread: `agents-only.ts`) whose words link to a
 // document of the issue, the link a Legion architect's comment draws, and the row presses that
-// link in the open sheet as the device's reader does. Written by the tester of round 5, who saw
-// such a link in the root issue's history load the whole page again (one main-frame navigation and
-// 208 reads under `/api/` on the preview of the tested tree).
+// link in the open sheet as the device's reader does. A link that is not followed inside the
+// page loads the whole page again, with a main-frame navigation.
 // SLOW(>=2s): the whole issue seeded, a load with Details opened, and the move the press makes.
 test("a link in the words of a history's turn in phone Details is followed in the page @phone", async ({
   browser,
@@ -5111,10 +5107,10 @@ test("a layer opened while the Outline sheet is open draws above the sheet or cl
 
 // Part N's R4 and INV-17's (2) (`OUTLINE_SHEET_ACTS`): Focus branch in the Outline sheet zooms the
 // outline to the branch of the Contents entry the reader is in, and leaves the sheet open
-// (`slots/contents.tsx:74-77`). At the head its press puts the focus on that entry's row in the
-// outline (`IssueTree.tsx:729-733`, whose `wanted` focuses the row at `:662-666`), which stands
-// behind the sheet: the reader's focus is on a row the sheet covers, outside the sheet whose
-// dialog holds the focus in it only against Tab (`useDialog.ts`). The row focuses the open
+// (`slots/contents.tsx`). Its press must not put the focus on that entry's row in the outline
+// (`IssueTree.tsx`'s `wanted`), which stands behind the sheet: the reader's focus would be on a
+// row the sheet covers, outside the sheet whose dialog holds the focus in it only against Tab
+// (`useDialog.ts`). The row focuses the open
 // question on Conversation, an entry of the sheet's Contents, opens the sheet, presses Focus
 // branch, and once the zoom is drawn reads the focused element (`document.activeElement`): it is
 // not the page's body, and either `document.elementFromPoint` at its centre is it or inside it,
@@ -5191,16 +5187,14 @@ test("Focus branch in the Outline sheet leaves the focus where the reader can se
   });
 });
 
-// Part N's R25 focus rule as the tree's architect placed the Outline sheet's faults on this part
-// (round 8's (c)): a press on the Outline control while the sheet is open keeps the sheet open
-// (`contents-frame.tsx`'s press outside the sheet spares the control "whose own press keeps the
-// sheet open"), and moves the focus to the control, which stands in the view row above the sheet,
-// outside the sheet's dialog. The next Tab then goes to the outline's rows that the sheet covers,
-// so the reader's focus is on a row nobody can see. The row opens the sheet from Conversation at
-// 390 px, presses the Outline control, presses Tab, and reads the focused element as row (c)
+// Part N's R25 focus rule in the Outline sheet: a press on the Outline control while the
+// sheet is open closes the sheet, as a disclosure toggle, and leaves the focus on the control
+// (`contents-frame.tsx`), so the next Tab goes on in the page. A press that kept the sheet open
+// would leave the focus on the control, which stands in the view row above the sheet, outside
+// the sheet's dialog, and the next Tab would go to the outline's rows that the sheet covers, a
+// row nobody can see. The row opens the sheet from Conversation at
+// 390 px, presses the Outline control, presses Tab, and reads the focused element as the row
 // above reads it: it is not the page's body, and either nothing covers it or it is in the sheet.
-// Written by the tester of round 9, whose real-use agent saw the focus go to the first row of
-// the outline under the open sheet on the root issue's copy.
 // SLOW(>=2s): R7's seed, then at 390 px a load of Conversation, the sheet opened and two presses.
 test("a press on the Outline control with the sheet open leaves the next Tab where the reader can see it @phone", async ({
   browser,
