@@ -10,6 +10,13 @@ body: |-
   `20261202103750_graph_nodes_reserved` builds the index `concurrently`, so it holds off no
   write of `graph_nodes`. The edge read's statement now starts with `/* refs.Edges */`, so the
   database's statement reports give it apart from the node loads after it.
+
+  The edge read of the edges into a node reads the tuple log through a new index keyed on the
+  far end and then the near end, `graph_tuples_current_in`, in place of a read of each of the
+  node's inbound tuples and a sort: on the same copy, its cold p95 into a document went from
+  242-320 ms to 85.5 ms. Migration `20261202194346_graph_tuples_current_in` builds it
+  `concurrently`, so it holds off no write of `graph_tuples`; it is about 1.1 GB on that copy, and
+  each tuple a block, a comment or an ask states into a node writes one more index entry.
 time: 2026-12-02T17:47:59Z
 custom:
     Issue: INFRA-7284
