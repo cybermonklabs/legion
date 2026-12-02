@@ -10,10 +10,10 @@ import {
   duplicateRows,
   type ListedRow,
   listedProjects,
+  outOfDefaultProjectNames,
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
-  toolProjectNames,
 } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
 import realConfig from "../playwright.config";
@@ -46,9 +46,9 @@ const ambientProcessCount: Record<string, string> =
 // read the suite with `agent-workspace-timing.e2e.ts`, `failed-room.e2e.ts`,
 // `heavy-bodies.e2e.ts`, `nested-directive.e2e.ts`, `answer-parties.bus.e2e.ts` and
 // `reference-picker-speed.e2e.ts` missing: the 52 rows this head's wall-clock listing holds, the
-// bus project's and the tool project's. One listing for the three lists rather than one each,
-// since a listing of the full config is a `node` of 300 to 500 MiB
-// (e2e/__tests__/shard-split.test.ts).
+// bus project's and the tool project's. One listing for the three lists rather than one each
+// (`outOfDefaultProjectNames`, the same module), since a listing of the full config is a `node`
+// of 300 to 500 MiB (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
 // these listings and two-process mode declares one project, the multiprocess one: measured at
@@ -71,7 +71,7 @@ const outOfDefaultListing =
           import.meta.url,
           "e2e/playwright.config.ts",
           ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames, ...toolProjectNames])
+          projectArguments(outOfDefaultProjectNames)
         )
       )
     : undefined;

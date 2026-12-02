@@ -312,13 +312,20 @@ export const clockSpecNames: readonly string[] = [
   "nested-directive",
 ];
 
+/** The files a list of spec names selects: each name with its dots escaped, so a name such as
+ *  `answer-parties.bus` matches that file alone, and then `.e2e.ts`. The wall-clock, bus and tool
+ *  patterns below are each this of their own list. */
+function specFilePattern(names: readonly string[]): RegExp {
+  return new RegExp(`(${names.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`);
+}
+
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in
  *  `e2e/playwright.config.ts` and the `testIgnore` of the four parallel projects that would
  *  otherwise see them - `chromium`, `iphone`, `webkit` and `firefox`: built from
  *  `clockSpecNames` rather than written a second time, so the two cannot drift apart. The
  *  `.e2e.ts` suffix is part of it, since `heavy-bodies.ts` and `heavy-bodies-page.ts` are
  *  modules those specs import and no project may select them as test files. */
-export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
+export const clockSpecPattern = specFilePattern(clockSpecNames);
 
 /** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
@@ -336,7 +343,8 @@ export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\
  *  e2e:clock`. The accountings that read the projects out of the default selection - the
  *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
  *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
- *  (`e2e/tools/row-map.ts`) - name these lists and `toolProjectNames` below in one listing. */
+ *  (`e2e/tools/row-map.ts`) - name these lists and `toolProjectNames` below in one listing
+ *  (`outOfDefaultProjectNames`). */
 export const busProjectNames: readonly string[] = ["chromium-bus"];
 
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
@@ -350,9 +358,7 @@ const busSpecNames: readonly string[] = ["answer-parties.bus"];
  *  other takes. Each name's dots are escaped, so `answer-parties.bus` matches that file alone. A
  *  row of such a file on a stack with no bus reads the fake listener's 409 and fails, so a default
  *  project that took one would fail it rather than skip it. */
-export const busSpecPattern = new RegExp(
-  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
-);
+export const busSpecPattern = specFilePattern(busSpecNames);
 
 /** The projects of the tools among these specs: rows that time a deployment the person running
  *  them hands them, which no project a CI job runs may list. They carry `default: false`, as the
@@ -360,6 +366,15 @@ export const busSpecPattern = new RegExp(
  *  person names the project to run one. A list of their own, beside `busProjectNames`, because
  *  the accountings above read every spec file's rows, a tool's among them. */
 export const toolProjectNames: readonly string[] = ["picker-speed"];
+
+/** The projects out of the default selection whose rows the accountings above read: the
+ *  wall-clock, bus and tool projects, in that order, which is the one listing each of those
+ *  accountings names them in. */
+export const outOfDefaultProjectNames: readonly string[] = [
+  ...clockProjectNames,
+  ...busProjectNames,
+  ...toolProjectNames,
+];
 
 /** The specs the tool projects run, each by the part of its file name that is its own:
  *  `reference-picker-speed.e2e.ts`, whose one row times the reference picker of a signed-in
@@ -369,7 +384,7 @@ const toolSpecNames: readonly string[] = ["reference-picker-speed"];
 /** The files no project but a tool project may run: the `testIgnore` of the config and of
  *  `chromium`, `iphone`, `webkit` and `firefox`, which would otherwise see them, and the
  *  `testMatch` of `picker-speed`, both this one value built from `toolSpecNames`. */
-export const toolSpecPattern = new RegExp(`(${toolSpecNames.join("|")})\\.e2e\\.ts`);
+export const toolSpecPattern = specFilePattern(toolSpecNames);
 
 /** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
  *  projects the run selected - is a bus run: true when every one of them is a bus project

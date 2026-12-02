@@ -38,13 +38,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
-import {
-  busProjectNames,
-  clockProjectNames,
-  rowsOfListing,
-  stubProjectNames,
-  toolProjectNames,
-} from "../configurations";
+import { outOfDefaultProjectNames, rowsOfListing, stubProjectNames } from "../configurations";
 import { movedRowNotes, newInTheStubbedLayer, unchangedByTheMove } from "../stub/moved-row-notes";
 import { realStackReasons } from "../stub/real-stack-reasons";
 import {
@@ -96,24 +90,25 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 //
 // The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
 // the bus project (`busProjectNames`, the same module) and the tool project (`toolProjectNames`,
-// the same module), in one listing. They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
+// the same module), in one listing (`outOfDefaultProjectNames`, the same module). They carry
+// `default: false`, the three since dispatch://INFRA-1280, so a listing that names no project
+// holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
 // `nested-directive.e2e.ts` or `answer-parties.bus.e2e.ts` - 51 rows of the first three files in
 // this head's wall-clock listing - and with the default listing alone this generation refused
 // outright: "the listing names no real-stack row in them: heavy-bodies.e2e.ts,
 // nested-directive.e2e.ts", measured by running the tool before the second listing was added,
 // when those two were the whole of the set. Neither listing names a process count, so both run
 // one Dispatch process, which is the only mode whose project list declares these projects at all.
-const [defaultListing, clockListing] = await Promise.all([
+const [defaultListing, outOfDefaultListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
   listing(
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments([...clockProjectNames, ...busProjectNames, ...toolProjectNames])
+    projectArguments(outOfDefaultProjectNames)
   ),
 ]);
-const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
+const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(outOfDefaultListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
 const real = rows.filter((row) => !stubProjectNames.includes(row.project));
 

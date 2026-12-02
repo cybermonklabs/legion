@@ -33,6 +33,6 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     # the simple form too, so the step is pinned whole, and its Run is the plain go test of the module,
     # since the step compiles every test file of it whichever tests the -skip leaves out.
     pinned_step(TEXT_CHECK_JOB, TOOLS_TEST_STEP, QUALITY_TOOLS_MODULE, TOOLS_TEST_SCRIPT, [
-        (QUALITY_TOOLS_MODULE, ["./..."], "go test -skip of the tools module's integration tests in ./...", {}),
+        (QUALITY_TOOLS_MODULE, ["./..."], "go test -skip of the tools module's integration tests and the Apalache server test in ./...", {}),
     ]),
 ], reads=setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + go_test_runner(TEXT_CHECK_JOB))

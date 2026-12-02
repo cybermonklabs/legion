@@ -136,11 +136,6 @@ GATE = gate("envoy_go", "envoy-go", runs=[
      f"{DIFFERENTIAL_SCRIPT_PATH}'s engineRead runs `bun $gen/differential.ts` on every rendering"),
     ("packages/proof-editor/**", f"{DIFFERENTIAL_SCRIPT_PATH}: gen/differential.ts imports @legion/proof-editor"),
     ("packages/contracts/src/**", f"{DIFFERENTIAL_SCRIPT_PATH}: gen/differential.ts reads the contracts @legion/proof-editor imports"),
-    (EDITED_MIGRATIONS_BASE, f"{at(ENVOY_DIFFERENTIAL_JOB, 'Fetch the base the differential compares with', ENVOY_GO_FILE)} "
-                             "runs it on a dispatch of a branch, for the branch's merge base with main"),
-    (".github/scripts/fetch-depth-if-shallow.sh",
-     f"{at(ENVOY_DIFFERENTIAL_JOB, 'Fetch the base the differential compares with', ENVOY_GO_FILE)}: "
-     "edited-migrations-base.sh fetches the base through it"),
     (".github/scripts/go-cpu-exec.py",
      f"{ENVOY_GO_FILE}'s env hands it to every go test of the file's jobs as GOFLAGS' -exec, so each test "
      f"binary of {at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} and of every other go test there runs through it"),
@@ -150,6 +145,9 @@ GATE = gate("envoy_go", "envoy-go", runs=[
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_DIFFERENTIAL_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_DIFFERENTIAL_JOB, ENVOY_GO_FILE)
+  + edited_migrations_base_reads(ENVOY_DIFFERENTIAL_JOB, DIFFERENTIAL_BASE_STEP,
+                                 "runs it on a dispatch of a branch, for the branch's merge base with main",
+                                 ENVOY_GO_FILE)
   + go_test_events(ENVOY_DIFFERENTIAL_JOB, ENVOY_GO_FILE)
   + install_model_tools(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + [read for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)

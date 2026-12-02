@@ -55,10 +55,11 @@ jobs:
     # copied from another job, when it also ran the typecheck and the pack that pi-legion-build
     # runs now: the job's set-up with the NATS service started and the checkout (15 s), setup-bun
     # (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
-    # workspace install and contracts' build (14), the lint and the typecheck (16), the test step
-    # (500), the pack, the upload and the ci-ok report (4), the post steps with the containers
-    # stopped (5), and the seconds the job's own clock holds over the sum of its steps (5). That
-    # is 596 s, 9 m 56 s, a floor this job, without the typecheck and the pack, stays under.
+    # workspace install and contracts' build (14), the lint and the typecheck (16), the step that
+    # installs bubblewrap for the visible-world rows (12), the test step (699), the pack, the
+    # upload and the ci-ok report (4), the post steps with the containers stopped (5), and the
+    # seconds the job's own clock holds over the sum of its steps (5). That is 807 s, 13 m 27 s, a
+    # floor this job, without the typecheck and the pack, stays under.
     # The test step runs the package's files in four workers (`bun test --parallel=4
     # --timings=test-timings.json`, package.json; README.md, "Development", says why the count is
     # fixed and why the slowest files start first), one per CPU of this runner, so it lasts as long
@@ -68,7 +69,13 @@ jobs:
     # label's build included, and then its control's one run, which waits out its 60 s bound: the
     # row took 243 s to 328 s, and the file ended 306 s to 398 s into steps of 308 s to 398 s, in
     # the five runs of probe run 46049571159 (2026-11-27, jobs 140677236784, 140677236930,
-    # 140677236584, 140677236787 and 140677236872); the 500 above is over the slowest of them.
+    # 140677236584, 140677236787 and 140677236872), when the step took at most 500 s. Since
+    # the bubblewrap step, the test step also runs the five view rows of visible-world.test.ts,
+    # whose first walk of the runner's /usr is cold: the step took 699 s in job 143252445739
+    # (run 46819118834, the job 784 s, the bubblewrap step 10 s) and 627 s in job 143528939206
+    # (run 46898679715, the job 694 s, the bubblewrap step 12 s), the 699 above, with
+    # visible-world.test.ts at 151 s in the latter. Its test-timings.json entry came after both
+    # runs, so neither split the files with it.
     # Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
     # The row's own limit is 1,200 s, so a row that reaches it still

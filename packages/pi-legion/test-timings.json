@@ -32,6 +32,7 @@
     "scripts/skill-scenarios/scored-runs-contracts.test.ts": 43,
     "scripts/skill-scenarios/scored-runs.test.ts": 482,
     "scripts/skill-scenarios/seed.test.ts": 646,
+    "scripts/skill-scenarios/visible-world.test.ts": 151324,
     "src/capability-report.test.ts": 4018,
     "src/claim-session.test.ts": 100,
     "src/controller-session.test.ts": 1087,

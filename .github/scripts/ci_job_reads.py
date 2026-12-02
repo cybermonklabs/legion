@@ -450,6 +450,16 @@ def install_model_tools(job, workflow="", step="Install pinned Quint for model r
     )
 
 
+def edited_migrations_base_reads(job, step, why, workflow=""):
+    """The reads of a step of job that runs EDITED_MIGRATIONS_BASE, cited at that step: the script,
+    which the step runs for the reason why gives, and the fetch the script takes the base through."""
+    return reads(
+        (EDITED_MIGRATIONS_BASE, f"{at(job, step, workflow)} {why}"),
+        (".github/scripts/fetch-depth-if-shallow.sh",
+         f"{at(job, step, workflow)}: edited-migrations-base.sh fetches the base through it"),
+    )
+
+
 def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
@@ -2103,6 +2113,8 @@ RACE_API_LEGS_JOB = "envoy-go-race-api-legs"
 RACE_API_SCRIPT = legs_script(ENVOY, RACE_API.job,
                               "scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL "
                               f"--var BROKER_TEST_DATABASE_URL --race --timeout {RACE_API.timeout}")
+# The legs job's step that fetches the fork point TestNoRouteOrFieldTheForkPointServedIsGone reads.
+RACE_API_BASE_STEP = "Fetch the base the API's route and field comparison reads"
 
 
 # ---------------------------------------------------------------- the web app's display fixture
@@ -2165,6 +2177,7 @@ DIFFERENTIAL_TESTS = ["TestDifferentialCompare", "TestDifferentialDump"]
 DIFFERENTIAL_PACKAGE = "internal/dispatch/pmdoc"
 DIFFERENTIAL_SCRIPT_PATH = f"{ENVOY}/{DIFFERENTIAL_PACKAGE}/gen/differential.sh"
 DIFFERENTIAL_STEP = "Compare pmdoc's reading of the corpus at the head with the base commit's"
+DIFFERENTIAL_BASE_STEP = "Fetch the base the differential compares with"
 if DIFFERENTIAL_PACKAGE not in ENVOY_UNIT_PACKAGES:
     raise ValueError(f"the pmdoc differential's tests are in {DIFFERENTIAL_PACKAGE}, which no {ENVOY_PLAIN_JOB} leg "
                      f"of {GO_LEGS} runs, so the unit step does not run them and the -skip below skips nothing; "
@@ -2910,11 +2923,10 @@ def quality_tools_reads():
 
 
 def apalache_server_reads():
-    """What the Apalache server test's step reads beside its go command's closure, whose files
-    carry no //ci: line: the models tool's whole tree, the repository manifest and the Quint models
-    the test transpiles, the paths the manifest's load validates, the install of the pinned Quint,
-    Java runtime and Apalache, which the test's own install then finds in place, and the runner the
-    step's go test runs under."""
+    """What the Apalache server test's step reads beside its go command's closure: the models
+    tool's whole tree, the repository manifest and the Quint models the test transpiles, the paths
+    the manifest's load validates, the install of the pinned Quint, Java runtime and Apalache,
+    which the test's own install then finds in place, and the runner the step's go test runs under."""
     test = "`tools/models/internal/runner/apalache_test.go#TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile`"
     return reads(
         ("tools/models/**", f"{at(APALACHE_SERVER_JOB, APALACHE_SERVER_STEP)}: the models tool's own files, whose "
