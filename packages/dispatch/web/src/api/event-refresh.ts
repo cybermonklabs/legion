@@ -1114,6 +1114,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "message.edited": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
+  "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
   "result.recorded": "none",
@@ -1438,6 +1439,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // An owner given, or another change of who may see the project: no read of the dashboard
     // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
     // What the reader may see of each question map is read again by `questionMapTargets`.
+    return [];
+  }
+  if (event.type === "project.controller_changed") {
+    // No dashboard read includes the controller binding.
     return [];
   }
   if (event.type === "subscription.remove_requested") {

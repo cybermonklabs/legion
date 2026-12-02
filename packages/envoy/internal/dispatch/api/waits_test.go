@@ -93,3 +93,15 @@ func goroutineTrace(id uint64) string {
 // liveness it does not exercise), so a loaded machine cannot close it before the binary's deadline
 // ends the test.
 const pastTheRun = 24 * time.Hour
+
+// runLeft is what is left of the test binary's run: the time until its deadline, or pastTheRun
+// when it runs with none (-timeout 0). A row sets a product's lease or lapse to it (a request
+// key's lease, a message delivery claim's lapse) where the row needs that lease live whenever it
+// reads it, however late in the run that is, and past the run by no more than the run itself.
+func runLeft(t *testing.T) time.Duration {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		return time.Until(deadline)
+	}
+	return pastTheRun
+}
