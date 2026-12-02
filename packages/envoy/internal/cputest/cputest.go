@@ -1,7 +1,12 @@
-// Package cputest measures CPU time for tests that bound the cost of an operation. CPU time
-// excludes time spent waiting for a core. Shared caches and clock frequency still affect CPU
-// time on a busy machine, so growth checks sample each size more than once. This is an ordinary
-// package because Go cannot share test-only code across packages.
+// Package cputest reads CPU time, the measure every growth test in this module times a call by. A
+// call's wall time counts every moment the scheduler leaves the process off a core, so a loaded
+// machine stretches it on either side of a comparison without the call doing more work; CPU time
+// leaves that out. It is not immune to load: a busy machine still slows the process's own CPU time
+// through shared caches and clock frequency, so a comparison still samples each side more than
+// once. pmdoc's linear-time tests, the api's save ladders, the api's bounds on the judgment of the
+// form of The Spec and specgraph's linear-time rows time calls this way, so it lives here once; it
+// is an ordinary package rather than a _test.go file because Go cannot share test-only code across
+// packages (see internal/stacktest's identical reasoning).
 //
 // It reads two clocks. Process is the whole process's, every goroutine's and the garbage
 // collector's. OnThread is the clock of the one OS thread a call runs on, which counts that call's
@@ -94,15 +99,26 @@ func smallestStep(clock func() time.Duration) time.Duration {
 // of a few is the clock's own step.
 const resolutionSamples = 5
 
-// windowSteps is the minimum number of clock steps MeasureThread accepts in a timed window.
-// A reading can be off by one step at each end, so this keeps that error near 4% of the reading.
-// A single call shorter than one step can read as zero or one whole step.
+// windowSteps is how many steps of its clock's resolution a timed window must last before
+// Measure or MeasureThread divides it by its runs. A reading is off by up to one step at each end,
+// so this keeps that error near 4% of the reading, where a single call shorter than a step reads
+// as 0 or as one whole step.
 const windowSteps = 50
 
-// MeasureThread returns the thread CPU time per run of an operation. prepare builds inputs
-// outside the timed window and returns a function that runs them on the calling goroutine.
-// MeasureThread increases the number of runs until the window spans at least windowSteps clock
-// steps, then divides that window's time by its run count.
+// Measure returns the CPU time one run of an operation takes. batch runs the operation runs times
+// in one timed window and returns the window's CPU time (Process after less Process before); it
+// builds every run's input before the window opens, a fresh one for each run of an operation
+// that changes its input, and returns an error that makes the window's time meaningless. Measure
+// calls batch with more runs until a window lasts windowSteps steps of resolution, then divides
+// that window's time by its runs. A window shorter than that is discarded, never averaged in.
+func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error) {
+	return measure(resolution(), batch)
+}
+
+// MeasureThread is Measure on the thread clock (OnThread): prepare builds the input of runs runs
+// of an operation, untimed, and returns window, which runs them all on the calling goroutine.
+// MeasureThread times window on its thread and calls prepare with more runs until a window lasts
+// windowSteps steps of the thread clock's resolution, then divides that window's time by its runs.
 func MeasureThread(prepare func(runs int) (window func())) time.Duration {
 	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
 		return OnThread(prepare(runs)), nil
@@ -110,6 +126,7 @@ func MeasureThread(prepare func(runs int) (window func())) time.Duration {
 	return took
 }
 
+// measure is Measure and MeasureThread, on a clock whose resolution is resolution.
 func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
 	want := windowSteps * resolution
 	for runs := 1; ; {
