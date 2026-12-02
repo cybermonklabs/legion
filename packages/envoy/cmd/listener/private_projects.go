@@ -154,7 +154,7 @@ type privateProjects struct {
 	// each record it took, and the last sequence of each read it completed. values keeps each
 	// key's last valid value, nil for a key that has held no valid value since it was last absent:
 	// a project key with a nil value, and a limited-members key with a nil value, answer unknown.
-	// Beside each value it keeps the time of the key's record that value came from (heldValue).
+	// Beside each value it keeps the key's time (heldValue).
 	values  kvwatch.Copy[heldValue]
 	applied uint64
 	// held is each key, a project's or limited-members, the view has held since it last saw that
@@ -207,12 +207,16 @@ func newPrivateProjects(logger *logging.Logger) *privateProjects {
 	return v
 }
 
-// heldValue is a key's value as the view holds it, with when the hub stored the record of the key
-// that value came from (kvwatch.Entry.Created, on the clock of the server that stored it): the
-// key's time, which a session's consumer is restarted from when a filter write gives it the
-// project's private filters (keyTime). A record that is no value of its key keeps the value it
-// replaced with that value's time, and a key that has held no valid value takes the time of the
-// first record of it the view took since the key was last absent (decode).
+// heldValue is a key's value as the view holds it, with the key's time: when the hub stored the
+// first record of the key the view took since it last saw the key go (kvwatch.Entry.Created, on
+// the clock of the server that stored it), which a session's consumer is restarted from when a
+// filter write gives it the project's private filters (privateFilter). Dispatch puts a key again
+// at each change of its value, the completion of a switch to private among them, and stores the
+// project's events in the private form from the first put on, so a put of a key the view holds
+// keeps the time the view held, and a key put after the view saw it go takes that put's time
+// (decode). A record that is no value of its key keeps the value it replaced with that value's
+// time, and a key that has held no valid value takes the time of the first record of it the view
+// took since the key was last absent.
 type heldValue struct {
 	value privatebucket.Value
 	at    time.Time
@@ -425,33 +429,65 @@ func (v *privateProjects) project(project string) projectAnswer {
 	return v.projectLocked(project)
 }
 
-// mayBeSeenBy reports whether a session admitted on a token that lists projects, for person (""
-// for a token that names none), may see project, read under mu: the rule by which a write that
-// gives the session's consumer the project's private form restarts it at the project's key time
-// (sessionDelivery.gainedKeys). A project the view answers private may be seen by a session that
-// sees it (projectAnswer.seenBy). One the view answers unknown may be seen by a session whose
-// projects list it, where the last value the view holds of its key (getLocked) is no valid
-// privatebucket.Project, or names person, or person is "": the view may have applied a key that
-// names the person before it went unknown, and the private form the write gives then is one the
-// session keeps once the view can tell again, with no later write to restart its consumer. An
-// unknown project whose last valid value does not name person, and every public one, is seen by
-// no such session.
-func (v *privateProjects) mayBeSeenBy(project string, projects []string, person string) bool {
+// filterAnswer is the view's answer for a project's private form in a session's consumer filter
+// (privateProjects.privateFilter): whether the filter carries it; the key time a write that gives
+// the consumer that form restarts it from, zero where such a write restarts nothing; and waits,
+// whether the view answers the project unknown and holds no key time of it, so no write may give
+// a consumer the project's private form yet, by its name or by "*".
+type filterAnswer struct {
+	filters   bool
+	restartAt time.Time
+	waits     bool
+}
+
+// privateFilter is project's private form in the consumer filter of a session whose token, or
+// stored record, lists projects, for person ("" for one that names none), read under mu: the one
+// answer both the filter rule (sessionDelivery.privateFilterProjects) and the rewind rule
+// (sessionDelivery.gainedKeys) read, so a filter never gains a project's private form that no
+// write could restart the consumer for.
+//
+// A project projects does not list is in no filter, and neither is one the view answers public.
+// A project the view answers private is in the filter of a session that sees it
+// (projectAnswer.seenBy), and a write that gives the form restarts the consumer at the project's
+// key time (heldValue). A project the view answers unknown is in the filter only where the view
+// holds a key time of it, of its copy or carried (getLocked): its frames reach the relay, which
+// holds them until the view can tell the project (sessionRelays.privateVerdict). Where the view
+// holds none, as for a key put while the copy did not follow, the answer waits: the form stays
+// out of the filter until the view can tell the project, and the write that gives it then restarts
+// the consumer at the key time the view holds by then. A form gained with no key time would be in
+// the filter already when the view applies the key, so no later write would restart the consumer
+// for the messages it passed over since the key's put. A write that gives an unknown project's form
+// restarts the consumer at its key time where the session may see the project: the last value the
+// view holds of the key is no valid privatebucket.Project, or names person, or person is "", since
+// the view may have applied a key that names the person and gone unknown before the write. An
+// unknown project whose last valid value does not name person restarts nothing: a session that
+// does not see it would gain its private form at each such answer, and be handed the same messages
+// again each time.
+func (v *privateProjects) privateFilter(project string, projects []string, person string) filterAnswer {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if !slices.Contains(projects, project) {
+		return filterAnswer{}
+	}
 	answer := v.projectLocked(project)
+	held, _ := v.getLocked(project)
 	switch answer.state {
 	case projectPrivate:
-		return answer.seenBy(projects, person)
-	case projectUnknown:
-		if !slices.Contains(projects, project) {
-			return false
+		if !answer.seenBy(projects, person) {
+			return filterAnswer{}
 		}
-		held, _ := v.getLocked(project)
-		value, valid := held.value.(privatebucket.Project)
-		return !valid || person == "" || value.Sees(person)
+		return filterAnswer{filters: true, restartAt: held.at}
+	case projectUnknown:
+		if held.at.IsZero() {
+			return filterAnswer{waits: true}
+		}
+		filter := filterAnswer{filters: true}
+		if value, valid := held.value.(privatebucket.Project); !valid || person == "" || value.Sees(person) {
+			filter.restartAt = held.at
+		}
+		return filter
 	default:
-		return false
+		return filterAnswer{}
 	}
 }
 
@@ -514,38 +550,6 @@ func (v *privateProjects) answers() (anyPrivate, anyUnknown bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.answersLocked()
-}
-
-// keyTime is project's key time: when the hub stored the record of the project's key that the
-// view holds, in its copy or carried from a lost or recreated bucket (heldValue), and whether the
-// view holds one. For "*", the private form of every project a session this replica has not
-// admitted filters on (privateFilterProjects), it is the earliest key time of every project key
-// the view holds whose project had, the projects whose private form the consumer filters on
-// already, does not name: the consumer has passed none of their messages over. had is read for
-// "*" alone. A project the view holds no key of has none, whatever it answers.
-func (v *privateProjects) keyTime(project string, had map[string]struct{}) (time.Time, bool) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if project != "*" {
-		held, ok := v.getLocked(project)
-		return held.at, ok && !held.at.IsZero()
-	}
-	var earliest time.Time
-	note := func(key string, held heldValue) {
-		if _, filtered := had[key]; filtered || key == privatebucket.LimitedMembersKey || held.at.IsZero() {
-			return
-		}
-		if earliest.IsZero() || held.at.Before(earliest) {
-			earliest = held.at
-		}
-	}
-	for key, held := range v.values.All() {
-		note(key, held)
-	}
-	for key, held := range v.carriedLocked() {
-		note(key, held)
-	}
-	return earliest, !earliest.IsZero()
 }
 
 // limitState is the view's answer for whether a person is a limited member (limitation).
@@ -1082,16 +1086,22 @@ func (v *privateProjects) retireLocked() *kvwatch.Watcher {
 }
 
 // decode is the copy's reading of a record (kvwatch.Rows.Decode), called under mu. A value
-// privatebucket.Decode takes is the key's value, held with the record's time. A value it refuses
-// is logged at ERROR with its key and revision, never its bytes, and removes or narrows nothing:
-// the key keeps its last valid value and that value's time, a carried one among them (getLocked),
-// or a nil one when it has had none, so a key with no valid value yet answers unknown, with the
-// time of the first such record the view took. A key that is neither limited-members nor a
+// privatebucket.Decode takes is the key's value, held with the key's time: the time the view holds
+// for the key, of its copy or carried (getLocked), where it holds one, and the record's own where
+// it does not, so the time stays the key's first put while the key stays held (heldValue). A
+// value it refuses is logged at ERROR with its key and revision, never its bytes, and removes or
+// narrows nothing: the key keeps its last valid value and that value's time, a carried one among
+// them, or a nil one when it has had none, so a key with no valid value yet answers unknown, with
+// the time of the first such record the view took. A key that is neither limited-members nor a
 // project key names nothing a reader asks of, and is kept as no key.
 func (v *privateProjects) decode(entry kvwatch.Entry) (heldValue, bool, error) {
 	value, err := privatebucket.Decode(entry.Key, entry.Value)
 	if err == nil {
-		return heldValue{value: value, at: entry.Created}, true, nil
+		held := heldValue{value: value, at: entry.Created}
+		if kept, ok := v.getLocked(entry.Key); ok && !kept.at.IsZero() {
+			held.at = kept.at
+		}
+		return held, true, nil
 	}
 	v.logger.Error("private projects: a value of the bucket is no record of its key; the key keeps its last valid value",
 		slog.String("bucket", privatebucket.Bucket), slog.String("key", entry.Key),

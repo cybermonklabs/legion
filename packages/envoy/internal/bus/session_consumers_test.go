@@ -1656,15 +1656,15 @@ func TestDeleteAfterAFaultedRestartLeavesNoPendingStart(t *testing.T) {
 		t.Fatal("RestartAtFloor whose create faulted reported no error")
 	}
 	consumers.SetCreateFault(nil)
-	if start, ok := consumers.pendingStart("s-" + session); !ok || start != held {
-		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, held)
+	if start, ok := consumers.pendingStart("s-" + session); !ok || start.seq != held {
+		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start.seq, ok, held)
 	}
 
 	if _, err := consumers.Delete(ctx, session, nil); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if start, ok := consumers.pendingStart("s-" + session); ok {
-		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start)
+		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start.seq)
 	}
 	later := publishStored(t, owner, agent, "later")
 	start, err := consumers.Ensure(ctx, session, []string{agent}, later+1)
@@ -1975,8 +1975,8 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 		t.Fatal("RestartAtFloor whose create faulted reported no error")
 	}
 	consumers.SetCreateFault(nil)
-	if start, ok := consumers.pendingStart("s-" + session); !ok || start != held {
-		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, held)
+	if start, ok := consumers.pendingStart("s-" + session); !ok || start.seq != held {
+		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start.seq, ok, held)
 	}
 	if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("the consumer's info after the faulted restart = %v, want it deleted", err)
@@ -1991,7 +1991,7 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 		t.Fatalf("the resume record after a delete that found no consumer = %d, %t, %v; want the floor %d it answered", floor, recorded, err, deleted)
 	}
 	if start, ok := consumers.pendingStart("s-" + session); ok {
-		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start)
+		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start.seq)
 	}
 	away := publishStored(t, owner, agent, "stored while the session was away")
 	start, err := consumers.Ensure(ctx, session, []string{agent}, 0)

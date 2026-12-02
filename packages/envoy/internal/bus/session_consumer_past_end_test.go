@@ -230,7 +230,7 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 				// past the end for a consumer an earlier build created there; Ensure creates the
 				// missing consumer at it, whatever its own start.
 				name, _ := SessionConsumerName(session)
-				consumers.setPendingStart(name, lastSeq+pastTheEnd)
+				consumers.setPendingStart(name, pendingRestart{seq: lastSeq + pastTheEnd})
 				return 0, lastSeq + pastTheEnd
 			},
 		},

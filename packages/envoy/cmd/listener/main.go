@@ -1844,6 +1844,9 @@ func runListener(credentialWait time.Duration) {
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, privateProjects, logger, edge, start, os.LookupEnv, os.Exit)
+	// The rewind rule reads a session's stored record for a write that gives its consumer every
+	// project's private form (sessionDelivery.gainedKeys).
+	delivery.sessions = sessions
 	// The answer to whether a takeover pass may run here is the session delivery's, which
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
@@ -1986,7 +1989,18 @@ func runListener(credentialWait time.Duration) {
 	logger.Info("envoy-listener ready (NATS connected)")
 	// This task holds its machine's durable binding: among the tasks of one machine id, it alone
 	// relays the session consumers. A task that loses the binding stops relaying, and one that
-	// binds it again in a rebuild starts again (the self-health monitor below).
+	// binds it again in a rebuild starts again (the self-health monitor below). The relays start
+	// only once the view of envoy_private_projects has had its first answer, as /v1 and the webhook
+	// routes do (listenerStartingGates): a relay restart writes the private filters the view gives a
+	// session, and the rewind rule restarts a consumer only from a key time the view holds, so a
+	// filter written before the view answers could gain a project's private form no write restarts
+	// the consumer for.
+	select {
+	case <-privateProjects.answeredCh():
+	case <-stopping.Done():
+		logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()), slog.String("phase", "private projects view"))
+		shutdownListener(logger, parts, listenerLoops{})
+	}
 	relays.setOwned(true)
 
 	// Phase 6b: Start interest reaper for stale KV cleanup.
