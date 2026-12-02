@@ -35,7 +35,8 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-
+      BAZEL_UNIT: typecheck/typecheck
+      BAZEL_TARGETS: //packages/daemon:go_vet_e2e //packages/daemon:go_vet_darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,28 +60,27 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
-      # With the e2e tag, vet also compiles the live proofs behind it (the Stage 4a harness,
-      # sandbox/live*_test.go), which run on the devbox against a real cluster.
-      - name: Vet the Go daemon, its e2e-tagged live proofs included
-        run: go vet -tags e2e ./...
-        working-directory: packages/daemon
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: typecheck
 
-      # The same vet as macOS builds the module: `legion` ships for darwin
-      # (.github/go-release-targets.json), and a file with no build constraint that uses a symbol
-      # only a `//go:build linux` file defines compiles on this runner and nowhere else. The vet
-      # runs once per tag set .github/scripts/go_build_tags.py reads off the module's own build
-      # constraints, so a file under a tag that lands later, or under a negated one, is vetted too.
-      # One darwin architecture is enough: no file of the module, or of the envoy packages it
-      # imports, tells amd64 from arm64 on darwin.
-      - name: Vet the Go daemon for darwin, its e2e-tagged live proofs included
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
         run: |
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-        working-directory: packages/daemon
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
 
+      # Runs //packages/daemon:go_vet_e2e and :go_vet_darwin through Bazel (each runs today's
+      # `go vet` with its analyzers, GOOS and build tags in the checkout).
+      - name: Vet the Go daemon for linux (e2e) and darwin
+        uses: ./.github/actions/bazel-test
+        with:
+          job: typecheck
+          unit: typecheck
+          flags: --test_timeout=1800
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

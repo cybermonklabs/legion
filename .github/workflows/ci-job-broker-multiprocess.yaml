@@ -53,6 +53,8 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: broker-multiprocess/broker-multiprocess
+      BAZEL_TARGETS: //packages/envoy/cmd/cipherd:cipherd_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,27 +65,35 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Two-process tests of the secrets broker
-        run: |
-          pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/cipherd)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/cipherd
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: broker-multiprocess
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+      # Only what the multiprocess tag adds: envoy-go runs cmd/cipherd's untagged tests, so the
+      # filter comes from go-tagged-tests.sh at run time (CUTOVER.md's cost rule).
+      - name: List the multiprocess-tagged tests to run
+        id: tagged-tests
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      - name: Two-process tests of the secrets broker
+        uses: ./.github/actions/bazel-test
+        with:
+          job: broker-multiprocess
+          unit: broker-multiprocess
+          flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

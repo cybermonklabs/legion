@@ -79,6 +79,15 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: text-checks/text-checks
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/textcheck:textcheck_test
+        //packages/envoy/infra/internal/textcheck:textcheck_test
+        //packages/daemon/internal/textcheck:textcheck_test
+        //packages/daemon/internal/textcheck:textcheck_go_list_test
+        //tools/...
+        //packages/envoy/internal/dispatch/api:api_source_guards_test
+        //packages/daemon/internal/supervise:supervise_table_pins_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,63 +100,25 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
-      - name: Check the text packages/envoy pins
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-envoy.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
-        working-directory: packages/envoy
-      - name: Check the text packages/envoy/infra pins
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-infra.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
-        working-directory: packages/envoy/infra
-      - name: Check the text packages/daemon pins
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-daemon.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
-        working-directory: packages/daemon
-      # The tools module's unit tests (tools/, the quality report's command and its packages): a
-      # module of the root go.work, run from inside its directory so ./... is its packages. Its
-      # tests that need a real linter skip here, since no step sets QUALITY_REQUIRE_TOOLS; the
-      # report's own run in the lint job reads the real tools on every pull request.
-      - name: Test the tools module
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/tools.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
-        working-directory: tools
-      # The tests of the API's static source checks read the module's source and
-      # open no database, so they run here rather than in the job that carries Postgres for that
-      # package. They sit in the package they guard, beside its Postgres-backed tests, so this
-      # step selects them by name: the list is generated in .github/scripts/ci_job_reads.py from
-      # TEXT_CHECK_TESTS, the same declaration that leaves exactly these out of envoy-go's
-      # plain step. A guard test added to or renamed in its file must be named there
-      # (ci_job_reads.py refuses the file otherwise), and check-ci-filters.sh refuses this step
-      # when its run: is not the text built from the list, naming this step and each test the one
-      # names and the other lacks, and when an env, shell or container could change which tests
-      # it runs (a GOFLAGS -skip would skip a test the -run names): a test dropped from this
-      # -run, named here and not in the list, or skipped from outside it, fails the ci-filters
-      # job rather than running in no job or in both.
-      # The package's other tests skip without DISPATCH_TEST_DATABASE_URL, and -run keeps this
-      # step from even building their fixtures' work.
-      - name: Test the Dispatch API's source guards (no database)
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-api-source-guards.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestCopyLockComesBeforeEveryPendingRowAndEvent|TestCopyLockOrderGuardFollowsTheLockTakers|TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks|TestEveryReviewReadOrdersByReviewOrder|TestEveryRouteThatTakesABodyRefusesADecisionBlock|TestEveryRouteThatWritesADocumentChecksItsWriter|TestNoForUpdateOnOwnerTables|TestNoServerPackageImportsTheFixtureWriters|TestNoV2HandlerReadsTheRawQuery|TestOneExpressionDecidesWhoWaitsInOneSpelling|TestOnlyQueueReviewWritesReviews|TestOnlyTheBrokerInsertsEvents|TestOnlyTheFormGateOpensOrAnswersAPersonsApproval|TestOnlyTheIssuePatchWritesTheRoute|TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent|TestTheDecisionBlockGuardSeesWhatItGuards|TestTheGuardReadsABodyStringOffARequestType|TestTheJudgedWriterGuardSeesAPlantedWriter|TestTheKeyedWriteGuardSeesWhatItGuards|TestTheReviewOrderGuardReadsBothOrders|TestTheReviewWriterPatternsReadEveryNameOfTheTable|TestTheReviewWriterScanFindsAnIdentifierNamingTheTable|TestTheRouteWriterGuardSeesAPlantedWriter|TestTheSpecWriterExemptionsStillHold|TestTheSpecWriterGuardSeesAPlantedWriter)$' ./internal/dispatch/api
-        working-directory: packages/envoy
-      # The two pure pins of packages/daemon's supervise table: they hold the table to the
-      # package's own source — a row or a named ignore for every event in every state, and one
-      # event type per kind — which sealed() reads by parsing every non-test .go file of the
-      # package (`packages/daemon/internal/supervise/table_test.go#sealedSource`). They open no database and start no
-      # process, so they belong here rather than in the daemon's Postgres-backed Go suite; they
-      # sit in a package of machine-driving tests, so this step selects them by name, and the
-      # daemon-go plain step skips exactly these two by name. The list is generated in
-      # .github/scripts/ci_job_reads.py from SUPERVISE_TABLE_TESTS, which builds both steps'
-      # texts, so a pin added or renamed reaches both or fails the ci-filters job naming this
-      # step. The file's three other tests drive a machine and stay in that plain step.
-      - name: Test the supervise table's two pure pins (no database)
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/supervise-table.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestNoTwoEventTypesShareAKind|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$' ./internal/supervise/
-        working-directory: packages/daemon
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: text-checks
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+      # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
+      # the Dispatch API's static source guards, and the supervise table's two pure pins.
+      - name: Run the reached text checks with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: text-checks
+          unit: text-checks
+          flags: --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

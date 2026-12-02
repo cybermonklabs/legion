@@ -41,12 +41,13 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs-legs:
     name: envoy-go-race-docs (leg ${{ matrix.leg }})
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-docs']['legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3]
+        leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-docs']['legs'] }}
     # The step's -timeout 60m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race binary,
     # then the step's own 60 minutes, which is 66 under this limit of 70.
@@ -76,6 +77,11 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: envoy-go-race-docs/legs[3]
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/dispatch/docs:docs_group1_test
+        //packages/envoy/internal/dispatch/docs:docs_group2_test
+        //packages/envoy/internal/dispatch/docs:docs_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,52 +111,21 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      # Under the sampler, not bare: the race detector maps about four bytes of shadow memory per
-      # byte of heap, and this package's race binary asked for more than the runner's 16 GiB,
-      # which has no swap. The kernel killed this step three times with no output at all, which
-      # names no test (dispatch://INFRA-1085). .github/scripts/race_memory.py samples the largest
-      # process beside the run, writing a line every 5 s that names that process and the tests
-      # running at that moment, so a step the kernel does take still says what it reached. After
-      # the run it writes the peak, and fails this step when the peak passed RACE_MEM_LIMIT_KB,
-      # 8388608 kB, half the runner, naming the tests that were running at the highest sample.
-      # -json is the stream the sampler reads to know them; it writes every Output field back
-      # out, so the log still carries the --- FAIL lines and the package's own line. -count=1
-      # because the job restores the Go build cache above, and a cached pass must not stand in
-      # for a run.
-      # Under Go's cleanup detector too, GODEBUG=checkfinalizers=1: at each collection the runtime
-      # reports a cleanup or a finalizer whose closure or argument reaches the object it is
-      # attached to, a cycle that keeps that object alive for the life of the process, which is the
-      # defect that held this package's memory (dispatch://INFRA-1085). This is the only package of
-      # the repository that registers a cleanup. The detector is the runtime's own bookkeeping and
-      # runs beside the race detector in this one run, so no job runs the package again plain for
-      # the detector alone. What this run cannot judge, or judges only at a smaller size, envoy-go
-      # runs plain, under the cleanup detector as well: the room-memory bounds and the two
-      # render-reuse storms, which run in both at two sizes, in envoy-go-race-impossible's step
-      # "Test what the race build cannot run at all or at full size", and the xid window rows in
-      # envoy-go-alone's step "Test the xid window rows, the API's issue-list bound and the auth
-      # service's storm, alone".
-      # Each leg runs the group of this package's tests .github/go-legs.yaml gives its number,
-      # piped from .github/scripts/go_legs.py into the go command as `-run=^(Name|...)$` before
-      # the package: the names are anchored, so a test whose name begins with another's runs in
-      # one leg only, and each test's subtests run with it. go_legs.py lists the package's tests
-      # under this step's own -race first: a test in two groups fails the step, and a test in none
-      # is placed with a warning. `set -o pipefail` fails the step when go_legs.py refuses, and
-      # `xargs -r` runs nothing on the empty output that leaves. `env` carries the two variables
-      # through xargs, which runs a program and not a shell.
-      - name: Race-test the document service
-        run: |
-          set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: envoy-go-race-docs
+      # Under .github/scripts/race_memory.py via --run_under, with RACE_MEM_LIMIT_KB=8388608
+      # (8 GiB, half of a 16 GiB runner; dispatch://INFRA-1085). GODEBUG=checkfinalizers=1 is in
+      # the docs targets' own env.
+      - name: Race-test the document service
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-race-docs
+          unit: legs
+          leg: ${{ matrix.leg }}
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=3600 --run_under=${{ github.workspace }}/.github/scripts/race_memory.py --test_env=RACE_MEM_LIMIT_KB=8388608
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

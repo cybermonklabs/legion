@@ -40,6 +40,12 @@ jobs:
       # (modelPath in internal/cipher/proxyrules/airlock_fuzz_test.go), and a skip is a pass, so the
       # build step checks the binary is there before those runs read this.
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
+      BAZEL_UNIT: airlock-lean/model
+      BAZEL_TARGETS: //packages/envoy/internal/cipher/proxyrules:airlock_model
+      BAZEL_UNIT_2: airlock-lean/airlock-lean
+      BAZEL_TARGETS_2: >-
+        //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
+        //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,8 +56,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # No Go test cache family: the proxyrules package imports only the standard library and
       # internal/fold, which imports only the standard library. The job downloads no Go module.
       # The gotestsum install uses no Actions cache.
@@ -71,35 +75,37 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
       - uses: ./.github/actions/install-elan
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: airlock-lean
+      # Build the Lean model before the axioms step and the Go tests that read AIRLOCK_MODEL.
+      # When the model target itself was reached, run it through bazel-test (recording its BEP);
+      # when only the Go targets were reached on a fresh runner, still build the model so
+      # AIRLOCK_MODEL exists.
       - name: Build the Lean model
-        run: |
-          lake build
-          test -x .lake/build/bin/airlock-model
-        working-directory: packages/envoy/internal/cipher/proxyrules/lean
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['airlock-lean']['model'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: airlock-lean
+          unit: model
+          flags: --test_timeout=600
+      - name: Build the Lean model for the reached Go tests
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['airlock-lean']['model'] == null
+        run: bazel test --config=ci --test_timeout=600 //packages/envoy/internal/cipher/proxyrules:airlock_model
       # What the three axioms are, and why fewer theorems printed than the model has is a
       # failure, is in the script. Check k15 of packages/envoy/scripts/airlock-check.sh runs the
       # same one, so the rule and the count it holds are written once.
       - name: Print the theorems' axioms
         run: bash packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
-      # The committed seed corpus (testdata/fuzz/FuzzAirlock): every seed through both sides; the
-      # host shapes a rules file may hold, which no seed decodes to, through both validations; and
-      # a host-less entry, which both validations refuse and a proxy request for which both
-      # refuse as a secret not behind the airlock.
-      - name: Compare the Go airlock with the model over the seed corpus
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/airlock-seed.jsonl" --format standard-verbose --raw-command -- go test -json -v -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/
-        working-directory: packages/envoy
-      - name: Fuzz the Go airlock against the model
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/airlock-fuzz.jsonl" --format standard-quiet --raw-command -- go test -json -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      # The committed seed corpus and 120 s fuzz of the Go airlock against the Lean model.
+      - name: Compare and fuzz the Go airlock against the model
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['airlock-lean']['airlock-lean'] != null
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: airlock-lean
+          unit: airlock-lean
+          flags: --test_timeout=600 --test_env=AIRLOCK_MODEL
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

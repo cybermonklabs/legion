@@ -61,6 +61,8 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: envoy-go-claim-model/envoy-go-claim-model
+      BAZEL_TARGETS: //packages/envoy/internal/dispatch/api:api_claim_model_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,8 +74,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # go-envoy-test, restored only: this job builds the test binary of internal/dispatch/api,
       # which the entry .github/workflows/ci-caches.yaml fills with the test binary of every
       # package of the envoy module holds. It saves none.
@@ -90,27 +90,26 @@ jobs:
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      # The mention sender's claim model (TestTheMentionSenderClaimModel): every order, within
-      # three claim-refresh periods, of the real sender's locked sections, statements and timers
-      # with two comments' attempt rows, the delivery sweep and the outbox, the sender as built
-      # and its blind control; and the test that holds the four claim rules the model restates
-      # to the SQL they restate (TestTheClaimModelsRulesAreTheSQLsRules). Both carry
-      # `//go:build !race`, since the detector slows the search about sevenfold, so the race job
-      # of this package does not build them, and .github/scripts/ci_job_reads.py's
-      # CLAIM_MODEL_TESTS builds this -run and leaves exactly these two out of envoy-go's plain
-      # step. -v prints the model's table of states and checks to the log.
-      - name: Search every order of the mention sender's claims
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/claim-model.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 40m -v -run '^(TestTheClaimModelsRulesAreTheSQLsRules|TestTheMentionSenderClaimModel)$' ./internal/dispatch/api
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: envoy-go-claim-model
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+      # The mention sender's claim model (TestTheMentionSenderClaimModel) and the test that holds
+      # the four claim rules to the SQL they restate (TestTheClaimModelsRulesAreTheSQLsRules), both
+      # `//go:build !race`, in //packages/envoy/internal/dispatch/api:api_claim_model_test.
+      - name: Search every order of the mention sender's claims
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-claim-model
+          unit: envoy-go-claim-model
+          flags: --test_timeout=2400
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

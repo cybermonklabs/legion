@@ -4,3 +4,11 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# The status command of daemon-go's merge-order unit (--workspace_status_command), which a step of
+# ci-job-daemon-go.yaml names in its flags, for the step target //.github/ci/jobs:daemon-go_steps.
+# keep
+exports_files(
+    ["contract-order-status.sh"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)

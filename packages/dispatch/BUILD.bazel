@@ -243,6 +243,49 @@ step_test(
     ],
 )
 
+# Job dispatch-two-builds: its two browser steps ("Browser-test each build's page against the other
+# build's server" and "... against the first-rollout build's server"), which run
+# cross-build.multiprocess against the earlier builds built by
+# //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build. Declaring them
+# over :e2e_data puts the web app, contracts, envoy-client and Dispatch server into
+# dispatch-two-builds' Bazel graph so a dashboard or e2e change selects dispatch-two-builds.
+step_test(
+    name = "e2e_cross_build_previous",
+    timeout = "long",
+    command = [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_BINARY_B=\"$${DISPATCH_PREVIOUS_BUILD}/envoy-dispatch\" " +
+        "DISPATCH_E2E_WEB_DIST_B=\"$${DISPATCH_PREVIOUS_BUILD}/web\" " +
+        "bun run e2e:multiprocess:run -- cross-build.multiprocess",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+step_test(
+    name = "e2e_cross_build_first_rollout",
+    timeout = "long",
+    command = [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_BINARY_B=\"$${DISPATCH_FIRST_ROLLOUT_BUILD}/envoy-dispatch\" " +
+        "DISPATCH_E2E_WEB_DIST_B=\"$${DISPATCH_FIRST_ROLLOUT_BUILD}/web\" " +
+        "DISPATCH_E2E_FIRST_ROLLOUT_COMMIT=\"$${FIRST_ROLLOUT_COMMIT}\" " +
+        "bun run e2e:multiprocess:run -- cross-build.multiprocess",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
 # counting embedder", against the harness's Postgres in Docker.
 step_test(

@@ -939,10 +939,10 @@ check "dispatch_two_builds_go false: it does not" \
 check "a two-build dispatch runs it, whatever the tool answers" \
   "$(is "$(running "$(steps_of "$ci" dispatch-two-builds --event workflow_dispatch --ref refs/tags/v1 --input two-builds-previous="$old" --verdicts false)" | grep -c '^Two-build tests of the Dispatch server$' || true)" 1)"
 broken=$(copy_with "$work/gate-negated" ci-job-dispatch-two-builds.yaml \
-  "        if: inputs.dispatch_two_builds_go == 'true'"$'\n'"        uses: ./.github/actions/install-gotestsum" \
-  "        if: inputs.dispatch_two_builds_go != 'true'"$'\n'"        uses: ./.github/actions/install-gotestsum")
+  "      - name: Two-build tests of the Dispatch server"$'\n'"        if: inputs.dispatch_two_builds_go == 'true'" \
+  "      - name: Two-build tests of the Dispatch server"$'\n'"        if: inputs.dispatch_two_builds_go != 'true'")
 check "a step whose gate is turned around runs where the gate is false" \
-  "$(is "$(running "$(steps_of "$broken" dispatch-two-builds --event merge_group --verdicts false --verdict dispatch_two_builds=true)" | grep -c '^Install gotestsum$' || true)" 1)"
+  "$(is "$(running "$(steps_of "$broken" dispatch-two-builds --event merge_group --verdicts false --verdict dispatch_two_builds=true)" | grep -c '^Two-build tests of the Dispatch server$' || true)" 1)"
 
 echo "case: an approval's run evaluates every output"
 # The comparisons below diff two lists; two empty lists would compare equal, so this reads the

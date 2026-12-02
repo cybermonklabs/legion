@@ -47,6 +47,14 @@ filegroup(
 )
 
 filegroup(
+    name = "action_bazel_test",
+    srcs = [
+        "//.github/actions/bazel-test:all_files",
+        "//bazel:bazel-select.sh",
+    ],
+)
+
+filegroup(
     name = "action_bun_test_reports_upload",
     srcs = [
         "//.github/actions/bun-test-reports-upload:all_files",
@@ -193,6 +201,15 @@ filegroup(
     name = "action_pull_test_images",
     srcs = [
         "//.github/actions/pull-test-images:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_setup_bazel",
+    srcs = [
+        ":ci_tools",
+        "//:bazel_pins",
+        "//.github/actions/setup-bazel:all_files",
     ],
 )
 
@@ -393,10 +410,10 @@ filegroup(
 job_steps_test(
     name = "airlock-lean_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
         ":action_install_elan",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         "//packages/envoy:go.mod",
         "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
     ],
@@ -417,9 +434,9 @@ job_steps_test(
 job_steps_test(
     name = "broker-multiprocess_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         "//.github/scripts:go-tagged-tests.sh",
         "//.github/scripts:postgres-service-settings.sh",
         "//packages/envoy:go.mod",
@@ -508,15 +525,15 @@ job_steps_test(
 job_steps_test(
     name = "daemon-go_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
         ":action_install_jj",
         ":action_install_omp",
         ":action_install_uv",
         ":action_pull_test_images",
-        ":go_legs",
+        ":action_setup_bazel",
         ":pg_connection_ceiling",
+        "//bazel/go:contract-order-status.sh",
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
         "//packages/envoy/internal/testnats:nats.go",
@@ -576,9 +593,9 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-memory_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//.github/scripts:go-tagged-tests.sh",
         "//.github/scripts:postgres-service-address.sh",
@@ -590,9 +607,9 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-multiprocess_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
@@ -626,9 +643,9 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-two-builds_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
         "//.github/scripts:go-tagged-tests.sh",
@@ -686,14 +703,13 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
         ":action_install_jj",
         ":action_install_model_tools",
         ":action_pull_test_images",
+        ":action_setup_bazel",
         ":action_setup_bun",
-        ":go_legs",
         ":pg_connection_ceiling",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
@@ -707,14 +723,13 @@ job_steps_test(
     name = "envoy-go-build_steps",
     data = [
         ":action_architecture_check",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         ":action_setup_bun",
         ":action_spec_check",
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
-        "//.github/scripts:go_build_tags.py",
     ],
 )
 
@@ -722,14 +737,11 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-checks_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_harness_times_upload",
         ":action_install_helm",
+        ":action_setup_bazel",
         ":action_setup_bun",
-        ":bun_test_run",
-        "//.github/scripts:harness-pool.sh",
-        "//.github/scripts:runner-load.sh",
         "//packages/envoy:go.mod",
     ],
 )
@@ -738,9 +750,9 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-claim-model_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         "//.github/scripts:postgres-service-settings.sh",
         "//packages/envoy:go.mod",
     ],
@@ -750,10 +762,9 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
-        ":go_legs",
+        ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//packages/envoy:go.mod",
     ],
@@ -763,9 +774,9 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race-api_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":go_legs",
+        ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//packages/envoy:go.mod",
     ],
@@ -775,9 +786,9 @@ job_steps_test(
 job_steps_test(
     name = "envoy-go-race-docs_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":go_legs",
+        ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//.github/scripts:race_memory.py",
         "//packages/envoy:go.mod",
@@ -788,10 +799,9 @@ job_steps_test(
 job_steps_test(
     name = "envoy-infra-build_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
-        "//.github/scripts:go_build_tags.py",
+        ":action_setup_bazel",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/envoy:go.mod",
@@ -807,10 +817,11 @@ job_steps_test(
 job_steps_test(
     name = "envoy-infra-go_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
         ":action_pull_test_images",
+        ":action_setup_bazel",
+        "//.github/scripts:go-tagged-tests.sh",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/envoy:go.mod",
@@ -837,13 +848,11 @@ job_steps_test(
 job_steps_test(
     name = "envoy-session-stall_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_harness_times_upload",
+        ":action_setup_bazel",
         ":action_setup_bun",
-        ":bun_test_run",
         ":pg_connection_ceiling",
-        "//.github/scripts:harness-pool.sh",
         "//packages/envoy:go.mod",
     ],
 )
@@ -852,17 +861,15 @@ job_steps_test(
 job_steps_test(
     name = "envoy-smoke_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
         ":action_install_docker_plugin",
-        ":action_install_gotestsum",
         ":action_install_pulumi",
         ":action_pull_test_images",
+        ":action_setup_bazel",
         "//.github/scripts:disk_watch.py",
         "//.github/scripts:repo-paths.sh",
-        "//packages/envoy:docker/Dockerfile",
         "//packages/envoy:go.mod",
-        "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
         "//packages/envoy/internal/testnats:nats.go",
     ],
 )
@@ -871,9 +878,9 @@ job_steps_test(
 job_steps_test(
     name = "listener-server-change_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
     ],
@@ -941,10 +948,10 @@ job_steps_test(
 job_steps_test(
     name = "plugin-pack_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
         ":action_install_omp",
+        ":action_setup_bazel",
         ":action_setup_bun",
         "//packages/daemon:go.mod",
     ],
@@ -985,11 +992,13 @@ job_steps_test(
 job_steps_test(
     name = "step-models-chain_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
         ":action_install_jj",
         ":action_install_omp",
         ":action_pull_test_images",
+        ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
         "//packages/daemon:go.mod",
@@ -1030,9 +1039,9 @@ job_steps_test(
 job_steps_test(
     name = "text-checks_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_setup_bazel",
         "//packages/envoy:go.mod",
     ],
 )
@@ -1096,8 +1105,9 @@ job_steps_test(
 job_steps_test(
     name = "typecheck_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        "//.github/scripts:go_build_tags.py",
+        ":action_setup_bazel",
         "//packages/daemon:go.mod",
     ],
 )
@@ -1164,8 +1174,8 @@ job_steps_test(
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [
-        ":action_go_test_events_upload",
-        ":action_install_gotestsum",
+        ":action_bazel_test",
+        ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
         "//.github/scripts:go-tagged-tests.sh",

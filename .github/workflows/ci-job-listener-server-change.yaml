@@ -35,6 +35,8 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: listener-server-change/listener-server-change
+      BAZEL_TARGETS: //packages/envoy/cmd/listener:listener_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,8 +48,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # go-envoy: the test binary, and the listener cmdtest.Build makes from the same packages.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -57,19 +57,30 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Server-change soak of the listener
-        run: |
-          pattern=$(../../.github/scripts/go-tagged-tests.sh serverchange ./cmd/listener)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-server-change.jsonl" --format standard-verbose --raw-command -- go test -json -tags serverchange -count=1 -timeout 15m -v -run "$pattern" ./cmd/listener
-        working-directory: packages/envoy
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: listener-server-change
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+      # Only what the serverchange tag adds: envoy-go-race runs cmd/listener's untagged tests, so
+      # the filter comes from go-tagged-tests.sh at run time (CUTOVER.md's cost rule).
+      - name: List the serverchange-tagged tests to run
+        id: tagged-tests
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh serverchange packages/envoy/cmd/listener)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      - name: Server-change soak of the listener
+        uses: ./.github/actions/bazel-test
+        with:
+          job: listener-server-change
+          unit: listener-server-change
+          flags: --config=serverchange --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

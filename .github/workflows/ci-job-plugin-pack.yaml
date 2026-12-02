@@ -88,6 +88,8 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: plugin-pack/plugin-pack
+      BAZEL_TARGETS: //packages/daemon/internal/daemon:daemon_plugin_pack_test
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,8 +111,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
@@ -129,21 +129,28 @@ jobs:
       # it (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
 
-      # The three tests, by name. .github/scripts/ci_job_reads.py builds this text and the
-      # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
-      # builds.
-      - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/plugin-pack.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
-        working-directory: packages/daemon
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: plugin-pack
 
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+
+      # The three tests, by name, in //packages/daemon/internal/daemon:daemon_plugin_pack_test
+      # (held current by .github/scripts/go_name_lists.py). --test_env=HOME keeps Oh My Pi's and
+      # Bun's caches where the test reads them.
+      - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
+        uses: ./.github/actions/bazel-test
+        with:
+          job: plugin-pack
+          unit: plugin-pack
+          flags: --test_timeout=900 --test_env=HOME
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -211,6 +218,8 @@ jobs:
       # clean up. Its image (testcontainers/ryuk, on Docker Hub) would be one more registry pull a
       # test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
+      BAZEL_UNIT: step-models-chain/step-models-chain
+      BAZEL_TARGETS: //packages/daemon/internal/daemon:daemon_step_models_chain_test
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -281,15 +290,30 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
-      # The two tests, by name. .github/scripts/ci_job_reads.py builds this text from
-      # STEP_MODELS_CHAIN_TESTS and holds the step to what it builds.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: step-models-chain
+
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+
+      # The two e2e-tagged tests of internal/daemon in
+      # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
-        run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
-        working-directory: packages/daemon
         env:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
-
+        uses: ./.github/actions/bazel-test
+        with:
+          job: step-models-chain
+          unit: step-models-chain
+          flags: --config=e2e --test_timeout=2400 --test_env=HOME --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=LEGION_E2E_DAEMON_LOG --test_env=LEGION_E2E_STEP_MODELS_EVIDENCE
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
       # than reporting a green job that proved nothing.

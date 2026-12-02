@@ -91,7 +91,7 @@ from ci_ok_classes import classes  # noqa: E402
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
   | (?P<number>-?\d+(?:\.\d+)?)
-  | (?P<op>==|!=|&&|\|\||!|\(|\)|,)
+  | (?P<op>==|!=|&&|\|\||!|\(|\)|\[|\]|,|\.)
   | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))*)
 )""", re.X)
 
@@ -203,24 +203,50 @@ class Evaluator:
     def primary(self):
         kind, value = self.take()
         if value == "(":
-            inner = self.either()
+            result = self.either()
             self.take(")")
-            return inner
-        if kind == "string":
-            return value[1:-1].replace("''", "'")
-        if kind == "number":
-            return float(value)
-        if kind == "name":
+        elif kind == "string":
+            result = value[1:-1].replace("''", "'")
+        elif kind == "number":
+            result = float(value)
+        elif kind == "name":
             if value in ("true", "false"):
-                return value == "true"
-            if value == "null":
-                return None
-            if self.peek() == "(":
-                return self.call(value)
-            if not MODELLED.fullmatch(value):
+                result = value == "true"
+            elif value == "null":
+                result = None
+            elif self.peek() == "(":
+                result = self.call(value)
+            elif not MODELLED.fullmatch(value):
                 raise Refused(f"context {value} is outside the modelled contexts")
-            return self.lookup(value)
-        raise Refused(f"cannot read {value!r} here")
+            else:
+                result = self.lookup(value)
+        else:
+            raise Refused(f"cannot read {value!r} here")
+        while self.peek() in (".", "["):
+            if self.peek() == ".":
+                self.take(".")
+                pkind, attr = self.take()
+                if pkind != "name":
+                    raise Refused(f"expected property after '.', read {attr!r}")
+                for part in attr.split("."):
+                    if isinstance(result, dict):
+                        key = next((k for k in result if str(k).lower() == part.lower()), None)
+                        result = result[key] if key is not None else None
+                    else:
+                        result = None
+            else:
+                self.take("[")
+                idx = self.either()
+                self.take("]")
+                if isinstance(result, dict):
+                    key = next((k for k in result if str(k).lower() == str(idx).lower()), None)
+                    result = result[key] if key is not None else None
+                elif isinstance(result, list) and isinstance(idx, (int, float)):
+                    i = int(idx)
+                    result = result[i] if 0 <= i < len(result) else None
+                else:
+                    result = None
+        return result
 
     def call(self, function):
         self.take("(")
@@ -245,6 +271,11 @@ class Evaluator:
             return str(item).lower() in str(search).lower()
         if function == "tojson" and len(args) == 1:
             return json.dumps(args[0], indent=2)
+        if function == "fromjson" and len(args) == 1:
+            try:
+                return json.loads(text_of(args[0]))
+            except ValueError as error:
+                raise Refused(f"fromJSON({args[0]!r}) is not JSON: {error}") from error
         if function == "format":
             return formatted(args[0], args[1:])
         raise Refused(f"function {function} with {len(args)} arguments is not modelled")
