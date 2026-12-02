@@ -11,8 +11,8 @@ import (
 )
 
 // leasedFill is one pass made once in the life of a release under a lease, in the loop
-// runLeasedFill makes: what each fill that loop makes names of its own. RunEmbeddingProjectKeyFill
-// and RunSearchItemsFill each build one at their call.
+// runLeasedFill makes: what each fill that loop makes names of its own. Each fill's function that
+// runs it on a given clock builds one (runEmbeddingProjectKeyFillOn, runSearchItemsFillOn).
 type leasedFill struct {
 	// lease is the lease the pass runs under.
 	lease string
@@ -21,10 +21,7 @@ type leasedFill struct {
 	fill func(context.Context) (int64, error)
 	done func(context.Context) (bool, error)
 	// retry is how long a try that neither finished the pass nor ran at all waits before the next,
-	// on the clock runLeasedFill is given. The embeddings project_key fill's is a constant whose
-	// test moves a fake clock to the next try (runEmbeddingProjectKeyFillOn); the search items
-	// fill's is the value of its package variable when RunSearchItemsFill built this, which is why
-	// its test sets that variable before it calls RunSearchItemsFill.
+	// on the clock runLeasedFill is given.
 	retry time.Duration
 	// gone is the store's sentinel for the pass's progress row not being there to read, and table
 	// the table that row lives in, which the line that says so names.
@@ -61,8 +58,8 @@ type leasedFill struct {
 // through duty_passes (duty/exclusive.go, readPeriod), and a pass made once in the life of a
 // release serves no interval, which is why the period here is zero: a lease and no period, the
 // pairing the delivery consumers' bind takes for its own non-periodic work
-// (delivery/intake.go:660). So what duty gives this loop is the gate (Exclusive) and the jitter
-// (Jittered), and the stop is the one thing written here.
+// (delivery/held_durable.go, heldDurable.attempt). So what duty gives this loop is the gate
+// (Exclusive) and the jitter (Jittered), and the stop is the one thing written here.
 //
 // A duty.Hold is the other primitive and is still the wrong one: a hold is for a duty one
 // process must be seen to be holding and another must take over within seconds of it stopping,
