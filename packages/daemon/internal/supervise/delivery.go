@@ -1742,11 +1742,9 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 // answers with record.PhaseHolds). A delivery that names no phase is nobody's to drop — an
 // operator's own, an architect's — and is never put to the answer at all, so the exemption this
 // package documents is this package's own rather than a promise every implementation has to keep.
-// A daemon with no workflow configured supplies no answer, and every delivery holds: it leaves
-// Deps.PhaseHolds nil, or sets it from a function of its own that is nil, which the any holds as no
-// nil any, so a nil function of either shape is no answer too, as nil is.
+// A daemon with no workflow configured supplies no answer, and every delivery holds.
 func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
-	if d.Phase == "" {
+	if m.deps.PhaseHolds == nil || d.Phase == "" {
 		return true, nil
 	}
 	holds, err := m.deps.PhaseHolds(ctx, m.claim.Issue, d.Phase, d.Generation, d.Fix)
@@ -2195,10 +2193,9 @@ func (m *Machine) servedCopies() WorkingCopies {
 // serves) rather than a second record of who is in a turn kept beside them: the machines' own
 // state is the only account that moves with everything that ends a turn — the agent's own end of
 // it, a process found dead, a suspension, a close — where a record of turn times would have to be
-// told of each of those again. nil, and a nil function of either shape, which the any holds as no
-// nil any, hold no delivery back.
+// told of each of those again.
 func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
-	if m.claim.Issue == "" {
+	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
 		return "", false
 	}
 	return m.deps.IssueInTurn(m.claim.Issue, m.claim.Token, copies)

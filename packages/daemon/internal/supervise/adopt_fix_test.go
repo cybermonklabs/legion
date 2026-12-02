@@ -264,3 +264,67 @@ func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
 		t.Fatalf("%q was written %d times for a shim of this release, want none", olderShimLine, len(lines))
 	}
 }
+
+// An adoption that names a fix's head alone rewrites only the fix's own working copy where the
+// pod's shim makes that copy, and the shared copy where the shim was built before the members and
+// ignores the head: only the pod's answer tells the two apart. So until the claim's pod has once
+// echoed the fix's copy, such a task waits for another claim's turn in the shared copy, as an
+// adoption of that copy does, and is published as touching both copies; it goes once that turn
+// ends. A shim of this release then echoes the fix's copy, and the task, sent, is published as
+// touching the fix's copy alone, so a turn in the shared copy holds no later adoption of it. An
+// older shim answers with its own frame, no echo: the task is not sent, and it still counts the
+// shared copy. Its red is the hold of copiesOf as it read the members alone: the adoption then goes
+// at once, under the other claim's turn in the copy an older shim rewrites.
+func TestAFixAdoptionWaitsForTheSharedCopyUntilThePodEchoesTheFixsCopy(t *testing.T) {
+	other := claim.Token("legion-legion-legion-208-tester")
+	for _, tc := range []struct {
+		name  string
+		older bool
+	}{
+		{name: "a shim that makes the fix's copy"},
+		{name: "a shim built before the members", older: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return adoptingBot, nil }
+			sharedTurn := true
+			h.deps.IssueInTurn = func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool) {
+				if sharedTurn && copies&CopyIssue != 0 {
+					return other, true
+				}
+				return "", false
+			}
+			h.restart()
+			h.reach(StateReady)
+			h.rt.AnswerAdoptionsAsAnOlderShim(tc.older)
+			task := fixTask()
+			task.MoveTo = ""
+
+			h.must(task)
+
+			h.wantPrompts(0)
+			h.wantCalls("AdoptWorkingCopy", 0)
+			if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
+				t.Fatalf("the claim is published touching copies %b before its pod echoed, want both (%b)", copies, CopyFix|CopyIssue)
+			}
+
+			sharedTurn = false
+			h.must(IssueTurnEnded{Claim: testToken})
+
+			h.wantCalls("AdoptWorkingCopy", 1)
+			if tc.older {
+				h.wantPrompts(0)
+				if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
+					t.Fatalf("the claim is published touching copies %b after an older shim's answer, want both (%b)", copies, CopyFix|CopyIssue)
+				}
+				return
+			}
+			if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
+				t.Fatalf("the prompt carries delivery %s, want the fix's task %s", prompts[0].DeliveryID, h.pending().ID)
+			}
+			if copies := h.m.View().Copies; copies != CopyFix {
+				t.Fatalf("the claim is published touching copies %b after its pod echoed the fix's copy, want the fix's alone (%b)", copies, CopyFix)
+			}
+		})
+	}
+}

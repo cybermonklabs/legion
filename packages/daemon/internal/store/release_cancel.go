@@ -441,7 +441,7 @@ func (p ReleaseCancelPause) checkBackstopRules() error {
 	if p.OpenRoles == nil {
 		missing = append(missing, "ReleaseCancelPause.OpenRoles, the workflow's rule of which roles work an issue's open phase")
 	}
-	if !p.getsBackstopRule() {
+	if p.GetsBackstop == nil {
 		missing = append(missing, "ReleaseCancelPause.GetsBackstop, the rule of whether such a worker gets a backstop")
 	}
 	if len(missing) == 0 {
