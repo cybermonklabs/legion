@@ -336,22 +336,30 @@ export function useBoardMoves(
   );
   /** Where the question of a move closed while its chosen change was out (`writing`): the change
    *  goes on, and the drop's place is given up. Once the change lands (`landing`), whose landing
-   *  has read the lists again (`landStatusChange`), the card is drawn where Dispatch holds it, and
-   *  no place is written: one write
-   *  says the place was not kept (`notKept`), refused before anything goes out, which the board
-   *  says while it is drawn and the shell's Pending changes once it has gone, with Discard and no
-   *  Retry, so the reader can move the card again. A change that did not land is said in its own
-   *  words. Nothing of the drop is drawn before that landing: the card stands where Dispatch holds
-   *  it. Nothing at all is said or written where another person than the one who pressed the move
-   *  (`login`) is signed in by then. Not awaited: the move ended as its question closed. */
+   *  starts the lists' read again (`landStatusChange`), the card is drawn where Dispatch holds it,
+   *  and no place is written: one write says the place was not kept (`notKept`), refused before
+   *  anything goes out, which the board says while it is drawn and the shell's Pending changes
+   *  once it has gone, with Discard and no Retry, so the reader can move the card again. The
+   *  landing tells `onPlaced` before the lists' read draws the card in its new column, so the
+   *  focus follows the card as after a landing with the question open. A change that did not
+   *  land is said in its own words. Nothing of the drop is drawn before that landing: the card
+   *  stands where Dispatch holds it. Nothing at all is said or written where another person than
+   *  the one who pressed the move (`login`) is signed in by then. Not awaited: the move ended as
+   *  its question closed. */
   const givePlaceUp = useCallback(
-    (key: string, landing: Promise<ChosenLanding>, login: string | undefined) => {
+    (
+      key: string,
+      landing: Promise<ChosenLanding>,
+      login: string | undefined,
+      onPlaced?: OnPlaced
+    ) => {
       void landing.then(async (landed) => {
         if (signedInLogin(queryClient) !== login) return;
         if (landed.kind === "refused") {
           setError(landed.reason);
           return;
         }
+        onPlaced?.();
         try {
           await sayNotKept({ key });
         } catch (cause) {
@@ -375,7 +383,7 @@ export function useBoardMoves(
     ) => {
       const end = await ask({ key, status }, conflict);
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, login, onPlaced);
-      if (end.kind === "writing") givePlaceUp(key, end.landing, login);
+      if (end.kind === "writing") givePlaceUp(key, end.landing, login, onPlaced);
     },
     [ask, givePlaceUp, placeAfterChange]
   );
@@ -405,7 +413,7 @@ export function useBoardMoves(
       });
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, login, onPlaced);
-      if (end.kind === "writing") givePlaceUp(key, end.landing, login);
+      if (end.kind === "writing") givePlaceUp(key, end.landing, login, onPlaced);
     },
     [asked, givePlaceUp, move, place, placeAfterChange, placedBy, queryClient, refetch]
   );
