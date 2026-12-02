@@ -177,7 +177,8 @@ case "${words[*]}" in
     # number are this world's project), or, from the organization's scope, on the organization.
     # With --analyze-service-account-impersonation, each service account among the holders gets an
     # analysis of who holds one of the six impersonation permissions on it, and so on through each
-    # service account those list, as the API's serviceAccountImpersonationAnalysis does. The
+    # service account those list, as the API's serviceAccountImpersonationAnalysis does. Each set of
+    # asked permissions is the keys of an object, so each of a role's permissions is one lookup. The
     # world's marks are read by the shell's own tests, so the call starts the one jq alone.
     explored=true empty=false
     [ ! -e "$world/not-explored" ] || explored=false
@@ -192,11 +193,12 @@ case "${words[*]}" in
       def results($res; $asked):
         ((([$res | capture("/projects/(?<p>[^/]+)") | .p] | first) // "") as $p
          | if $p == $number or $p == "_" then $project else $p end) as $owner
+        | "//cloudresourcemanager.googleapis.com/projects/\($owner)" as $owner_res
+        | ($scope == "organization/100") as $org_scope
         | [ $iam[0][]
-            | select(.attached == $res or .attached == "//cloudresourcemanager.googleapis.com/projects/\($owner)"
-                     or (.attached == $org_res and $scope == "organization/100"))
+            | select(.attached == $res or .attached == $owner_res or (.attached == $org_res and $org_scope))
             | . as $b
-            | ([($roles[0][$b.role] // [])[] | select(. as $p | any($asked[]; . == $p))]) as $held
+            | ([($roles[0][$b.role] // [])[] | select(type == "string" and $asked[.])]) as $held
             | select(($held | length) > 0 and $empty != "true")
             | ([$b.members[] | select(startswith("group:")) | . as $g | ($groups[0][$g] // [])[] | {sourceNode: $g, targetNode: .}]) as $edges
             | {
@@ -214,15 +216,15 @@ case "${words[*]}" in
       def sa_res: capture("^serviceAccount:(?<e>[^@]+@(?<p>[a-z0-9-]+)\\.iam\\.gserviceaccount\\.com)$")
         | "//iam.googleapis.com/projects/\(.p)/serviceAccounts/\(.e)";
       def accounts($rs): [$rs[] | .identityList.identities[].name | sa_res] | unique;
-      ["iam.serviceAccounts.actAs", "iam.serviceAccounts.signBlob", "iam.serviceAccounts.signJwt", "iam.serviceAccounts.getAccessToken",
-       "iam.serviceAccounts.getOpenIdToken", "iam.serviceAccounts.implicitDelegation"] as $impersonate
+      {"iam.serviceAccounts.actAs": true, "iam.serviceAccounts.signBlob": true, "iam.serviceAccounts.signJwt": true,
+       "iam.serviceAccounts.getAccessToken": true, "iam.serviceAccounts.getOpenIdToken": true, "iam.serviceAccounts.implicitDelegation": true} as $impersonate
       | def derive($todo; $done):
           if ($todo | length) == 0 then []
           else $todo[0] as $r | results($r; $impersonate) as $rs
             | [{analysisQuery: {resourceSelector: {fullResourceName: $r}}, analysisResults: $rs, fullyExplored: true}]
               + derive((($todo[1:] + accounts($rs)) | unique) - $done - [$r]; $done + [$r])
           end;
-      results($res; $perms | split(",")) as $main
+      results($res; reduce ($perms | split(",")[]) as $p ({}; . + {($p): true})) as $main
       | {mainAnalysis: {analysisQuery: {scope: ($scope | sub("/"; "s/")), resourceSelector: {fullResourceName: $res}},
                         analysisResults: $main, fullyExplored: ($explored == "true")},
          fullyExplored: ($explored == "true")}
