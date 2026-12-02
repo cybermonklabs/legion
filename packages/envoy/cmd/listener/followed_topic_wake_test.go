@@ -323,3 +323,31 @@ func TestAMessageTheSessionPublishedItselfWakesNothing(t *testing.T) {
 	handFollowedMessage(t, harness.client, handler, ack.Sequence)
 	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic, other)
 }
+
+// TestALowMessageOnAFollowedTopicWakesNothing holds the followed-topic wake to the rule the role
+// topic's wake reads (wakesItsRole): a low message that no session sent wakes no released session,
+// as a low text wakes no released pod (R5 of dispatch://INFRA-3686). The control is a med message
+// on the same topic after it, which wakes the follower.
+func TestALowMessageOnAFollowedTopicWakesNothing(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const follower = "ses_low_follower"
+	putWakeFollower(t, harness, follower, followedTeamTopic, true)
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, harness.config))
+	conn := harness.client.Conn
+	reports := subscribeWakes(t, conn)
+	publish := func(urgency string) {
+		t.Helper()
+		item := listenerTestEnvelope(followedTeamTopic, "followed-"+urgency)
+		item.Urgency = urgency
+		ack, err := harness.client.JS().Publish(item.Topic, marshalListenerEnvelope(t, item))
+		if err != nil {
+			t.Fatalf("store the %s message: %v", urgency, err)
+		}
+		handFollowedMessage(t, harness.client, handler, ack.Sequence)
+	}
+	publish("low")
+	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic)
+	publish("med")
+	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic, follower)
+}
