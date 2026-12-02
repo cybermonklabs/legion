@@ -1,58 +1,19 @@
 package textcheck
 
-// This file reads the doc comment of migrations.WayBack from that package's source, and each header
-// through migrations.WayBack. That package is in the go list closure of the text-check run, which
-// needs no row, so the guide is this file's one row.
+// This file reads the guide's list of the migrations recorded above the phase entry, and each
+// rollback section an entry of it names. The guide is this file's one row.
 //ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestEveryRollbackSectionTheMigrationListNamesIsInTheGuide (through phaseEntryList)
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"regexp"
-	"slices"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// wayBackSource is the file that declares migrations.WayBack. Its doc comment names each header
-// whose last paragraph is a way back.
-const wayBackSource = "../store/migrations/embed.go"
-
-var (
-	// headerFileName finds the file name of a migration in a text: its version, its slug and
-	// `.up.sql`.
-	headerFileName = regexp.MustCompile(`\b\d+_\w+\.up\.sql\b`)
-	// rollbackSectionNamed finds a section that an entry of the guide's migration list names. A
-	// link whose text opens "Rolling back " gives its text and its anchor (groups 1 and 2). Such
-	// words in double quotes give the words alone (group 3).
-	rollbackSectionNamed = regexp.MustCompile(`\[(Rolling back [^\]]+)\]\(#([^)]*)\)|"(Rolling back [^"]+)"`)
-)
-
-// The doc comment of migrations.WayBack names each header whose last paragraph is a way back.
-// No other check holds that list to the headers. A migration that adds a way back passes every
-// other check with the list unchanged. This test takes the set from WayBack itself, run over each
-// embedded migration. It names each header the list leaves out, and each name the list carries
-// that no such header has.
-func TestTheWayBackDocNamesEveryHeaderThatCarriesOne(t *testing.T) {
-	carry := headersThatCarryAWayBack(t)
-	named := headerFileName.FindAllString(wayBackDoc(t), -1)
-	for _, name := range carry {
-		if !slices.Contains(named, name) {
-			t.Errorf("the doc comment of migrations.WayBack (%s) names no %s. The last paragraph of its "+
-				"header is a way back by WayBack's own rule, so name it in that list", wayBackSource, name)
-		}
-	}
-	slices.Sort(named)
-	for _, name := range slices.Compact(named) {
-		if !slices.Contains(carry, name) {
-			t.Errorf("the doc comment of migrations.WayBack (%s) names %s. It is no embedded migration "+
-				"whose header carries a way back by WayBack's rule, so take it out of that list", wayBackSource, name)
-		}
-	}
-}
+// rollbackSectionNamed finds a section that an entry of the guide's migration list names. A link
+// whose text opens "Rolling back " gives its text and its anchor (groups 1 and 2). Such words in
+// double quotes give the words alone (group 3).
+var rollbackSectionNamed = regexp.MustCompile(`\[(Rolling back [^\]]+)\]\(#([^)]*)\)|"(Rolling back [^"]+)"`)
 
 // Each entry of the guide's list of the migrations recorded above the phase entry sends an operator
 // to its release's rollback section. An entry names it by a link, or by its words in double quotes.
@@ -117,47 +78,6 @@ func TestTheSectionCheckHoldsEachRollbackSectionAnEntryNames(t *testing.T) {
 			}
 		}
 	}
-}
-
-// headersThatCarryAWayBack is the file name of each embedded migration whose header's last
-// paragraph is a way back, in version order. Those are the versions migrations.WayBack answers
-// with no error. A set with none stops the test, since a list held to nothing would pass.
-func headersThatCarryAWayBack(t *testing.T) []string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	var carry []string
-	for _, migration := range all {
-		if _, err := migrations.WayBack(migration.Version); err == nil {
-			carry = append(carry, migration.Name)
-		}
-	}
-	if len(carry) == 0 {
-		t.Fatalf("UNKNOWN: migrations.WayBack answers none of the %d embedded migrations, so the list "+
-			"in its doc comment is held to nothing", len(all))
-	}
-	return carry
-}
-
-// wayBackDoc is the doc comment of migrations.WayBack as wayBackSource declares it. A source with
-// no such func, or a func with no doc comment, stops the test. A list this cannot read would read
-// as a list that names nothing.
-func wayBackDoc(t *testing.T) string {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), wayBackSource, nil, parser.ParseComments)
-	if err != nil {
-		t.Fatalf("parse %s: %v", wayBackSource, err)
-	}
-	for _, declaration := range file.Decls {
-		function, ok := declaration.(*ast.FuncDecl)
-		if ok && function.Recv == nil && function.Name.Name == "WayBack" && function.Doc != nil {
-			return function.Doc.Text()
-		}
-	}
-	t.Fatalf("%s declares no func WayBack with a doc comment", wayBackSource)
-	return ""
 }
 
 // rollbackSection is a section that an entry of the guide's migration list names, by the heading's

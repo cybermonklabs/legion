@@ -323,7 +323,7 @@ stats, the GitHub App helper
 docs its tests hold to the code (`packages/daemon/cmd/legion/config_example_test.go#stageShippedExample`,
 `packages/daemon/internal/config/controller_test.go#TestLoadControllerReadsTheShippedExample`,
 `packages/daemon/internal/config/kubernetes_test.go#operatorRoutePod`).
-It also names the forced-order step's script, packages/envoy/scripts/forced-order.sh,
+It also names the forced-order steps' script, packages/envoy/scripts/forced-order.sh,
 and the hooks under packages/envoy/internal/testnats/testdata/hooked that the script
 patches nats-server with.
 No bun_install and no skills/** - this job reads no page of skills/: the tests of this
