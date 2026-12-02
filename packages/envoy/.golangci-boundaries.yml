@@ -11,22 +11,20 @@
 #
 # Its one rule set so far: Dispatch's server (internal/dispatch and cmd/dispatch, not
 # cmd/dispatch-seed) imports no package under internal/ but its own and those of the allow list
-# below, and uses none of the bus client's raw NATS handles (dispatch://INFRA-7180,
-# dispatch://INFRA-7342). A file that imports a denied package or uses a raw handle is excluded,
-# under linters.exclusions.rules, by its path and by a text that names only those
-# packages or those handles, with the issue that removes them: a new denied import or a new raw
-# handle in an excluded file fails the step as it does in any other. Each pull request that
-# removes one of a file's packages or handles takes it out of that text, and deletes the exclusion
-# with the last one; golangci-lint warns of an exclusion that no finding matches (warn-unused
-# below).
-# dispatch://INFRA-7175 and dispatch://INFRA-7058 add their own rule sets to this file.
+# below, and uses none of the bus client's raw NATS handles. A file that imports a denied package
+# or uses a raw handle is excluded, under linters.exclusions.rules, by its path and by a text that
+# names only those packages or those handles, with the issue that removes them: a new denied
+# import or a new raw handle in an excluded file fails the step as it does in any other. Each pull
+# request that removes one of a file's packages or handles takes it out of that text, and deletes
+# the exclusion with the last one; golangci-lint warns of an exclusion that no finding matches
+# (warn-unused below). Other rule sets can be added to this file beside this one.
 #
-# Each rule names its own files here, not through the step's package patterns alone:
-# dispatch://INFRA-7373 widens those patterns to more of Dispatch's packages and adds rules of its
-# own, and a rule must keep to its files whatever packages the step loads. That holds for the
-# _test.go files too: the two rules here leave them out by their own file lists, depguard's files
-# and forbidigo's two scope exclusions below, so a later rule set that turns run.tests on keeps
-# them out of these two.
+# Each rule names its own files here, not through the step's package patterns alone: a later
+# change can widen those patterns to more of Dispatch's packages and add rules of its own, and a
+# rule must keep to its files whatever packages the step loads. That holds for the _test.go files
+# too: the two rules here leave them out by their own file lists, depguard's files and
+# forbidigo's two scope exclusions below, so a later rule set that turns run.tests on keeps them
+# out of these two.
 version: "2"
 
 run:

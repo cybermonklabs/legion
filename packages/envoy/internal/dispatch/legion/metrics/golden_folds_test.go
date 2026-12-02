@@ -160,8 +160,7 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 // 2026-09-28 removed, finds no number that moved. A cut that dropped the last value of a field in
 // its batch would change that history and fail it, and a control that removed no day would find
 // nothing to move and fail it too. At 10 and 100 a number that differs is the answer rather than
-// a fault, so the test logs each one, or that the batch is equal, and fails on none of them. The
-// answer is recorded in the issue's handoff.
+// a fault, so the test logs each one, or that the batch is equal, and fails on none of them.
 func TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports(t *testing.T) {
 	windows := readGoldenReports(t)
 	for _, batch := range []int{1, 10, 100} {
