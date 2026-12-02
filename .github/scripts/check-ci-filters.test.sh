@@ -114,6 +114,9 @@ def check(patterns):
         ("tools/go.sum", True),
         ("packages/envoy/internal/cipher/proxyrules/airlock.go", True),
         ("packages/dispatch/README.md", False),
+        # Code no model lists and no formal-models step reads: a change to it alone runs no model.
+        ("packages/envoy/cmd/listener/main.go", False),
+        ("packages/daemon/internal/workflow/engine.go", False),
     ):
         actual = rule.covers(path)
         bad |= actual != expected
