@@ -140,12 +140,19 @@ type runConfig struct {
 	copyMeta json.RawMessage
 	// replay is the replay's plan and roster under -source replay; nil under -source requests.
 	replay *replaySetup
+	// mixReplay is the saved mix's replay under -source mix (mix_replay.go), planned without the
+	// copy's own pools until the step reads them (prepareMix); nil under any other source.
+	mixReplay *mixSetup
 }
 
-// sourceName is the request source: the replay when the run has one, else the route mix.
+// sourceName is the request source: the replay or the saved mix when the run has one, else the
+// route mix.
 func (c runConfig) sourceName() string {
-	if c.replay != nil {
+	switch {
+	case c.replay != nil:
 		return sourceReplay
+	case c.mixReplay != nil:
+		return sourceMix
 	}
 	return sourceRequests
 }
@@ -206,8 +213,9 @@ func runLoad(args []string) error {
 	editorRate := fs.Float64("editor-rate", 2, "updates per second per editor")
 	editorDocs := fs.Int("editor-docs", 10, "documents the editors share: the first N seeded specs in key order")
 	copyMetaPath := fs.String("copy-meta", "", "JSON object file that describes the copy a foreign run measures, recorded verbatim in meta.json under copy")
-	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix) or "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go)")
+	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix), "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go) or "+sourceMix+" (a saved mix of loadgen mix-fetch on the copy of loadgen copy, mix_replay.go)")
 	rf := registerReplayFlags(fs)
+	mf := registerMixFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -225,8 +233,15 @@ func runLoad(args []string) error {
 		}
 	})
 	replay := *source == sourceReplay
-	if replay && given["schedule"] {
-		return fmt.Errorf("-schedule cannot be used with -source replay: a replay does not follow schedule factors")
+	fromMix := *source == sourceMix
+	if (replay || fromMix) && given["schedule"] {
+		return fmt.Errorf("-schedule cannot be used with -source %s: a replay does not follow schedule factors", *source)
+	}
+	var mixOnly []string
+	for _, name := range mixFlagNames() {
+		if given[name] {
+			mixOnly = append(mixOnly, "-"+name)
+		}
 	}
 	// bothSeeds: -seed names production's own seed beside the loop's, so the step drives both
 	// populations. -seed alone names the one population a step has always had.
@@ -282,8 +297,8 @@ func runLoad(args []string) error {
 	if err != nil {
 		return err
 	}
-	if !replay && *source != sourceRequests {
-		return fmt.Errorf("-source must be %s or %s, not %q", sourceRequests, sourceReplay, *source)
+	if !replay && !fromMix && *source != sourceRequests {
+		return fmt.Errorf("-source must be %s, %s or %s, not %q", sourceRequests, sourceReplay, sourceMix, *source)
 	}
 	switch {
 	case *events < 0 || !finite(*events):
@@ -294,6 +309,14 @@ func runLoad(args []string) error {
 		return fmt.Errorf("-source replay sends the replay alone: -events 0 and -requests 0 are required")
 	case replay && *sessions != -1:
 		return fmt.Errorf("-sessions does not apply to -source replay: -replay-roster sets the sessions")
+	case fromMix && (*events != 0 || *requests != 0):
+		return fmt.Errorf("-source mix sends the mix alone: -events 0 and -requests 0 are required")
+	case fromMix && (*sessions != -1 || given["live"]):
+		return fmt.Errorf("-sessions and -live do not apply to -source mix: the mix's sessions and sockets times -session-multiple set them")
+	case !fromMix && len(mixOnly) > 0:
+		return fmt.Errorf("%s applies only to -source mix", strings.Join(mixOnly, ", "))
+	case fromMix && (*loopSeedPath != "" || *editors > 0 || *mentionFrac > 0 || *restartAt > 0):
+		return fmt.Errorf("-source mix sends the mix alone: -loop-seed, -editors, -mention-frac and -restart-at do not apply")
 	case !replay && len(replayOnly) > 0:
 		return fmt.Errorf("%s applies only to -source replay", strings.Join(replayOnly, ", "))
 	case replay && *loopSeedPath != "":
@@ -319,7 +342,7 @@ func runLoad(args []string) error {
 		return fmt.Errorf("-loop-event-mix applies only with -loop-seed: it is the mix of the loop population, whose writes read records only the loop's own seed holds")
 	case *loopFactor < 0 || !finite(*loopFactor):
 		return fmt.Errorf("-loop-factor must be 0 or more, not %g", *loopFactor)
-	case !replay && *sessions < 1:
+	case !replay && !fromMix && *sessions < 1:
 		return fmt.Errorf("-sessions is required and must be at least 1")
 	case *human < 0 || *human > 1 || !finite(*human):
 		return fmt.Errorf("-human must be between 0 and 1")
@@ -372,7 +395,22 @@ func runLoad(args []string) error {
 	var sf seedFile
 	var loop *loopSeed
 	var rs *replaySetup
+	var ms *mixSetup
 	switch {
+	case fromMix:
+		// The mix and the copy record are read and the replay planned before the first
+		// connection; the copy's own pools are read once the stack is known (prepareMix).
+		o, err := mf.options(*rngSeed)
+		if err != nil {
+			return err
+		}
+		if ms, err = newMixSetup(o, mixPools{}); err != nil {
+			return err
+		}
+		if ms.sessions < 1 {
+			return fmt.Errorf("-mix %s at -mix-hour %s times -session-multiple %g registers no live session", o.mixPath, o.hour, o.sessions)
+		}
+		*sessions, *live = ms.sessions, ms.liveSockets
 	case replay:
 		// The window is the sub-window; the roster is the sessions; seed.json is not read.
 		o, err := rf.options(*rngSeed)
@@ -462,10 +500,11 @@ func runLoad(args []string) error {
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
 		cgroupRoot: cgroupCPURoot, xactInterval: *xactInterval,
 		// Fewer editors than documents edit only as many documents as there are editors.
-		editors:  editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
-		args:     recordedArgs(fs),
-		copyMeta: copyMeta,
-		replay:   rs,
+		editors:   editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
+		args:      recordedArgs(fs),
+		copyMeta:  copyMeta,
+		replay:    rs,
+		mixReplay: ms,
 	}, sf)
 }
 
@@ -725,7 +764,9 @@ type summary struct {
 	// loop's writes sent under -loop-seed (events.go loopRun): the requests of each class, which
 	// are not the writes, since a status change sends a reply and a resolve.
 	Replay *replayRecord `json:"replay,omitempty"`
-	Loop   *loopRun      `json:"loop,omitempty"`
+	// Mix is the saved mix's replay under -source mix (mix_replay_run.go mixRecord).
+	Mix  *mixRecord `json:"mix,omitempty"`
+	Loop *loopRun   `json:"loop,omitempty"`
 }
 
 // populationSummary is one population's share of a step: the seed its writes and reads were
@@ -876,6 +917,11 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	if cfg.mixReplay != nil {
+		if err := st.prepareMix(ctx); err != nil {
+			return err
+		}
+	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
 			return err
@@ -900,6 +946,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
 
 	live := st.startDashboard(ctx, dashURL, a)
+	// Part D's samplers and Part E's probe start here, inside the measured window's run, and
+	// stop below where hooks.stop is called, once the generators and the grace are done.
+	hooks := st.startWindowHooks(ctx)
 	// Each population's writes and reads are sent by generators of its own, from its own seed
 	// with its own mixes (newStep): one population under one seed, two under both. A replay
 	// sends the bundle's own writes in place of the route mix, and its step has the one
@@ -909,12 +958,19 @@ func execute(cfg runConfig, sf seedFile) error {
 		p.wr = newWriter(a, p.sf, p.loop, nonce, lg)
 		generators = append(generators, st.runEvents(ctx, p))
 		var done <-chan struct{}
-		if cfg.replay != nil {
+		switch {
+		case cfg.replay != nil:
 			p.reqs, done = st.runReplay(ctx, a)
-		} else {
+		case st.mix != nil:
+			p.reqs, done = st.runMix(ctx, a, p)
+		default:
 			p.reqs, done = st.runRequests(ctx, a, p)
 		}
 		generators = append(generators, done)
+	}
+	var mixSockets, mixMessages *sync.WaitGroup
+	if st.mix != nil {
+		mixSockets, mixMessages = st.startDocSockets(ctx), st.startMessages(ctx, a)
 	}
 	ed := st.startEditors(ctx)
 	pr := st.startProbes(ctx, ns.pulls)
@@ -937,14 +993,21 @@ func execute(cfg runConfig, sf seedFile) error {
 	if ed != nil {
 		ed.waitSchedules()
 	}
+	if mixMessages != nil {
+		mixMessages.Wait()
+	}
 	lg.Printf("generators done at %s; grace %s", time.Since(st.start).Round(time.Second), cfg.grace)
 	time.Sleep(cfg.grace)
+	hooks.stop()
 	pr.wait()
 	cancel()
 	if ed != nil {
 		ed.wait()
 	}
 	pr.waitSampler()
+	if mixSockets != nil {
+		mixSockets.Wait()
+	}
 	live.wait()
 	if st.restart != nil {
 		<-st.restart.done
@@ -1023,6 +1086,8 @@ type step struct {
 	restart *restarter
 	// replay is the replay's run state under -source replay.
 	replay *replayRun
+	// mix is the saved mix's replay state under -source mix.
+	mix *mixRun
 }
 
 // The populations a step can drive, as summary.json names them.
@@ -1105,8 +1170,11 @@ func newPopulation(name, seedPath string, sf seedFile, loop *loopSeed, mix event
 // one seed drives that one population at the step's whole rates, on streams 1 and 2, exactly as
 // it always has.
 func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
-	if cfg.replay != nil {
+	switch {
+	case cfg.replay != nil:
 		return newReplayStep(cfg, lg, nonce)
+	case cfg.mixReplay != nil:
+		return newMixStep(cfg, lg, nonce)
 	}
 	st := &step{cfg: cfg, sf: sf, lg: lg, nonce: nonce, ids: make([]string, cfg.sessions)}
 	for i := range st.ids {
@@ -1177,6 +1245,24 @@ func (st *step) ratePlan(base float64) []rateSegment {
 func (st *step) inWindow(t time.Time) bool { return inWindow(t, st.winStart, st.winEnd) }
 
 func inWindow(t, winStart, winEnd time.Time) bool { return !t.Before(winStart) && t.Before(winEnd) }
+
+// windowHooks are what runs beside the load over the measured window and stops after its grace:
+// the place Part D's samplers and Part E's access probe of dispatch://INFRA-7159's plan start, each
+// appending the function that stops it to stops. execute starts them as the generators start and
+// stops them once the generators and the grace are done, before the probes' last reads.
+type windowHooks struct {
+	stops []func()
+}
+
+// startWindowHooks starts the window's hooks; this build has none yet.
+func (st *step) startWindowHooks(ctx context.Context) *windowHooks { return &windowHooks{} }
+
+// stop stops each hook, in the order they started.
+func (h *windowHooks) stop() {
+	for _, stop := range h.stops {
+		stop()
+	}
+}
 
 // dashboard is the step's dashboard streams, live sockets or SSE streams (probeDashboard), the
 // event frames of theirs that arrived in the window, and the routes a reconnect's refetch issues.
@@ -1524,6 +1610,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		}
 	}
 	readCtx, readCancel := context.WithTimeout(context.Background(), time.Minute)
+	if st.mix != nil {
+		markers = append(markers, st.mix.markers()...)
+	}
 	commits, commitsErr := readCommits(readCtx, cfg.ep.pg, st.nonce, markers)
 	readCancel()
 	watcherCount := map[string]int{}
@@ -1639,6 +1728,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	if st.replay != nil {
 		sum.Replay = st.replay.record(ss, durS)
 	}
+	if st.mix != nil {
+		sum.Mix = st.mix.record(reqs, commits, frames, cfg.live)
+	}
 	return sum
 }
 
@@ -1661,6 +1753,9 @@ func (st *step) paceTargets() paceTargets {
 	for _, p := range st.pops {
 		t.requests = t.requests || p.requests > 0
 		t.events = t.events || p.events > 0
+	}
+	if st.mix != nil && st.mix.setup.totalPerSecond() > 0 {
+		t.requests = true
 	}
 	if st.replay != nil && len(st.replay.setup.plan.Actions) > 0 {
 		t.requests = true
