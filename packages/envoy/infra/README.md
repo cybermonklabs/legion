@@ -4048,7 +4048,7 @@ This static user lasts until the cutover to the auth service's callout, which re
 
 `create` creates every copied bucket that is missing (or each `--bucket`), with its configuration
 (file storage, `--replicas` copies or else `ENVOY_NATS_REPLICAS`, each 1 to 5 and refused with exit
-2 outside it, and the session bucket's 5 minutes, the known sessions' 30 days and the CI state's 7
+2 outside it, and the session bucket's 2 hours, the known sessions' 30 days and the CI state's 7
 days of age), and leaves a bucket that exists as it is. It reads each named bucket first: a read
 the server does not answer fails the run with exit 1, and when every bucket exists it prints
 `every bucket named exists (<buckets>): nothing to create, so no writer proof is taken` and exits 0
