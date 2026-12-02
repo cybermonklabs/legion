@@ -750,7 +750,8 @@ jobs:
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
-        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
+        # This job samples every 1 s, not every 200 ms (the note the why line above names says why).
+        env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}", ROUND_TRIPS_EVERY: 1s }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # Run the tests that need a real NATS image, as selected by the natslive tag.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-natslive-step-runs

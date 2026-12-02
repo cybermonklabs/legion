@@ -3643,7 +3643,10 @@ size" runs the four on it. Its 3 minutes bound the seconds a server takes to sta
 
 "Time round trips to the idle service and start the round-trip probe" builds the probe and measures each Postgres service before the tests start.
 It measures the published `localhost` port the tests use and the direct container address, so their difference can show the cost of the published port's proxy.
-It then starts one sampler per service, with a round trip on each path every 200 ms.
+It then starts one sampler per service, with a round trip on each path every 200 ms, or every 1 s in the `natslive` job.
+The plan of dispatch://INFRA-6315 (its I6) gives a job a 1 s sampler when the job's wall at the instrument's commit, less the dispatched modes' `mixed` control, exceeds the wall of main's own run by more than the job's published spread.
+In that issue's runs at main `cef0916a410e`, `natslive` took 270 and 282 s so (runs 46978587780 and 46978594155) against 221 s in main's own run 46921923837, and its spread is 10.8 s.
+`alone` read so too, at 570 and 601 s against 547 s, but it runs no sampler outside the mode `sample-alone`.
 "Report the round trips" runs even if a test failed, stops the samplers, and prints their summaries and the file row counts.
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
