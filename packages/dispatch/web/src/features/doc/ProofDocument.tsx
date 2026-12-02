@@ -485,6 +485,15 @@ export function ProofDocument({
     )
   );
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
+  // Whether the document is drawn: set as it is drawn and cleared as it goes, as `ArtifactHeader`'s
+  // `drawn` is, so a name whose read is in only after the reader left (`nameOnceRead`) reads it.
+  const drawn = useRef(false);
+  useEffect(() => {
+    drawn.current = true;
+    return () => {
+      drawn.current = false;
+    };
+  }, []);
   /**
    * Inside `NoTooltips`, the new issue page's opened document (decisions 223, 245 and 362), what a
    * named version does once its write lands, in place of closing the dialog at once: it reads the
@@ -492,10 +501,13 @@ export function ProofDocument({
    * once that read is in, so the dialog's close gives the focus back to its opener, "Name
    * version", once and never sooner. `onSuccess` returns this, so the write stays pending until
    * then: Save and the text box stay busy, and a press in between sends nothing. The version
-   * just made opens as it does on today's page, as the dialog closes.
+   * just made opens as it does on today's page, as the dialog closes. A read that is in once the
+   * document is no longer drawn closes nothing and opens nothing: the reader has left the
+   * document, and the version's address would take them back to it.
    */
   const nameOnceRead = async (created: Version | null): Promise<void> => {
     await queryClient.invalidateQueries({ exact: true, queryKey: ["artifact", artifact.id] });
+    if (!drawn.current) return;
     setIsNameDialogOpen(false);
     if (created !== null) onVersionChange(created.number);
   };

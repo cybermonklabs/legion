@@ -1,8 +1,10 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import { MemoryRouter } from "react-router-dom";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
@@ -14,13 +16,17 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, Ask, IssueDetails, IssueReferenceSummary, Version } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
+import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
+import { DocumentRuntime } from "./runtime";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -215,6 +221,81 @@ test("a read of the document asked before a version is named does not take the v
     getArtifact.mockRestore();
     createArtifactVersion.mockRestore();
     view.unmount();
+  }
+});
+
+// Inside `NoTooltips`, the new issue page's opened document, a named version opens once the read
+// of the document after its write is in (`nameOnceRead`). A reader who leaves the document while
+// that read is out has moved on, and the read that settles once the document is gone opens no
+// version, which would take the reader back to the document.
+test("a version named inside NoTooltips opens nothing when its read settles after the document is gone", async () => {
+  const user = userEvent.setup();
+  const named: Version = {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-10T00:00:00Z",
+    named: true,
+    number: 1,
+    summary: "Settled the rollout",
+  };
+  const write = Promise.withResolvers<Version>();
+  const reread = Promise.withResolvers<Artifact>();
+  const createArtifactVersion = spyOn(api, "createArtifactVersion").mockReturnValue(write.promise);
+  const getArtifact = spyOn(api, "getArtifact")
+    .mockResolvedValueOnce(artifact)
+    .mockReturnValueOnce(reread.promise);
+  const toolbar: { current: DocumentToolbar | undefined } = { current: undefined };
+  const opened: (number | null)[] = [];
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  // The document's own client, nested in the one `renderWithQueries` gives, is the one it reads.
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <QueryClientProvider client={createQueryClient()}>
+        <DocumentRuntime.Provider value={fake.runtime}>
+          <NoTooltips>
+            <ProofDocument
+              artifact={artifact}
+              highlight={undefined}
+              isClosed={false}
+              onToolbarChange={(next) => {
+                toolbar.current = next;
+              }}
+              onVersionChange={(version) => opened.push(version)}
+              owner={{ key: "CORE-1", kind: "issue" }}
+              showDiff={false}
+              surface="page"
+              user={{ event_head: "0", kind: "user", login: "alice" }}
+              version={undefined}
+            />
+          </NoTooltips>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  let drawn = true;
+  try {
+    act(() => toolbar.current?.requestNamedVersion());
+    const dialog = await screen.findByRole("dialog", { name: "Name this version" });
+    await user.click(within(dialog).getByLabelText("What changed?"));
+    await user.paste("Settled the rollout");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(createArtifactVersion).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      write.resolve(named);
+      await settle();
+    });
+    // The write has landed, and the read of the document after it is out.
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledTimes(2));
+    view.unmount();
+    drawn = false;
+    await act(async () => {
+      reread.resolve({ ...artifact, versions: [named] });
+      await settle();
+    });
+    expect(opened, "the version opened after the document was gone").toEqual([]);
+  } finally {
+    getArtifact.mockRestore();
+    createArtifactVersion.mockRestore();
+    if (drawn) view.unmount();
   }
 });
 
