@@ -369,10 +369,10 @@ export function DecisionCard({
         <Dot />
       </span>
     );
-  // The heading's basis is the larger of 20rem and half the row, and the end (the kind, the
-  // author and the time) keeps its own width up to three quarters of the row, so the end stands
-  // beside the heading only where the heading keeps both, and otherwise wraps to the next line at
-  // the heading's left edge. In a card narrower than 32rem by its own box
+  // The heading's basis is 20rem and it grows, and the end (the kind, the author and the time)
+  // keeps its own width up to three quarters of the row, so the end stands beside the heading
+  // only where the heading keeps 20rem, and otherwise wraps to the next line at the heading's
+  // left edge. In a card narrower than 32rem by its own box
   // (`@container/decision-card`, never the window) - today's comments margin at 384 px, a phone -
   // the heading takes the whole line and each part of the end moves to a line of its own before
   // it gives up width, as the ask body's first line does (`firstLineEnd` in
@@ -388,7 +388,7 @@ export function DecisionCard({
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
-            className={`min-w-0 basis-[max(20rem,50%)] grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
+            className={`min-w-0 basis-80 grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
           >
             {paths.decision === undefined ? (
               heading.node

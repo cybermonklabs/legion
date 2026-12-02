@@ -1,8 +1,8 @@
 /** The decision card's first line, read across the window's widths on each surface that draws an
  *  agent's decision (dispatch://INFRA-6749): from 32rem of card the heading stands beside the end
- *  (the kind, the author where the surface draws one, and the time) only where it keeps 20rem and
- *  half its row, and otherwise takes the whole row with the end on the next line from its left
- *  edge; under 32rem the line is main's, the heading on its own line and the end under it. These
+ *  (the kind, the author where the surface draws one, and the time) only where it keeps 20rem,
+ *  and otherwise takes the whole row with the end on the next line from its left edge; under
+ *  32rem the line is main's, the heading on its own line and the end under it. These
  *  rows need the real server: the decision's tie to the statement it shapes is the server's to
  *  index (`awaitDecisions` waits for it), and Dashboard draws the decision only because the
  *  server reads it as waiting on the reader's review, as the Decisions tab and the comments margin
@@ -244,7 +244,7 @@ function px(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-/** Whether two boxes share more than half a pixel each way. */
+/** Whether two boxes share more than 0.5 px each way. */
 function overlaps(one: Box, two: Box): boolean {
   return (
     Math.min(one.right, two.right) - Math.max(one.left, two.left) > 0.5 &&
@@ -298,10 +298,6 @@ function judge(surface: Surface, window: number, read: FirstLine | { readonly mi
       heading,
       `${said}: beside the end the heading keeps less than 20rem`
     ).toBeGreaterThanOrEqual(HEADING_FLOOR - 0.5);
-    expect(
-      heading,
-      `${said}: beside the end the heading keeps less than half its row`
-    ).toBeGreaterThanOrEqual(row / 2 - 0.5);
     expect(
       Math.abs(read.end.top - read.heading.top),
       `${said}: beside the heading the end does not stand on its first line`
@@ -443,7 +439,7 @@ async function stepAtRow(
 }
 
 /** Today's Dashboard of the seeded issue, and the decision's card in its list of what waits,
- *  whose end names the seed's author. */
+ *  whose end names the decision's kind and the seed's author. */
 async function dashboardToday(page: Page, seeded: Seeded): Promise<Locator> {
   await page.goto(`/issues/${seeded.key}/dashboard`);
   const panel = page.locator("#issue-dashboard-panel");
@@ -454,8 +450,13 @@ async function dashboardToday(page: Page, seeded: Seeded): Promise<Locator> {
 
 async function decisionOnDashboard(root: Locator, seeded: Seeded): Promise<Locator> {
   const card = itemOf(waitingOf(root), { id: seeded.id, kind: "decision" }).locator(CARD);
+  const end = card.locator("h3 + p");
   await expect(
-    card.locator("h3 + p"),
+    end,
+    `the decision card's end does not name the kind "${DECISION_KIND_WORDS.agent}"`
+  ).toContainText(DECISION_KIND_WORDS.agent);
+  await expect(
+    end,
     `the decision card's end does not name the seed's author "${seeded.author}"`
   ).toContainText(seeded.author);
   return card;
@@ -509,19 +510,20 @@ async function openReviewPanel(page: Page, at: string): Promise<void> {
   );
 }
 
-// The author's name is the end's longest part: beside it, main's heading kept only what the end
-// left (`flex-1` against an end that does not shrink), well under 20rem in a card of 512 to 640
-// px. Each width must give the heading 20rem and half its row beside the end, or the whole row
-// with the end under it, on today's Dashboard and on the new page's.
+// On Dashboard the end reads "Agent's decision · Author unknown" and the time on this main,
+// because the read Dashboard draws names no author. Beside it, main's heading kept only what the
+// end left (`flex-1` against an end that does not shrink), 242 px of a 546 px row. Each width
+// must give the heading 20rem beside the end, or the whole row with the end under it, on today's
+// Dashboard and on the new page's.
 // SLOW(>=2s): seed a decision the server indexes, then read Dashboard at 26 widths on two pages.
-test("on Dashboard the decision card's heading keeps 20rem and half its row beside a long author's end, or takes the row", async ({
+test("on Dashboard the decision card's heading keeps 20rem beside its end, or takes the row", async ({
   page,
 }) => {
   const seeded = await seed();
   await test.step("today's page", async () => {
     await page.setViewportSize(viewportAt(SWEEP[0]));
     const card = await dashboardToday(page, seeded);
-    await sweep(page, { author: seeded.author, card, name: "dashboard-today", row: "long-author" });
+    await sweep(page, { author: seeded.author, card, name: "dashboard-today", row: "dashboard" });
   });
   await test.step("the new issue page", async () => {
     await withIssuePage(page.context(), READER);
@@ -530,14 +532,14 @@ test("on Dashboard the decision card's heading keeps 20rem and half its row besi
     const root = issuePage(page);
     await expect(waitingOf(root), "the new page draws no Dashboard").toBeVisible();
     const card = await decisionOnDashboard(root, seeded);
-    await sweep(page, { author: seeded.author, card, name: "dashboard-new", row: "long-author" });
+    await sweep(page, { author: seeded.author, card, name: "dashboard-new", row: "dashboard" });
   });
 });
 
 // The Decisions tab draws no author, so its end is the kind and the time alone: at a 640 px row
-// the heading keeps both 20rem and half the row beside it, and the end must not wrap there. The
-// tab's column is not capped: it is the window less the shell's padding under 1280 px, and what
-// the sidebar and the margin leave from there, so some window width gives a 640 px row.
+// the heading keeps 20rem beside it, and the end must not wrap there. The tab's column is not
+// capped: it is the window less the shell's padding under 1280 px, and what the sidebar and the
+// margin leave from there, so some window width gives a 640 px row.
 // SLOW(>=2s): seed a decision the server indexes, then read the tab at 26 widths and halve to 640.
 test("on today's Decisions tab the decision card's heading and end share one line at a 640 px row", async ({
   page,
@@ -565,7 +567,7 @@ test("on today's Decisions tab the decision card's heading and end share one lin
 // widest, 60 % of the window, it gives the card more than 512 px from 1280 px up, and its sheet
 // under 1280 px gives the card the window less its padding. Each width must keep the rule there.
 // SLOW(>=2s): seed a decision the server indexes, then widen the margin and read it at 26 widths.
-test("in today's comments margin the decision card's heading keeps 20rem and half its row beside its end, or takes the row", async ({
+test("in today's comments margin the decision card's heading keeps 20rem beside its end, or takes the row", async ({
   page,
 }) => {
   const seeded = await seed();
