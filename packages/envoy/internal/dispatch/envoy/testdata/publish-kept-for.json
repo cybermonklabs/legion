@@ -1,14 +1,14 @@
 {
-  "event_id": "c07dd126897e44efe9277002a5f785c7",
+  "event_id": "662a572c8a7556e84798498bd4edc3d3",
   "source": "dispatch",
-  "source_event_id": "e0d994ff97f124795e497aae2463dec5",
+  "source_event_id": "307be6fbbc57b4c6ff30a295859006da",
   "topic": "notifications.role.fixture-vacant",
   "dedupe_key": "publish.fixture-keep",
-  "issued_at": 1796183433513,
+  "issued_at": 1796250110944,
   "payload_summary": "For the next fixture role holder",
-  "trace_id": "20ff5ad6f5cdeaa691fbb6d39342d3ec",
+  "trace_id": "df3769ef2b07bfc9888ac44e8478dc62",
   "kept": true,
   "kept_reason": "unclaimed",
-  "kept_until": 1796194233514,
+  "kept_until": 1796260910945,
   "warnings": ["fixture-vacant is the old form of _.fixture-vacant; name _.fixture-vacant"]
 }

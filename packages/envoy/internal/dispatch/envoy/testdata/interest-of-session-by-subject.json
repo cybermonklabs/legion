@@ -3,6 +3,6 @@
   "machine_id": "fixture-listener",
   "dir": "",
   "topics": ["notifications.dispatch.issue.T-1.\u003e"],
-  "updated_at": 1796183433328,
-  "last_seen": 1796183433329
+  "updated_at": 1796250110736,
+  "last_seen": 1796250110736
 }

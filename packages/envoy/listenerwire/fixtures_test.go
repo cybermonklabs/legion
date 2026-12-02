@@ -48,15 +48,15 @@ func TestTheListenerFixturesDecodeIntoTheWireTypes(t *testing.T) {
 		t.Errorf("sessions by ids = %+v, want only %s and %s", sessions, a, b)
 	}
 
-	interests := decodeListenerFixture[[]listenerwire.InterestRow](t, "interests-by-topic.json")
+	interests := decodeListenerFixture[[]listenerwire.InterestRow](t, "interests-by-subject.json")
 	if len(interests) != 2 || interests[0].SessionID != a || interests[1].SessionID != b ||
 		!slices.Equal(interests[0].Topics, []string{aTopic}) || !slices.Equal(interests[1].Topics, []string{bTopic}) {
-		t.Errorf("interests by topic = %+v, want only %s with %s and %s with %s", interests, a, aTopic, b, bTopic)
+		t.Errorf("interests by subject = %+v, want only %s with %s and %s with %s", interests, a, aTopic, b, bTopic)
 	}
 
-	interest := decodeListenerFixture[listenerwire.InterestRow](t, "interest-of-session-by-topic.json")
+	interest := decodeListenerFixture[listenerwire.InterestRow](t, "interest-of-session-by-subject.json")
 	if interest.SessionID != a || !slices.Equal(interest.Topics, []string{aTopic}) {
-		t.Errorf("interest by session and topic = %+v, want only %s with %s", interest, a, aTopic)
+		t.Errorf("interest by session and subject = %+v, want only %s with %s", interest, a, aTopic)
 	}
 
 	kept := decodeListenerFixture[listenerwire.PublishResponse](t, "publish-kept-for.json")

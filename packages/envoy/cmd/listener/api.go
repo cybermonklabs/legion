@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -2222,31 +2221,13 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 	return row
 }
 
-// literalInterestSubject reports whether topic names one NATS subject, not a wildcard filter.
-func literalInterestSubject(topic string) bool {
-	return bus.CheckFilterSubject(topic) == nil && !hasWildcardToken(topic)
-}
-
-// matchingInterestTopics keeps the stored spelling and order of the patterns that match subject
-// in any of their forms. It leaves the stored slice untouched and returns an empty slice on no match.
-func matchingInterestTopics(topics []string, subject string) []string {
-	tokens := strings.Split(subject, ".")
-	matched := []string{}
-	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.MatchTokens(form, tokens) }) {
-			matched = append(matched, topic)
-		}
-	}
-	return matched
-}
-
 // adminInterestsHandler lists, reads and removes persisted interests. Each row a GET answers
-// carries its session's last heartbeat (interestRowFor). GET /v1/interests/ with a `subject`
-// lists the full rows whose topics match that subject in either name form, stopped rows included
-// (store.Registry.ListMatching). On either GET, `topic` instead narrows each row to its topics
-// matching one literal subject; the list omits rows with no match. A request may not combine
-// `topic` with `subject`, or name an empty or nonliteral topic. The list refuses while the
-// interest copy is refilling, with either filter or neither. GET /v1/interests/<session_id>
+// carries its session's last heartbeat (interestRowFor). On either GET, a non-empty `subject`
+// narrows each row to the topics that would deliver a message published on that subject
+// (store.MatchingTopics). The list finds candidate rows, stopped rows included, with
+// store.Registry.ListMatching and omits rows with no matching topics. A single-session read
+// with no matching topic answers with an empty topics array. The list refuses while the
+// interest copy is refilling, with or without a filter. GET /v1/interests/<session_id>
 // reads within sendRequestBudget of the request's own context: a cache miss is read through to
 // the bucket, whose word that the key is absent is a 404. A record this build cannot decode is
 // the 500 writeInterestRecordUnreadable writes, and a read that did not answer is the
@@ -2271,34 +2252,16 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 			refusal.write(w)
 			return
 		}
-		var topic, subject string
+		var subject string
 		if r.Method == http.MethodGet {
-			query := r.URL.Query()
-			subject = query.Get("subject")
-			if query.Has("topic") {
-				if query.Has("subject") {
-					writeJSONError(w, http.StatusBadRequest, "topic and subject cannot be used together", "topic", "subject")
-					return
-				}
-				topic = strings.TrimSpace(query.Get("topic"))
-				if !literalInterestSubject(topic) {
-					writeJSONError(w, http.StatusBadRequest, "topic must name one literal subject", "topic")
-					return
-				}
-			}
+			subject = r.URL.Query().Get("subject")
 		}
 		if sessionID == "" {
 			if r.Method != http.MethodGet {
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			var items []store.Interest
-			var err error
-			if topic == "" {
-				items, err = registry.ListMatching(subject)
-			} else {
-				items, err = registry.ListFollowing(topic)
-			}
+			items, err := registry.ListMatching(subject)
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
 				return
@@ -2309,8 +2272,8 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
 			for _, item := range items {
-				if topic != "" {
-					item.Topics = matchingInterestTopics(item.Topics, topic)
+				if subject != "" {
+					item.Topics = store.MatchingTopics(item.Topics, subject)
 					if len(item.Topics) == 0 {
 						continue
 					}
@@ -2341,8 +2304,8 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 				return
 			}
 			item.Topics = edgeScopeOf(r, repositories).topics(sessionID, item.Topics)
-			if topic != "" {
-				item.Topics = matchingInterestTopics(item.Topics, topic)
+			if subject != "" {
+				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
 			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
 		case http.MethodDelete:

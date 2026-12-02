@@ -15,8 +15,8 @@
       "notifications.team.fixture-a.\u003e"
     ],
     "roles": [],
-    "updated_at": 1796183433329,
-    "last_seen": 1796183433329,
+    "updated_at": 1796250110736,
+    "last_seen": 1796250110736,
     "delivery": "consumer"
   },
   {
@@ -31,8 +31,8 @@
     "self_subscribed": false,
     "topics": ["notifications.agent.ses_fixture_b", "notifications.dispatch.issue.*.marker"],
     "roles": [],
-    "updated_at": 1796183433360,
-    "last_seen": 1796183433360,
+    "updated_at": 1796250110780,
+    "last_seen": 1796250110780,
     "delivery": "consumer"
   }
 ]

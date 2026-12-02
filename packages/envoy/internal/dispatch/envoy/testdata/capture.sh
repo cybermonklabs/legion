@@ -120,9 +120,15 @@ subject=notifications.dispatch.issue.T-1.marker
 a_topic='notifications.dispatch.issue.T-1.>'
 # T is too short for a project key. B uses a different filter that still matches T-1.marker.
 b_topic='notifications.dispatch.issue.*.marker'
-register "$A" "$a_topic" 'notifications.team.fixture-a.>'
+a_unrelated_topic='notifications.team.fixture-a.>'
+register "$A" "$a_topic" "$a_unrelated_topic"
 register "$B" "$b_topic"
 register "$C" 'notifications.team.fixture-c.>'
+
+curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
+  "$listener_url/v1/interests/$A" -o "$work/interest-of-session.json" || fail "read the whole interest for $A"
+jq -e --arg a "$A" --arg topic "$a_unrelated_topic" '.session_id == $a and (.topics | index($topic) != null)' \
+  "$work/interest-of-session.json" >/dev/null || fail "expected $A to also follow $a_unrelated_topic"
 
 curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
   "$listener_url/v1/sessions?ids=$A,$B" -o "$work/sessions-by-ids.json" || fail 'capture sessions-by-ids.json'
@@ -130,15 +136,15 @@ jq -e --arg a "$A" --arg b "$B" 'map(.session_id) | sort == [$a, $b]' "$work/ses
   || fail "sessions-by-ids.json: expected exactly $A and $B"
 
 curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
-  "$listener_url/v1/interests/?topic=$subject" -o "$work/interests-by-topic.json" || fail 'capture interests-by-topic.json'
+  "$listener_url/v1/interests/?subject=$subject" -o "$work/interests-by-subject.json" || fail 'capture interests-by-subject.json'
 jq -e --arg a "$A" --arg b "$B" --arg at "$a_topic" --arg bt "$b_topic" \
-  'map([.session_id, .topics]) | sort == [[$a, [$at]], [$b, [$bt]]]' "$work/interests-by-topic.json" >/dev/null \
-  || fail "interests-by-topic.json: expected exactly $A and $B with only their matching topics"
+  'map([.session_id, .topics]) | sort == [[$a, [$at]], [$b, [$bt]]]' "$work/interests-by-subject.json" >/dev/null \
+  || fail "interests-by-subject.json: expected exactly $A and $B with only their matching topics"
 
 curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
-  "$listener_url/v1/interests/$A?topic=$subject" -o "$work/interest-of-session-by-topic.json" || fail 'capture interest-of-session-by-topic.json'
+  "$listener_url/v1/interests/$A?subject=$subject" -o "$work/interest-of-session-by-subject.json" || fail 'capture interest-of-session-by-subject.json'
 jq -e --arg a "$A" --arg topic "$a_topic" '.session_id == $a and .topics == [$topic]' \
-  "$work/interest-of-session-by-topic.json" >/dev/null || fail "interest-of-session-by-topic.json: expected $A with only $a_topic"
+  "$work/interest-of-session-by-subject.json" >/dev/null || fail "interest-of-session-by-subject.json: expected $A with only $a_topic"
 
 publish='{"topic":"notifications.role.fixture-vacant","message":"For the next fixture role holder","source":"dispatch","idempotency_key":"fixture-keep","keep_for":"3h"}'
 captured_at=$(jq -n 'now * 1000 | floor')
@@ -157,6 +163,6 @@ jq -e '.expected | index("keep_for") != null' "$work/publish-kept-for-refused.js
   || fail 'publish-kept-for-refused.json: expected keep_for in expected'
 
 mkdir -p -- "$out"
-cp -- "$work/sessions-by-ids.json" "$work/interests-by-topic.json" "$work/interest-of-session-by-topic.json" \
+cp -- "$work/sessions-by-ids.json" "$work/interests-by-subject.json" "$work/interest-of-session-by-subject.json" \
   "$work/publish-kept-for.json" "$work/publish-kept-for-refused.json" "$out/"
 printf 'capture: wrote five verified listener responses to %s (publish %s, refusal %s)\n' "$out" "$kept" "$refused"

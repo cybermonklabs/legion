@@ -5,12 +5,13 @@ These JSON bodies are the bytes a real listener returned, not answers written fo
 | File | What the listener answered |
 | --- | --- |
 | `sessions-by-ids.json` | Only sessions A and B; registered session C is not requested. |
-| `interests-by-topic.json` | A and B each get only their topic that matches `notifications.dispatch.issue.T-1.marker`. C has no match. |
-| `interest-of-session-by-topic.json` | Only A's row, with only its matching topic. |
+| `interests-by-subject.json` | A and B each get only their topic that matches `notifications.dispatch.issue.T-1.marker`. C has no match. |
+| `interest-of-session-by-subject.json` | Only A's row, with only its matching topic. |
 | `publish-kept-for.json` | `202`: Dispatch's verified principal publishes to a vacant role, and `kept_until` is about three hours after capture. |
 | `publish-kept-for-refused.json` | `403`: the same request with only the listener's shared token names `keep_for` in `expected`. |
 
 The capture starts NATS, a development OIDC issuer and the listener on loopback ports chosen by the kernel. It registers `ses_fixture_a` with `notifications.dispatch.issue.T-1.>` and an unrelated team topic, `ses_fixture_b` with `notifications.dispatch.issue.*.marker`, and `ses_fixture_c` with only an unrelated team topic. B uses `*` in the issue-key position because `T` is too short to be a Dispatch project key.
+Before capturing the filtered reads, the script checks that A's unfiltered interest row includes its unrelated team topic.
 
 ## Recreate the fixtures
 
@@ -44,10 +45,10 @@ curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
   "$listener_url/v1/sessions?ids=$A,$B" -o "$work/sessions-by-ids.json" || fail 'capture sessions-by-ids.json'
 
 curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
-  "$listener_url/v1/interests/?topic=$subject" -o "$work/interests-by-topic.json" || fail 'capture interests-by-topic.json'
+  "$listener_url/v1/interests/?subject=$subject" -o "$work/interests-by-subject.json" || fail 'capture interests-by-subject.json'
 
 curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
-  "$listener_url/v1/interests/$A?topic=$subject" -o "$work/interest-of-session-by-topic.json" || fail 'capture interest-of-session-by-topic.json'
+  "$listener_url/v1/interests/$A?subject=$subject" -o "$work/interest-of-session-by-subject.json" || fail 'capture interest-of-session-by-subject.json'
 
 kept=$(curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/dispatch.header" -H 'Content-Type: application/json' \
   --data "$publish" "$listener_url/v1/messages/publish" -o "$work/publish-kept-for.json" -w '%{http_code}') || fail "publish-kept-for.json: expected 202, got $kept"

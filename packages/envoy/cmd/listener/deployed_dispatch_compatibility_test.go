@@ -13,13 +13,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestDeployedDispatchRequestsKeepTodaysAnswers checks that requests without the new fields
-// still get whole rows, the same role refusals and the same one-hour expiry notices.
+// TestDeployedDispatchRequestsKeepTodaysAnswers checks that unfiltered reads still get whole
+// rows, the filtered list gives the same subscribers, and role refusals and one-hour expiry
+// notices do not change.
 func TestDeployedDispatchRequestsKeepTodaysAnswers(t *testing.T) {
 	t.Parallel()
 	t.Run("session and interest reads", checkDeployedDispatchReads)
@@ -30,13 +32,15 @@ func TestDeployedDispatchRequestsKeepTodaysAnswers(t *testing.T) {
 // calls them, with live and unresponsive sessions and a stopped interest that still has topics.
 func checkDeployedDispatchReads(t *testing.T) {
 	const (
-		liveA   = "ses_a_live"
-		stalled = "ses_b_stalled"
-		stopped = "ses_c_stopped"
-		liveZ   = "ses_z_live"
-		machine = "test-machine"
-		legacy  = "notifications.dispatch.issue.TEST-1"
-		project = "notifications.dispatch.issue.TEST.TEST-1"
+		liveA    = "ses_a_live"
+		stalled  = "ses_b_stalled"
+		stopped  = "ses_c_stopped"
+		liveZ    = "ses_z_live"
+		machine  = "test-machine"
+		legacy   = "notifications.dispatch.issue.TEST-1"
+		project  = "notifications.dispatch.issue.TEST.TEST-1"
+		wildcard = "notifications.dispatch.issue.*.marker"
+		broad    = "notifications.dispatch.>"
 	)
 	d, clock := stalledSessionsRig(t)
 	register(t, d, "ses_gone", session.SessionEntry{MachineID: machine})
@@ -47,10 +51,10 @@ func checkDeployedDispatchReads(t *testing.T) {
 	liveZAt := register(t, d, liveZ, session.SessionEntry{MachineID: machine})
 
 	interests := []listenerwire.InterestRow{
-		{Interest: listenerwire.Interest{SessionID: liveA, MachineID: machine, Dir: "/work/a", Topics: []string{project + ".>", "notifications.team.side.>"}, UpdatedAt: liveAAt}, LastSeen: liveAAt},
+		{Interest: listenerwire.Interest{SessionID: liveA, MachineID: machine, Dir: "/work/a", Topics: []string{project + ".>", legacy + ".>", "notifications.team.side.>"}, UpdatedAt: liveAAt}, LastSeen: liveAAt},
 		{Interest: listenerwire.Interest{SessionID: stalled, MachineID: machine, Topics: []string{"notifications.team.stalled.>"}, UpdatedAt: stalledAt}, LastSeen: stalledAt},
 		{Interest: listenerwire.Interest{SessionID: stopped, Stopped: true, Topics: []string{legacy + ".>", "notifications.team.stopped.>"}, UpdatedAt: stalledAt}},
-		{Interest: listenerwire.Interest{SessionID: liveZ, MachineID: machine, Topics: []string{"notifications.team.other.>"}, UpdatedAt: liveZAt}, LastSeen: liveZAt},
+		{Interest: listenerwire.Interest{SessionID: liveZ, MachineID: machine, Topics: []string{wildcard, "notifications.team.other.>", broad}, UpdatedAt: liveZAt}, LastSeen: liveZAt},
 	}
 	kv := rawInterestBucket(t, d.client)
 	for _, row := range interests {
@@ -72,19 +76,50 @@ func checkDeployedDispatchReads(t *testing.T) {
 		routes.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		return response.Result()
 	}
-	for _, tc := range []struct {
-		path string
-		want []listenerwire.InterestRow
-	}{
-		{"/v1/interests/", interests},
-		{"/v1/interests/?subject=" + url.QueryEscape(legacy+".marker"), []listenerwire.InterestRow{interests[0], interests[2]}},
-	} {
-		got := readFilteredQuery[[]listenerwire.InterestRow](t, get(tc.path), tc.path, http.StatusOK)
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("GET %s = %+v, want whole rows %+v", tc.path, got, tc.want)
-		}
+	const route = "/v1/interests/"
+	whole := readFilteredQuery[[]listenerwire.InterestRow](t, get(route), route, http.StatusOK)
+	if !reflect.DeepEqual(whole, interests) {
+		t.Errorf("GET %s = %+v, want whole rows %+v", route, whole, interests)
 	}
-	path := "/v1/interests/" + liveA
+
+	path := route + "?subject=" + url.QueryEscape(legacy+subscriberSubjectSuffix)
+	narrowed := readFilteredQuery[[]listenerwire.InterestRow](t, get(path), path, http.StatusOK)
+	want := []listenerwire.InterestRow{interests[0], interests[2], interests[3]}
+	want[0].Topics = []string{project + ".>", legacy + ".>"}
+	want[1].Topics = []string{legacy + ".>"}
+	want[2].Topics = []string{wildcard, broad}
+	if !reflect.DeepEqual(narrowed, want) {
+		t.Errorf("GET %s = %+v, want narrowed rows %+v", path, narrowed, want)
+	}
+
+	// subscriberTopics holds the subscriber fields derived from interest topics; session fields
+	// are checked below.
+	type subscriberTopics struct {
+		SessionID string
+		Topics    []string
+		Via       string
+		Removable []string
+	}
+	subscribers := func(rows []listenerwire.InterestRow) []subscriberTopics {
+		var result []subscriberTopics
+		for _, row := range rows {
+			matched := matchingTopics(row.Topics, legacy)
+			if len(matched) == 0 {
+				continue
+			}
+			entry := subscriberTopics{SessionID: row.SessionID, Topics: matched, Removable: exactTopics(matched, legacy)}
+			if len(entry.Removable) == 0 {
+				entry.Via = matched[0]
+			}
+			result = append(result, entry)
+		}
+		return result
+	}
+	if got, want := subscribers(narrowed), subscribers(whole); !reflect.DeepEqual(got, want) {
+		t.Errorf("Dispatch subscribers from narrowed rows = %+v, want subscribers from whole rows %+v", got, want)
+	}
+
+	path = route + liveA
 	if got := readFilteredQuery[listenerwire.InterestRow](t, get(path), path, http.StatusOK); !reflect.DeepEqual(got, interests[0]) {
 		t.Errorf("GET %s = %+v, want the whole row %+v", path, got, interests[0])
 	}
@@ -113,6 +148,50 @@ func checkDeployedDispatchReads(t *testing.T) {
 			}
 		}
 	}
+}
+
+// These helpers are copied verbatim from internal/dispatch/api/subscribers.go to test the
+// deployed consumer's behavior. cmd/listener cannot import Dispatch's api package, and these
+// functions are unexported.
+
+// subscriberSubjectSuffix makes a representative event subject from the base for both list filters.
+const subscriberSubjectSuffix = ".marker"
+
+// matchingTopics returns the subset of topics that would actually deliver an
+// event published under base, using the listener's own wildcard semantics
+// (routing.Match): a bare subject alone (no ".>") never matches, since NATS
+// only delivers a typed event like "<base>.issue.created" to a subscriber of
+// "<base>.>" or a broader wildcard, never to a subscriber of "<base>" alone.
+// A topic is read in every form a reader takes it in (contracts.TopicForms):
+// the listener filters a session's consumer on both forms of each topic, so a
+// session following an issue in the form naming its project receives that
+// issue's events and is its subscriber, as one following the old form is.
+func matchingTopics(topics []string, base string) []string {
+	candidate := base + subscriberSubjectSuffix
+	matched := make([]string, 0, len(topics))
+	for _, topic := range topics {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, candidate) }) {
+			matched = append(matched, topic)
+		}
+	}
+	return matched
+}
+
+// exactTopics returns the subset of topics scoped exactly to base (base
+// itself, or base+".>"), in either form of the name (contracts.TopicForms) —
+// the only forms safe to remove without silently unsubscribing the session
+// from every other issue or document a broader wildcard among its topics also
+// happens to cover. Each is returned as the session wrote it, which is how the
+// listener's unsubscribe finds it.
+func exactTopics(topics []string, base string) []string {
+	wildcard := base + ".>"
+	exact := make([]string, 0, len(topics))
+	for _, topic := range topics {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return form == base || form == wildcard }) {
+			exact = append(exact, topic)
+		}
+	}
+	return exact
 }
 
 // checkDeployedDispatchRoleMessages sends the bodies Dispatch already uses and moves the walk
