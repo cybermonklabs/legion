@@ -81,6 +81,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the search table holds one row of every searchable item", func(t *testing.T) {
 		assertSearchTableHoldsEveryItem(t, first)
 	})
+	t.Run("the search table's statistics equal their rebuild and its worker's cursor stands at the newest event", func(t *testing.T) {
+		assertSearchTableStatisticsSettled(t, first)
+	})
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
 	})
@@ -662,6 +665,59 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 	if missing != 0 || extra != 0 {
 		t.Errorf("of %d searchable items, %d have no search table row, and the table holds %d rows of no searchable item",
 			items, missing, extra)
+	}
+}
+
+// assertSearchTableStatisticsSettled holds the search table's term statistics the seed built
+// (settleSearchItemsStatistics) to what store.RebuildSearchItemsTerms makes of the table for
+// every project, table by table, and the worker's cursor to the newest event, so a server
+// started on the seeded database builds no project's statistics and takes no seeded event again.
+//
+// Negative control: with settleSearchItemsStatistics returning before its work, no project has a
+// totals row and the cursor stands at the migration's horizon, and both checks fail; seen
+// failing so.
+func assertSearchTableStatisticsSettled(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	statistics := func() string {
+		var read string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce((select md5(string_agg(project_key || ' ' || lexeme || ' ' || ndoc, '|' order by project_key, lexeme)) from search_items_terms), 'none')
+			       || ' ' || coalesce((select string_agg(project_key || ' ' || items || ' ' || lexemes, '|' order by project_key) from search_items_term_totals), 'none')
+			       || ' ' || coalesce((select md5(string_agg(kind || ' ' || id || ' ' || project_key || ' ' || lexemes::text, '|' order by kind, id)) from search_items_counted), 'none')`).
+			Scan(&read); err != nil {
+			t.Fatalf("read the search table's statistics: %v", err)
+		}
+		return read
+	}
+	var projects, totals int
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from projects), (select count(*) from search_items_term_totals)`).
+		Scan(&projects, &totals); err != nil {
+		t.Fatalf("count the projects and their totals rows: %v", err)
+	}
+	if totals != projects {
+		t.Errorf("the seed built the search table's statistics of %d of its %d projects", totals, projects)
+	}
+	built := statistics()
+	keys, err := searchTermStatsProjects(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("list the projects: %v", err)
+	}
+	for _, project := range keys {
+		if err := database.RebuildSearchItemsTerms(ctx, project); err != nil {
+			t.Fatalf("rebuild project %s's statistics: %v", project, err)
+		}
+	}
+	if rebuilt := statistics(); rebuilt != built {
+		t.Errorf("the seed's search table statistics read %s; their rebuild reads %s", built, rebuilt)
+	}
+	var cursor, newest int64
+	if err := database.Pool.QueryRow(ctx, `select (select event_id from search_items_cursor), coalesce((select max(id) from events), 0)`).
+		Scan(&cursor, &newest); err != nil {
+		t.Fatalf("read the worker's cursor and the newest event: %v", err)
+	}
+	if newest == 0 || cursor != newest {
+		t.Errorf("the search table's worker's cursor stands at event %d; want the newest event %d", cursor, newest)
 	}
 }
 

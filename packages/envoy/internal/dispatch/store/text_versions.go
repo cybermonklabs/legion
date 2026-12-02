@@ -224,13 +224,17 @@ select n.near,
 // report of xact_start. A margin of zero, which every serving process passes, is this one.
 const textVersionsReachMargin = time.Second
 
-// ComputeTextVersionsReach computes the keyword table's reach for a fill whose cursor is cursor,
-// on tx, which must be a READ COMMITTED transaction: the latest time T such that every event whose
-// created_at is at or before T has its rows, an event a transaction still open will commit
-// included. Its bool is false when no value can be computed now, and the stored reach stands:
-// while a backend that can write an event is in a transaction whose start this role cannot read,
-// while the cursor is more than 5,000 ids behind the newest event, and while the cursor is past
-// the newest event, which is a log reset the fill has not met yet.
+// ComputeTextVersionsReach computes the reach of a reader of the event log whose cursor is
+// cursor, on tx, which must be a READ COMMITTED transaction: the latest time T such that every
+// event whose created_at is at or before T is at or below the cursor, an event a transaction
+// still open will commit included. It reads the log and the open transactions and no cursor
+// table: its caller reads its own cursor row and stores the reach there. Two readers call it, the
+// keyword fill (search_text_versions_fill, whose rows are the keyword table's) and the search
+// table's worker (search_items_cursor, SearchItemsIndex.batch). Its bool is false when no value
+// can be computed now, and the stored reach stands: while a backend that can write an event is in
+// a transaction whose start this role cannot read, while the cursor is more than 5,000 ids behind
+// the newest event, and while the cursor is past the newest event, which is a log reset the
+// reader has not met yet.
 //
 // One computation, each step its own statement, in this order:
 //
@@ -254,37 +258,37 @@ const textVersionsReachMargin = time.Second
 // (Store.TextVersionsReachMargin, and the fill's own), so its waits on the database's clock pass
 // it sooner.
 //
-// The fill calls it inside each batch's transaction, and TextVersionsReach inside its own.
+// Each reader calls it inside each batch's transaction, and TextVersionsReach inside its own.
 func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, margin time.Duration) (time.Time, bool, error) {
 	margin = cmp.Or(margin, textVersionsReachMargin)
 	var t0 time.Time
 	var isolation string
 	var near bool
 	if err := tx.QueryRow(ctx, textVersionsStartQuery, cursor, textVersionsFillWindow).Scan(&t0, &isolation, &near); err != nil {
-		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the time and the newest event: %w", err)
+		return time.Time{}, false, fmt.Errorf("compute the reach of the cursor at event %d: read the time and the newest event: %w", cursor, err)
 	}
 	// Under a snapshot taken once per transaction, step 3 would read the events as they stood
 	// before step 2, and miss one committed between the two.
 	if isolation != "read committed" {
-		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: the transaction's isolation is %s, not read committed", isolation)
+		return time.Time{}, false, fmt.Errorf("compute the reach of the cursor at event %d: the transaction's isolation is %s, not read committed", cursor, isolation)
 	}
 	if !near {
 		return time.Time{}, false, nil
 	}
 	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: clear the activity snapshot: %w", err)
+		return time.Time{}, false, fmt.Errorf("compute the reach of the cursor at event %d: clear the activity snapshot: %w", cursor, err)
 	}
 	var oldestOpen *time.Time
 	var unreadable bool
 	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery).Scan(&oldestOpen, &unreadable); err != nil {
-		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the open transactions: %w", err)
+		return time.Time{}, false, fmt.Errorf("compute the reach of the cursor at event %d: read the open transactions: %w", cursor, err)
 	}
 	if unreadable {
 		return time.Time{}, false, nil
 	}
 	var oldestUnwritten *time.Time
 	if err := tx.QueryRow(ctx, textVersionsUnwrittenQuery, cursor, textVersionsFillWindow).Scan(&near, &oldestUnwritten); err != nil {
-		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the events past the cursor: %w", err)
+		return time.Time{}, false, fmt.Errorf("compute the reach of the cursor at event %d: read the events past the cursor: %w", cursor, err)
 	}
 	if !near {
 		return time.Time{}, false, nil

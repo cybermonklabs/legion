@@ -853,7 +853,7 @@ func main() {
 	// whose loops would each run everywhere, so it ends here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the seven timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener below says their work may have changed, or when a due time their last
 	//     pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the reference
@@ -906,12 +906,7 @@ func main() {
 	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
 	//     first pass of a display parser version runs until every stored text has a tree at it),
 	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed. The search items worker
-	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     eighth, and the one not leased: it runs in every process and records no pass, because
-	//     each of its batches takes the one transaction-scoped advisory lock the search items
-	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time.
+	//     statements whether or not anything is owed.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -927,7 +922,11 @@ func main() {
 	// stops, dies or loses NATS.
 	//
 	// The keyword fill writes search_text_versions under a hold of its own as well
-	// (textversions.Run): one process fills at a time, and the others stand by for its hold.
+	// (textversions.Run): one process fills at a time, and the others stand by for its hold. So
+	// does the search table's worker (api.RunSearchItemsIndex, hold search-items-index), which
+	// keeps search_items and its term statistics from the event log: its hold, the hold's renewal
+	// and its batches run on the shared pool, so it reserves no connection of the lease pool, and
+	// each batch checks in its own transaction that the hold is still its holder's.
 	//
 	// The search coverage counts loop (embedqueue.RunCounts) takes no lease either: its fill,
 	// each fold and each recount take one transaction-scoped advisory lock, so two processes'
@@ -1019,8 +1018,9 @@ func main() {
 	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
 	// it holds its connection for the whole of its one pass over every searchable item and gives
 	// it back for good once its record reads done, so it reserves a caller of its own here. The
-	// search items worker beside it takes no lease and so no caller: it writes through the shared
-	// pool, its batches serialised by their own transaction lock.
+	// search table's worker (api.RunSearchItemsIndex) reserves no caller: its hold, the hold's
+	// renewal and its batches run on the shared pool, as the release before's worker's batches
+	// did, and the related terms step it runs takes no lease.
 	searchItemsFillLeases := reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
@@ -1224,6 +1224,11 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The search table's worker's own wakes (api.RunSearchItemsIndex), for the same reasons: a
+	// commit that wrote an event wakes its holder's next pass, and a hold's release its standby's
+	// next try for the hold.
+	searchItemsEventsWake := listenerHub.Wake(api.EventsChannel)
+	searchItemsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
 
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
@@ -1289,14 +1294,9 @@ func main() {
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, for the indexes a later release builds on the filled table;
-	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
-	// and stopping with ctx as they do.
-	//
-	// The worker runs in every process with no lease: every second it drains the queue the
-	// triggers fill inside each person's write, at once again while a batch is full, and each of
-	// its batches takes the one transaction lock the fill's batches take, so two processes'
-	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
-	go api.RunSearchItemsWorker(ctx, database)
+	// nothing in this release reads it. The fill is started here, among the loops, and stops with
+	// ctx as they do; the worker that keeps the table after it, from the event log, starts once
+	// this process serves (api.RunSearchItemsIndex, below, beside the keyword fill).
 	// The fill writes the row of every item stored before the triggers, once, in the background
 	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
 	// over every item, and one process of a roll makes it under the lease search-items-fill while
@@ -1628,6 +1628,32 @@ func main() {
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
 	waitFill := func() { <-fillStopped }
+	// The search table's worker (api.RunSearchItemsIndex) keeps search_items and its term
+	// statistics from the event log after each commit, in place of the release before's drain of
+	// search_items_queue in every process: one process holds its duty.Hold (search-items-index)
+	// for as long as it serves, its passes woken by every commit that wrote an event
+	// (searchItemsEventsWake) and by a 250 ms tick that looks for the `keyword` marks and the
+	// queue rows of the triggers this release keeps, and every other process stands by, woken by
+	// a hold's release (searchItemsReleasedWake) and a 10 s retry. It starts here, beside the
+	// keyword fill and for the same reason: it reads the process's one event horizon, and it
+	// takes nothing and writes nothing until serving closes. Every way out from here waits for it
+	// (waitIndex) once ctx is cancelled, so its batch in flight commits or rolls back and its hold
+	// is released through the pool before the pool closes.
+	indexStopped := make(chan struct{})
+	go func() {
+		defer close(indexStopped)
+		if err := api.RunSearchItemsIndex(ctx, api.SearchItemsIndexConfig{
+			Store:    database,
+			Horizon:  background.EventHorizon(),
+			Serving:  serving,
+			Events:   searchItemsEventsWake,
+			Released: searchItemsReleasedWake,
+		}); err != nil {
+			slog.Error("dispatch: start the search table's worker", "error", err)
+		}
+	}()
+	// waitIndex waits for the search table's worker to stop; only a cancelled ctx stops it.
+	waitIndex := func() { <-indexStopped }
 	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
 	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
 	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes
@@ -1656,14 +1682,15 @@ func main() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its search
+	// table's worker and its counts loop and will not serve: it cancels ctx, waits for all four to
+	// stop, which releases the intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit)
+	// does not run on an os.Exit, so every exit here goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
+		waitIndex()
 		waitCounts()
 		os.Exit(1)
 	}
@@ -1756,6 +1783,7 @@ func main() {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			waitIntakes()
 			waitFill()
+			waitIndex()
 			waitCounts()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
@@ -1771,18 +1799,19 @@ func main() {
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
-	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop start (above).
+	// The registry admitted this process, so it serves: the keyword fill, the search table's
+	// worker and the coverage counts loop start (above).
 	close(serving)
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
-	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
-	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool.
+	// fetching then would write into a closing pool. The keyword fill and the search table's
+	// worker are waited for here too, so their holds are released before the pool closes, and so
+	// is the coverage counts loop, whose statement in flight rolls back through the pool.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
+		waitIndex()
 		waitCounts()
 	}
 	httpDrain := httpDrainBeforeDocuments

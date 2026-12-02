@@ -533,11 +533,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // searchable item in a single pass, each holds its connection for the whole of its pass, tries
 // for its lease again every five minutes while another process makes that pass, and gives the
 // connection back for good once its record reads done, so each is counted here like any other
-// caller. The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
-// lease, since the transaction lock each of its batches and each of the fill's batches takes
-// serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
-// cursor row each of its pages holds for update serialises two processes by itself
-// (api/suggestion_outcomes.go).
+// caller. The search table's worker (api.RunSearchItemsIndex) is not among them: its hold
+// search-items-index, the hold's renewal and its batches run on the shared pool, as the release
+// before's worker's batches did, each batch checking in its own transaction that duty_holds still
+// names its holder, and the related terms step it runs after a batch takes no lease, since each
+// project's refresh claims and locks the project's totals row first. Nor is the suggestion
+// outcome sweep: it takes no lease, since the cursor row each of its pages holds for update
+// serialises two processes by itself (api/suggestion_outcomes.go).
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:

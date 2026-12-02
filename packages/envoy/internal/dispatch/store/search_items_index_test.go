@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // baseKeywordTriggers are the 18 triggers of the base that keep a keyword structure, by the
@@ -184,5 +186,163 @@ func TestTheKeywordTriggersAreTheBases(t *testing.T) {
 	if len(changed) != len(baseKeywordTriggers) {
 		t.Errorf("after one trigger dropped and one added keywordTriggers finds %d, want %d: %v",
 			len(changed), len(baseKeywordTriggers), slices.Sorted(maps.Keys(changed)))
+	}
+}
+
+// TestEveryEventTypeIsSortedForTheSearchTable holds the search table's worker to every event type
+// there is: each member of contracts.DispatchEventTypes, the DispatchEvent union of
+// packages/contracts, either names the items of search_items it changes (searchItemsEventRules) or
+// changes none, with its reason (searchItemsUnchangingTypes), and is in exactly one of the two;
+// neither names a type the union lacks, and every reason says something. So a type added to the
+// union fails here until someone decides what it changes of the table, and the worker never meets
+// an event whose change it would pass over unread.
+//
+// Negative control: with comment.edited taken out of searchItemsEventRules the type is in neither
+// list, and with project.access_changed added to it the type is in both; each seen failing so.
+func TestEveryEventTypeIsSortedForTheSearchTable(t *testing.T) {
+	t.Parallel()
+	members := make(map[string]bool, len(contracts.DispatchEventTypes))
+	var neither, both []string
+	for _, typ := range contracts.DispatchEventTypes {
+		members[typ] = true
+		_, changes := searchItemsEventRules[typ]
+		_, unchanging := searchItemsUnchangingTypes[typ]
+		switch {
+		case changes && unchanging:
+			both = append(both, typ)
+		case !changes && !unchanging:
+			neither = append(neither, typ)
+		}
+	}
+	var strays []string
+	for _, typ := range slices.Sorted(maps.Keys(searchItemsEventRules)) {
+		if !members[typ] {
+			strays = append(strays, typ)
+		}
+	}
+	var unreasoned []string
+	for _, typ := range slices.Sorted(maps.Keys(searchItemsUnchangingTypes)) {
+		if !members[typ] {
+			strays = append(strays, typ)
+		}
+		if strings.TrimSpace(searchItemsUnchangingTypes[typ]) == "" {
+			unreasoned = append(unreasoned, typ)
+		}
+	}
+	for typ, rule := range searchItemsEventRules {
+		if rule.id == nil || !slices.Contains([]string{"issue", "document", "comment", "ask", "message"}, rule.kind) {
+			t.Errorf("the rule of %s names kind %q and an id reader %v, want one of search_items' five kinds and a reader", typ, rule.kind, rule.id != nil)
+		}
+	}
+	if len(neither) > 0 {
+		t.Errorf("%d of the %d event types are in neither searchItemsEventRules nor searchItemsUnchangingTypes: %s",
+			len(neither), len(contracts.DispatchEventTypes), strings.Join(neither, ", "))
+	}
+	if len(both) > 0 {
+		t.Errorf("%d event types are in both searchItemsEventRules and searchItemsUnchangingTypes: %s",
+			len(both), strings.Join(both, ", "))
+	}
+	if len(strays) > 0 {
+		t.Errorf("the lists name %d types that are no member of contracts.DispatchEventTypes: %s",
+			len(strays), strings.Join(strays, ", "))
+	}
+	if len(unreasoned) > 0 {
+		t.Errorf("%d types change no item with no reason given: %s", len(unreasoned), strings.Join(unreasoned, ", "))
+	}
+	if !slices.Equal(searchItemsEventTypes, slices.Sorted(maps.Keys(searchItemsEventRules))) {
+		t.Errorf("searchItemsEventTypes %v is not the sorted types of searchItemsEventRules", searchItemsEventTypes)
+	}
+}
+
+// searchItemsStatistics reads the three tables of the search table's term statistics, each row
+// as text by its key.
+func searchItemsStatistics(t *testing.T, store *Store) [3]map[string]string {
+	t.Helper()
+	var tables [3]map[string]string
+	for at, query := range []string{
+		`select project_key || ' ' || lexeme, ndoc::text from search_items_terms`,
+		`select project_key, items || ' ' || lexemes from search_items_term_totals`,
+		`select kind || ' ' || id, project_key || ' ' || lexemes::text from search_items_counted`,
+	} {
+		rows, err := store.Pool.Query(context.Background(), query)
+		if err != nil {
+			t.Fatalf("read the statistics: %v", err)
+		}
+		tables[at] = map[string]string{}
+		for rows.Next() {
+			var key, value string
+			if err := rows.Scan(&key, &value); err != nil {
+				t.Fatalf("read the statistics: %v", err)
+			}
+			tables[at][key] = value
+		}
+		rows.Close()
+	}
+	return tables
+}
+
+// requireSearchItemsStatisticsRebuilt holds the statistics to what RebuildSearchItemsTerms makes
+// of search_items for project SRCH, table by table.
+func requireSearchItemsStatisticsRebuilt(t *testing.T, store *Store, when string) {
+	t.Helper()
+	held := searchItemsStatistics(t, store)
+	if err := store.RebuildSearchItemsTerms(context.Background(), "SRCH"); err != nil {
+		t.Fatalf("rebuild project SRCH's statistics: %v", err)
+	}
+	rebuilt := searchItemsStatistics(t, store)
+	for at, table := range []string{"search_items_terms", "search_items_term_totals", "search_items_counted"} {
+		if !maps.Equal(held[at], rebuilt[at]) {
+			t.Errorf("%s, %s holds %d rows that differ from its rebuild's %d: %v, rebuilt %v",
+				when, table, len(held[at]), len(rebuilt[at]), held[at], rebuilt[at])
+		}
+	}
+	if len(rebuilt[0]) == 0 {
+		t.Fatalf("%s, the rebuild counted no lexeme, so the comparison proves nothing", when)
+	}
+}
+
+// The fill keeps the term statistics right by moving them through the counted rows as the
+// worker's batches do (countSearchItems): a fill of a project whose statistics were built
+// before it ran (here on an empty table, a totals row of nothing) leaves them equal to their
+// rebuild with no rebuild between, the comment whose node is reserved for its author counted
+// nowhere; and a fill of a project with no totals row writes no lexeme and leaves the project
+// to its first build (RebuildUnbuiltSearchItemsTerms), after which they equal it too.
+//
+// Negative control: a fill batch that moves no statistics (its countSearchItems call taken out)
+// leaves the built project at a totals row of nothing; seen failing so.
+func TestTheSearchTableFillMovesTheTermStatisticsAsTheWorkerDoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, built := range []bool{true, false} {
+		t.Run(map[bool]string{true: "built before the fill", false: "with no totals row"}[built], func(t *testing.T) {
+			t.Parallel()
+			store := openMigratedTestStore(t, latestVersion)
+			f := seedSearchItems(t, store)
+			seedSearchItemsExec(t, store, "the author-only node of a comment", `
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ('comment', $1, 'comment', 'author', 'live', now(), $2, 0)`, f.issueComment, searchItemsAlice)
+			restartSearchItemsFill(t, store)
+			if built {
+				if err := store.RebuildSearchItemsTerms(ctx, "SRCH"); err != nil {
+					t.Fatalf("build the empty table's statistics: %v", err)
+				}
+			}
+			if _, err := store.FillSearchItems(ctx); err != nil {
+				t.Fatalf("fill the table: %v", err)
+			}
+			requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
+			if !built {
+				if terms := searchItemsStatistics(t, store); len(terms[0]) != 0 || len(terms[1]) != 0 {
+					t.Fatalf("the fill of an unbuilt project wrote %d lexemes and %d totals rows, want none", len(terms[0]), len(terms[1]))
+				}
+				if n, err := store.RebuildUnbuiltSearchItemsTerms(ctx); err != nil || n != 1 {
+					t.Fatalf("the build of the unbuilt projects built %d: %v; want project SRCH", n, err)
+				}
+			}
+			if counted := searchItemsStatistics(t, store)[2]["comment "+f.issueComment]; counted != "" {
+				t.Errorf("the statistics count the comment reserved for its author: %s", counted)
+			}
+			requireSearchItemsStatisticsRebuilt(t, store, "after the fill")
+		})
 	}
 }

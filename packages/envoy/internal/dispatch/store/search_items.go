@@ -15,11 +15,16 @@ import (
 
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
 // arms search (api/search.go, buildSearchKeywordLegs), and nothing in this release reads it: a
-// later release builds its bm25 indexes on the filled table and moves search onto it. Two writers
-// keep it, and only these two: the worker, which takes the queue 20261201082432's triggers fill
-// inside each person's write (DrainSearchItemsQueue), and the fill, which walks every item once
-// (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
-// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
+// later release builds its bm25 indexes on the filled table and moves search onto it. This
+// build's writers keep it, and the term statistics beside it (20261202123349), through one path:
+// the worker, which takes the event log above its cursor, the `keyword` marks of the writes that
+// append no event and the queue 20261201082432's triggers fill (SearchItemsIndex, in
+// search_items_index.go), the fill, which walks every item once (FillSearchItems), and the
+// rebuilds and the refill of the statistics and the table (RebuildSearchItemsTerms,
+// RefillSearchItems). The release before's worker drains the queue alone (DrainSearchItemsQueue)
+// and writes no statistics. All of them write from the same per-kind read (searchItemSources),
+// compute the name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same
+// upsert.
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
 // with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
@@ -380,36 +385,42 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	return tag.RowsAffected(), nil
 }
 
-// lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
-// transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
-// (fillSearchItemsBatch) alike, blocking, as a two-int key the way api/issue_parent.go and
+// lockSearchItemsQuery is the one lock every writer of search_items takes before it reads, held
+// to its transaction's commit: the worker's batch (SearchItemsIndex.batch), the fill's batch
+// (fillSearchItemsBatch), the rebuild of a project's statistics (RebuildSearchItemsTerms), the
+// refill's batches (RefillSearchItems) and the release before's queue drain
+// (DrainSearchItemsQueue) alike, blocking, as a two-int key the way api/issue_parent.go and
 // access/store.go key theirs.
 //
-// Why. Both writers write a row from a read of the live tables, and a row written from an older
+// Why. Each writer writes a row from a read of the live tables, and a row written from an older
 // read must never land over one written from a newer read. Without the lock it could: a fill
 // batch reads an item, a person changes the item and commits, the worker reads the new state and
-// writes it, and the fill batch then writes the old state it read over it - and the queue row that
-// change made is gone, taken by the worker, so nothing would write the item again. Under the lock
-// the two batches run one after the other, and each one reads only after it holds the lock. A
+// writes it, and the fill batch then writes the old state it read over it - and the event, mark
+// or queue row that change made is taken, so nothing would write the item again. Under the lock
+// the batches run one after the other, and each one reads only after it holds the lock. A
 // transaction is READ COMMITTED, so each of its statements sees every commit made before that
 // statement began: the batch that runs second reads after the first committed, and so reads a
 // state at least as new as the one the first wrote. A person's write that commits after a
-// batch's read queues its own row (20261201082432), which a later worker batch takes and reads
-// again, so the newest state of every item is the last one written.
+// batch's read appends its event, leaves its mark or queues its row, which a later worker batch
+// takes and reads again, so the newest state of every item is the last one written. The same
+// lock keeps search_items_counted to one writer at a time, so a batch's statistics move from the
+// counted rows as they stood when it read them (countSearchItemsQuery).
 //
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
-// row and waits on nothing of the table's.
+// row, a mark is one insert, and neither waits on anything of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
-// SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
+// SearchItemsQueueBatch is how many queue rows one batch takes, of the worker's
+// (SearchItemsIndex.batch) and of DrainSearchItemsQueue.
 //
-// The worker drains every second and drains again at once while a batch comes back full, so the
-// size bounds one batch and not the rate: a burst of writes drains in batches of this size within
-// the same tick. Each item of a batch is one probe of its table's primary key and of the joins
-// its arm makes, and the batch two statements more, the upsert and the delete of what is gone,
-// so 500 keeps one batch's transaction short, and with it the time a fill batch waits behind it
-// on the shared lock. It is a bound and not a measured optimum. It also bounds what a batch holds
-// in memory: each item's text and vector, which for a document is its whole markdown.
+// The worker takes them at each pass, on its tick and at each event, and again at once while a
+// batch comes back full, so the size bounds one batch and not the rate: a burst of writes drains
+// in batches of this size within the same pass. Each item of a batch is one probe of its table's
+// primary key and of the joins its arm makes, and the batch a few statements more, the upsert,
+// the delete of what is gone and the move of the statistics, so 500 keeps one batch's
+// transaction short, and with it the time a fill batch waits behind it on the shared lock. It is
+// a bound and not a measured optimum. It also bounds what a batch holds in memory: each item's
+// text and vector, which for a document is its whole markdown.
 const SearchItemsQueueBatch = 500
 
 // drainSearchItemsQueueQuery takes the oldest $1 queue rows and answers the item each names.
@@ -430,12 +441,18 @@ const deleteSearchItemsQuery = `
 // searchItemKey is an item as search_items keys it.
 type searchItemKey struct{ kind, id string }
 
-// DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it takes the
-// shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch queue rows, reads the
-// current row of each distinct item they name from its kind's source, writes the items a source
-// read and deletes the rows of the ones none did, and commits. It answers how many queue rows it
-// took, so the loop that calls it drains again at once while a batch comes back full
-// (SearchItemsQueueBatch).
+// DrainSearchItemsQueue runs one batch of the release before's worker in a transaction of its
+// own: it takes the shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch
+// queue rows, reads the current row of each distinct item they name from its kind's source,
+// writes the items a source read and deletes the rows of the ones none did, and commits. It
+// answers how many queue rows it took, so the loop that calls it drains again at once while a
+// batch comes back full (SearchItemsQueueBatch).
+//
+// It moves no term statistics, as the release before's drain, which runs in every process of
+// that release during a roll, moves none. This build's worker takes the queue in its own batch,
+// which moves them (SearchItemsIndex.batch); this build calls this one only where nothing else
+// writes the table, cmd/dispatch-seed's settling, which then rebuilds the statistics, and a test
+// stands it in for the release before's drain.
 //
 // The queue rows are taken before the items are read, in the same transaction: a write that
 // commits after the take queues a row the take did not see, which the next batch takes and reads
@@ -702,10 +719,12 @@ type searchItemsFillBatchResult struct {
 //
 // It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
-// source: the very read the worker makes, by keyset rather than by id. It writes them and moves
-// the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
-// end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
-// records the pass done and when.
+// source: the very read the worker makes, by keyset rather than by id. It writes them, moves the
+// term statistics by them from their counted rows as the worker does (countSearchItems), so the
+// statistics stay right whichever writer wrote an item last, and moves the cursor to the last id
+// it read. A batch that read fewer than limit has read the kind to its end, and moves the cursor
+// to the next kind, at its start; after the message kind, the last, it records the pass done and
+// when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -740,6 +759,13 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	}
 	written, err := upsertSearchItems(ctx, tx, items)
 	if err != nil {
+		return searchItemsFillBatchResult{}, err
+	}
+	keys := make([]searchItemKey, len(items))
+	for i, item := range items {
+		keys[i] = searchItemKey{item.kind, item.id}
+	}
+	if _, err := countSearchItems(ctx, tx, keys, items, false); err != nil {
 		return searchItemsFillBatchResult{}, err
 	}
 	nextKind, nextID := source.kind, id
