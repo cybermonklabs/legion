@@ -222,35 +222,10 @@ func (p Profiles) withWords(set *Set) (derived Profiles, rejected map[string]Ref
 		}
 	}
 	slices.Sort(wordApps)
-	derived = p
-	// derived is p itself until the pass finds a reason to differ: a word to add, which holds from
-	// the first entry, or an entry to withhold, from which the entries kept before it are added.
-	building := false
-	keep := func(i int) { derived.add(p.list[i], p.digests[i], p.legacyAt(i)) }
-	begin := func(kept int) {
-		total := len(p.list) + len(wordApps)*len(accessWordList)
-		derived.list = make([]Profile, 0, total)
-		derived.digests = make([]string, 0, total)
-		derived.index = make(map[string]int, total)
-		derived.of, derived.legacy = nil, nil
-		building = true
-		for i := range kept {
-			keep(i)
-		}
-	}
-	if len(wordApps) > 0 {
-		begin(0)
-	}
-	for i, profile := range p.list {
+	for _, profile := range p.list {
 		fault := ProfileNameFault(profile.Name, set.Secrets)
 		if fault.Reason == "" {
-			if building {
-				keep(i)
-			}
 			continue
-		}
-		if !building {
-			begin(i)
 		}
 		if rejected == nil {
 			rejected = map[string]Refusal{}
@@ -258,8 +233,19 @@ func (p Profiles) withWords(set *Set) (derived Profiles, rejected map[string]Ref
 		owner := cmp.Or(set.Secrets[profile.Source].Owner, set.Secrets[profile.Name].Owner)
 		rejected[profileKey(profile.Name)] = Refusal{Reason: fault.Reason, Owner: owner, Detail: fault.Detail}
 	}
-	if !building {
+	if len(wordApps) == 0 && rejected == nil {
 		return p, nil
+	}
+	total := len(p.list) + len(wordApps)*len(accessWordList)
+	derived = p
+	derived.list = make([]Profile, 0, total)
+	derived.digests = make([]string, 0, total)
+	derived.index = make(map[string]int, total)
+	derived.of, derived.legacy = nil, nil
+	for i, profile := range p.list {
+		if _, withheld := rejected[profileKey(profile.Name)]; !withheld {
+			derived.add(profile, p.digests[i], p.legacyAt(i))
+		}
 	}
 	for _, appName := range wordApps {
 		accounts := set.Secrets[appName].GitHubOwnerLogins()

@@ -1985,9 +1985,11 @@ broker holds it to at start; without `--cluster-ranges` it says which address it
 against the ranges.
 With `--against` it also lists, under `widens`, each served name whose `allow` the change widens,
 and each host it adds to a name.
-With `--secrets-json` (the list `gcloud secrets list --format='json(name,annotations)'` prints for
-the agent secrets) it reads each secret's `proxy` and `proxy-narrowed` tags and refuses what the
-policy load would refuse, in the load's words (`profile "<NAME>": <reason>: <detail>`): a secret
+With `--secrets-json` (the list `gcloud secrets list --format='json(name,annotations,expireTime)'`
+prints for the agent secrets, in which a secret with an `expireTime` is scheduled for deletion and
+is left out, as the load's list leaves it out) it reads each secret's `proxy` and `proxy-narrowed`
+tags and refuses what the policy load would refuse, in the load's words
+(`profile "<NAME>": <reason>: <detail>`): a secret
 whose `proxy` tag names no kind of the file, a way or `max-grant` its kind does not take, a
 profile's row outside its kind, a profile that takes the own name of a dotted `github-app` secret
 the list holds (`github-app-by-name`), and a profile named as one of a GitHub App's
@@ -2000,7 +2002,9 @@ a secret of no person's (`shared`, a service or a `group:`) in a namespace the f
 declare (`namespace-undeclared`), a secret named as an access word (`name-is-access-word`), a
 dotted secret whose first label is not the kind its `proxy` tag names (`name-kind-mismatch`), and
 a profile in a namespace its source's owner does not hold (`namespace-owner-mismatch` or
-`namespace-undeclared`), which it reports alone for that profile. It reads a secret's owner from
+`namespace-undeclared`), for which it reports no fault of the profile's blocks or its proxy, and,
+for a profile the narrowed rule refuses too, that rule's fault first and this one after it, where
+the load names the narrowed rule alone. It reads a secret's owner from
 its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a service, which
 it cannot list, and takes no namespace rule for a secret with no `owner` tag. So a run with
 `--against` of a change that removes a namespace, while a secret of a non-person owner still

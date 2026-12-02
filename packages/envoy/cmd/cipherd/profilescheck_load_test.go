@@ -57,17 +57,28 @@ func dottedApp() memory.Secret {
 		policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
 }
 
-// gcloudList is store's secrets as `gcloud secrets list --format='json(name,annotations)'` lists
-// them, each under the project's secret name for its id, written to a file of t's own.
+// deleted is s scheduled for deletion, as `agent-secrets secret delete` leaves a secret on Secret
+// Manager: the memory store's deleted form, which its List leaves out as the load's list does, and
+// which gcloudList writes as the secret's expireTime.
+func deleted(s memory.Secret) memory.Secret {
+	at := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	s.DeletedAt = &at
+	return s
+}
+
+// gcloudList is store's secrets as `gcloud secrets list --format='json(name,annotations,expireTime)'`
+// lists them, each under the project's secret name for its id, with the expireTime of one
+// scheduled for deletion (memory.Secret.DeletedAt), written to a file of t's own.
 func gcloudList(t *testing.T, store []memory.Secret) string {
 	t.Helper()
 	type entry struct {
 		Name        string            `json:"name"`
 		Annotations map[string]string `json:"annotations"`
+		ExpireTime  *time.Time        `json:"expireTime,omitempty"`
 	}
 	list := make([]entry, len(store))
 	for i, s := range store {
-		list[i] = entry{"projects/1/secrets/agent-secrets-" + strings.TrimPrefix(s.Name, policytest.Prefix), s.Tags}
+		list[i] = entry{"projects/1/secrets/agent-secrets-" + strings.TrimPrefix(s.Name, policytest.Prefix), s.Tags, s.DeletedAt}
 	}
 	data, err := json.Marshal(list)
 	if err != nil {
@@ -80,6 +91,75 @@ func gcloudList(t *testing.T, store []memory.Secret) string {
 	return path
 }
 
+// loadRow is one refusal of the policy load that the check must make in the load's words, which
+// both tables below hold it to. file is the profiles file the check reads and the load serves, and
+// against the file in force the check compares it with, "" for none; store is what both read.
+// profile is the refused profile's name, or "" for a stored secret refused by its own name,
+// secret; reason is the load's reason for it, "" for the control, which the load serves. also is
+// the reasons the check reports for the subject after reason, in its order: a second fault of the
+// same subject, which the load, refusing for the first, does not name.
+type loadRow struct {
+	file, against           string
+	store                   []memory.Secret
+	profile, secret, reason string
+	also                    []string
+}
+
+// holds runs the row through the load first, so the row is the refusal it names, then through the
+// check with the store's tags as gcloud lists them: the check must exit 1 with no report, naming
+// the subject with the load's reason and the load's detail and with the reasons the row names, and
+// no other, or, for the control, exit 0 with nothing on stderr.
+func (r loadRow) holds(t *testing.T) {
+	t.Helper()
+	set := policytest.ProfiledCurrent(t, memory.New(r.store...), r.file).Get()
+	var key, subject string
+	switch {
+	case r.reason == "":
+	case r.profile != "":
+		key, subject = "profile:"+r.profile, `profile "`+r.profile+`"`
+	default:
+		key, subject = policytest.ID(r.secret), `secret "`+r.secret+`"`
+	}
+	refusal, refused := set.Refused[key]
+	if r.reason == "" {
+		if len(set.Refused) != 0 {
+			t.Fatalf("the load refuses the control's secrets: %+v", set.Refused)
+		}
+	} else if !refused || refusal.Reason != r.reason {
+		t.Fatalf("the load refuses %s %+v (refused %t); the row means %s", subject, refusal, refused, r.reason)
+	}
+
+	args := []string{profilesFile(t, r.file), "--secrets-json", gcloudList(t, r.store)}
+	if r.against != "" {
+		args = append(args, "--against", profilesFile(t, r.against))
+	}
+	code, stdout, stderr := runCheck(t, args...)
+	if r.reason == "" {
+		if code != 0 || stderr != "" {
+			t.Fatalf("the check of the control = exit %d, stderr %q; want exit 0, as the load serves each secret", code, stderr)
+		}
+		return
+	}
+	if code != 1 || stdout != "" {
+		t.Fatalf("the check = exit %d with stdout %q; want exit 1 and no report, as the load refuses %s", code, stdout, subject)
+	}
+	want := subject + ": " + refusal.Reason + ": " + refusal.Detail + "\n"
+	if !strings.Contains(stderr, want) {
+		t.Fatalf("the check does not refuse %s with the load's reason and detail: no %q in %q", subject, want, stderr)
+	}
+	var reasons []string
+	for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
+		if _, rest, ok := strings.Cut(line, ": "+subject+": "); ok {
+			reason, _, _ := strings.Cut(rest, ": ")
+			reasons = append(reasons, reason)
+		}
+	}
+	wantReasons := append([]string{r.reason}, r.also...)
+	if !slices.Equal(reasons, wantReasons) {
+		t.Fatalf("the check refuses %s for %q; want %q", subject, reasons, wantReasons)
+	}
+}
+
 // TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy runs each refusal the policy load
 // makes of a name behind Cipher's proxy through the load and through the check. Each row names the
 // subject the load refuses (a profile, or a stored secret served by its own name) and the reason;
@@ -90,15 +170,17 @@ func gcloudList(t *testing.T, store []memory.Secret) string {
 // whose source the load does not serve are one for each state of that source the store's tags
 // show (Profiles.SourceMissingFault): refused, a profile, and absent; the fourth, a source
 // waiting for its value, is
-// TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. Four rows are of a dotted name, whose
+// TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. Three rows are of a dotted name, whose
 // id in the store's list holds an underscore for the name's dot (readStoreTags): a stored secret
-// and a profile of it owned by the person their namespace names, and a stored secret and a profile
-// of Legion's own namespace, which each row's file declares, owned by shared, whose first label is
-// not the kind its proxy tag, or its source's, names. Three rows are of a GitHub profile the load
-// refuses for its name or its value alone: a profile named as one of its dotted App's access words
-// (name-is-access-word), a profile of a dotted App's own name (github-app-by-name), and an app value
-// on a github-installations source, which holds no App key (profile-block-mismatch). The control, a
-// narrowed profile within its kind, is served by the load and passes the check.
+// and a profile of it owned by the person their namespace names, and a profile of Legion's own
+// namespace, which each row's file declares, owned by shared, whose first label is not the kind its
+// source's proxy tag names; the stored secret of that shape is
+// TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule's. Three rows are of a GitHub profile
+// the load refuses for its name or its value alone: a profile named as one of its dotted App's
+// access words (name-is-access-word), a profile of a dotted App's own name (github-app-by-name),
+// and an app value on a github-installations source, which holds no App key
+// (profile-block-mismatch). The control, a narrowed profile within its kind, is served by the load
+// and passes the check.
 func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	narrowed := map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}
@@ -237,12 +319,6 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 			"slack.ada.read", "", policy.ReasonProxyKindConflict, nil,
 		},
 		{
-			"a dotted secret whose first label is not the kind its proxy tag names",
-			nil,
-			[]memory.Secret{policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
-			"", "slack.legion", policy.ReasonNameKindMismatch, nil,
-		},
-		{
 			"a dotted profile whose first label is not the kind its source's proxy tag names",
 			[]string{`{"name": "slack.legion.x", "source": "github.legion"}`},
 			[]memory.Secret{policytest.Proxied(policytest.Secret("github.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
@@ -278,46 +354,7 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 			// Each file declares legion, the deployment's own namespace, whose rows' secrets
 			// shared owns.
 			file := policytest.Declaring(policytest.KindsFileOf(faultKinds, c.profiles...), "legion")
-			// The load first, so the row is the refusal it names.
-			set := policytest.ProfiledCurrent(t, memory.New(c.store...), file).Get()
-			key, subject := "profile:"+c.profile, `profile "`+c.profile+`"`
-			if c.profile == "" {
-				key, subject = policytest.ID(c.secret), `secret "`+c.secret+`"`
-			}
-			refusal, refused := set.Refused[key]
-			if c.reason == "" {
-				if refused {
-					t.Fatalf("the load refuses the control's %s: %+v", subject, refusal)
-				}
-			} else if !refused || refusal.Reason != c.reason {
-				t.Fatalf("the load refuses %s %+v (refused %t); the row means %s", subject, refusal, refused, c.reason)
-			}
-
-			code, stdout, stderr := runCheck(t, profilesFile(t, file), "--secrets-json", gcloudList(t, c.store))
-			if c.reason == "" {
-				if code != 0 || stderr != "" {
-					t.Fatalf("the check of the control = exit %d, stderr %q; want exit 0, as the load serves it", code, stderr)
-				}
-				return
-			}
-			if code != 1 || stdout != "" {
-				t.Fatalf("the check = exit %d with stdout %q; want exit 1 and no report, as the load refuses %s", code, stdout, subject)
-			}
-			want := subject + ": " + refusal.Reason + ": " + refusal.Detail + "\n"
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("the check does not refuse %s with the load's reason and detail: no %q in %q", subject, want, stderr)
-			}
-			var reasons []string
-			for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
-				if _, rest, ok := strings.Cut(line, ": "+subject+": "); ok {
-					reason, _, _ := strings.Cut(rest, ": ")
-					reasons = append(reasons, reason)
-				}
-			}
-			wantReasons := append([]string{c.reason}, c.also...)
-			if !slices.Equal(reasons, wantReasons) {
-				t.Fatalf("the check refuses %s for %q; want %q", subject, reasons, wantReasons)
-			}
+			loadRow{file: file, store: c.store, profile: c.profile, secret: c.secret, reason: c.reason, also: c.also}.holds(t)
 		})
 	}
 }
@@ -332,20 +369,20 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 // namespace while a shared secret still stands in it: the check, given the file in force with
 // --against, exits 1 naming that secret, where the report alone would print the namespace as
 // removed and exit 0. Each row holds the load to the refusal first, then the check, which must
-// exit 1 naming the subject with the load's reason and detail, and no other reason for it. The
-// control, the same kinds of secret in namespaces that fit their owners, passes the check.
+// exit 1 naming the subject with the load's reason and detail, and no other reason for it
+// (loadRow). Two rows are controls the check must exit 0 for: each of those kinds of secret in a
+// namespace that fits its owner, and a shared secret in a namespace the file does not declare that
+// is scheduled for deletion, which the load's list leaves out and the check, reading its
+// expireTime, skips.
 func TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule(t *testing.T) {
 	t.Parallel()
 	const appBlock = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
 	kinds := policytest.KindsFileOf(faultKinds)
 	for _, c := range []struct {
 		name string
-		// file is the profiles file the check reads and the load serves, and against the file in
-		// force the check compares it with, "" for none.
-		file, against string
-		store         []memory.Secret
-		// profile is the refused profile's name, or "" for a stored secret refused by its own
-		// name, secret; reason is the load's reason for it, "" for the control.
+		// The other fields are a loadRow's.
+		file, against           string
+		store                   []memory.Secret
 		profile, secret, reason string
 	}{
 		{
@@ -385,6 +422,15 @@ func TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule(t *testing.T) {
 			"github.bob.read-all", "", policy.ReasonNamespaceOwnerMismatch,
 		},
 		{
+			"a shared secret scheduled for deletion in a namespace the file does not declare",
+			policytest.ProfilesFile(), policytest.Declaring(policytest.ProfilesFile(), "acme"),
+			[]memory.Secret{
+				policytest.Secret("github.alice", "alice@example.com", policy.TierAgent, "value"),
+				deleted(policytest.Secret("typesafe.acme", policy.OwnerShared, policy.TierAgent, "value")),
+			},
+			"", "", "",
+		},
+		{
 			"the control: each secret in a namespace that fits its owner",
 			policytest.Declaring(kinds, "acme", "engineering", "legion", "spend"), policytest.Declaring(kinds, "legion"),
 			[]memory.Secret{
@@ -398,52 +444,7 @@ func TestTheProfilesCheckRefusesWhatTheLoadRefusesOfANameRule(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			set := policytest.ProfiledCurrent(t, memory.New(c.store...), c.file).Get()
-			var key, subject string
-			switch {
-			case c.reason == "":
-			case c.profile != "":
-				key, subject = "profile:"+c.profile, `profile "`+c.profile+`"`
-			default:
-				key, subject = policytest.ID(c.secret), `secret "`+c.secret+`"`
-			}
-			refusal, refused := set.Refused[key]
-			if c.reason == "" {
-				if len(set.Refused) != 0 {
-					t.Fatalf("the load refuses the control's secrets: %+v", set.Refused)
-				}
-			} else if !refused || refusal.Reason != c.reason {
-				t.Fatalf("the load refuses %s %+v (refused %t); the row means %s", subject, refusal, refused, c.reason)
-			}
-
-			args := []string{profilesFile(t, c.file), "--secrets-json", gcloudList(t, c.store)}
-			if c.against != "" {
-				args = append(args, "--against", profilesFile(t, c.against))
-			}
-			code, stdout, stderr := runCheck(t, args...)
-			if c.reason == "" {
-				if code != 0 || stderr != "" {
-					t.Fatalf("the check of the control = exit %d, stderr %q; want exit 0, as the load serves each secret", code, stderr)
-				}
-				return
-			}
-			if code != 1 || stdout != "" {
-				t.Fatalf("the check = exit %d with stdout %q; want exit 1 and no report, as the load refuses %s", code, stdout, subject)
-			}
-			want := subject + ": " + refusal.Reason + ": " + refusal.Detail + "\n"
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("the check does not refuse %s with the load's reason and detail: no %q in %q", subject, want, stderr)
-			}
-			var reasons []string
-			for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
-				if _, rest, ok := strings.Cut(line, ": "+subject+": "); ok {
-					reason, _, _ := strings.Cut(rest, ": ")
-					reasons = append(reasons, reason)
-				}
-			}
-			if !slices.Equal(reasons, []string{c.reason}) {
-				t.Fatalf("the check refuses %s for %q; want %q alone", subject, reasons, c.reason)
-			}
+			loadRow{file: c.file, against: c.against, store: c.store, profile: c.profile, secret: c.secret, reason: c.reason}.holds(t)
 		})
 	}
 }

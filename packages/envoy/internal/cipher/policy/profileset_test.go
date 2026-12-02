@@ -778,6 +778,50 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 	}
 }
 
+// describeFailing is a memory store whose Describe of one secret, the id, fails with err, as a
+// store does that denies the read of that one secret; every other call is the store's own.
+type describeFailing struct {
+	*memory.Store
+	id  string
+	err error
+}
+
+func (d *describeFailing) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	if id == d.id {
+		return secretstore.Listing{}, d.err
+	}
+	return d.Store.Describe(ctx, id, opts)
+}
+
+// TestARereadOfAWordWhoseOwnReadFailsHasMergedItsApp: a reread of a name of a word's shape whose
+// App gets no words reads the App first and the name itself after it. When the read of the name
+// fails, the App's reread has already merged and published, so the error says so
+// (policy.ErrWordNameUnread, which the reread route tells the other pods on), still wraps the
+// store's failure, and Lookup.Moved holds the App's names and the name.
+func TestARereadOfAWordWhoseOwnReadFailsHasMergedItsApp(t *testing.T) {
+	denied := errors.New("AccessDeniedException: no describe")
+	store := &describeFailing{Store: memory.New(policytest.Secret("github.alice", alice, policy.TierAgent, "plain-v1")), id: policytest.ID("github.alice.read"), err: denied}
+	cur := policytest.ProfiledCurrent(t, store, policytest.ProfilesFile(), daemonService)
+	if _, served := cur.Get().Secrets["github.alice.read"]; served {
+		t.Fatalf("the load serves github.alice.read; this test needs an App that gets no words")
+	}
+
+	store.Put(policytest.Secret("github.alice", alice, policy.TierHuman, "plain-v2"))
+	lk, err := cur.RefreshOne(t.Context(), "github.alice.read")
+	if !errors.Is(err, policy.ErrWordNameUnread) || !errors.Is(err, denied) || errors.Is(err, policy.ErrValueUnchecked) {
+		t.Errorf("RefreshOne(github.alice.read) whose own read fails = %v; want ErrWordNameUnread wrapping the store's failure, and not ErrValueUnchecked", err)
+	}
+	if lk.Served || lk.Reason != "" {
+		t.Errorf("RefreshOne(github.alice.read) whose own read fails answered %+v; want no answer", lk)
+	}
+	if got := cur.Get().Secrets["github.alice"].Tier; got != policy.TierHuman {
+		t.Errorf("the live github.alice's tier = %s; want human, which the App's reread merged before the name's read failed", got)
+	}
+	if got, want := slices.Sorted(slices.Values(lk.Moved)), []string{"github.alice", "github.alice.read"}; !slices.Equal(got, want) {
+		t.Errorf("RefreshOne(github.alice.read).Moved = %v; want %v", got, want)
+	}
+}
+
 // withValue is s with the value value, the new version of the same secret.
 func withValue(s memory.Secret, value string) memory.Secret {
 	s.Value = value

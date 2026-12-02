@@ -583,9 +583,7 @@ func TestLoadRefusesAMalformedNATSServiceAccount(t *testing.T) {
 // sentences a side-by-side run of the two binaries caught all sat on a path no per-setting row
 // reached. Every sentence here was read from main itself, not written by this test's author: in a
 // worktree of 824cea7ea76f9c1e580ba168b2110aa0af98d4cb, this branch's base, each row's env was
-// handed to that commit's config.Load and the error it answered was taken whole. The one sentence
-// not read so is the row BROKER_SERVICE_ACCOUNT_SECRETS/secret-name's, which is the current
-// config.Load's, because a name may be dotted.
+// handed to that commit's config.Load and the error it answered was taken whole.
 //
 //	git worktree add --detach <tmp>/main 824cea7ea76f9c1e580ba168b2110aa0af98d4cb
 //	# in <tmp>/main/packages/envoy: config.Load(func(name string) string { return env[name] })
@@ -1009,13 +1007,6 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_ADMIN=someone@example.com"},
 			nats:    false,
 			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got \"GCP_ADMIN=someone@example.com\"",
-		},
-		{
-			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-name",
-			site:    "config.go:1595",
-			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com"},
-			nats:    false,
-			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS names the secret \"gcp-admin\", which is not an agent secret name: it is neither an uppercase name (uppercase letters, digits and single underscores, starting with a letter) nor a dotted name (two or more labels joined by dots), got \"gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com\": write the name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug",
 		},
 		{
 			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-twice",

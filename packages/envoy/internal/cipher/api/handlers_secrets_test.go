@@ -386,6 +386,57 @@ func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 	}
 }
 
+// describeDenied is a store whose Describe of one secret, the id, fails as a store does that
+// denies the read of that secret alone; every other call is the store's own.
+type describeDenied struct {
+	secretstore.Store
+	id string
+}
+
+func (d describeDenied) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	if id == d.id {
+		return secretstore.Listing{}, errors.New("operation error Secrets Manager: DescribeSecret, AccessDeniedException")
+	}
+	return d.Store.Describe(ctx, id, opts)
+}
+
+// TestARereadOfAWordWhoseOwnReadFailsTellsThePeers: a session's reread of a name of an access
+// word's shape, whose App gets no words, reads the App and then the name itself. When the read of
+// the name fails after the App's reread has merged a change, the reread is the broker's failure, a
+// 500 INTERNAL and the ERROR line "broker: reread secret failed", and the other pods are told to
+// reread the name all the same, since this pod now serves the App's new state
+// (policy.ErrWordNameUnread).
+func TestARereadOfAWordWhoseOwnReadFailsTellsThePeers(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	verifier, sign := oneSession(t)
+	const owner = "alice@example.com"
+	local := memory.New(policytest.Secret("github.alice", owner, policy.TierAgent, "plain-v1"))
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(describeDenied{Store: local, id: policytest.ID("github.alice.read")}), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifier := &recordingNotifier{}
+	mux := http.NewServeMux()
+	api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: notifier.notify})
+	logged := policytest.CaptureLog(t)
+
+	local.Put(policytest.Secret("github.alice", owner, policy.TierHuman, "plain-v2"))
+	path := "/v1/secrets/github.alice.read/reread"
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, nil)
+	request.Header.Set("Proof", sign(http.MethodPost, oneSessionBroker+path))
+	got := httptest.NewRecorder()
+	mux.ServeHTTP(got, request)
+	if got.Code != http.StatusInternalServerError || !strings.Contains(logged.String(), "broker: reread secret failed") {
+		t.Fatalf("a reread of a word whose own read failed: %d %s, logged %q; want 500 and the ERROR line", got.Code, strings.TrimSpace(got.Body.String()), logged.String())
+	}
+	if got := cur.Get().Secrets["github.alice"].Tier; got != policy.TierHuman {
+		t.Fatalf("the live github.alice's tier = %s; want human, which the App's reread merged", got)
+	}
+	if got, want := notifier.recorded(), []string{"github.alice.read"}; !slices.Equal(got, want) {
+		t.Fatalf("a reread of a word whose own read failed after its App merged notified %q, want %q", got, want)
+	}
+}
+
 // oneSessionBroker is the BROKER_PUBLIC_URL of a route a row mounts on a bare mux, which a
 // session's proof names (oneSession).
 const oneSessionBroker = "https://broker.example"

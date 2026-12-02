@@ -104,7 +104,9 @@ const removedAirlockCheckCommand = "airlock-check"
 // for which the policy load
 // refuses a name behind the proxy, in the load's words (proxyFaults). The file gives a profile's
 // proxy string; a source's tags are in the store, which --secrets-json reads, the output of `gcloud
-// secrets list --format='json(name,annotations)'` for the agent secrets. Without it a profile with
+// secrets list --format='json(name,annotations,expireTime)'` for the agent secrets, in which a
+// secret with an expireTime is scheduled for deletion and is not read, as the load's list leaves
+// it out. Without --secrets-json a profile with
 // a proxy string is held to all the file decides of it, and one with none, in a file that declares
 // a kind, to nothing, since its kind is its source's tag: such a profile gets an UNKNOWN line, and
 // a run that refuses nothing exits 3 (exitUnknown) after the whole report, never 0.
@@ -138,7 +140,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, profilesCheckUsage) }
 	against := flags.String("against", "", "the profiles file in force now, the one the report is made against")
-	secretsJSON := flags.String("secrets-json", "", "the agent secrets and their annotations, as gcloud secrets list --format='json(name,annotations)' prints them, whose proxy and proxy-narrowed tags the policy load reads")
+	secretsJSON := flags.String("secrets-json", "", "the agent secrets, their annotations and the expireTime of one scheduled for deletion, as gcloud secrets list --format='json(name,annotations,expireTime)' prints them: the policy load's rules read each secret's owner, type (or the older kind), max-grant, default-grant, proxy-narrowed and proxy tags, and a secret with an expireTime is not read, as the load's list leaves it out")
 	upstreamFlag := flags.String(privateUpstreamFlag, "", "the <host>=<url> entries the broker's BROKER_PROXY_PRIVATE_UPSTREAM holds, against which the dpop blocks' hosts and each destination's address are checked")
 	clusterRanges := flags.String(clusterRangesFlag, "", "the value BROKER_AIRLOCK_CLUSTER_RANGES gives the broker, comma-separated CIDR prefixes, against which each destination's address is checked")
 	// The subcommand's form puts the file first and the flag after it, and flag.Parse stops at

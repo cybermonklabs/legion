@@ -272,11 +272,22 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 // on it too.
 var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its context ended before its value read was recorded")
 
+// ErrWordNameUnread is a reread (RefreshOne) of a name of an access word's shape that merged the
+// word's App into the live policy and whose own read of that name then failed. ErrValueUnchecked
+// does not say it, since it says that a context ended during a value read, and this is a store
+// call for the name that failed, or a wait for the writer lock that ended, after the App's
+// reread had published. It wraps that failure, so errors.Is matches it too. A caller that tells
+// the other pods of a reread that merged (the reread route) tells them of this one, since the
+// App's new state is live here.
+var ErrWordNameUnread = errors.New("the reread merged the word's App, and its read of the word's own name then failed")
+
 // RefreshOne rereads name alone (Loader.LoadOne) and merges the answer into the live policy: a
 // served secret replaces or adds name, a refused one takes it out of what is served and records
 // its refusal, and an absent one takes it out of both. Every other name stays as the live policy
-// had it. A failed read leaves the live policy as it was and writes nothing, and a name no secret
-// can carry is ErrNameInvalid before the writer lock (CheckName). A reread that finds what the
+// had it. A failed read leaves the live policy as it was and writes nothing, but for a word's
+// App that the reread merged before the read of the word's own name failed (ErrWordNameUnread,
+// below), and a name no secret can carry is ErrNameInvalid before the writer lock (CheckName). A
+// reread that finds what the
 // live policy already held - the same secret served at the same value version, the same refusal,
 // or neither - changes nothing and writes nothing; one that changes it is published (publish) and
 // writes the lines that change calls for. Refresh keeps a reread for the store's ListLag only when
@@ -299,9 +310,10 @@ var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its
 // profiles. A profile's name (Profiles.Lookup), or a name of an access word's shape (WordName),
 // rereads the profile's source or the word's App, which is the secret the store holds for it, and
 // answers the profile or word as the live policy then serves or refuses it; a name of a word's
-// shape that the live policy neither serves nor refuses, because its App gets no words, is
-// answered as the store holds that name itself (Loader.LoadOne): the refusal of a stored secret
-// of it, or absent, and never the App's own lookup. The value read waits for
+// shape that the live policy neither serves nor refuses, because its App gets no words, is then
+// reread itself as a stored secret, and answers as its reread does, merged and recorded as every
+// reread records it: the refusal of a stored secret of it, which the live policy now holds, or
+// absent, and never the App's own lookup. The value read waits for
 // the writer lock to record that read only while ctx lives, and records nothing once ctx has
 // ended: a caller may be waiting on it, and a reread nobody waits on is bounded by ctx's own
 // deadline. When ctx ends before that read is recorded - its Store.Read cut
@@ -313,7 +325,11 @@ var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its
 // logs it as a failed reread when it ran after a 202 that nobody waits on, and tells the other
 // pods to reread the name either way, since this pod now serves the tags it read; the miss path
 // takes it as its request's own failure; and the reread listener (cmd/cipherd), which a peer's
-// notification drives, takes it as a reread that ran.
+// notification drives, takes it as a reread that ran. A reread of a word's name whose App's
+// reread has merged and whose own read of the name then fails answers ErrWordNameUnread, which
+// the reread route tells the other pods of as it does an ErrValueUnchecked, since the App's new
+// state is live here, and which the miss path and the reread listener take as any other failed
+// reread.
 //
 // Once name passes CheckName, the answer's Moved is every name whose value the reread may have
 // moved (movedByReread), read against the live set as it stood when RefreshOne began, whatever
@@ -336,12 +352,9 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	lk, reads, err := c.reread(ctx, read)
+	lk, err := c.rereadAndRead(ctx, read)
 	if err != nil {
 		return Lookup{}, err
-	}
-	if err := c.readValues(ctx, ctx, reads, false); err != nil {
-		return Lookup{}, fmt.Errorf("%w: %w", ErrValueUnchecked, err)
 	}
 	live := c.Get()
 	if profile {
@@ -353,8 +366,17 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		}
 		// The live set neither serves nor refuses the name as a profile or word, as when the App a
 		// word's shape names gets no words, so the name is whatever the store holds under it: the
-		// App's own lookup, which reread answers, is the answer for no name but the App's.
-		return c.loader.LoadOne(ctx, name)
+		// App's own lookup, which the reread above answered, is the answer for no name but the
+		// App's. The name is reread itself, so its answer is merged and recorded as every reread
+		// records it (a stored secret of it records ReasonNameIsAccessWord in the live set); the
+		// App's reread has merged and published by now, so a failure here is not one that merged
+		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
+		// refuses it), so what that reread answers needs no check against the live set.
+		own, err := c.rereadAndRead(ctx, name)
+		if err != nil && !errors.Is(err, ErrValueUnchecked) {
+			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
+		}
+		return own, err
 	}
 	if lk.Served {
 		if refusal, refused := live.Refused[c.storeID(name)]; refused {
@@ -363,6 +385,20 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		if refusal, refused := live.profileRefused[name]; refused {
 			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
 		}
+	}
+	return lk, nil
+}
+
+// rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
+// reread's Lookup once both are recorded; its error where the reread merged nothing; and
+// ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
+func (c *Current) rereadAndRead(ctx context.Context, name string) (Lookup, error) {
+	lk, reads, err := c.reread(ctx, name)
+	if err != nil {
+		return Lookup{}, err
+	}
+	if err := c.readValues(ctx, ctx, reads, false); err != nil {
+		return Lookup{}, fmt.Errorf("%w: %w", ErrValueUnchecked, err)
 	}
 	return lk, nil
 }

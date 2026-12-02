@@ -114,6 +114,9 @@ words: a secret in another person's namespace (`namespace-owner-mismatch`), a se
 person's in a namespace the file does not declare (`namespace-undeclared`), a secret named as an
 access word (`name-is-access-word`), a dotted secret whose first label is not the kind its `proxy`
 tag names (`name-kind-mismatch`), and a profile in a namespace its source's owner does not hold.
+For that profile it reports no fault of its blocks or its proxy, since the load reaches none; a
+profile the narrowed rule refuses too is reported with the narrowed rule's fault first and the
+namespace fault after it, where the load names the narrowed rule alone.
 It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
 nor a group as a service, which it cannot list, and takes no namespace rule for a secret with no
 `owner` tag; so a change that removes a namespace, while a secret of a non-person owner still
@@ -122,7 +125,9 @@ store's tags and not its values, so a source the load refuses for its value, or 
 for its value, reads as a served one. A profile's kind is its own `proxy` string, or else its
 source's `proxy` tag, which is in the secret store, not the file: `--secrets-json` reads the tags
 from the output of
-`gcloud secrets list --filter='name~agent-secrets-' --format='json(name,annotations)'`. Without it,
+`gcloud secrets list --filter='name~agent-secrets-' --format='json(name,annotations,expireTime)'`,
+and skips a secret that output gives an `expireTime`, which is scheduled for deletion, as the
+load's list does. Without `--secrets-json`,
 a profile with a `proxy` string is held to all the file decides of it, and each profile with none,
 in a file that declares a kind, gets an `UNKNOWN` line naming it; a run that refuses nothing then
 exits 3 after the whole report, so a caller that cannot read the store can accept 3 and still fail

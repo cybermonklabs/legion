@@ -51,7 +51,9 @@ const MintMessage = "broker: a token was minted for a call"
 // value's service_account, which its minter mints for only where it is the deployment's binding of
 // the secret), or the one GitHub account a scope of one account mints for; and the repositories and
 // permissions of the GitHub scope the mint asked for (gitHubScope), the request's target's where it
-// named one. None of it is a credential: the stored value's key and every token stay out of it.
+// named one. A scope whose value is githubname.ValueApp gives no account, repository or permission:
+// the App's JSON Web Token has none, whatever the profile names. None of it is a credential: the
+// stored value's key and every token stay out of it.
 type mintedFrom struct {
 	app, account string
 	repositories []string
@@ -61,10 +63,12 @@ type mintedFrom struct {
 // mintedFromOf is what a release of secretType minted from value, the stored value its minter was
 // given, under scope, the GitHub scope it asked for (nil for a type of no GitHub scope). The value
 // is read for its two fields that name no credential and no other: the minter has decoded it
-// whole already, so a field it lacks names nothing.
+// whole already, so a field it lacks names nothing. A scope whose value is githubname.ValueApp
+// leaves the account, repositories and permissions empty, since the JSON Web Token it mints has
+// none.
 func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFrom {
 	var from mintedFrom
-	if scope != nil {
+	if scope != nil && scope.Value != githubname.ValueApp {
 		from.repositories, from.permissions = scope.Repositories, scope.Permissions
 		if len(scope.Accounts) == 1 {
 			from.account = scope.Accounts[0]
@@ -90,18 +94,13 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 // logMinted writes one MintMessage line for each slot of a value a minter made for name (its
 // split, or the split a release that holds nothing back would take of it, as redact.go takes it),
 // with what the release minted it from: a GitHub account's slot names that account, and the
-// repositories of it alone, since each account's token names its own repositories. The line of a
-// name whose github.value is githubname.ValueApp names the App alone: its JSON Web Token has no
-// account, repository or permission, whatever the profile names.
+// repositories of it alone, since each account's token names its own repositories.
 func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
 		split, _ = airlockSplitOf("", released.secretType, released.gitHubValue, released.value)
 	}
 	from := released.from
-	if released.gitHubValue == githubname.ValueApp {
-		from.account, from.repositories, from.permissions = "", nil, nil
-	}
 	var permissions string
 	for _, permission := range slices.Sorted(maps.Keys(from.permissions)) {
 		permissions = strings.TrimSpace(permissions + " " + permission + ":" + from.permissions[permission])

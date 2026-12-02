@@ -249,8 +249,8 @@ func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
 
 // TestAStoredSecretNamedAsAWordIsRefused: a stored secret whose name has a word's shape is refused
 // name-is-access-word whether or not its App exists, while the App's word of that name is still
-// served, and a reread of it answers the same refusal; names outside that shape load as stored
-// secrets.
+// served, and a reread of it answers the same refusal and records it in the live set; names
+// outside that shape load as stored secrets.
 func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 	store := memory.New(
 		aliceApp(policy.TierAgent),
@@ -275,6 +275,19 @@ func TestAStoredSecretNamedAsAWordIsRefused(t *testing.T) {
 	}
 	if lk, err := cur.RefreshOne(t.Context(), "github.carol.read"); err != nil || lk.Served || lk.Reason != policy.ReasonNameIsAccessWord || lk.Owner != carol {
 		t.Errorf("RefreshOne(github.carol.read) = %+v, %v; want %s owned by %s, as the load refuses it", lk, err, policy.ReasonNameIsAccessWord, carol)
+	}
+	// A secret of a word's shape created after the load is not in the live set: its reread
+	// answers the refusal and records it there under the secret's id, as every reread records its
+	// answer, rather than leaving it to the next full load.
+	store.Put(policytest.Secret("github.carol.push", carol, policy.TierAgent, "stored-v1"))
+	if _, refused := cur.Get().Refused[policytest.ID("github.carol.push")]; refused {
+		t.Fatalf("the live set refuses github.carol.push before any read of it")
+	}
+	if lk, err := cur.RefreshOne(t.Context(), "github.carol.push"); err != nil || lk.Served || lk.Reason != policy.ReasonNameIsAccessWord || lk.Owner != carol {
+		t.Errorf("RefreshOne(github.carol.push) = %+v, %v; want %s owned by %s, as the load refuses it", lk, err, policy.ReasonNameIsAccessWord, carol)
+	}
+	if refusal, refused := cur.Get().Refused[policytest.ID("github.carol.push")]; !refused || refusal.Reason != policy.ReasonNameIsAccessWord || refusal.Owner != carol {
+		t.Errorf("Refused[github.carol.push] after its reread = %+v (present %t); want %s owned by %s", refusal, refused, policy.ReasonNameIsAccessWord, carol)
 	}
 	for _, kept := range []string{"datadog.acme.read", "github.alice.read-all", "github.read"} {
 		servedSecret(t, set, kept)

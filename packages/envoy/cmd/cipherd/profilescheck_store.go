@@ -21,8 +21,9 @@ const secretIDPrefix = "agent-secrets-"
 
 // storeTags is the agent secrets --secrets-json lists, by name, each with its annotations and its
 // name in the store (its source, policy.Secret.Source): what the policy load reads of a secret's
-// tags, without its value. skipped counts the entries whose id is no agent secret's, which it does
-// not read.
+// tags, without its value. A secret the list gives an expireTime, scheduled for deletion, is not
+// held, as the load's list leaves it out. skipped counts the entries whose id is no agent secret's,
+// which it does not read.
 type storeTags struct {
 	path    string
 	secrets map[string]map[string]string
@@ -48,13 +49,17 @@ func (s *storeTags) names() []string {
 }
 
 // readStoreTags reads the --secrets-json file at path: a JSON list in which every entry is an
-// object with a name and annotations that are an object of strings or absent, as `gcloud secrets
-// list --format='json(name,annotations)'` prints them. An entry whose id (the name's last path
-// element) is agent-secrets- and a slug of an agent secret's name is that secret, named as the
-// broker names it (policy.SlugToName); any other entry is skipped and counted. It refuses a file
-// it cannot read, one that is not such a list, an entry with no name, a secret listed twice, and a
-// list of no agent secret, which shows nothing of the store's tags and so would read as a store in
-// which no secret is behind the proxy. Each refusal names the file.
+// object with a name, annotations that are an object of strings or absent, and an expireTime that
+// is a string or absent, as `gcloud secrets list --format='json(name,annotations,expireTime)'`
+// prints them. An entry whose id (the name's last path element) is agent-secrets- and a slug of an
+// agent secret's name is that secret, named as the broker names it (policy.SlugToName); any other
+// entry is skipped and counted. An agent secret with an expireTime is scheduled for deletion
+// (`agent-secrets secret delete` sets one), which the load's list leaves out, so it is skipped too,
+// and not counted, since it is an agent secret: the check holds each secret the load serves to the
+// load's rules, and no other. It refuses a file it cannot read, one that is not such a list, an
+// entry with no name, a secret listed twice, and a list of no agent secret, which shows nothing of
+// the store's tags and so would read as a store in which no secret is behind the proxy. Each
+// refusal names the file.
 func readStoreTags(path string) (*storeTags, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -63,6 +68,7 @@ func readStoreTags(path string) (*storeTags, error) {
 	var entries []struct {
 		Name        *string           `json:"name"`
 		Annotations map[string]string `json:"annotations"`
+		ExpireTime  string            `json:"expireTime"`
 	}
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, fmt.Errorf("%s: is not the list of secrets gcloud secrets list prints, each with a name and its annotations: %v", path, err)
@@ -77,6 +83,9 @@ func readStoreTags(path string) (*storeTags, error) {
 		name, named := policy.NameOfSlug(slug)
 		if !agent || !named {
 			tags.skipped++
+			continue
+		}
+		if entry.ExpireTime != "" {
 			continue
 		}
 		if tags.stored(name) {
@@ -112,9 +121,12 @@ func readStoreTags(path string) (*storeTags, error) {
 // source's refusal, a profile, which is never the source of another, or absent. A source waiting
 // for its value is a state the list cannot show, since it names no version: such a source reads as
 // a served one. Past that, a profile is held to the narrowed rule, which the load refuses it for
-// first; then to the namespace rule (Profiles.NamespaceFault), the fault of which is reported
-// alone, since the load reaches no later rule of a profile it refuses so; and then to the load's
-// rules for its blocks and its proxy (Profiles.ProxyFaults), each fault. A dpop profile is the
+// first, and its fault is reported; then to the namespace rule (Profiles.NamespaceFault), and its
+// fault is reported after the narrowed rule's, so a profile both rules refuse is reported with
+// both, the narrowed rule's first, where the load names the narrowed rule alone; then, for a
+// profile the namespace rule does not refuse, to the load's rules for its blocks and its proxy
+// (Profiles.ProxyFaults), each fault, so a profile the namespace rule refuses is reported with
+// none of them. A dpop profile is the
 // boot's to hold (config.MintedEntryRules): the load serves no secret through it, so this holds it
 // to its name alone.
 //
