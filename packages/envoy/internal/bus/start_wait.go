@@ -160,7 +160,7 @@ func leaderless(info *nats.StreamInfo) bool {
 // and nats.go sends it once, so its caller waits out its whole bound for an acknowledgement that
 // never comes and the stream holds nothing: the first publish after a raise to three copies failed
 // so (envoy-go-race job 139083337221). The four releases read for this, v2.11.12, v2.12.4,
-// v2.14.0 and v2.15.1 (the first of each line natsversion.FixedReleases admits, and the hub's),
+// v2.14.0 and v2.15.1 (the first of each line natsversion.FixedReleases admits, and the VM hub's),
 // set LeaderSince at that one point and nowhere else; v2.11.8's Raft node keeps no such time. The
 // wait assumes a server that sets it: a program checks its server against that floor only after
 // its bus start has run, so on a server that never reports LeaderSince a wait on a stream of more
