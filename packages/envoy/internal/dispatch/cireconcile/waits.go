@@ -19,7 +19,7 @@ import "time"
 //     mark records wrote last, until a webhook of the head marks it.
 //
 // When the pass reads such a head again depends on the listener it runs beside, which it tells by
-// what that listener writes (besideMarks, MarkWindow), with no setting:
+// what that listener writes into the bucket (besideMarks, MarkWindow), with no setting:
 //
 //   - Beside a listener of #6376's release or later, which marks the record at every webhook write
 //     and asks Dispatch to read a head it holds on a run whose end may be lost (cistore's read
@@ -66,17 +66,17 @@ const (
 	// hours, about 3 requests each, while its pull request is open at that commit. Beside the
 	// older listener it is how long the pass remembers a head no pass has read since.
 	UnrecordedRetryMax = 6 * time.Hour
-	// MarkWindow is how long after a listener that marks records last changed a marked record the
-	// pass has read (markedAt) the pass still runs beside such a listener (besideMarks). A listener
-	// of #6376's release or later writes the mark at every webhook write, and the pass takes up
-	// each head an event moved, so beside one it reads a record such a listener changed within the
-	// grace of each push to a pull request; a listener of the release before writes no mark and
-	// drops it at its writes. A pass runs beside the older listener once no listener has changed a
-	// marked record it read for an hour: after a restart, until it reads one; after an hour in which
-	// no pull request was pushed, at the older listener's round of every open head; and from an
-	// hour after the last mark a listener rolled back below #6376 wrote, however long its marks stay
-	// in the bucket. An hour is the bound the server keeps a held head on #6376's wait after such a
-	// rollback.
+	// MarkWindow is how long after the newest time a listener's webhook wrote the mark of a record
+	// the bucket holds (markedAt, cistore's State.WebhookAt) the pass still runs beside a listener
+	// that marks records (besideMarks). A listener of #6376's release or later writes the mark at
+	// every webhook write, many in any hour of work; a listener of the release before writes no
+	// mark and drops it at its writes, and no read or write of Dispatch's makes a mark newer. So a
+	// pass runs beside the older listener after an hour in which no webhook wrote a mark, at the
+	// older listener's round of every open head, and from an hour after the last mark a listener
+	// rolled back below #6376 wrote, however long its marks stay in the bucket. A restart is no
+	// such hour: a new process reads the marks of the records written in the last MarkWindow
+	// before its first pass (readMarks). An hour is the bound the server keeps a held head on
+	// #6376's wait after such a rollback.
 	MarkWindow = time.Hour
 )
 
@@ -129,10 +129,10 @@ func unrecordedRetryAfter(reads int) time.Duration {
 }
 
 // besideMarks reports whether the pass runs at now beside a listener that marks records, one of
-// #6376's release or later, rather than one of the release before, which writes no mark: a record a
-// pass of this process read was changed by a listener that marks records less than MarkWindow before
-// now (markedAt).
-// It is told by what the listener writes, with no setting.
+// #6376's release or later, rather than one of the release before, which writes no mark: a
+// listener's webhook wrote the mark of a record the bucket holds less than MarkWindow before now
+// (markedAt), as this process's reads of the bucket's marks found it (readMarks). It is told by
+// what the listener writes, with no setting.
 func (r *Reconciler) besideMarks(now time.Time) bool {
 	return !r.markedAt.IsZero() && now.Sub(r.markedAt) < MarkWindow
 }
@@ -193,15 +193,15 @@ func (r *Reconciler) headFailed(head unreadHead, now time.Time) time.Duration {
 
 // headUnrecorded remembers that a read of head at now left no record that carries it, and answers
 // how long the pass waits before it reads the head again: unrecordedRetryAfter beside a listener
-// that marks records, and nothing beside the older listener, where the next pass reads it
-// (besideMarks).
-func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time) time.Duration {
+// that marks records, and nothing beside the older listener, where the next pass reads it (marks,
+// the listener the pass runs beside as it began).
+func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time, marks bool) time.Duration {
 	wait := r.headWaits[head.key()]
 	wait.failures = 0
 	wait.unrecorded++
 	wait.readAt = now
 	remember(&r.headWaits, head.key(), wait)
-	if !r.besideMarks(now) {
+	if !marks {
 		return 0
 	}
 	return unrecordedRetryAfter(wait.unrecorded)

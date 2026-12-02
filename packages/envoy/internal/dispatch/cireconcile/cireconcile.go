@@ -19,17 +19,19 @@
 //     request, and a head whose record a listener that does not mark records wrote last, until a
 //     webhook of the head marks it -- is read again while its pull request is open at that commit
 //     (waits.go), on a schedule set by the listener the pass runs beside, which it tells by the
-//     mark on the records it reads, with no setting (besideMarks). Beside a listener of #6376's
-//     release or later, which marks every record it writes and asks for reads of the heads it
-//     holds (below), such a head is read on the pass's own doubling wait. Beside a listener of the
-//     release before, which marks no record and asks for no read, the pass reads every open head
-//     again at each pass in turn, as the release before, legion-envoy-v35.68.1, read every open
-//     head at each pass, those it stamped beside a listener that marks records included
-//     (unstampOpenHeads): a held head whose end webhook was lost reaches its record within a
-//     round, which each pass's bound and RequestPace hold to about what the release before spent.
-//     The pass runs beside the older listener once no record it read was changed by a listener
-//     that marks records in the last hour (MarkWindow), and so an hour after a rollback of the
-//     listener below #6376, whatever marks that listener left in the bucket.
+//     newest webhook mark the CI bucket's records hold, with no setting (besideMarks). Beside a
+//     listener of #6376's release or later, which marks every record it writes and asks for reads
+//     of the heads it holds (below), such a head is read on the pass's own doubling wait. Beside a
+//     listener of the release before, which marks no record and asks for no read, the pass reads
+//     every open head again at each pass in turn, as the release before, legion-envoy-v35.68.1,
+//     read every open head at each pass, those it stamped beside a listener that marks records
+//     included (unstampOpenHeads): a held head whose end webhook was lost reaches its record
+//     within a round, which each pass's bound and RequestPace hold to about what the release
+//     before spent.
+//     The pass runs beside the older listener once no listener's webhook has written a mark the
+//     bucket holds in the last hour (MarkWindow), and so an hour after a rollback of the listener
+//     below #6376, whatever marks that listener left in the bucket and however often Dispatch
+//     writes them.
 //   - A head the listener holds on a run whose end may be lost (Verify, read requests): the
 //     listener's summary loop asks for a read of a record a webhook marked that waits on a check
 //     run or a suite that has not finished, once it has had no event for ten minutes and again on a
@@ -198,15 +200,18 @@ type Reconciler struct {
 	readFailed   map[string]verifyFailure
 	// headWaits is the heads the pass left unread on purpose, to read again: a head whose read
 	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
-	// or it holds no check run (waits.go). markedAt is the newest time a listener that marks
-	// records changed a record holding the webhook mark (cistore's Carriage.MarkedAt), of the
-	// records a pass of this process read, which keeps the pass beside a listener that marks
-	// records for MarkWindow (besideMarks), and zero until a pass reads one. unstamped says this
-	// process left every open head unread (unstampOpenHeads) since a pass last judged a head beside
-	// a listener that marks records (carriesHead), which it may have stamped. Only Pass touches them.
-	headWaits map[headKey]headWait
-	markedAt  time.Time
-	unstamped bool
+	// or it holds no check run (waits.go). markedAt is the newest time a listener's webhook wrote
+	// the mark of a record the bucket holds (cistore's State.WebhookAt), as this process's reads
+	// of the bucket's marks found it (readMarks), which keeps the pass beside a listener that marks
+	// records for MarkWindow (besideMarks), and markRevision the bucket's newest revision those
+	// reads reached, past which the next one goes on: zero until a pass has read the bucket, whose
+	// first read takes every record written in the last MarkWindow. unstamped says this process
+	// left every open head unread (unstampOpenHeads) since a pass last ran beside a listener that
+	// marks records, whose heads it may have stamped. Only Pass touches them.
+	headWaits    map[headKey]headWait
+	markedAt     time.Time
+	markRevision uint64
+	unstamped    bool
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). Only Pass touches

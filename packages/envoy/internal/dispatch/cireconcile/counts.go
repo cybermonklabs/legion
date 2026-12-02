@@ -7,8 +7,9 @@ type counts struct {
 	// paced says the requests of this count are paced (Reconciler.pace): a pass's are, and the
 	// verify loop's, which answers a listener waiting on it, are not.
 	paced bool
-	// marks says the pass runs beside a listener that marks records (besideMarks), as it read at
-	// the pass's start, which decides which heads it waits on and which it reads again at once.
+	// marks says the pass runs beside a listener that marks records (besideMarks), as the
+	// bucket's marks read at the pass's start (readMarks), which decides which heads it waits on,
+	// which it reads again at once and which a record carries.
 	marks bool
 	// unread counts the heads the pass took up: open pull request heads an event left unread for
 	// CI (unreadHeads). recorded counts those of them whose record the listener's webhooks had

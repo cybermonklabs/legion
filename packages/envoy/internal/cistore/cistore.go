@@ -209,6 +209,15 @@ type State struct {
 	// release is deployed, and one a writer of the release before writes again during the roll. The
 	// snapshot (Hash) leaves it out.
 	Webhook bool `json:"webhook,omitempty"`
+	// WebhookAt is when, in Unix milliseconds on the listener's clock, a listener's webhook last
+	// wrote the record (marked): the time of its mark, which Dispatch's pass tells the listener it
+	// runs beside by (markTime, Writer.ReadMarks). A read of Dispatch's written into the record
+	// keeps it, so no read or write of Dispatch's makes a mark newer. A listener of #6376's
+	// release that predates the field writes the mark without it and drops it at each write;
+	// such a record's mark is as old as its last event (LastEventAt), and the next read
+	// Dispatch writes into it keeps that time here before the write moves the last event. The
+	// snapshot (Hash) leaves it out.
+	WebhookAt int64 `json:"webhook_at,omitempty"`
 	// Schema is recordSchema on every record this listener writes (encodeRecord). A record last
 	// written by a listener that settled only a pull request's head has none (legacyBacklog). An
 	// older listener ignores the field, and its own writes drop it. A listener of a release before
@@ -580,7 +589,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordSuite, RecordStatus, CarriesHead, VerifyRequests, MarkVerified, DoneVerifying,
+// RecordSuite, RecordStatus, CarriesHead, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying,
 // ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
@@ -688,8 +697,9 @@ func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusO
 }
 
 // writeSource says who writes an observation into a record, which decides the record's Webhook
-// mark: byRead is Dispatch's read of the head (Writer), which leaves the mark as it found it, and
-// byWebhook is the listener's webhook (Store.Record, Store.RecordSuite), which sets it.
+// mark and its time (WebhookAt): byRead is Dispatch's read of the head (Writer), which leaves the
+// mark as it found it, and byWebhook is the listener's webhook (Store.Record, Store.RecordSuite),
+// which sets it.
 type writeSource int
 
 const (
@@ -697,20 +707,51 @@ const (
 	byWebhook
 )
 
-// marked wraps mutate in what source's write does to the record's Webhook mark. A webhook sets it,
-// and the setting is itself a change worth writing, though it moves neither the settlement nor the
-// quiet period: the snapshot (Hash) leaves the mark out, and only mutate's own change re-arms the
-// record. A read leaves the mark as it is, so a record a read made has none and one a webhook
-// wrote keeps it through every read written into it.
-func marked(source writeSource, mutate func(*State) bool) func(*State) bool {
+// marked wraps mutate in what source's write does to the record's Webhook mark and its time. A
+// webhook sets the mark, and the setting is itself a change worth writing, though it moves neither
+// the settlement nor the quiet period: the snapshot (Hash) leaves the mark and its time out, and
+// only mutate's own change re-arms the record. A webhook write that changes the record stamps the
+// mark's time on the store's clock; one that changes nothing writes nothing, so it moves no time.
+// A read leaves the mark as it is, so a record a read made has none and one a webhook wrote keeps
+// it, and its time, through every read written into it. A read written into a marked record with
+// no time, which a listener that predates WebhookAt wrote, keeps the record's last event from
+// before the write as the mark's time (State.WebhookAt).
+func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State) bool {
 	if source == byRead {
-		return mutate
+		return func(st *State) bool {
+			last := st.LastEventAt
+			if !mutate(st) {
+				return false
+			}
+			if st.Webhook && st.WebhookAt == 0 {
+				st.WebhookAt = last
+			}
+			return true
+		}
 	}
 	return func(st *State) bool {
 		set := !st.Webhook
 		st.Webhook = true
-		return mutate(st) || set
+		if !mutate(st) && !set {
+			return false
+		}
+		st.WebhookAt = s.clock.Now().UnixMilli()
+		return true
 	}
+}
+
+// markTime is when a listener's webhook last wrote st's mark (State.WebhookAt), in Unix
+// milliseconds, and zero where st holds no mark. A marked record with no time is one a listener
+// that predates the time wrote last, at each of whose writes the record's last event moves, so its
+// last event (LastEventAt) is its mark's time.
+func markTime(st State) int64 {
+	if !st.Webhook {
+		return 0
+	}
+	if st.WebhookAt > 0 {
+		return st.WebhookAt
+	}
+	return st.LastEventAt
 }
 
 // Carriage is what the bucket's record of one head says to a reader deciding whether to read the
@@ -721,13 +762,6 @@ type Carriage struct {
 	Carried bool
 	// Overflowed says the record overflowed (State.Overflowed), which no read mends.
 	Overflowed bool
-	// MarkedAt is the record's last event (State.LastEventAt) where the record holds the webhook
-	// mark (State.Webhook), and zero where it holds none or the bucket holds no record. A listener
-	// of #6376's release or later sets the mark at each webhook write, and its writes move the
-	// last event, so MarkedAt says when such a listener last changed the record; a listener of the
-	// release before neither writes the mark nor keeps it, and a mark it left in place keeps the
-	// time of that listener's last write.
-	MarkedAt time.Time
 }
 
 // CarriesHead answers what the bucket's record of one head says (Carriage). The record carries the
@@ -739,9 +773,8 @@ type Carriage struct {
 // it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
 // change.
 //
-// Only a listener of #6376's release or later ever writes the mark, so the pass tells by it, and
-// by when such a listener last changed a marked record (Carriage.MarkedAt), a listener that marks
-// records from one of the release before.
+// Only a listener of #6376's release or later ever writes the mark, so a reader tells by the marks
+// the bucket's records hold (ReadMarks) whether such a listener runs.
 //
 // It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
 // rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
@@ -759,11 +792,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		return Carriage{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
-	carriage := Carriage{Carried: carries(st), Overflowed: st.Overflowed}
-	if st.Webhook && st.LastEventAt > 0 {
-		carriage.MarkedAt = time.UnixMilli(st.LastEventAt)
-	}
-	return carriage, nil
+	return Carriage{Carried: carries(st), Overflowed: st.Overflowed}, nil
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
@@ -1118,7 +1147,7 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 // the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
 // use for.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
-	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", marked(byWebhook, func(st *State) bool {
+	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
 		return s.applyCheckRun(st, observation)
 	}))
 	return err
@@ -1142,7 +1171,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 				head.Owner, head.Repo, head.Number, head.SHA, observation.Owner, observation.Repo, observation.Number, observation.SHA)
 		}
 	}
-	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", marked(byRead, func(st *State) bool {
+	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := false
 		for _, observation := range observations {
 			if s.applyCheckRun(st, observation) {
@@ -1214,7 +1243,7 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // the release before wrote again holds the form without NoPullRequest, and the next read writes
 // it back as a change of the listing alone.
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", marked(source, func(st *State) bool {
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
 		if st.Suites == nil {
 			st.Suites = map[string]Suite{}
 		}
@@ -1262,7 +1291,7 @@ func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusOb
 			observation.Context, observation.State)
 	}
 	name := observation.Context
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, name, marked(byRead, func(st *State) bool {
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, name, s.marked(byRead, func(st *State) bool {
 		next := Status{
 			Context:     name,
 			State:       observation.State,

@@ -183,16 +183,15 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 // only entry is GitHub Actions' suite waiting for approval with no pull request listed (completed,
 // action_required, a fork's, written waiting), which holds the head (suiteHolds) so the listener
 // asks reads of it, and for one that overflowed, which no read mends. The same suite listing its
-// pull request, and another App's action_required suite, hold nothing. It answers too whether the
-// record holds the webhook mark, as the time of the record's last event (MarkedAt): set, and no
-// earlier than the write, for every record the listener's webhook route wrote (Store.Record,
-// Store.RecordSuite), whether or not it carries its head, and zero for no record, for one only the
-// writer's own writes made, the overflowed one among them, and for one written without the mark;
-// and whether the record overflowed, for the overflowed record alone. The control for the record
-// written without the mark is the rule that a record carries its head unless a read made it, under
-// which that record carries its head; the control for the mark is one that answers whether the
-// record carries its head, under which a webhook's suite that holds nothing reads unmarked and the
-// overflowed record marked.
+// pull request, and another App's action_required suite, hold nothing. A read of the bucket's
+// marks past the revision before each write (ReadMarks) finds the webhook mark, no earlier than
+// the write, on every record the listener's webhook route wrote (Store.Record, Store.RecordSuite),
+// whether or not it carries its head, and none on a record only the writer's own writes made, the
+// overflowed one among them, nor on one written without the mark; CarriesHead says the record
+// overflowed for the overflowed record alone. The control for the record written without the mark
+// is the rule that a record carries its head unless a read made it, under which that record
+// carries its head; the control for the marks is a read that takes every record's last event for
+// a mark, marked or not, under which the record of a commit status alone reads marked.
 func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -276,17 +275,24 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		}, false, false},
 	} {
 		sha := fmt.Sprintf("%040s", c.number)
+		before, err := writer.ReadMarks(ctx, time.Time{}, 0)
+		if err != nil {
+			t.Fatalf("%s: read the marks before the write: %v", c.name, err)
+		}
 		written := time.Now().Truncate(time.Millisecond)
 		if err := c.write(sha); err != nil {
 			t.Fatalf("%s: write the record: %v", c.name, err)
 		}
 		carriage, err := writer.CarriesHead(owner, repo, c.number, sha)
-		marked := !carriage.MarkedAt.IsZero()
-		if err != nil || carriage.Carried != c.want || marked != c.marked || carriage.Overflowed != (c.number == "47") {
-			t.Fatalf("%s: CarriesHead = %+v (%v), want carried %t, marked %t, overflowed %t", c.name, carriage, err, c.want, c.marked, c.number == "47")
+		if err != nil || carriage.Carried != c.want || carriage.Overflowed != (c.number == "47") {
+			t.Fatalf("%s: CarriesHead = %+v (%v), want carried %t, overflowed %t", c.name, carriage, err, c.want, c.number == "47")
 		}
-		if marked && carriage.MarkedAt.Before(written) {
-			t.Fatalf("%s: the marked record's time is %s, before the write at %s", c.name, carriage.MarkedAt, written)
+		marks, err := writer.ReadMarks(ctx, time.Time{}, before.Revision)
+		if marked := !marks.Newest.IsZero(); err != nil || marked != c.marked {
+			t.Fatalf("%s: the marks past revision %d are %+v (%v), want marked %t", c.name, before.Revision, marks, err, c.marked)
+		}
+		if c.marked && marks.Newest.Before(written) {
+			t.Fatalf("%s: the record's mark is at %s, before the write at %s", c.name, marks.Newest, written)
 		}
 	}
 }

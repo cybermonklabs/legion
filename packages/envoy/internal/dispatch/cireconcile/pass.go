@@ -34,8 +34,7 @@ type unreadHead struct {
 // when it read it, by the arrays $6, $7, $8 and $9, and come after every head the pass has not
 // read, the one read longest ago first, so a round of passes reaches each open head before it reads
 // one again; and of the heads the pass has not read, the newest event comes first, so a head just
-// pushed is read at the next pass and a marked record of a listener that marks records, should one
-// run after all, is found at once. Beside a listener that marks records those arrays are empty,
+// pushed is read at the next pass. Beside a listener that marks records those arrays are empty,
 // every read_at is null, $10 is false, and the order is #6376's own: the oldest event first. The
 // partial index of migration 20261130021129, pull_request_heads_ci_unread, holds exactly the rows
 // the where clause reads, so the read never touches a head a pass has taken up, nor a closed or
@@ -97,12 +96,12 @@ func (r *Reconciler) stampRead(ctx context.Context, head unreadHead) {
 // ci_read_sha, so the round the pass makes beside a listener of the release before reaches the
 // heads that passes stamped beside a listener that marks records, whose marks the older listener
 // neither keeps nor writes again, and which it asks Dispatch to read no head of. The pass calls it
-// as it begins beside the older listener after this process judged a head beside one that marks
+// as it begins beside the older listener after a pass of this process ran beside one that marks
 // records, and at the first such pass of the process, since a restart remembers nothing of the
-// listener before it (takeUp). Where a listener that marks records runs after all, the first head
-// whose record it changed within MarkWindow puts the pass back beside it, and each head whose
-// marked record carries it is stamped again at its take-up with no GitHub read; a head that was
-// given up or overflowed is read once more and stamped again. It answers how many rows it left
+// heads an earlier process stamped (takeUp). Where a listener that marks records runs after all,
+// its first webhook write puts the next pass back beside it (readMarks), and each head whose marked
+// record carries it is stamped again at its take-up with no GitHub read; a head that was given up
+// or overflowed is read once more and stamped again. It answers how many rows it left
 // unread.
 func (r *Reconciler) unstampOpenHeads(ctx context.Context) (int64, error) {
 	tag, err := r.Pool.Exec(ctx, `
@@ -135,21 +134,24 @@ func (r *Reconciler) unstampOpenHeads(ctx context.Context) (int64, error) {
 // a head whose every delivery was lost, and a head whose record a listener that does not mark
 // records wrote last, until a webhook of the head marks it. The pass cannot tell such a record from
 // one only Dispatch's reads change, so it reads the head again, and when depends on the listener it
-// runs beside, which it tells by the mark on the records it reads, with no setting (besideMarks,
-// waits.go). Beside a listener of #6376's release or later, which marks every record it writes and
-// asks Dispatch to read the heads it holds, the pass reads such a head again after a wait that
-// doubles from 10 minutes to 6 hours, for as long as the pull request is open at that commit, and a
-// rerun, a reopen, a workflow_run chain or a late App's check reaches the record at the next read.
-// Beside a listener of the release before, which marks no record and asks for no read, only an
-// overflowed record carries its head, and a held head whose end webhook was lost reaches its record
-// only through the pass's read, so the pass reads every open head again at its next pass, as the
-// release before, legion-envoy-v35.68.1, read every open head at each pass: first the heads it has
-// not read, the newest event first, then those it read longest ago, and, as it begins beside that
-// listener, the heads it stamped beside one that marks records too (unstampOpenHeads). That round
-// costs what the release before spent, bound by the pass's own bound and RequestPace: some 200
-// heads a pass. A head whose read failed is left unread and
-// read again after the verify loop's wait, 1 minute doubled to 8, beside either listener; one whose
-// read no later read mends (permanentVerifyFailure) is stamped and named at WARN.
+// runs beside, which it tells, with no setting, by the newest webhook mark the bucket's records
+// hold as the pass begins (readMarks, besideMarks, waits.go). Beside a listener of #6376's release
+// or later, which marks every record it writes and asks Dispatch to read the heads it holds, the
+// pass reads such a head again after a wait that doubles from 10 minutes to 6 hours, for as long as
+// the pull request is open at that commit, and a rerun, a reopen, a workflow_run chain or a late
+// App's check reaches the record at the next read. Beside a listener of the release before, which
+// marks no record and asks for no read, only an overflowed record carries its head, and a held head
+// whose end webhook was lost reaches its record only through the pass's read, so the pass reads
+// every open head again at its next pass, as the release before, legion-envoy-v35.68.1, read every
+// open head at each pass: first the heads it has not read, the newest event first, then those it
+// read longest ago, and, as it begins beside that listener, the heads it stamped beside one that
+// marks records too (unstampOpenHeads). That round costs what the release before spent, bound by
+// the pass's own bound and RequestPace: some 200 heads a pass. A head whose read failed is left
+// unread and read again after the verify loop's wait, 1 minute doubled to 8, beside either
+// listener; one whose read no later read mends (permanentVerifyFailure) is stamped and named at
+// WARN. Each pass costs the bucket one read of the records written since the pass before, and the
+// first pass of a process the metadata of every record and the records written in the last
+// MarkWindow (cistore's ReadMarks).
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that
@@ -201,6 +203,11 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		return
 	}
 	r.checkApp(ctx)
+	if !r.readMarks(ctx, writer, &c) {
+		r.report(&c, nil, time.Since(started))
+		return
+	}
+	c.marks = r.besideMarks(r.clock())
 	var where string
 	at, where = r.takeUp(ctx, writer, &c)
 	if at != nil {
@@ -214,11 +221,14 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // takeUp takes up the unread heads of one pass in turn (takeUpHead), until the last of them, the
 // pass's own bound or a rate limit, and answers the limit that ended it with the head it ended at.
 // It chooses the heads by the listener the pass runs beside as the pass began (counts.marks), and as
-// it begins beside the older listener after a head was judged beside one that marks records
-// (carriesHead), or at the first pass of this process, it leaves every open head unread again first
-// (unstampOpenHeads).
+// it begins beside the older listener after a pass that ran beside one that marks records, whose
+// heads that pass may have stamped, or at the first such pass of this process, it leaves every open
+// head unread again first (unstampOpenHeads).
 func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts) (*stop, string) {
-	if !c.marks && !r.unstamped {
+	switch {
+	case c.marks:
+		r.unstamped = false
+	case !r.unstamped:
 		rows, err := r.unstampOpenHeads(ctx)
 		if err != nil {
 			if !r.cutShort(ctx, c) {
@@ -251,7 +261,7 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts) (*sto
 
 // takeUpHead takes up one unread head: it stamps a head whose record carries it on by itself, and
 // reads and records one whose record does not, or that has none (Pass), each by the listener the
-// pass runs beside as it looks at the head (carriesHead). A head whose record still carries nothing
+// pass runs beside as it began (carriesHead). A head whose record still carries nothing
 // after its read is left unread to read again: after a wait, named at INFO, beside a listener that
 // marks records, and at the next pass, named by no line of its own, beside the older listener,
 // where such heads are some hundreds a pass. It answers the rate limit that ended the pass at this
@@ -345,7 +355,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	if !carried {
 		c.waiting++
-		if retry := r.headUnrecorded(head, r.clock()); retry > 0 {
+		if retry := r.headUnrecorded(head, r.clock(), c.marks); retry > 0 {
 			r.Logger.Info("ci reconcile reads a head again later: its record carries nothing on by itself",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String())
 		}
@@ -355,23 +365,47 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	return nil
 }
 
+// readMarks reads the webhook marks of the records the CI bucket changed since this process's last
+// read of them (cistore's ReadMarks), or, at its first, of every record written in the last
+// MarkWindow, and moves markedAt to the newest of them, at most now: the mark's time is the
+// listener's clock, which may run ahead of the pass's. A mark is the time a listener's webhook
+// wrote it, which no read or write of Dispatch's moves (cistore's State.WebhookAt), so the pass
+// tells the listener it runs beside from what the bucket holds rather than from the heads this
+// process has read: a new process beside a listener that marked a record in the last MarkWindow
+// begins beside it, and a mark a listener rolled back below #6376 left in the bucket keeps the
+// pass beside a listener that marks records for MarkWindow after that listener's last webhook
+// write and no longer, however often Dispatch writes the record. A read that fails is named at
+// WARN and answers false, and the pass takes no head up, so it judges no head by a listener it
+// could not tell; the next pass reads again from where the last read ended.
+func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bool {
+	now := r.clock()
+	marks, err := writer.ReadMarks(ctx, now.Add(-MarkWindow), r.markRevision)
+	if err != nil {
+		if !r.cutShort(ctx, c) {
+			r.Logger.Warn("ci reconcile did not read the webhook marks of the CI bucket", "error", err)
+		}
+		return false
+	}
+	r.markRevision = marks.Revision
+	at := marks.Newest
+	if at.After(now) {
+		at = now
+	}
+	if at.After(r.markedAt) {
+		r.markedAt = at
+	}
+	return true
+}
+
 // carriesHead asks the CI bucket whether head's record, keyed by owner, repo and number, carries
 // the head on by itself (cistore's CarriesHead), and answers it with ok.
 //
-// A record holding the webhook mark moves markedAt to when a listener that marks records last
-// changed it (cistore.Carriage.MarkedAt, at most now), whatever it carries: the mark is what a
-// listener of #6376's release or later writes and one of the release before does not, so it is
-// what keeps the pass beside a listener that marks records (besideMarks). It is the record's own
-// time, not the time the pass read it, so a mark a listener rolled back below #6376 left in the
-// bucket keeps the pass beside a listener that marks records for MarkWindow after that listener's
-// last write and no longer, however often the pass reads the record.
-//
-// Beside a listener that marks records, the record carries the head as cistore decides it. Beside
-// one of the release before, only an overflowed record does, which no read mends: that listener
-// asks Dispatch for no read of a head it holds, so a marked record it left in place carries
-// nothing, and the pass reads the head as the release before read every open head. A read that
-// fails is counted failed, left unread for the verify loop's wait and named at WARN, and answers ok
-// false.
+// Beside a listener that marks records (counts.marks), the record carries the head as cistore
+// decides it. Beside one of the release before, only an overflowed record does, which no read
+// mends: that listener asks Dispatch for no read of a head it holds, so a marked record it left in
+// place carries nothing, and the pass reads the head as the release before read every open head.
+// A read that fails is counted failed, left unread for the verify loop's wait and named at WARN,
+// and answers ok false.
 func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carried, ok bool) {
 	carriage, err := writer.CarriesHead(owner, repo, number, head.sha)
 	if err != nil {
@@ -380,18 +414,7 @@ func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head
 		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return false, false
 	}
-	now := r.clock()
-	if at := carriage.MarkedAt; !at.IsZero() {
-		if at.After(now) {
-			at = now
-		}
-		if at.After(r.markedAt) {
-			r.markedAt = at
-		}
-	}
-	if r.besideMarks(now) {
-		// A head judged so may be stamped, which the pass beside the older listener undoes.
-		r.unstamped = false
+	if c.marks {
 		return carriage.Carried, true
 	}
 	return carriage.Overflowed, true
