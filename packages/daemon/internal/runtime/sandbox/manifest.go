@@ -41,8 +41,8 @@ const (
 	tempVolume      = "tmp"
 	configVolume    = "config"
 	providersVolume = "providers"
-	// ghVolume is the prefix of each launcher role's gh volume, which only that role's namespace
-	// sees at GHConfigDir.
+	// ghVolume is the prefix of each launcher role's gh volume, which only that role sees at
+	// GHConfigDir.
 	ghVolume                    = "gh"
 	roleHomesVolume             = "role-homes"
 	roleProbeVolume             = "role-probe"
@@ -58,22 +58,22 @@ const (
 )
 
 const (
-	// Legion's pods share the general nodes, so no pod selects or tolerates poolKey and configure
-	// refuses a configured selector that names it.
+	// Legion's pods share the general nodes, so the runtime gives no pod a selector or toleration
+	// of poolKey, and configure refuses a configured selector that names it.
 	poolKey = "legion.dev/pool"
 	gvisor  = "gvisor"
 )
 
 // GKE puts a `cloud.google.com/compute-class=<class>:NoSchedule` taint on a custom ComputeClass's
-// nodes, which the pod tolerates itself: the RuntimeClass adds the sandbox's own toleration, not
-// the class's.
+// nodes, which a microVM pod tolerates itself: the RuntimeClass the microvm block names adds the
+// sandbox's own toleration, not the class's.
 const computeClassKey = "cloud.google.com/compute-class"
 
 // Guest memory, in MiB, that a Kata microVM guest boots with before its container's limit is added.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
-// safeToEvictAnnotation is the Cluster Autoscaler key, which GKE Autopilot honours as a request
-// for extended-duration protection.
+// safeToEvictAnnotation is the Cluster Autoscaler key; GKE Autopilot honours it set to "false" as a
+// request for extended-duration protection.
 const (
 	doNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
 	safeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -127,8 +127,8 @@ var composed = map[string]string{
 	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
 }
 
-// None of these sets changes after init, so each union specOwned returns is built once here rather
-// than per launch.
+// runtimeOwned, composed, exchangeOwned and brokerOwned never change after init, so each union
+// specOwned returns is built once at init rather than per launch.
 var runtimeOwnedOrComposed = func() map[string]bool {
 	names := maps.Clone(runtimeOwned)
 	for name := range composed {
@@ -168,7 +168,8 @@ func (r *Runtime) specOwned() map[string]bool {
 	return runtimeOwnedOrComposed
 }
 
-// Comma-joined and set even when empty, so no other value stands in for the project's channels.
+// Told the controller alone, comma-joined and set even when empty, so no other value stands in for
+// the project's channels.
 const slackChannelsVariable = "LEGION_SLACK_CHANNELS"
 
 const (
@@ -187,9 +188,9 @@ const testPGStartDSN = "postgres://legion_test@127.0.0.1:5433/postgres?sslmode=d
 // otherwise, so neither is ever the operator's or a provider key's to set.
 var sessionStoreVariables = []string{ompsessions.StorageVariable, ompsessions.DSNFileVariable}
 
-// Mounted under ompsessions.DSNFileName so the shim, which skips a file whose `_FILE` pointer its
-// environment carries, never exports the URL into Oh My Pi's environment whatever the Secret's key
-// is called.
+// Mounted under ompsessions.DSNFileName, the variable whose `_FILE` pointer names it,
+// OMP_SESSION_SQL_DSN_FILE, so the shim, which skips a file whose pointer its environment carries,
+// never exports the URL into Oh My Pi's environment whatever the Secret's key is called.
 const providersDSNFile = ProvidersDir + "/" + ompsessions.DSNFileName
 
 // All three flags are required, so a launcher carrying them marks a pod as created under
@@ -259,8 +260,9 @@ func legionMountPaths(exchange bool) []string {
 // symlinks before covering, so CheckPod compares through the worker image's symlinks too.
 var roleNamespacePaths = []string{"/dev/shm", "/run/lock", "/tmp", "/var/tmp"}
 
-// Paths each role's namespace replaces without carrying mounts back: an operator mount at, under
-// or above one would vanish from every role, so CheckPod refuses a mount in any of those places.
+// Paths each role's namespace replaces without carrying mounts back, /proc in a gVisor pod alone (a
+// microVM pod's role keeps the container's /proc): an operator mount at, under or above one would
+// vanish from every role, so CheckPod refuses a mount in any of those places.
 var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"}
 
 // launch is one relaunch's inputs, checked and resolved before anything touches the cluster.
@@ -763,8 +765,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		AutomountServiceAccountToken:  new(false),
 		ServiceAccountName:            l.kind.serviceAccount(r),
 		EnableServiceLinks:            new(false),
-		// OnRootMismatch: every file on the pod's disk is already the pod user's, so the kubelet skips
-		// re-owning the whole volume at each mount; on a full volume that walk took about 35 s.
+		// OnRootMismatch: every file on the pod's disk is already the pod user's, so the kubelet
+		// skips re-owning the whole volume at each mount; on a full volume that walk takes about
+		// 35 s.
 		SecurityContext: &corev1.PodSecurityContext{
 			RunAsNonRoot: new(true), RunAsUser: new(int64(podUser)), RunAsGroup: new(int64(podUser)), FSGroup: new(int64(podUser)),
 			FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
@@ -1075,7 +1078,7 @@ func (r *Runtime) sessionDSNFile(l launch) string {
 	return providersDSNFile
 }
 
-// There is no address among them: the launcher binds the socket in the generation's own private
+// No flag names an address: the launcher binds the socket in the generation's own private
 // directory.
 func (r *Runtime) sessionProxyFlags() []string {
 	if r.sessionStore.Kind != ompsessions.StoreCloudSQLIAM {
@@ -1173,11 +1176,13 @@ func composeEntry(env []corev1.EnvVar, name string, compose func(operator string
 }
 
 const (
-	// jj keeps a repository's `--repo` configuration under $XDG_CONFIG_HOME/jj/repos/, so
-	// workspace-init writes Legion's settings of the issue's clone there, on the pod's shared
-	// in-memory volume. Each role's role-init binds the role's own copy of it at the path, so what a
-	// role writes there never runs in another role's git or jj. The shared volume starts empty in
-	// every pod, and no role writes it, so nothing an agent wrote reaches workspace-init's jj.
+	// jj keeps a repository's `--repo` configuration under $XDG_CONFIG_HOME/jj/repos/, so an issue
+	// pod's workspace-init writes Legion's settings of the issue's clone there, on the pod's shared
+	// in-memory volume. In a container that runs the roles-dir form that volume is under
+	// launcher.HomeMountsDir, which no role sees, and each role's role-init binds the role's own
+	// copy of it at the path, so what a role writes there never runs in another role's git or jj.
+	// The shared volume starts empty in every pod, and no role of such a container writes it, so
+	// nothing an agent wrote reaches workspace-init's jj.
 	xdgConfigHome = podHome + "/" + launcher.ConfigHomeDir
 	xdgCacheHome  = podHome + "/.cache"
 	xdgDataHome   = podHome + "/.local/share"
@@ -1223,8 +1228,9 @@ func roleEnvironment(role claim.Role) []corev1.EnvVar {
 // whose namespaces share the pod's network namespace; with one state root the first role's lock
 // would block every other role's broker. The per-role homes hang under one `state` directory so
 // that the shared and the per-role halves of the scratch stay visibly apart and no role's name can
-// collide with a shared directory's. The shim makes Oh My Pi's profile directory under it before
-// Oh My Pi starts, since Oh My Pi reads the variable only where that directory exists.
+// collide with a shared directory's. The shim makes Oh My Pi's profile directory under the role's
+// state home before Oh My Pi starts, since Oh My Pi reads XDG_STATE_HOME only where that directory
+// exists.
 func roleStateHome(role claim.Role) string {
 	return scratchRoot + "/state/" + string(role)
 }
@@ -1238,9 +1244,9 @@ func claudeConfigDir(role claim.Role) string {
 
 const (
 	// A project's .venv, in an issue's workspace on the issue's volume, links to an interpreter in
-	// that issue's directory, so every role of the issue's pod finds the interpreter and the
-	// environment works there as it is; the cache lets every role of the pod reuse what another
-	// downloaded.
+	// the issue's own directory under uvPythonRoot, so every role of the issue's pod finds the
+	// interpreter and the environment works there as it is; the cache lets every role of the pod
+	// reuse what another downloaded.
 	uvPythonRoot = TreeRoot + "/uv/python"
 	uvCacheDir   = TreeRoot + "/uv/cache"
 	// With the cache and the .venv on one filesystem uv would otherwise hardlink them, and an edit
@@ -1249,10 +1255,6 @@ const (
 	uvLinkMode = "copy"
 )
 
-// uv serializes the installs into a directory with a file lock there, and a gVisor pod's lock
-// reaches no other pod, so two pods first installing one Python into a shared directory at once
-// could each delete the other's interpreter. One directory per issue keeps every other issue's pods
-// out; only the pods of one issue share it, and they share one volume.
 func uvPythonDir(issue string) string {
 	return uvPythonRoot + "/" + dnsName(issue, maxNameLength)
 }
@@ -1380,9 +1382,10 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 			add(name, value)
 		}
 		// Tells the role's launcher to keep its transcript and phase-reminder record in the session
-		// table: the pod's disk dies with the pod, so those files would otherwise die with it and the
-		// next pod's `--resume` would find nothing. The contract number and the image probe hold the
-		// image to this daemon, so no launcher that predates it runs this launch.
+		// table: an issue pod's disk dies with the pod unless its microVM pod keeps its volume, so
+		// those files would otherwise die with it and the next pod's `--resume` would find nothing.
+		// The contract number and the image probe hold the image to this daemon, so no launcher
+		// that predates it runs this launch.
 		add(claudelaunch.SessionVariable, l.claude.session)
 	}
 	env = append(env, roleEnvironment(spec.Role)...)
@@ -1433,8 +1436,8 @@ var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]strin
 	{"core.hooksPath", "/dev/null"},
 }, workspace.PackWindowConfig())
 
-// GitConfigPairs is the git settings every process of a pod gets, for `legion gh`, which hands the
-// git gh runs a caller's GIT_CONFIG pair only where it is one of these, key and value alike.
+// GitConfigPairs is the git settings every role process of a pod gets, for `legion gh`, which hands
+// the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key and value alike.
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
 // GitConfigEnv is gitConfigPairs as git's GIT_CONFIG_* environment, which git reads after every
@@ -1452,8 +1455,8 @@ func GitConfigEnv() []corev1.EnvVar {
 	return env
 }
 
-// gitConfigPairs stay first for `legion gh`, which hands the git gh runs only the pairs that are
-// one of them, so that git keeps its fsmonitor off and its hooks at /dev/null too.
+// The reviewer keeps gitConfigPairs for `legion gh`, which hands the git gh runs only the pairs
+// that are one of them, so that git keeps its fsmonitor off and its hooks at /dev/null too.
 func gitConfigEnvFor(role claim.Role) []corev1.EnvVar {
 	if role != claim.RoleReviewer {
 		return GitConfigEnv()
