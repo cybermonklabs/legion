@@ -218,12 +218,14 @@ sorted_join() {
 csr_chains() {
   local principal chain
   sort_keys CSR_APPROVAL_OF
-  for principal in $SORTED_KEYS; do
-    [ -n "${CSR_SIGNERS_OF[$principal]:-}" ] || continue
-    chain="${CSR_CREATE_OF[$principal]:+create certificatesigningrequests, }$(sorted_join ', ' "${CSR_APPROVAL_OF[$principal]}") and approve signers $(sorted_join ' and ' "${CSR_SIGNERS_OF[$principal]}") cluster-wide, so it can have the cluster sign it a client certificate for a user, group or node it names"
-    found_sa "$principal" "$chain"
-    [[ "$principal" == seed:* ]] || finding "$principal" "$chain$1" "$chain" "$2" "$chain" "${CSR_WHY_OF[$principal]:-}"
-  done
+  if [ -n "$SORTED_KEYS" ]; then
+    while IFS= read -r -u 3 principal; do
+      [ -n "${CSR_SIGNERS_OF[$principal]:-}" ] || continue
+      chain="${CSR_CREATE_OF[$principal]:+create certificatesigningrequests, }$(sorted_join ', ' "${CSR_APPROVAL_OF[$principal]}") and approve signers $(sorted_join ' and ' "${CSR_SIGNERS_OF[$principal]}") cluster-wide, so it can have the cluster sign it a client certificate for a user, group or node it names"
+      found_sa "$principal" "$chain"
+      [[ "$principal" == seed:* ]] || finding "$principal" "$chain$1" "$chain" "$2" "$chain" "${CSR_WHY_OF[$principal]:-}"
+    done 3<<<"$SORTED_KEYS"
+  fi
   csr_reset
 }
 # judge_grant PRINCIPAL LABEL SUFFIX RESOURCE REASON POLICY RESIDUAL: the verdict on one grant a
