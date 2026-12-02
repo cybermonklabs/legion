@@ -1484,22 +1484,32 @@ test("the Spec view draws statements alone, each parent once, and no check once"
           })
         )
       );
+    // The count stands with the state at the right end of the statement's first line, in one box
+    // one line of the words tall, so the words' second line runs under it at the row's whole
+    // width (design part 5.2): the box's top is the words' top, its right end the words' right
+    // end, which is the row's, and its height at most the words' line.
     const misplaced = await body.locator("[data-spec-statement]").evaluateAll((rows) =>
       rows.flatMap((row) => {
-        const count = row.querySelector("[data-spec-checks]")?.getBoundingClientRect();
-        const words = row.querySelector("[data-node-words]")?.getBoundingClientRect();
-        if (count === undefined || words === undefined) return [];
-        const placed = Math.abs(count.top - words.top) <= 1 && count.left >= words.right - 1;
+        const count = row.querySelector("[data-spec-checks]");
+        const standing = count?.closest("[data-spec-standing]")?.getBoundingClientRect();
+        const words = row.querySelector<HTMLElement>("[data-node-words]");
+        if (count === null || standing === undefined || words === null) return [];
+        const box = words.getBoundingClientRect();
+        const line = Number.parseFloat(getComputedStyle(words).lineHeight);
+        const placed =
+          Math.abs(standing.top - box.top) <= 1 &&
+          Math.abs(standing.right - box.right) <= 1 &&
+          standing.height <= line + 1;
         return placed
           ? []
           : [
-              `${row.getAttribute("data-node-id")}: its count stands at ${count.left},${count.top}, its words from ${words.left},${words.top} to ${words.right}`,
+              `${row.getAttribute("data-node-id")}: its count stands in a box from ${standing.left},${standing.top} to ${standing.right}, ${standing.height} px tall, its words from ${box.left},${box.top} to ${box.right} on lines of ${line} px`,
             ];
       })
     );
     expect(
       misplaced,
-      "a statement's count of checks does not stand at the right of its first line"
+      "a statement's count of checks does not stand at the right end of its first line, one line tall"
     ).toEqual([]);
 
     // A press on the count, and `f` and Enter on it, open the Verification view with the focus

@@ -261,9 +261,10 @@ export function HeadingLine({
     if (groups !== readWith.current) reread.current?.();
   }, [groups]);
   const words = at === undefined ? undefined : groups?.words.get(at.id);
-  // What the line draws of its parts on its one line: its counts, or the filter's words where a
-  // state is on, where they fit beside the whole of what it names; else what it names alone, cut
-  // at a word where even that does not fit.
+  // What the line draws of its parts on its one line: its counts where they fit beside the whole
+  // of what it names, else what it names alone, cut at a word where even that does not fit; and
+  // while a state is on, the filter's words in their place, which always stand, what it names cut
+  // at a word to leave them their room (design part 5).
   const drawn = useMemo(
     () =>
       words === undefined
@@ -275,10 +276,8 @@ export function HeadingLine({
             marked: words.mark !== undefined,
             padding: LINE_PADDING,
             pageWords: words.pageWords === true,
-            parts:
-              shown === undefined
-                ? words.counts.map((part) => part.words)
-                : [filterShownText(shown)],
+            parts: shown === undefined ? words.counts.map((part) => part.words) : [],
+            ...(shown === undefined ? {} : { shown: filterShownText(shown) }),
             words: words.words,
           }),
     [box, lineNames, shown, words]
@@ -304,6 +303,14 @@ export function HeadingLine({
             className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-sm leading-5 whitespace-nowrap ${pageControlHeight} ${pageControlHitArea} ${pageInkText} ${focusVisibleRing}`}
             data-heading-press=""
             onClick={() => bringEntry(at.id, root)}
+            // The press leaves the focus where it is, as a check's line of earlier results does:
+            // it scrolls the pane alone, or opens the sheet, which takes the focus itself. The
+            // focus a press put on the line left the outline's row, which lets go of its body and
+            // acts as the focus leaves the tree (`IssueTree.tsx`'s `useReleaseFocus`), so the page
+            // under the line grew shorter by them and scrolled 84 px with a mouse and 150 px by
+            // touch (design part 5.1: the press opens the sheet, or scrolls the pane, and nothing
+            // else).
+            onMouseDown={(event) => event.preventDefault()}
             type="button"
           >
             {words.mark === undefined ? null : (
@@ -325,7 +332,11 @@ export function HeadingLine({
             >
               {drawn.line}
             </span>
-            {!drawn.after ? null : shown === undefined ? (
+            {shown !== undefined ? (
+              <span className={`shrink-0 text-xs leading-5 font-medium ${pageQuietText}`}>
+                <FilterShownWords shown={shown} />
+              </span>
+            ) : !drawn.after ? null : (
               words.counts.map((part) => (
                 <span
                   className={`shrink-0 text-xs leading-5 font-medium ${part.tone ?? pageQuietText}`}
@@ -335,10 +346,6 @@ export function HeadingLine({
                   {part.words}
                 </span>
               ))
-            ) : (
-              <span className={`shrink-0 text-xs leading-5 font-medium ${pageQuietText}`}>
-                <FilterShownWords shown={shown} />
-              </span>
             )}
           </button>
         </div>

@@ -14,7 +14,7 @@ import { createPath, parsePath, useLocation, useNavigate } from "react-router-do
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
-import { placeInView } from "../../doc/readers-place";
+import { placeInView, whereTheReaderIs } from "../../doc/readers-place";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useContentsChosen } from "../contents-chosen";
@@ -169,10 +169,13 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
             } else {
               // The row the reader had - the node the focus was last on, else the row at the
               // column's top - recorded on the entry they leave, beside what it holds already,
-              // as the words box's mark of its following (`slots/following.ts`).
+              // as the words box's mark of its following (`slots/following.ts`); and where the
+              // page stood at its very top, that the top was theirs, which Back gives back
+              // (`body.tsx`'s `ReaderRow`): the row then landed under the view row, 595 px down at
+              // 390 px, where the reader had left the page at 0.
               const had = lastFocused.current ?? readerPlaceNode();
               if (had !== undefined) {
-                const held: ReaderRow = { readerRow: had };
+                const held: ReaderRow = { readerRow: had, readerTop: whereTheReaderIs(null) === 0 };
                 const kept =
                   typeof here.state === "object" && here.state !== null ? here.state : {};
                 navigate(createPath(here), { replace: true, state: { ...kept, ...held } });

@@ -401,6 +401,9 @@ const HEADING_PARTS_REM = 0.75;
  * it has one (`marked`) and its `lead` in bold, with `parts` at the line's end in the type of
  * counts: the whole first line with the parts beside it where they fit (`after`), else the first
  * line cut at a word to the whole width with the parts given way, so the name is cut last.
+ * `shown`, the words of what the view shows while a state of its Filter menu is on, stands at the
+ * line's end in that type too and never gives way, since the heading line says what is shown
+ * (design part 5): the counts give way to it, and the name is cut at a word to leave it its room.
  * `padding` is the pixels the heading spends on its sides. Every reference is named as the
  * outline names it (`referenceStandIns`), but in the page's own words (`pageWords`). With no box
  * to measure in, the whole first line, the parts beside it.
@@ -413,6 +416,7 @@ export function headingLineCut({
   padding,
   pageWords,
   parts,
+  shown,
   words,
 }: {
   box: OneLineBox | undefined;
@@ -422,6 +426,7 @@ export function headingLineCut({
   padding: number;
   pageWords: boolean;
   parts: readonly string[];
+  shown?: string;
   words: string;
 }): { readonly after: boolean; readonly line: string } {
   const references = referenceStandIns(lineNames);
@@ -432,10 +437,9 @@ export function headingLineCut({
   const before =
     (marked ? HEADING_MARK_WIDTH + HEADING_GAP : 0) +
     (lead === undefined ? 0 : box.widthOf(lead, HEADING_WORDS_REM, 600) + HEADING_GAP);
-  const after = parts.reduce(
-    (sum, part) => sum + HEADING_GAP + box.widthOf(part, HEADING_PARTS_REM, 500),
-    0
-  );
+  const widthOf = (part: string) => HEADING_GAP + box.widthOf(part, HEADING_PARTS_REM, 500);
+  const kept = shown === undefined ? 0 : widthOf(shown);
+  const after = parts.reduce((sum, part) => sum + widthOf(part), 0);
   const cutAt = (beside: number) =>
     oneLineCut({
       after: beside,
@@ -444,9 +448,9 @@ export function headingLineCut({
       text,
       widthOf: (line) => box.widthOf(named(line), HEADING_WORDS_REM),
     });
-  const beside = cutAt(after);
+  const beside = cutAt(kept + after);
   if (!beside.under && drawnLine(beside) === whole) return { after: true, line: named(whole) };
-  return { after: false, line: named(drawnLine(cutAt(0))) };
+  return { after: false, line: named(drawnLine(cutAt(kept))) };
 }
 
 /**

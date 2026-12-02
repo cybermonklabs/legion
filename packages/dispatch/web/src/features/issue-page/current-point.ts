@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
-import { whereTheReaderIs } from "../doc/readers-place";
 import { CONTENTS_PANE } from "./IssueContents";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
@@ -226,22 +225,20 @@ export function entryAtOrBefore(
 /**
  * Which row on the screen is the reader's place, of `shown`, the node ids of the rows between
  * what stays at the top of the screen and the box at its foot, in the order the page draws them:
- * the first, the row at the top of the content column; but at the page's end (`atEnd`), where the
- * rows of its last screen can never reach the top, the last of them; and the row the address
- * names (`addressed`) while it is on the screen, which is the row the page landed the reader on,
- * wherever the landing placed it.
+ * the first, the row at the top of the content column, at the page's end too, where the heading
+ * line under the view row names that row's node (design parts 3.2 and 5.1, which say the same);
+ * and the row the address names (`addressed`) while it is on the screen, which is the row the
+ * page landed the reader on, wherever the landing placed it.
  */
 export function placeOnScreen({
   addressed,
-  atEnd,
   shown,
 }: {
   addressed: string | undefined;
-  atEnd: boolean;
   shown: readonly string[];
 }): string | undefined {
   if (addressed !== undefined && shown.includes(addressed)) return addressed;
-  return atEnd ? shown.at(-1) : shown[0];
+  return shown[0];
 }
 
 /** The node of the reader's place on the page drawn now (`useWatchReaderPlace`), which every
@@ -284,9 +281,8 @@ const NOT_THE_COLUMN = `${CONTENTS_PANE}, [data-heading-line]`;
  * `FOOT_HEIGHT_PROPERTY`), so the rows it says intersect are the rows on the screen, and the first
  * of them, in the page's order, is the row at the column's top. The page's rows come and go as it
  * draws, so they are read again a frame after its elements change, and the observer is made
- * again where the band or the box changed height; a scroll reads whether the page stands at its
- * end. `addressed` is the node the address names (`placeOnScreen`). Without
- * `IntersectionObserver` it watches nothing.
+ * again where the band or the box changed height. `addressed` is the node the address names
+ * (`placeOnScreen`). Without `IntersectionObserver` it watches nothing.
  */
 export function useWatchReaderPlace(addressed: string | undefined): void {
   const aimed = useRef(addressed);
@@ -303,30 +299,14 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
     if (page === null || typeof IntersectionObserver === "undefined") return;
     const shown = new Set<Element>();
     let rows: readonly HTMLElement[] = [];
-    // The node ids of the rows on the screen, in the page's order, read again only where the
-    // rows or what the observer says of them change; a row is keyed by its node, so its element
-    // never comes to stand for another one.
-    let ids: readonly string[] = [];
-    let atEnd = false;
     let observer: IntersectionObserver | undefined;
     let margin = "";
     let frame = 0;
-    const readEnd = () =>
-      whereTheReaderIs(null) + window.innerHeight >= document.documentElement.scrollHeight - 1;
-    const place = () =>
-      placeNode.publish(placeOnScreen({ addressed: aimed.current, atEnd, shown: ids }));
+    // The node ids of the rows on the screen, in the page's order; a row is keyed by its node,
+    // so its element never comes to stand for another one.
     const publish = () => {
-      ids = rows.flatMap((row) => (shown.has(row) ? [row.dataset.nodeId ?? ""] : []));
-      atEnd = readEnd();
-      place();
-    };
-    // A scroll moves no row in or out of what the observer says is on the screen until its next
-    // callback; it can only bring the page to its end or take it away.
-    const scrolled = () => {
-      const end = readEnd();
-      if (end === atEnd) return;
-      atEnd = end;
-      place();
+      const ids = rows.flatMap((row) => (shown.has(row) ? [row.dataset.nodeId ?? ""] : []));
+      placeNode.publish(placeOnScreen({ addressed: aimed.current, shown: ids }));
     };
     const seen: IntersectionObserverCallback = (entries) => {
       for (const entry of entries) {
@@ -379,7 +359,6 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
     });
     changes.observe(page, { childList: true, subtree: true });
     changes.observe(document.documentElement, { attributeFilter: ["style"] });
-    window.addEventListener("scroll", scrolled, { passive: true });
     window.addEventListener("resize", later);
     read.current = publish;
     watch();
@@ -387,7 +366,6 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
       cancelAnimationFrame(frame);
       changes.disconnect();
       observer?.disconnect();
-      window.removeEventListener("scroll", scrolled);
       window.removeEventListener("resize", later);
       read.current = undefined;
       placeNode.publish(undefined);

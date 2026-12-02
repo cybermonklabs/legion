@@ -17,6 +17,8 @@ import {
   type ContentsEntry,
   ContentsList,
   contentsOf,
+  type IndexLine,
+  IndexSection,
   keptInView,
   openingScroll,
   type ScrollerSpan,
@@ -369,12 +371,14 @@ const CHARACTER = 8;
 /**
  * `element` drawn under a query client that holds the reader, as the list is drawn in a box
  * `width` px wide. The two reads of the browser's layout that the list makes (`useOneLineBox`)
- * and happy-dom does not answer are answered as a browser would: the list's own width, and its
- * words measured on a canvas, `CHARACTER` px a character.
+ * and happy-dom does not answer are answered as a browser would: the list's own width - the box
+ * `measured` says is the list's, the Contents tree unless another is named - and its words
+ * measured on a canvas, `CHARACTER` px a character.
  */
 function drawMeasured(
   width: number,
-  element: ReactElement
+  element: ReactElement,
+  measured: (box: HTMLElement) => boolean = (box) => box.getAttribute("role") === "tree"
 ): { container: HTMLElement; unmount: () => void } {
   const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
     font: "",
@@ -385,7 +389,7 @@ function drawMeasured(
   const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
-    return new DOMRect(0, 0, this.getAttribute("role") === "tree" ? width : 0, 0);
+    return new DOMRect(0, 0, measured(this) ? width : 0, 0);
   });
   const restore = () => {
     canvas.mockRestore();
@@ -469,6 +473,68 @@ test("an entry whose row leaves its line no word draws the line under the row's 
     expect(row).not.toHaveClass("flex-wrap");
     expect(line).toHaveClass("flex-1");
     expect(line).not.toHaveClass("basis-full");
+  } finally {
+    wide.unmount();
+  }
+});
+
+// Design part 3.2 and row A4: an entry of an index, as of Contents, keeps about 200 px of words.
+// The parts after an index line's words give way, the last first, while its words stand cut in
+// less beside them; a line whose words stand whole beside a part keeps that part, and a line with
+// the room for its words beside every part keeps them all.
+test("an index line's parts give way, the last first, while its cut words keep less than 200 px", () => {
+  const after = [
+    { key: "cannot_tell", words: "1 cannot tell" },
+    { key: "no_result", words: "2 no result" },
+  ];
+  const lines: IndexLine[] = [
+    {
+      after,
+      href: "/long",
+      id: "long",
+      lead: "12",
+      target: "#long",
+      words: "R12. The children are a part of the page that the reader reads last.",
+    },
+    { after, href: "/short", id: "short", lead: "5", target: "#short", words: "R5. Short." },
+  ];
+  const drawnAt = (width: number) =>
+    drawMeasured(
+      width,
+      createElement(IndexSection, {
+        heading: CONTROL_LABELS.index_spec,
+        lineNames: NO_NAMES,
+        lines,
+        onChosen: () => {},
+      }),
+      (box) => box.parentElement?.getAttribute("data-contents-section") === "index"
+    );
+  /** The words a line draws, then each part after them. */
+  const lineOf = (container: HTMLElement, id: string) => {
+    const entry = container.querySelector<HTMLElement>(`[data-index-entry="${id}"]`);
+    const words = entry?.querySelector("[data-contents-line]");
+    const children = [...(entry?.children ?? [])];
+    const parts = children.slice(words == null ? 0 : children.indexOf(words) + 1);
+    return [words?.textContent, ...parts.map((part) => part.textContent)];
+  };
+  // 280 px, the pane at 1024 px, leaves a line 248 px inside its margins and padding: the long
+  // line's words keep 116 px beside the first part, and 226 px beside none; the short line's
+  // stand whole beside the first part, not beside both.
+  const narrow = drawnAt(280);
+  try {
+    expect(lineOf(narrow.container, "long")).toEqual(["R12. The children are a…"]);
+    expect(lineOf(narrow.container, "short")).toEqual(["R5. Short.", "1 cannot tell"]);
+  } finally {
+    narrow.unmount();
+  }
+  // 600 px leaves the long line's words 342 px beside both parts, cut at a word.
+  const wide = drawnAt(600);
+  try {
+    expect(lineOf(wide.container, "long")).toEqual([
+      "R12. The children are a part of the page…",
+      "1 cannot tell",
+      "2 no result",
+    ]);
   } finally {
     wide.unmount();
   }

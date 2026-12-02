@@ -997,13 +997,12 @@ export const pageInlineLink =
 /** The one width every view of the issue page draws its content at (R24): the whole width inside
  *  the page's inset (`issue-page/contents-frame.tsx`'s `PAGE_INSET`) at every window width, with
  *  no maximum. Each view's container takes it in place of a width of its own, so the page's edges
- *  stand still as the reader changes views. It stays centred, which a view's narrower phone rule
- *  (`max-[761px]:max-w-…`, as Plan's) stands on at 760 px and below. */
+ *  stand still as the reader changes views, on a phone as at every other width. */
 export const pageColumn = "mx-auto w-full";
 
-/** The outline's column, and the Spec view's, which draws its rows as the outline does: the
- *  page's one width (`pageColumn`), and on a phone 4 px from the left edge and 10 px from the
- *  right, as the prototype's `#reading` is there, so the bullets keep the picture's place. */
+/** The outline's column: the page's one width (`pageColumn`), and on a phone 4 px from the left
+ *  edge and 10 px from the right, as the prototype's `#reading` is there, so the bullets keep the
+ *  picture's place. The views draw no bullet, and keep `pageColumn` on a phone too. */
 export const pageOutlineColumn = `${pageColumn} flex min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto`;
 
 for (const ground of ["page-paper", "page-pane"] as const) {

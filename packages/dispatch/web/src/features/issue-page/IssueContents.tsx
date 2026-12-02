@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -44,7 +45,13 @@ import { drawnLine, firstLineOf } from "./first-line";
 import { MenuMark } from "./IssuePresets";
 import { isCheck, isStatement, lineWordsRaw, type TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
-import { type LineNames, oneLineCut, referenceStandIns, useOneLineBox } from "./one-line";
+import {
+  type LineNames,
+  type OneLineCut,
+  oneLineCut,
+  referenceStandIns,
+  useOneLineBox,
+} from "./one-line";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {
   CONTENTS_MARK_WORDS,
@@ -54,6 +61,7 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
+import { abortOnReaderAct } from "./reader-acts";
 import { indentOf, pathTo } from "./tree-fold";
 
 /** One entry of the list: a question, or a thread the reader began, with the entries under it,
@@ -216,13 +224,16 @@ export const CONTENTS_ENTRIES = "[data-index-entry], [data-contents-entry]";
 export const CONTENTS_HEAD_ATTRIBUTE = "data-contents-head";
 
 /** The head line of the pane and the sheet: one control's height with 4 px above and below it,
- *  so the scroller does not cut the control's hit area (design part 4), 36 px with a mouse and
- *  44 px by touch. */
-export const CONTENTS_HEAD_LINE = "h-9 any-pointer-coarse:h-11";
+ *  so the scroller does not cut the control's hit area (design part 4), 36 px with a mouse; by
+ *  touch 48 px, 8 px above its 36 px controls and 4 px below. The pane stands right under the
+ *  view row, whose toggles from 1280 px end at its lower edge with their 44 px hit areas reaching
+ *  4 px under it (`IssuePresets.tsx`), so Hide stands 8 px under that edge, as two controls one
+ *  above the other do, and its own hit area meets theirs and does not stand under them. */
+export const CONTENTS_HEAD_LINE = "h-9 any-pointer-coarse:h-12 any-pointer-coarse:pt-1";
 
 /** Where a section's heading line sticks while its section is in the scroller's view: right
  *  under the head (`CONTENTS_HEAD_LINE`). */
-const UNDER_THE_HEAD = "top-9 any-pointer-coarse:top-11";
+const UNDER_THE_HEAD = "top-9 any-pointer-coarse:top-12";
 
 /** A section's fold mark: the view row's mark, 16 px square, turned a quarter to point right
  *  while what it opens is folded. It is a shape and not text, since the page's typeface lacks ▸
@@ -373,6 +384,15 @@ function spanIn(scroller: HTMLElement, element: Element): ScrollerSpan {
  * (`openingScroll`), and from then on keeps the entry the current mark is on in its view
  * whenever the mark moves (`keptInView`). The scroller is the pane's or the sheet's
  * (`CONTENTS_SCROLLER_ATTRIBUTE`); a list drawn in none places nothing.
+ *
+ * What stands above the list may draw after it: the view's index answers with its own reads -
+ * Verification's waits on the checks', which come after the tree's - and In short with the
+ * names. Read once as the list first drew, the place was where Contents' heading stood under
+ * the head before the index drew its lines, and the index drawn later pushed the list down
+ * under it, so the pane stood in the index with its first line under the index's heading. So
+ * until the reader's first act (`abortOnReaderAct`), each change of size of what stands above
+ * the list places the scroller again, by the same rule, on the sections as they are drawn now:
+ * opened anew while the mark has not moved since, and its entry kept in view once it has.
  */
 function useScrollerPlace(
   section: RefObject<HTMLElement | null>,
@@ -380,56 +400,88 @@ function useScrollerPlace(
   current: string | undefined
 ): void {
   const opened = useRef(false);
+  // The mark the opening read, the latest one, whether it has moved since the opening, and the
+  // watch over what stands above the list, which ends at the reader's first act, or as the list
+  // leaves the page.
+  const openedFor = useRef(current);
+  const mark = useRef(current);
+  mark.current = current;
+  const moved = useRef(false);
+  const above = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => above.current?.abort(), []);
   useLayoutEffect(() => {
     const element = section.current;
     const scroller = element?.closest<HTMLElement>(`[${CONTENTS_SCROLLER_ATTRIBUTE}]`);
     if (element === null || element === undefined || scroller === null || scroller === undefined) {
       return;
     }
-    const marked =
-      current === undefined
-        ? null
-        : element.querySelector<HTMLElement>(`[data-contents-entry="${CSS.escape(current)}"]`);
-    // What stays at the scroller's top while the list is in view: the head, and the section's
-    // heading line stuck under it.
-    const head = scroller.querySelector<HTMLElement>(`[${CONTENTS_HEAD_ATTRIBUTE}]`)?.offsetHeight;
-    const heading = element.querySelector<HTMLElement>("[data-section-line]")?.offsetHeight;
-    // The scroller's height on the screen. At the page's top the pane stands under the whole
-    // header, lower than the band it sticks under once the page scrolls, so its foot runs past
-    // the screen's: an entry placed in that foot is in the scroller's view and not on the screen.
-    const view = Math.max(
-      0,
-      Math.min(
-        scroller.clientHeight,
-        window.innerHeight - scroller.getBoundingClientRect().top - scroller.clientTop
-      )
-    );
+    const place = () => {
+      const id = mark.current;
+      const marked =
+        id === undefined
+          ? null
+          : element.querySelector<HTMLElement>(`[data-contents-entry="${CSS.escape(id)}"]`);
+      // What stays at the scroller's top while the list is in view: the head, and the section's
+      // heading line stuck under it.
+      const head =
+        scroller.querySelector<HTMLElement>(`[${CONTENTS_HEAD_ATTRIBUTE}]`)?.offsetHeight ?? 0;
+      const heading = element.querySelector<HTMLElement>("[data-section-line]")?.offsetHeight ?? 0;
+      // The scroller's height on the screen. Until the pane has read its own top on the screen
+      // (`contents-frame.tsx`'s `usePaneOnScreen`, an effect of its parent, which runs after
+      // this one), at the page's top it stands under the whole header with the height of the
+      // window less the band it sticks under, so its foot runs past the screen's: an entry
+      // placed in that foot is in the scroller's view and not on the screen.
+      const view = Math.max(
+        0,
+        Math.min(
+          scroller.clientHeight,
+          window.innerHeight - scroller.getBoundingClientRect().top - scroller.clientTop
+        )
+      );
+      if (!moved.current) {
+        const entries = [...scroller.querySelectorAll<HTMLElement>(CONTENTS_ENTRIES)];
+        const at = marked === null ? -1 : entries.indexOf(marked);
+        // The pane's or the sheet's own scroll box, not the page: Contents opens its list in it.
+        scroller.scrollTop = openingScroll({
+          current: at < 0 ? undefined : at,
+          entries: entries.map((entry) => spanIn(scroller, entry)),
+          head,
+          heading,
+          line: entries[0]?.offsetHeight ?? 0,
+          list: spanIn(scroller, element).top,
+          room: scroller.scrollHeight - scroller.clientHeight,
+          view,
+        });
+        return;
+      }
+      if (marked === null) return;
+      // The pane's or the sheet's own scroll box, not the page: the current mark's entry kept in it.
+      scroller.scrollTop = keptInView({
+        cover: head + heading,
+        entry: spanIn(scroller, marked),
+        scroll: scroller.scrollTop,
+        view,
+      });
+    };
     if (!opened.current) {
       if (!drawn) return;
       opened.current = true;
-      const entries = [...scroller.querySelectorAll<HTMLElement>(CONTENTS_ENTRIES)];
-      const at = marked === null ? -1 : entries.indexOf(marked);
-      // The pane's or the sheet's own scroll box, not the page: Contents opens its list in it.
-      scroller.scrollTop = openingScroll({
-        current: at < 0 ? undefined : at,
-        entries: entries.map((entry) => spanIn(scroller, entry)),
-        head: head ?? 0,
-        heading: heading ?? 0,
-        line: entries[0]?.offsetHeight ?? 0,
-        list: spanIn(scroller, element).top,
-        room: scroller.scrollHeight - scroller.clientHeight,
-        view,
-      });
+      openedFor.current = current;
+      place();
+      if (typeof ResizeObserver === "undefined") return;
+      const watch = abortOnReaderAct();
+      above.current = watch;
+      const sizes = new ResizeObserver(place);
+      // The sections before the list: In short and the view's index.
+      for (const before of element.parentElement?.children ?? []) {
+        if (before === element) break;
+        sizes.observe(before);
+      }
+      watch.signal.addEventListener("abort", () => sizes.disconnect());
       return;
     }
-    if (marked === null) return;
-    // The pane's or the sheet's own scroll box, not the page: the current mark's entry kept in it.
-    scroller.scrollTop = keptInView({
-      cover: (head ?? 0) + (heading ?? 0),
-      entry: spanIn(scroller, marked),
-      scroll: scroller.scrollTop,
-      view,
-    });
+    if (current !== openedFor.current) moved.current = true;
+    place();
   }, [current, drawn, section]);
 }
 
@@ -822,20 +874,21 @@ export interface IndexLine {
 }
 
 /** The pixels an index line spends beside its words: its side margins, its padding, and the
- *  gaps between its parts. */
-const INDEX_ROW = { gap: 6, margins: 12, padding: 20 };
+ *  gaps between its parts; and the least its words keep where they are cut, an entry's 200 px
+ *  of about 30 characters (design part 3.2, row A4). */
+const INDEX_ROW = { gap: 6, margins: 12, padding: 20, words: 200 };
 
 /**
  * The view's index (design part 3.2), the section between In short and Contents under Spec,
  * Verification and Decisions: its heading line, which folds and opens it for the load, and one
  * line for each group of the view (`lines`), each a link to its group, one line, 32 px with a
  * mouse and 44 px by touch (part 4). Its words are cut at a word to the line's width as an
- * entry's are (`oneLineCut`); where the parts after them leave the words no word, those parts
- * give way first, the last first, as the heading line's counts do (part 5), and the first stays,
- * so a Verification statement's line keeps as many of its counts as its width holds and the
- * group's heading draws them all. A press on a line hands it to `onChosen`, which closes the
- * sheet and brings the group to the top of the column; a press with a key that opens the address
- * elsewhere is the browser's.
+ * entry's are (`oneLineCut`). The parts after them give way, the last first, as the heading
+ * line's counts do (part 5), while the words stand cut beside them in less than an entry's
+ * 200 px (`INDEX_ROW.words`): so a line keeps each part that leaves its words whole or that room,
+ * a Verification statement's as many of its counts as that leaves, and the group's heading draws
+ * them all. A press on a line hands it to `onChosen`, which closes the sheet and brings the group
+ * to the top of the column; a press with a key that opens the address elsewhere is the browser's.
  */
 export function IndexSection({
   heading,
@@ -860,25 +913,33 @@ export function IndexSection({
           box === undefined ? 0 : box.widthOf(text, rem, weight);
         const before =
           line.lead === undefined ? 0 : measure(line.lead, ROW_TEXT_REM, 600) + INDEX_ROW.gap;
+        const afterOf = (parts: number) =>
+          line.after
+            .slice(0, parts)
+            .reduce(
+              (total, part) => total + INDEX_ROW.gap + measure(part.words, MARK_TEXT_REM, 500),
+              0
+            );
+        const room = box === undefined ? 0 : box.width - INDEX_ROW.margins - INDEX_ROW.padding;
         const cutWith = (parts: number) =>
           box === undefined
             ? undefined
             : oneLineCut({
-                after: line.after
-                  .slice(0, parts)
-                  .reduce(
-                    (total, part) =>
-                      total + INDEX_ROW.gap + measure(part.words, MARK_TEXT_REM, 500),
-                    0
-                  ),
+                after: afterOf(parts),
                 before,
-                room: box.width - INDEX_ROW.margins - INDEX_ROW.padding,
+                room,
                 text: words,
                 widthOf: (text) => measure(references.named(text), ROW_TEXT_REM),
               });
+        const whole = drawnLine(firstLineOf(words));
+        // Whether the words stand on the line beside `parts` parts whole, or keep their room.
+        const keeps = (cut: OneLineCut, parts: number) =>
+          !cut.under &&
+          !cut.wraps &&
+          (drawnLine(cut) === whole || room - before - afterOf(parts) >= INDEX_ROW.words);
         let parts = line.after.length;
         let cut = cutWith(parts);
-        while (cut !== undefined && (cut.under || cut.wraps) && parts > 1) {
+        while (cut !== undefined && parts > 0 && !keeps(cut, parts)) {
           parts -= 1;
           cut = cutWith(parts);
         }

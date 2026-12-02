@@ -40,6 +40,7 @@ import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
+import { bringOnScreen } from "../identity-block";
 import { blockPath } from "../issue-address";
 import { lineWordsRaw, type NodeChip, type TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
@@ -662,9 +663,11 @@ export function VerificationFilterBody({
           </p>
         ) : (
           <>
+            {/* The issue's row, inset as every other row of the view is (`ROW`, the group's
+                heading), so the ring the focus draws around it stands off the header's words. */}
             <div
               aria-level={1}
-              className="flex min-w-0 flex-col"
+              className="flex min-w-0 flex-col px-1.5 py-1"
               data-node-id={view.id}
               data-node-row=""
               data-verification-issue=""
@@ -1048,9 +1051,11 @@ const HEADING_PADDING = 12 + 8;
  * as the heading line under the view row measures them (`headingLineCut`); where they do not,
  * they give way and the first line is cut to the whole width, so the heading stays one line and
  * the name is cut last. Given way, the counts stay in the heading's text for a reader of the
- * page's text, and are drawn nowhere, so no text of theirs lies over the group's first check. It
- * stands at the top of its group, and is the element whose passing under the view row brings the
- * heading line, which names the group in its place (`GROUP_HEADS`).
+ * page's text, and are drawn nowhere, so no text of theirs lies over the group's first check.
+ * What the view shows never gives way: the first line is cut at a word to leave it its room, as
+ * the heading line says it (design part 5). It stands at the top of its group, and is the element
+ * whose passing under the view row brings the heading line, which names the group in its place
+ * (`GROUP_HEADS`).
  */
 function GroupHeading({
   box,
@@ -1076,12 +1081,8 @@ function GroupHeading({
         marked: false,
         padding: HEADING_PADDING,
         pageWords: head.pageWords,
-        parts:
-          shown !== undefined
-            ? [filterShownText(shown)]
-            : head.counts.length === 0
-              ? []
-              : [countsText(head)],
+        parts: shown !== undefined || head.counts.length === 0 ? [] : [countsText(head)],
+        ...(shown === undefined ? {} : { shown: filterShownText(shown) }),
         words: head.words,
       }),
     [box, head, lineNames, shown]
@@ -1099,10 +1100,8 @@ function GroupHeading({
     </>
   );
   const parts = `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 ${pageControlHeight}`;
-  // Where they fit, at the line's end; given way, in the heading's text alone.
-  const tail = drawn.after
-    ? `inline-flex shrink-0 items-center text-xs leading-5 font-medium whitespace-nowrap ${pageControlHeight} ${pageQuietText}`
-    : "sr-only";
+  // At the line's end; the counts, given way, in the heading's text alone.
+  const tail = `inline-flex shrink-0 items-center text-xs leading-5 font-medium whitespace-nowrap ${pageControlHeight} ${pageQuietText}`;
   return (
     <div className="px-1.5 py-1" data-heading-line={id}>
       {/* A measure the browser's own layout outruns - before the face has loaded - still gives
@@ -1122,14 +1121,21 @@ function GroupHeading({
             <FilterShownWords shown={shown} />
           </span>
         ) : head.counts.length === 0 ? null : (
-          <span className={tail} data-heading-counts="">
-            {head.counts.map((part, at) => (
-              <Fragment key={part.key}>
-                {at === 0 ? null : <span {...pageChrome}> {CONTROL_LABELS.target_separator} </span>}
-                <span {...authorText}>{part.count.toLocaleString()}</span>{" "}
-                <span {...pageChrome}>{part.word}</span>
-              </Fragment>
-            ))}
+          <span className={drawn.after ? tail : "sr-only"} data-heading-counts="">
+            {/* One run of text in one box: as items of the flex box the counts were, the spaces
+                between a count, its word and the dot were no text the box drew, and the heading
+                read "1cannot tell·17in child issues". */}
+            <span>
+              {head.counts.map((part, at) => (
+                <Fragment key={part.key}>
+                  {at === 0 ? null : (
+                    <span {...pageChrome}> {CONTROL_LABELS.target_separator} </span>
+                  )}
+                  <span {...authorText}>{part.count.toLocaleString()}</span>{" "}
+                  <span {...pageChrome}>{part.word}</span>
+                </Fragment>
+              ))}
+            </span>
           </span>
         )}
       </div>
@@ -1290,11 +1296,25 @@ function Check({
   const drawnAtPress = useRef<boolean | undefined>(undefined);
   const node = check.node;
   const opened = pressed ?? focusInside;
+  // The facts, which a press that opens them brings on the screen once they are drawn: under a
+  // long check's words they opened 1,263 px under the press at 390 px and 1,590 px at 1440 px,
+  // where a press changed nothing the reader could see, and the facts stood a press and a
+  // scroll away (design part 5.3: one press away; part 1 reads that as on the same screen or
+  // behind one press). The page's one rule places them (`bringOnScreen`): left where they stand
+  // whole on the screen, else scrolled until their foot clears the box at the foot.
+  const facts = useRef<HTMLDivElement>(null);
+  const pressFacts = (pressing: boolean) => {
+    onPress(row, pressing);
+    if (!pressing) return;
+    requestAnimationFrame(() => {
+      if (facts.current !== null) bringOnScreen(facts.current);
+    });
+  };
   const pointerPress = (event: MouseEvent<HTMLElement>) => {
     const drawn = drawnAtPress.current ?? opened;
     drawnAtPress.current = undefined;
     if (pressIsOwn(event)) return;
-    onPress(row, !drawn);
+    pressFacts(!drawn);
   };
   const markPress = () => {
     drawnAtPress.current = opened;
@@ -1347,7 +1367,7 @@ function Check({
           if (event.altKey || event.ctrlKey || event.metaKey) return;
           // Space presses the words and does not scroll the page.
           event.preventDefault();
-          onPress(row, !opened);
+          pressFacts(!opened);
         }}
         onMouseDown={markPress}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a check's words are a tab stop of the view.
@@ -1366,7 +1386,7 @@ function Check({
       </div>
       <CheckLine issueKey={issueKey} node={node} served={served} />
       {opened ? (
-        <div className={FACTS} data-node-body="">
+        <div className={FACTS} data-node-body="" ref={facts}>
           <NodeFacts facts={node.facts} tabStops />
         </div>
       ) : null}

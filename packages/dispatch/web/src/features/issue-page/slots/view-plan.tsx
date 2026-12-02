@@ -151,10 +151,10 @@ export function ViewPlanSlot({
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      {/* The view's box: the width every view draws its content at (`pageColumn`), and at 760 px
-          and below the column less 10 px at each side. That is `max-[761px]:`, since Tailwind
-          writes `max-[N]:` as `(width < N)` and 760 px itself is a phone. */}
-      <div className={`${pageColumn} flex min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]`}>
+      {/* The view's box: the width every view draws its content at (`pageColumn`), on a phone
+          too, so Plan's column is Verification's and Decisions' there, 362 px at 390 px (design
+          part 5.1, row A26: no view keeps a width of its own). */}
+      <div className={`${pageColumn} flex min-w-0 flex-col`}>
         <PlanFilterBody
           artifacts={artifacts}
           context={view.context}

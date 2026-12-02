@@ -4,7 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
-import { pageOutlineColumn } from "../../../theme/classes";
+import { pageColumn } from "../../../theme/classes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
@@ -90,9 +90,11 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   const { onEditing, panels } = useOutlineEditing(issue);
   return (
     <NoTooltips>
-      {/* The view's measure, the outline's (`pageOutlineColumn`): the width every view draws its
-          content at, and on a phone 4 px from the left edge and 10 px from the right. */}
-      <div className={pageOutlineColumn}>
+      {/* The view's measure: the width every view draws its content at (`pageColumn`), on a
+          phone too, 362 px at 390 px as Verification's, Plan's and Decisions' (design part 5.1).
+          A statement draws no bullet, so it takes none of the outline's phone bleed, which keeps
+          the outline's bullets in the prototype's place (`pageOutlineColumn`). */}
+      <div className={`${pageColumn} flex min-w-0 flex-col`}>
         <SpecFilterBody
           // The reader's acts since the address was followed, which the stage watches and the
           // body's landing reads: a reader who acted keeps the page as they left it.

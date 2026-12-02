@@ -185,6 +185,36 @@ test("after a key moved the focus from the address's row, Back after a Contents 
   }
 });
 
+// Check `c-contents-back` at the page's very top: a reader who left the page at 0 px had its top,
+// not the place of the row the focus was on, so Back gives the top back, the focus on that row.
+// A reader scrolled down is landed on the row by the page's one rule, which leaves the page
+// where the row stands on the screen.
+test("Back after a Contents entry chosen at the page's top gives the top back, and from further down lands on the row", async () => {
+  const user = userEvent.setup();
+  for (const [from, after] of [
+    [0, 0],
+    [300, 900],
+  ] as const) {
+    const page = drawPage(CONVERSATION);
+    try {
+      await rowTakesFocus(page.view, rowOf("head-a"), "the page's opening");
+      window.scrollTo(0, from);
+      await user.click(await entryOf(page.view, "head-b"));
+      await rowTakesFocus(page.view, rowOf("head-b"), "the choice of the second thread's entry");
+      // The entry's row, landed on, stands down the page.
+      window.scrollTo(0, 900);
+      await go(page.held, -1);
+      await rowTakesFocus(page.view, rowOf("head-a"), `Back, from ${from} px`);
+      await waitFor(() =>
+        expect(window.scrollY, `Back from a page left at ${from} px`).toBe(after)
+      );
+    } finally {
+      window.scrollTo(0, 0);
+      cleanup();
+    }
+  }
+});
+
 // The words filter goes with the reader to the entry's address, as it goes with every press of a
 // view (`IssuePresets.tsx`). A second choice of the entry at its own address replaces it, as a link
 // to the address the reader is at does, so Back still comes back to where the reader was before

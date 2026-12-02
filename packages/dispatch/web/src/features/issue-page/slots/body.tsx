@@ -96,7 +96,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // The row the reader had on this entry of their history, which a choice of a Contents entry
   // recorded on it as it left it, and on the entry it wrote (`slots/contents.tsx`): coming back to
   // the entry, by Back or Forward, lands on that row before the node the address names, where the
-  // whole tree holds it, and the view keeps it as it keeps the address's own node.
+  // whole tree holds it, and the view keeps it as it keeps the address's own node. A reader who
+  // had the page's very top there is given the top back, the focus on that row (`readerTop`).
   const readerRow = readerRowOf(state);
   const recorded = useMemo(
     () => (readerRow === undefined ? undefined : pathTo(root, readerRow)),
@@ -206,6 +207,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             readsSettled={readsSettled}
             {...(request === undefined ? {} : { request })}
             reveal={recorded ?? ancestor ?? addressed.reveal}
+            revealAtTop={recorded !== undefined && readerTopOf(state)}
             root={view.root}
             rootRow={view.rootRow}
             statementNumbers={numbers}
@@ -219,9 +221,12 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
 
 /** What a choice of a Contents entry records on an entry of the reader's history, beside what
  *  the entry's state already holds (`slots/contents.tsx`): the node id of the row the reader had
- *  there, which the outline lands on when the reader comes back to the entry (`BodySlot`). */
+ *  there, which the outline lands on when the reader comes back to the entry (`BodySlot`), and
+ *  whether they had the page's very top there, scrolled 0 px, which is then theirs and not the
+ *  row's place: the landing gives the top back and focuses the row where it stands. */
 export interface ReaderRow {
   readonly readerRow: string;
+  readonly readerTop?: boolean;
 }
 
 /** The row the history state `state` records the reader had (`ReaderRow`), or undefined where it
@@ -233,6 +238,14 @@ export function readerRowOf(state: unknown): string | undefined {
     typeof state.readerRow === "string"
     ? state.readerRow
     : undefined;
+}
+
+/** Whether the history state `state` records that the reader had the page's very top
+ *  (`ReaderRow`'s `readerTop`). */
+function readerTopOf(state: unknown): boolean {
+  return (
+    typeof state === "object" && state !== null && "readerTop" in state && state.readerTop === true
+  );
 }
 
 /**

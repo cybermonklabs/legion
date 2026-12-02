@@ -386,6 +386,10 @@ export interface ViewsSeed {
     /** A thread near the start of the outline, and one near its end. */
     readonly early: string;
     readonly late: string;
+    /** The reader's plain thread thirty before her last: near the outline's end, with rows
+     *  enough under it that a scroll brings it to the column's top at 1440×900 (A17), where the
+     *  last thread never comes up so far. */
+    readonly nearEnd: string;
     /** The agent's comment longer than any screen, and a thread of one short line. */
     readonly long: string;
     /** The reader's thread under an open question, a level down in the outline. */
@@ -1039,6 +1043,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       long: comments.find((comment) => comment.body.startsWith(LONG_COMMENT_OPENING))?.id ?? "",
       mine: comments.find((comment) => comment.body.startsWith(MINE_OPENING))?.id ?? "",
       nested: byBody("Thread 4 of the reader opens here."),
+      nearEnd: plainThreads.at(-30)?.id ?? "",
       short: byBody("Thread 10 of the reader opens here."),
     },
     covered: statement(COVERED_STATEMENT),

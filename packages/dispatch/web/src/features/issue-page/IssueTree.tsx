@@ -19,6 +19,7 @@ import {
   pageControlHitArea,
   textMutedOnCanvas,
 } from "../../theme/classes";
+import { putTheBoxAt } from "../doc/readers-place";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -130,6 +131,7 @@ export function IssueTree({
   readsSettled = true,
   request,
   reveal,
+  revealAtTop = false,
   root,
   rootRow,
   statementNumbers,
@@ -213,6 +215,10 @@ export function IssueTree({
   /** The chain down to the node the address names, the issue first: the tree unfolds it and
    *  puts the focus on its last node, once per address. */
   reveal: readonly TreeNode[] | undefined;
+  /** Whether the reader had the page's very top where `reveal` was recorded, which Back to the
+   *  entry of their history gives back (`slots/body.tsx`'s `ReaderRow`): the landing puts the
+   *  page at its top and the focus on the row, and brings the row on the screen no further. */
+  revealAtTop?: boolean;
   /** The tree as the view left it. */
   root: TreeNode;
   /** Whether no filter is on (`presets.ts`'s `PresetView.rootRow`): the conversation, which the
@@ -791,13 +797,17 @@ export function IssueTree({
     const asked = landingAsked.current;
     if (asked?.row === row && !asked.signal.aborted) return;
     const landed = landingReport === undefined ? undefined : () => reportHere(landingReport);
-    landingAsked.current = { row, signal: landOnRow(row, onScreenHold, landed).signal };
+    landingAsked.current = {
+      row,
+      signal: landOnRow(row, onScreenHold, landed, revealAtTop).signal,
+    };
   }, [
     addressActs,
     focusReveal,
     landingKey,
     landingReport,
     reportHere,
+    revealAtTop,
     rootId,
     rows,
     tabStop,
@@ -1416,13 +1426,20 @@ export function holdOnScreen(row: HTMLElement): AbortController {
  * focus is then where they put it. Answers the landing, which the frame ends as it comes.
  * `landed` is called once the row holds the focus the frame gave it, and only then.
  *
+ * `atTop` is a reader whose place was the page's very top, and not the row (Back to an entry of
+ * their history that recorded the row they had, `slots/body.tsx`): the frame puts the page at its
+ * top with the focus on the row, and neither brings the row on the screen nor holds it there,
+ * since the top is where they were (check `c-contents-back`: Back returns to the address and the
+ * place the reader had).
+ *
  * It is exported for the Plan view's chart, which is to land on the row an address names as the
  * outline does, and for the Spec view's tree, which does the same.
  */
 export function landOnRow(
   row: HTMLElement,
   held: RefObject<AbortController | undefined>,
-  landed?: () => void
+  landed?: () => void,
+  atTop = false
 ): AbortController {
   held.current?.abort();
   const landing = abortOnReaderAct();
@@ -1438,6 +1455,10 @@ export function landOnRow(
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
     row.focus({ preventScroll: true });
     if (row.contains(document.activeElement)) landed?.();
+    if (atTop) {
+      putTheBoxAt(null, 0);
+      return;
+    }
     bringOnScreen(row);
     holdInPlaceOf(row, held);
   });

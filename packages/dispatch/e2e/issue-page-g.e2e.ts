@@ -194,14 +194,19 @@ test("a node draws its kind at the right of its row and every node starts at one
       rows.filter((row) => row.type === "issue"),
       "the body draws the issue's own row"
     ).toEqual([]);
-    // A one-line statement with no state is 29 px tall at 1440 px (R1).
+    // A one-line statement with no state is one line tall at 1440 px (R1): 29 px with a mouse,
+    // and by touch 36 px, the box of a row's fold control at the page's touch height, which a
+    // row of one line holds whole (dispatch://INFRA-6968's design part 4, `NodeRow.tsx`'s card).
     const oneLine = (await rowLayouts(page, seeded.slugs.spec)).find(
       (row) => row.id === `${seeded.slugs.spec}#b-r-one`
     );
+    // The pointer is the project's device, set before the page opened, and never changes in it.
+    const touch = await page.evaluate(() => window.matchMedia("(any-pointer: coarse)").matches);
+    const oneLineTall = touch ? 36 : 29;
     expect(
       oneLine?.height ?? 1e6,
-      "the one-line statement is taller than 29 px"
-    ).toBeLessThanOrEqual(29);
+      `the one-line statement is taller than ${oneLineTall} px`
+    ).toBeLessThanOrEqual(oneLineTall);
 
     // A child: its status, what blocks it and who holds it, and no author (R5).
     const child = nodeRow(page, seeded.child).first();

@@ -7,7 +7,14 @@ import type { Actor, Agent } from "../../api/types";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
-import { type LineNames, oneLineCut, referenceStandIns, useIssueNames } from "./one-line";
+import {
+  headingLineCut,
+  type LineNames,
+  type OneLineBox,
+  oneLineCut,
+  referenceStandIns,
+  useIssueNames,
+} from "./one-line";
 import { NODE_TYPE_NAMES } from "./page-words";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 
@@ -142,6 +149,43 @@ test("a first word no line of the row holds is drawn whole, wrapping inside itse
     under: true,
     wraps: true,
   });
+});
+
+/** A heading's box `width` px wide, in a face that draws every character 7 px wide at every size
+ *  and weight. */
+function headingBox(width: number): OneLineBox {
+  return { family: "test", rem: 16, width, widthOf };
+}
+
+/**
+ * Design part 5: a heading's counts give way first where they do not fit beside the whole of
+ * what it names, and what it names is cut at a word last; while a state of the Filter menu is on,
+ * the heading line says what is shown, so those words never give way and the name is cut at a
+ * word to leave them their room. The name is 434 px, the counts 244 px and the words of what is
+ * shown 202 px, each with the 6 px before it, and the number 13 px with its gap.
+ */
+test("a heading's counts give way, and what the view shows stands, its name cut to leave it room", () => {
+  const name = "R1. The body of the page is the conversation the reader reads.";
+  const heading = (width: number, filter: boolean) =>
+    headingLineCut({
+      box: headingBox(width),
+      lead: "1",
+      lineNames: published(),
+      marked: false,
+      padding: 8,
+      pageWords: false,
+      parts: filter ? [] : ["1 cannot tell · 17 in child issues"],
+      ...(filter ? { shown: "24 of 50 checks: Cannot tell" } : {}),
+      words: name,
+    });
+  // 800 px holds the whole name beside its counts, and beside what is shown.
+  expect(heading(800, false)).toEqual({ after: true, line: name });
+  expect(heading(800, true)).toEqual({ after: true, line: name });
+  // 500 px holds the whole name alone: the counts give way and the name stands whole. What is
+  // shown stays, and the name is cut at a word to the 276 px it leaves, the pixel for rounding
+  // kept.
+  expect(heading(500, false)).toEqual({ after: false, line: name });
+  expect(heading(500, true)).toEqual({ after: false, line: "R1. The body of the page is the…" });
 });
 
 /**

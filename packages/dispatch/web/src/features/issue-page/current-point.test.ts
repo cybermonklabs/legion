@@ -446,14 +446,13 @@ test("the reader's place marks the nearest entry at or before its row, in the ou
   ).toEqual([undefined, "c1", "c1", "a1", "a1", undefined, undefined]);
 });
 
-// Design part 3.2 and row A17: the reader's place is the row at the column's top; at the page's
-// end, where the last screen's rows can never reach the top, the last row on the screen; and the
+// Design parts 3.2 and 5.1 and row A17: the reader's place is the row at the column's top, at the
+// page's end as anywhere, so the current mark says what the heading line names there; and the
 // row the address names while it is on the screen, wherever the landing placed it.
-test("the reader's place is the top row, the last one at the page's end, and the address's while shown", () => {
+test("the reader's place is the top row, at the page's end too, and the address's while shown", () => {
   const shown = ["r1", "r2", "r3"];
-  expect(placeOnScreen({ addressed: undefined, atEnd: false, shown })).toBe("r1");
-  expect(placeOnScreen({ addressed: undefined, atEnd: true, shown })).toBe("r3");
-  expect(placeOnScreen({ addressed: "r2", atEnd: false, shown })).toBe("r2");
-  expect(placeOnScreen({ addressed: "r9", atEnd: false, shown })).toBe("r1");
-  expect(placeOnScreen({ addressed: undefined, atEnd: false, shown: [] })).toBeUndefined();
+  expect(placeOnScreen({ addressed: undefined, shown })).toBe("r1");
+  expect(placeOnScreen({ addressed: "r2", shown })).toBe("r2");
+  expect(placeOnScreen({ addressed: "r9", shown })).toBe("r1");
+  expect(placeOnScreen({ addressed: undefined, shown: [] })).toBeUndefined();
 });

@@ -845,6 +845,53 @@ test("a check's facts open where the reader's focus is: when as words, the run a
   }
 });
 
+// Design part 5.3: a check's facts are one press away. Under a long check's words they open far
+// under the press, so the press that opens them brings them on the screen by the page's one rule
+// (`bringOnScreen`): the page scrolls until their foot clears the screen's, 8 px over it. The
+// focus alone, which opens them as the reader moves through the view, moves nothing, and nor
+// does a press on facts already on the screen.
+test("a press that opens a check's facts brings them on the screen, and the focus alone moves nothing", async () => {
+  const user = userEvent.setup();
+  const seeded = check({ block_id: "c-one", results: [result({ id: "result-one" })] });
+  // The facts stand `below` px under the screen's foot.
+  let below = 1200;
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (!this.hasAttribute("data-node-body")) return new DOMRect(0, 0, 0, 0);
+    return new DOMRect(0, window.innerHeight + below - 80, 600, 80);
+  });
+  const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const frame = () =>
+    act(() => {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      return drawn.promise;
+    });
+  const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded]);
+  try {
+    const words = view.container.querySelector<HTMLElement>("[data-verification-check-words]");
+    act(() => words?.focus());
+    await frame();
+    expect(view.container.querySelectorAll("[data-node-body]").length).toBeGreaterThan(0);
+    expect(scrolls).not.toHaveBeenCalled();
+    act(() => words?.blur());
+    await user.click(words as Element);
+    await frame();
+    expect(scrolls.mock.calls).toEqual([[0, below + 8]]);
+    // Shut, and opened again with the facts on the screen: nothing moves.
+    await user.click(words as Element);
+    below = -200;
+    await user.click(words as Element);
+    await frame();
+    expect(scrolls).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+    scrolls.mockRestore();
+  }
+});
+
 // A statement's group is drawn as context, as the filter's own view marks it, under its one-line
 // heading: its number and its first line, as a link to the statement in Spec. Its whole text and
 // the node it came from are Spec's (design part 5.4), and the group draws neither.

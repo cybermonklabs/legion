@@ -41,6 +41,7 @@ import {
 } from "./IssueContents";
 import { rowLayerControl } from "./IssuePresets";
 import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
+import { FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { issueAddress } from "./issue-address";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useIssueNames } from "./one-line";
@@ -301,16 +302,60 @@ function focusNextFrame(mark: string): void {
  *  height with its hit area by touch (design part 4). */
 const HEAD_CONTROL = `inline-flex shrink-0 items-center rounded-[7px] border px-3 text-sm font-medium ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`;
 
+/** The pane's top on the screen, on the pane's own element, which its height is the window
+ *  less (`usePaneOnScreen`); until it is read, the band's height stands for it. */
+const PANE_TOP_PROPERTY = "--issue-pane-top";
+
+/** What stands above the pane and changes its place as it changes size: the header, and the
+ *  view row under it. */
+const ABOVE_THE_PANE = `[data-issue-header], [${FILTER_ROW_ATTRIBUTE}]`;
+
+/**
+ * Keeps the foot of the pane `pane` at the screen's foot while it is drawn (design part 3: the
+ * pane stands from under the band that stays at the top of the screen to the screen's foot, and
+ * part 3.2's counts of entries it shows). It sticks under that band, but at the page's top it
+ * stands under the whole header, lower than the band by the properties line that scrolls away,
+ * so a height of the window less the band ran its foot 34 px past the screen's, where its last
+ * entries were in its view and not on the screen. So its height is the window less its own top
+ * on the screen (`PANE_TOP_PROPERTY`), read again at each scroll and resize of the window and
+ * each change of size of what stands above it, and written only where that top moved: past the
+ * first screen it stands stuck and moves no more.
+ */
+function usePaneOnScreen(pane: RefObject<HTMLElement | null>, drawn: boolean): void {
+  useLayoutEffect(() => {
+    const box = pane.current;
+    if (!drawn || box === null) return;
+    let held: number | undefined;
+    const read = () => {
+      const top = Math.max(0, Math.round(box.getBoundingClientRect().top));
+      if (top === held) return;
+      held = top;
+      box.style.setProperty(PANE_TOP_PROPERTY, `${top}px`);
+    };
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(read);
+    for (const above of document.querySelectorAll(ABOVE_THE_PANE)) sizes?.observe(above);
+    window.addEventListener("scroll", read, { passive: true });
+    window.addEventListener("resize", read);
+    read();
+    return () => {
+      sizes?.disconnect();
+      window.removeEventListener("scroll", read);
+      window.removeEventListener("resize", read);
+    };
+  }, [drawn, pane]);
+}
+
 /**
  * The Contents pane at the left of the content column (R14, R8, part T's R13, design parts 3 and
  * 3.2, the prototype's `#left`), beside Conversation and each filter (`drawsContents`) from
  * 1024 px, wherever it stands (`usePane`): as wide as `paneFit` says, under the band that stays at
  * the top of the screen (`identity-block.ts`'s `--issue-identity-height`, the identity block and
- * the view row), as tall as the window less that band, 28 px from the column, which ends at the
- * box's right edge, where every view's content ends (`pageColumn`, which `IssueOutlinePage.tsx`
- * draws). It is one scroller from its head to its foot (`CONTENTS_SCROLLER_ATTRIBUTE`): its head,
- * Hide at the right, stays at its top, and under it `slots/contents.tsx`'s sections, In short
- * first, each under a heading line that sticks under the head.
+ * the view row), from its top on the screen to the screen's foot (`usePaneOnScreen`), 28 px from
+ * the column, which ends at the box's right edge, where every view's content ends (`pageColumn`,
+ * which `IssueOutlinePage.tsx` draws). It is one scroller from its head to its foot
+ * (`CONTENTS_SCROLLER_ATTRIBUTE`): its head, Hide at the right, stays at its top, and under it
+ * `slots/contents.tsx`'s sections, In short first, each under a heading line that sticks under
+ * the head.
  *
  * Hide takes it away for the reader (`usePaneHidden`) and hands the focus to the Outline control
  * that stands in its place; that control shows it again (`OutlineSheet`). The reader's place its
@@ -322,12 +367,16 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const pane = usePane();
-  if (!drawsContents(address.preset) || !pane.stands) return null;
+  const drawn = drawsContents(address.preset) && pane.stands;
+  const box = useRef<HTMLElement>(null);
+  usePaneOnScreen(box, drawn);
+  if (!drawn) return null;
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] mr-7 flex h-[calc(100dvh-var(--issue-identity-height,0px))] shrink-0 flex-col overflow-y-auto overscroll-contain border-r ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] mr-7 flex h-[calc(100dvh-var(--issue-pane-top,var(--issue-identity-height,0px)))] shrink-0 flex-col overflow-y-auto overscroll-contain border-r ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
+      ref={box}
       style={{ width: `${pane.width}px` }}
       {...{ [CONTENTS_SCROLLER_ATTRIBUTE]: "" }}
     >

@@ -31,7 +31,6 @@ import {
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { contentsPane, gotoIssue, issuePage, outlineSheet } from "./issue-page";
-import { nodeRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { VIEWS_READER, type ViewsSeed } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
@@ -180,7 +179,7 @@ export function scrollRoom(page: Page): Promise<number> {
  *  header, where it will not stay. The band is read again after the first scroll, where it has
  *  stuck, and the row is placed under it there. */
 export async function scrollRowToTop(page: Page, id: string): Promise<void> {
-  await expect(nodeRow(page, id), `the page draws no row of ${id}`).toHaveCount(1);
+  await expect(rowOf(page, id), `the page draws no row of ${id}`).toHaveCount(1);
   await page.evaluate(
     async ({ id, sticky }) => {
       const row = document.querySelector(`[data-node-row][data-node-id="${CSS.escape(id)}"]`);
@@ -264,6 +263,13 @@ export function hideControl(page: Page): Locator {
 /** The three sentences and two rows of root R8, wherever the page draws them. */
 export function inShort(page: Page): Locator {
   return page.getByTestId("issue-three-things");
+}
+
+/** The row of node `id`, in the outline or a view: one attribute selector, which the browser
+ *  answers at once on a page of thousands of rows, where a filter over every row (`nodeRow` of
+ *  `issue-page-g.ts`) is read too slowly for `settledValue`'s two reads a poll apart to agree. */
+export function rowOf(page: Page, id: string): Locator {
+  return page.locator(`[data-issue-page] [data-node-row][data-node-id="${cssValue(id)}"]`);
 }
 
 /** The Contents entry of node `id`, and the index entry of group `id`. */
@@ -724,14 +730,16 @@ export function drawnStatementsAndChecks(page: Page): Promise<string[]> {
 }
 
 /** The heading line under the view row now (part 5), and the group whose rows are at the top of
- *  the column: the group around the first row below what sticks at the top, or for Conversation
- *  the first-level row it stands under, or the row itself for a statement or a step. A line the
- *  next group's first line has pushed up under the row ("the next group's heading takes its place
- *  as it comes up", part 5) still names its group, and covers no row: the rows at the column's
- *  top are then read from the row's lower edge. The line is the one hung under the view row: a
- *  group's own heading in its view's body carries the same mark, by which the line finds where
- *  each group starts (`VerificationFilterBody.tsx`'s `GROUP_HEADS`), and is no heading line where
- *  it passes under the row, a moment before the line takes its name. */
+ *  the column: the group around the first row that reaches below the view row's lower edge, or
+ *  for Conversation the first-level row it stands under, or the row itself for a statement or a
+ *  step. The column's top is that edge, where `scrollRowToTop` puts a row, and not the heading
+ *  line's foot: the line names a group once its first line has scrolled above the view row
+ *  (design parts 5 and 5.2), and hangs over the column, so a group whose rows are no taller than
+ *  the line - a plan step of one line in Conversation - stands under the line that names it, and
+ *  the group after it, below the line, is not yet at the top. The line is the one hung under the
+ *  view row: a group's own heading in its view's body carries the same mark, by which the line
+ *  finds where each group starts (`VerificationFilterBody.tsx`'s `GROUP_HEADS`), and is no heading
+ *  line where it passes under the row, a moment before the line takes its name. */
 export interface HeadingReading {
   readonly expected: string | null;
   readonly stuck: readonly { readonly id: string; readonly text: string }[];
@@ -751,7 +759,6 @@ export function headingReading(page: Page, view: View): Promise<HeadingReading> 
           .map((line) => {
             const box = line.getBoundingClientRect();
             return {
-              bottom: box.bottom,
               id: line.getAttribute("data-heading-line") ?? "",
               pushed: box.top < rowBottom - 1 && box.bottom > rowBottom + 1,
               text: (line.textContent ?? "").replace(/\s+/g, " ").trim(),
@@ -759,16 +766,12 @@ export function headingReading(page: Page, view: View): Promise<HeadingReading> 
             };
           });
         const stuck = drawn.filter((line) => line.pushed || Math.abs(line.top - rowBottom) <= 1);
-        const band = Math.max(
-          rowBottom,
-          ...stuck.filter((line) => !line.pushed).map((line) => line.bottom)
-        );
         const rows = [
           ...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]"),
         ].filter(
           (one) => one.closest('[data-testid="issue-contents"], [data-heading-line]') === null
         );
-        const at = rows.findIndex((one) => one.getBoundingClientRect().bottom > band + 1);
+        const at = rows.findIndex((one) => one.getBoundingClientRect().bottom > rowBottom + 1);
         const top = rows[at];
         let expected: string | null = null;
         if (top !== undefined) {
@@ -843,6 +846,29 @@ export function rowEdges(page: Page, body: string): Promise<RowEdges[]> {
           };
         });
     }, body)
+  );
+}
+
+/** Each Spec statement whose state and checks' link, at the right end of its first line
+ *  (`[data-spec-standing]`), stand in a box taller than one line of its words: the words' first
+ *  two lines then run beside it, where part 5.2 wraps them under it at the row's whole width
+ *  after the first. Each named with the two heights. */
+export function tallStandings(page: Page): Promise<string[]> {
+  return settledValue("the height of each statement's state and checks' link", () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-spec-statement]")]
+        .filter((row) => row.checkVisibility())
+        .flatMap((row) => {
+          const standing = row.querySelector("[data-spec-standing]");
+          const words = row.querySelector("[data-node-words]");
+          if (standing === null || words === null) return [];
+          const line = Number.parseFloat(getComputedStyle(words).lineHeight);
+          const tall = standing.getBoundingClientRect().height;
+          return tall > line + 1
+            ? [`${row.getAttribute("data-node-id")}: ${tall} px, its words' lines ${line} px`]
+            : [];
+        })
+    )
   );
 }
 
@@ -1417,7 +1443,7 @@ export const INVENTORY_STATES: readonly InventoryState[] = [
   {
     name: "with a check's facts open",
     open: async (page, seed) => {
-      const words = nodeRow(page, seed.command).locator("[data-verification-check-words]").first();
+      const words = rowOf(page, seed.command).locator("[data-verification-check-words]").first();
       await expect(words, "the long command's check draws no words to press").toHaveCount(1);
       await settleAfter(page, () => words.click());
       return true;

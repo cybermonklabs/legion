@@ -1661,7 +1661,13 @@ function Statement({
               </span>
             ) : null}{" "}
             {toChecks === undefined || checks === undefined ? null : (
-              <CheckCount checks={checks} counted={marked} to={toChecks} />
+              // The link stands in a box of its own, as tall as its line: a flex item itself, the
+              // link would be a box that its 6 px of `dispatch-inline-link` padding above and
+              // below grows to 36 px under 1280 px, and the float would push the words' second
+              // line aside too (design part 5.2: the words wrap under it at the whole width).
+              <span className="min-w-0">
+                <CheckCount checks={checks} counted={marked} to={toChecks} />
+              </span>
             )}
           </span>{" "}
         </>
