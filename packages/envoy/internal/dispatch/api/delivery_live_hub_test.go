@@ -373,14 +373,12 @@ func (r *hubRig) settleConnected(t *testing.T) {
 }
 
 // waitNothingOwed waits until the hub owes no work for anything committed up to latest: nothing
-// the intake has taken in and not run yet (intakeOwes), its change cursor at latest, and no view
-// it will recompute or narrow without the test moving its clock (viewOwes), the last two read in
-// one hold of its lock. A change marks the views it touches inside the same critical section that
-// moves the cursor (catchUpChanges), a recompute clears the mark inside its read, once it holds
-// the position it answers for, and computing stays set until that recompute has ended, in the
-// hold of the lock that sends its frames. So a hub that owes nothing here has no recompute left
-// to run that would read what the test writes next and send it as a change its subs had already
-// heard, and every frame it owed its subs is queued on them.
+// the intake has taken in and not run yet (intakeOwes), its change cursor at latest, no view
+// it will recompute or narrow without the test moving its clock (viewOwes), and no lane still
+// running a recompute. Read the last three in one hold of the hub's lock. A recompute clears
+// computing when it installs its answer and queues its frames, before it records its end note.
+// The worker keeps the lane busy until after that note, so a test that counts recomputes after
+// settle cannot count a late end note from setup.
 //
 // The intake is read first and the views last, with a barrier between them: the relay's feed is
 // applied on the intake's goroutine and marks every view an event can move dirty there
@@ -391,7 +389,7 @@ func (r *hubRig) settleConnected(t *testing.T) {
 // are read. The wait's one bound is the test binary's deadline.
 func (r *hubRig) waitNothingOwed(t *testing.T, latest int64) {
 	t.Helper()
-	owed := func() (int64, []string) {
+	owed := func() (int64, []string, bool) {
 		now, still := r.clock.Now(), r.clock.standsStill()
 		r.hub.mu.Lock()
 		defer r.hub.mu.Unlock()
@@ -403,14 +401,14 @@ func (r *hubRig) waitNothingOwed(t *testing.T, latest int64) {
 			}
 		}
 		slices.Sort(busy)
-		return generation.change.Seq, busy
+		return generation.change.Seq, busy, generation.serialBusy || generation.evalsRunning != 0
 	}
 	testwait.Until(t, fmt.Sprintf("the hub to owe nothing for the delivery changes through %d (what it still owed)", latest), func() (string, bool) {
 		intake := r.intakeOwes()
 		r.hub.catchUpNow()
-		changeSeq, busy := owed()
-		return fmt.Sprintf("change cursor %d of %d, views owing work %v, the intake owes %q", changeSeq, latest, busy, intake),
-			intake == "" && changeSeq >= latest && len(busy) == 0
+		changeSeq, busy, recomputing := owed()
+		return fmt.Sprintf("change cursor %d of %d, views owing work %v, recomputing %t, the intake owes %q", changeSeq, latest, busy, recomputing, intake),
+			intake == "" && changeSeq >= latest && len(busy) == 0 && !recomputing
 	})
 }
 
