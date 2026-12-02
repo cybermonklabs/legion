@@ -456,6 +456,31 @@ func recordPathologicalParserInput(t *testing.T, database *store.Store) (*store.
 			t.Fatalf("record the parser's input: %s: %v", statement, err)
 		}
 	}
+	// This database belongs to this test. Preserve each routine's configured schema order
+	// while giving its bare parser calls the same recorder as the reopened connections.
+	if _, err := database.Pool.Exec(ctx, `do $$
+	declare
+	  routine record;
+	  recorder_path text;
+	begin
+	  perform pg_catalog.set_config('search_path', 'pg_catalog', true);
+	  for routine in
+	    select p.oid::regprocedure::text as signature, substring(s.setting from 13) as path
+	      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+	      cross join lateral unnest(p.proconfig) as s(setting)
+	     where n.nspname not in ('pg_catalog', 'information_schema', 'pathological_parser')
+	       and n.nspname !~ '^pg_toast' and s.setting like 'search_path=%'
+	  loop
+	    perform pg_catalog.set_config('search_path', routine.path, true);
+	    recorder_path := 'pathological_parser' ||
+	      case when 'pg_catalog' = any(pg_catalog.current_schemas(false)) then '' else ', pg_catalog' end ||
+	      case when routine.path = '' then '' else ', ' || routine.path end;
+	    perform pg_catalog.set_config('search_path', recorder_path, true);
+	    execute pg_catalog.format('alter routine %s set search_path from current', routine.signature);
+	  end loop;
+	end $$`); err != nil {
+		t.Fatalf("enable parser recording in routines with a configured search path: %v", err)
+	}
 	recorded := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "pathological_parser, pg_catalog, public"
 	})
@@ -479,8 +504,7 @@ func recordPathologicalParserInput(t *testing.T, database *store.Store) (*store.
 // check constraint, the body of a SQL function written BEGIN ATOMIC, a policy, a rule, a trigger's
 // WHEN clause - that calls a form of parserFunctionNames or parserTriggerNames by its id, as a
 // function or as an operator's function (`:funcid` or `:opfuncid` and the id); a trigger that runs
-// a form of parserTriggerNames; and a function that sets its own search_path in pg_proc. It scans
-// the objects outside pg_catalog and information_schema, and those catalogs alone: a stored tree
+// a form of parserTriggerNames. It scans the objects outside pg_catalog and information_schema. A stored tree
 // elsewhere, such as an argument's default, a type's default or an operator's definition, is not
 // read.
 func assertParserReachedByBareName(t *testing.T, database *store.Store) {
@@ -517,10 +541,6 @@ func assertParserReachedByBareName(t *testing.T, database *store.Store) {
 		union all
 		select 0, format('trigger %s on %s runs %s', t.tgname, t.tgrelid::regclass, t.tgfoid::regproc)
 		  from pg_trigger t where t.tgfoid in (select oid from parser)
-		union all
-		select 0, format('%s sets its own search_path', p.oid::regprocedure)
-		  from pg_proc p where p.pronamespace in (select namespace from ours)
-		   and exists (select 1 from unnest(p.proconfig) as setting where setting like 'search_path=%')
 		union all
 		select (select count(*) from parser) * 1000000 + (select count(*) from stored), ''`,
 		append(slices.Clone(parserFunctionNames), parserTriggerNames...))
