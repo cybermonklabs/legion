@@ -53,10 +53,10 @@ func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue rec
 // It goes once no checkout a comparison run can name predates dispatch://INFRA-2800: then
 // daemon-pane.go calls phase.RoleFor against every checkout it is built inside, and this module
 // holds one exported name for the rule again rather than two a new caller could pick between.
-// Until then this name has callers of its own: in this package one test (checks_red_test.go),
-// since every reader of the engine reads the role with the issue (record.Issue.RoleAt) or with
-// the walk (Walk.RoleAt); and outside it test code. Each reads the same table as a caller of
-// phase.RoleFor, since that is the one definition and this forwards to it.
+// Until then this name has callers of its own inside this module and its tests. Each reads the
+// same table as a caller of phase.RoleFor, since that is the one definition and this forwards to
+// it. A reader that holds the issue reads the role that works it at a phase with the issue instead
+// (record.Issue.RoleAt).
 func RoleFor(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }

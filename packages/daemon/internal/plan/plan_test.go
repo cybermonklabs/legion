@@ -121,8 +121,8 @@ func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 }
 
 // How a step runs is decided by its role alone: each of Legion's five roles of a step runs as its
-// own phase, and every other role, a role of the deployment, runs as the phase step. No type is
-// read, so a role of the deployment whose type is review still runs as step.
+// own phase, and every other role, a role of the deployment, runs as the phase step, in the line
+// too. No type is read, so a role of the deployment whose type is review still runs as step.
 func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	for role, want := range map[string]phase.Phase{
 		"planner": phase.Planning, "implementer": phase.Implementing, "tester": phase.Testing,
@@ -133,8 +133,13 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 			t.Errorf("RunsAs(%q) = %q, want %q", role, got, want)
 		}
 	}
-	steps, _ := ParseSteps("implementer checker linter")
-	want := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
+	steps, _ := ParseSteps("implementer checker reviewer")
+	want := []phase.Phase{phase.Implementing, phase.Step, phase.Reviewing, phase.Retro, phase.Merging}
+	if got := Line(steps); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Line(implementer checker reviewer) = %v, want %v", got, want)
+	}
+	steps, _ = ParseSteps("implementer checker linter")
+	want = []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
 	if got := Line(steps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Line(implementer checker linter) = %v, want %v", got, want)
 	}

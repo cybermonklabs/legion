@@ -62,7 +62,8 @@ import (
 //
 // The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
 // a step of a role the deployment no longer defines still has to run (stopLostRoles) comes next,
-// so the resume finds those issues held and starts no lost role. The owners' read
+// so the resume finds each of those issues held, or waiting where no role works, on a person or
+// on its children, and starts no lost role. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -137,9 +138,8 @@ type phaseOwners struct {
 // the boot reads its phase workers by a read of its own (admit's phaseWorkers) and sends only the
 // work of an entry a claim stands behind (owedEntryRoles). It writes nothing.
 //
-// The phase's owner is the worker of the issue's open phase (OpenRoleOf: the role that works its
-// phase, at step the role of its running step) on an issue in the workflow whose tree is
-// running — this generation of it, by the one rule every reader of that
+// The phase's owner is the worker of the issue's open phase (OpenRoleOf) on an issue in the
+// workflow whose tree is running — this generation of it, by the one rule every reader of that
 // question asks (record.RunningRoots, record.TreeRuns): its lifecycle stands open under the
 // workflow, its root does not linger, and its root is not itself waiting in the line for the
 // tree to be opened. A lingering tree's claims stay suspended until re-admission runs the tree

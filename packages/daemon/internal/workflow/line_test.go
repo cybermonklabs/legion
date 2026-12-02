@@ -470,7 +470,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 2)
 
 		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	})
@@ -482,9 +482,38 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 
 		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 		if counts := taskCounts(t, pool, engine, root.Key, root.Generation); counts.Pass != 1 || !maps.Equal(counts.BackwardMoves, map[string]int{"step-step": 1}) {
 			t.Fatalf("after the move back from step 3 to step 2 the task counts %+v, want pass 1 and step-step 1", counts)
 		}
 	})
+}
+
+// The hook a deployment that writes no `hooks:` key runs (config.DefaultHooks: every fifth move
+// back, whatever its pair) fires on the fifth return from one step that runs as step to another,
+// as on any other: in `implementer checker linter`, five moves back from the linter's step 3 to
+// the checker's step 2 prompt the hook's roles once, naming the move step-step, whose pair the
+// daemon counts (phase.MovePairs) and the outbox takes (record.HookPrompt).
+func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
+
+	for back := 1; back <= 5; back++ {
+		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
+		if back < 5 {
+			move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+		}
+	}
+	prompts := hookPrompts(t, pool)
+	if len(prompts) == 0 {
+		t.Fatalf("after five moves back from step 3 to step 2 the hook wrote no prompt")
+	}
+	for _, prompt := range prompts {
+		if prompt.From != phase.Step || prompt.To != phase.Step || prompt.Count != 5 || prompt.Counts["step-step"] != 5 {
+			t.Fatalf("the hook prompt = %+v, want the move step-step at its fifth count", prompt)
+		}
+	}
 }

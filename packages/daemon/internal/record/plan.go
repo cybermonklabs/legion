@@ -24,7 +24,10 @@ import (
 // its generation, and no row names an issues row, because an owner can give a plan before the
 // daemon records its issue: such a plan is written at generation 0. An issue that ran before plans
 // has no rows, and goes on as it did then. The count of starts of a step is not the plan's: it lives
-// in step_starts alone, at the place TaskPlace.StepPlace names.
+// in step_starts alone, at the place TaskPlace.StepPlace names. Beside them, plan_branches holds
+// each branch name a generation of the issue gave to one of its tasks (store migration
+// 20261202072600_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
+// decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan deletes it.
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
@@ -188,7 +191,10 @@ type ReturnCounts struct {
 // PlanTask is one task of a plan. PlanVersion is the version that wrote its text; BlockText, Needs,
 // PartOf, ParentRef, OwnerRole, Merges and StepsByDefault are what that version's block says.
 // State, StoppedReason, Place and Counts are where the task stands, which the walk writes (MoveTask,
-// StopTask, PutReturnCounts). Needs is nil where the block names none.
+// StopTask, PutReturnCounts). Branch is the GitHub branch the task works on, "" until its first
+// start gives it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into
+// that branch GitHub refused as a conflict (SetJoinConflicts). Needs and JoinConflicts are nil
+// where they hold none.
 type PlanTask struct {
 	Issue       string
 	Generation  uint64
@@ -210,6 +216,19 @@ type PlanTask struct {
 	StoppedReason  string
 	Place          TaskPlace
 	Counts         ReturnCounts
+	Branch         string
+	JoinConflicts  []string
+}
+
+// BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
+// its row holds, or the issue's own branch (claim.IssueBranch) where it holds none, which is the
+// branch of every task of a release before tasks had branches of their own. Each reader of a task's
+// branch reads it here.
+func (t PlanTask) BranchOf(issueKey string) string {
+	if t.Branch == "" {
+		return claim.IssueBranch(issueKey)
+	}
+	return t.Branch
 }
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
@@ -262,6 +281,19 @@ func (p *StoredPlan) Task() (PlanTask, error) {
 		return PlanTask{}, fmt.Errorf("the plan of %s at generation %d holds %d tasks, and this release walks one", p.Version.Issue, p.Version.Generation, len(p.Tasks))
 	}
 	return p.Tasks[0], nil
+}
+
+// TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
+// no plan rows, holds none.
+func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
+	if p == nil {
+		return PlanTask{}, false
+	}
+	at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.Task == id })
+	if at < 0 {
+		return PlanTask{}, false
+	}
+	return p.Tasks[at], true
 }
 
 // RunningStep is where one running task of a plan stands, as register_plan's answer names it: the
@@ -347,12 +379,35 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 	return phase.Admitted
 }
 
+// StepAt is the row of steps, a task's steps by place from 1, at place, and whether place is a
+// step steps hold: the retro, the merge and no act, which no plan names, hold none, and nor does a
+// step place past the task's steps. StepRoleAt reads the role the plan names there from it, and
+// the workflow's stepOfWalk the role and the type a step record names.
+func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
+	if place.Kind != PlaceStep || place.Position < 1 || place.Position > len(steps) {
+		return PlanStep{}, false
+	}
+	return steps[place.Position-1], true
+}
+
+// StepRoleAt is the role the plan names for the step at place (StepAt), and none where steps hold
+// no step there. It is the role roleAt reads beside PhaseAt's phase: Running reads both for a
+// running task's act, and the workflow's moveTask sets Issue.StepRole from it on the issue it
+// moves, as pods.StepRoleSQL reads it from the store.
+func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
+	if step, ok := StepAt(steps, place); ok {
+		return claim.Role(step.Role)
+	}
+	return ""
+}
+
 // Running is each running task of p (TaskRunning) and where it stands (RunningStep), in the order
 // of p's tasks, which is the order of their ids; nil where no task runs. The role is the one that
-// works the phase its act runs as (PhaseAt on the task's Line, phase.RoleFor), and at step the
-// role its step names, as Issue.RoleAt reads it. A running task at no act, which PhaseAt reads as
-// admitted and so as the architect's, or at a step its steps do not hold, is an error: no plan this
-// release takes writes one, and no answer names a running task with no role.
+// works its act, by the rule Issue.RoleAt reads (roleAt): at the phase the act runs as (PhaseAt on
+// the task's Line), with the role the plan names for the step there (StepRoleAt), as Issue.StepRole
+// holds it. A running task at no act, which PhaseAt reads as admitted and so as the architect's,
+// or at a step its steps do not hold, is an error: no plan this release takes writes one, and no
+// answer names a running task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
 	for _, task := range p.Tasks {
@@ -362,11 +417,7 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		var role claim.Role
 		if task.Place.Started() {
 			steps := p.Steps[task.Task]
-			at := PhaseAt(Line(steps), task.Place, task.State)
-			role = phase.RoleFor(at)
-			if at == phase.Step {
-				role = claim.Role(steps[task.Place.Position-1].Role)
-			}
+			role = roleAt(PhaseAt(Line(steps), task.Place, task.State), StepRoleAt(steps, task.Place))
 		}
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)
@@ -560,7 +611,8 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.part_of, plan_tasks.parent_ref, plan_tasks.owner_role, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
-	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told`
+	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
+	plan_tasks.branch, plan_tasks.join_conflicts`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -572,12 +624,16 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 		var moves []byte
 		if err := rows.Scan(&task.Issue, &generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.ParentRef,
 			&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
-			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold); err != nil {
+			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold,
+			&task.Branch, &task.JoinConflicts); err != nil {
 			return nil, err
 		}
 		task.Generation = uint64(generation)
 		if len(task.Needs) == 0 {
 			task.Needs = nil
+		}
+		if len(task.JoinConflicts) == 0 {
+			task.JoinConflicts = nil
 		}
 		var err error
 		if task.Counts.BackwardMoves, err = decodeBackwardMoves(moves); err != nil {
@@ -680,11 +736,13 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, every task and every step. carried is a hand-over that carries its run, whose tasks go
-// on where they stood, so each task keeps its state, its place and its counts. Without carried,
-// the plan starts from its start: each task waits at no act with every count 0. Neither copies a
-// count of starts, which step_starts keeps by place alone. Where from has no plan rows it writes
-// nothing, so an issue that ran before plans goes on as it did; a generation to that holds a plan
-// already is refused.
+// on where they stood, so each task keeps its state, its place, its counts, its branch and the
+// needs whose join conflicted, and to keeps every name from gave a task (AssignTaskBranch), since
+// the run goes on in those branches. Without carried, the plan starts from its start: each task
+// waits at no act with every count 0 and no branch, and to has given no name yet, so the first of
+// its tasks to start takes the issue's branch. Neither copies a count of starts, which step_starts
+// keeps by place alone. Where from has no plan rows it writes nothing, so an issue that ran before
+// plans goes on as it did; a generation to that holds a plan already is refused.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {
@@ -705,21 +763,26 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		steps_by_default, state)
 		select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default, 'waiting'
 		from plan_tasks where issue = $1 and generation = $2`
+	var names []string
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told,
+			branch, join_conflicts)
 			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
-			state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told
+			state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told,
+			branch, join_conflicts
 			from plan_tasks where issue = $1 and generation = $2`
+		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
+			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
 	}
-	for _, statement := range []string{
+	for _, statement := range append([]string{
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
 			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
 		tasks,
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 			select issue, $3, task, position, role, type, agent_key, agent
 			from plan_steps where issue = $1 and generation = $2`,
-	} {
+	}, names...) {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
 		}

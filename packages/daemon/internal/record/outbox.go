@@ -38,6 +38,7 @@ const (
 	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
 	OutboxKindIssueBranch      OutboxKind = "issue_branch"
+	OutboxKindTaskBranch       OutboxKind = "task_branch"
 	OutboxKindCheckWake        OutboxKind = "check_wake"
 	OutboxKindCheckLook        OutboxKind = "check_look"
 	OutboxKindCheckBound       OutboxKind = "check_bound"
@@ -179,7 +180,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -473,10 +474,10 @@ type Notice struct {
 	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
 	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
 	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
-	// stopUnreturned). The architect that made the call is answered by its own call, so the
-	// daemon's notice executor publishes the notice only when the architect the issue's notices
-	// reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held copy
-	// is judged the same way.
+	// stopUnreturned and lostStop). The architect that made the call is answered by its own call,
+	// so the daemon's notice executor publishes the notice only when the architect the issue's
+	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
+	// copy is judged the same way.
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.
@@ -2283,6 +2284,27 @@ type IssueBranch struct {
 
 func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 
+// TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
+// (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
+// repository's default branch for a task with no needs, at the head of its one need, and at its
+// first need with a merge of each other need for a task with several, writing on the task's row
+// each need whose merge conflicted (Postgres.SetJoinConflicts). The workflow queues one for a task
+// that does not take the issue's own branch, and for a task on the issue's own branch that has
+// needs, whose work IssueBranch's branch at the default branch lacks (workflow's startTaskCopy); a
+// task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
+// so the one task of a plan of one queues none. No start of the issue waits for a row of this
+// kind, as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back
+// no role of the issue.
+type TaskBranch struct {
+	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
+	// one of an earlier generation among them, finishes without acting.
+	Generation uint64 `json:"generation"`
+	// Task is the id of the task, as the plan's rows name it.
+	Task string `json:"task"`
+}
+
+func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
+
 // The stages of a merge read, in the order the census runs them (MergeReadProgress.Stage). The
 // empty stage is a read not started.
 const (
@@ -3319,6 +3341,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTaskBranch:
+		value := TaskBranch{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindCheckWake:
 		value := CheckWakeDue{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3475,6 +3503,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case TaskBranch:
+		if value.Task == "" {
+			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
 			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
@@ -4070,9 +4102,9 @@ func designReview(decision DecisionKind) bool {
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
 // or by a failed step that no step before it of the type implementation can take the work back
 // from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped at the daemon's boot or kept stopped at a person's todo (workflow's lostStop), whose
-// notice names that role. The task's owner reads which task, and which step, which architect or
-// which role, in its reason.
+// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
+// lostStop), whose notice names that role. The task's owner reads which task, and which step,
+// which architect or which role, in its reason.
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
 // retro because it passed its last step, or moved back out of merging, while a hold on its

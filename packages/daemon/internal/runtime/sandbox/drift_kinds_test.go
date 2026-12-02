@@ -114,7 +114,7 @@ func facetCases() map[string]facetCase {
 		// A pod built before a role the deployment defines since, read for a claim of that role
 		// beside the tester's: that role cannot start in it, so the drift is of the kind a start
 		// waits on (rolesDrift). Read for the tester's claim alone, the same pod drifts on no kind
-		// (TestAPodBuiltBeforeARoleDriftsOnItsRoles).
+		// (TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind).
 		"a role the deployment defined since": {now: withChecker, roles: []claim.Role{claim.RoleTester, "checker"}, kind: runtime.DriftRoles},
 	}
 }
@@ -195,6 +195,47 @@ func TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind(t *testing.T) {
 	}
 	if len(byIssue) > 0 {
 		t.Errorf("IssuePodDrift read for %v = %+v, want no reason", claim.Roles, byIssue)
+	}
+}
+
+// A pod built before a role the deployment defines since, read by the issue for that role alone,
+// drifts on its roles (rolesDrift) and on each facet of the whole pod that moved: the absence of
+// the role's own volumes is no move (driftedFacets). Each row moves one facet of the pod. The
+// session store's kind breaks, and so does the enrollment's where the broker token's projection,
+// the pod's and not the role's, moved. The exchange identity, under a deployment that refuses a
+// launch into a pod without it, drains for that role: its launch waits on the pod before the
+// identity is read (relaunch's lacksRole). The control is drift's skip as it stood, which read no
+// facet of a role the pod lacks and named the roles reason alone; the enrollment's row fails too
+// where the whole enrollment of such a role is skipped.
+func TestAPodReadForARoleItLacksAloneDriftsOnThePodsOwnFacets(t *testing.T) {
+	t.Parallel()
+	cases := facetCases()
+	for _, row := range []struct {
+		name string
+		tc   facetCase
+		want []runtime.DriftKind
+	}{
+		{name: "the session store", tc: cases["the session store"], want: []runtime.DriftKind{runtime.DriftRoles, runtime.DriftSessionStore}},
+		{name: "the exchange identity a launch is refused for", tc: cases["the exchange identity a launch is refused for"],
+			want: []runtime.DriftKind{runtime.DriftRoles, runtime.DriftExchangeIdentityServed}},
+		{name: "the broker token's expiry", tc: facetCase{before: brokered, now: func(o *Options) {
+			brokered(o)
+			o.AgentSecrets.TokenExpiry = 30 * time.Minute
+		}}, want: []runtime.DriftKind{runtime.DriftRoles, runtime.DriftEnrollment}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tc := row.tc
+			moved := tc.now
+			tc.now = func(o *Options) {
+				moved(o)
+				withChecker(o)
+			}
+			tc.roles = []claim.Role{"checker"}
+			g, r2, loc := tc.staged(t)
+			if drifted := tc.drift(t, g, r2, loc); !slices.Equal(drifted.Kinds(), row.want) {
+				t.Errorf("IssuePodDrift of a pod built without the checker, read for %v = %+v, want reasons of the kinds %q", tc.roles, drifted, row.want)
+			}
+		})
 	}
 }
 

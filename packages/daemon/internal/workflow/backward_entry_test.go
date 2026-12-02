@@ -71,14 +71,14 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 						}
 					}
 					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-					stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "built", "impl-1", 0)
+					stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 					assertWalksAt(t, pool, engine, root.Key, roleCase.phase, stepPlace(2))
 					first := roleRowOf(t, pool, engine, root.Key, roleCase.role).Entry
 
 					// A move back the role did not make, while its turn of entry `first` still runs; then
 					// the implementer's fix enters step 2 again.
 					move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
-					stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "rebased", "impl-2", 0)
+					stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
 					assertWalksAt(t, pool, engine, root.Key, roleCase.phase, stepPlace(2))
 					second := roleRowOf(t, pool, engine, root.Key, roleCase.role)
 					if second.Entry <= first {

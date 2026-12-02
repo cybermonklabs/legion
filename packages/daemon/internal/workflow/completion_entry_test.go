@@ -3,12 +3,32 @@ package workflow
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+// stepHead is the commit every completion of these tests reports.
+const stepHead = "0123456789abcdef0123456789abcdef01234567"
+
+// stepReports applies role's completion of key at its generation 1 with summary, naming the
+// handoff record handoffRecord ("" for none), as the route hands it to the engine, and fails the
+// test on a refusal.
+func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string) {
+	t.Helper()
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: summary, Commit: stepHead,
+		HandoffRecord: handoffRecord, HandoffVersion: 1}
+	if result := applyFacts(t, pool, engine)(string(role)+"-"+handoffRecord+"-"+summary, fact); result.Refusal != nil {
+		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
+	}
+}
+
+// stepPlace is the step at place n of a task.
+func stepPlace(n int) record.TaskPlace { return record.TaskPlace{Kind: record.PlaceStep, Position: n} }
 
 // A completion of a phase its role has left is recorded on the role's row, and moves nothing,
 // where the daemon started the role and the role's run has reported nothing (leftItsPhase): on an
@@ -38,13 +58,13 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			root := stepRoot(t, pool, phase.Implementing)
 			tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "built", "impl-1", 0)
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertPhase(t, pool, phase.Testing)
 			first := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
 
 			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
 			assertPhase(t, pool, phase.Implementing)
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "rebased", "impl-2", 0)
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
 			assertPhase(t, pool, phase.Testing)
 			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
 			assertPhase(t, pool, phase.Implementing)
@@ -118,7 +138,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "built", "impl-1", 0)
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			first := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
 
@@ -130,7 +150,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			} else {
 				move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
 				assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "rebased", "impl-2", 0)
+				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			second := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)
@@ -189,7 +209,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 				t.Fatalf("store the type of checker: %v", err)
 			}
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "built", "impl-1", 0)
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 			first := roleRowOf(t, pool, engine, root.Key, "checker").Entry
 
@@ -197,7 +217,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 			// then the implementer's fix enters step 2 again.
 			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
 			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "", "rebased", "impl-2", 0)
+			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 			second := roleRowOf(t, pool, engine, root.Key, "checker")
 			if second.Entry <= first {

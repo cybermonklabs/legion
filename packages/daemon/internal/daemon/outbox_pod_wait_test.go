@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -85,8 +86,17 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 				t.Errorf("the start = %v, want a wait that is runtime.ErrAwaitsPodUpdate", err)
 			}
-			if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) {
-				t.Errorf("the start's text = %v, want it to begin %q", err, pods.StartWaitsForPodPrefix)
+			// The text the Added changelog line promises operators, written out rather than built
+			// from the constant that writes it.
+			const begins = "the start waits for its issue's pod: "
+			text := fmt.Sprint(err)
+			if !strings.HasPrefix(text, begins) {
+				t.Errorf("the start's text = %q, want it to begin %q", text, begins)
+			}
+			for _, name := range []string{"checker", "LEGION-208", "pod-1"} {
+				if !strings.Contains(text, name) {
+					t.Errorf("the start's text = %q, want it to name %s", text, name)
+				}
 			}
 			if found {
 				t.Errorf("the start made the checker's claim, want none while it waits")

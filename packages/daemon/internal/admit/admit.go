@@ -935,8 +935,8 @@ type phaseWorker struct {
 }
 
 // phaseWorkerOf is issue as a candidate of a repair over phase workers, and whether it is one:
-// an issue of this project whose phase has a worker role (workflow.OpenRoleOf, which reads the
-// role with the issue, so at step it is the role of the running step) and whose work
+// an issue of this project whose phase has a worker role (workflow.OpenRoleOf, read with the
+// issue) and whose work
 // the record shows under way in a tree that does not linger. project is the project's claim
 // token (claim.ProjectToken), and byKey is the project's live records by key, which the tree
 // roots are read from and which the slot repair walks its slots and its issues in accepting,
@@ -4003,12 +4003,12 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // size of it on every pass, while the rule asked here costs two map lookups for each issue
 // in accepting, retro or merging, of which a healthy project has a handful.
 //
-// Only the role of each candidate's current phase is read (workflow.OpenRoleOf, which at step is
-// the role of the running step, in the selection both repairs over phase workers make,
-// phaseWorkerOf), and a root's own architect (rootArchitectOf), so a role the issue's phase has
-// left is no part of the answer: its phases row keeps the entry it was last handed work on, and
-// nothing here would ever send that work again. The phase's own worker is held where a worker of
-// that issue has work where it stands (readSlotHolders, record.AtWork).
+// Only the role of each candidate's current phase is read (workflow.OpenRoleOf, in the
+// selection both repairs over phase workers make, phaseWorkerOf), and a root's own architect
+// (rootArchitectOf), so a role the issue's phase has left is no part of the answer: its phases
+// row keeps the entry it was last handed work on, and nothing here would ever send that work
+// again. The phase's own worker is held where a worker of that issue has work where it stands
+// (readSlotHolders, record.AtWork).
 //
 // The per-issue tests of the shared selection (phaseWorkerOf) bound the phase workers it names,
 // and they are what keeps it from starting a worker the cap has not admitted:

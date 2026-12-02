@@ -18,7 +18,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -229,11 +228,11 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 // deployment_roles migration as an operator copies it out, then succeeds on that store with the
 // daemon stopped.
 //
-// The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace ==
-// w.Place), so an issue whose place the release before stored is not read would stop at its next
-// report. The control is a mutation of the release's code, run by hand: Engine.walk answering the
-// zero place in place of plan_tasks.position, as a store that lost the place the release before
-// stored would answer; the tester's pass then moves nothing, and the assertion of step 3 fails.
+// The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace against
+// Walk.placeIn), so an issue whose stored step position is lost stops at its next report. The
+// control drops plan_tasks.position in readWalk (Place: record.TaskPlace{Kind: task.Place.Kind}),
+// leaving placeIn unable to match the task's place; the tester's pass then moves nothing and the
+// walk fails waiting for reviewing.
 func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t)
@@ -252,7 +251,7 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	})
 
 	r.d.stop()
-	if err := runSQL(t, r.cfg.PostgresDSN, wayBackOf(t, deploymentRolesMigration)); err != nil {
+	if _, err := r.st.Pool().Exec(context.Background(), wayBackOf(t, deploymentRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("the way back of the deployment's roles on the store whose issue of the release before ran to done: %v", err)
 	}
 	var recorded int
@@ -776,7 +775,7 @@ func (r *earlierReleaseRig) resume(role claim.Role, kept earlierReleaseSession) 
 	address := r.built.address
 	r.built.mu.Unlock()
 	c := &stepClaimant{r: r.stepRecordsRig, token: token, issue: r.key, tree: r.key, role: role, session: kept.id, model: stepRecordsModel,
-		bootToken: launch.BootToken, sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: kept.id, OmpSessionFile: kept.file, AgentID: kept.id, PluginContract: api.DaemonAPIVersion(),
 	}, false)
@@ -855,30 +854,4 @@ func wayBackOf(t *testing.T, suffix string) string {
 	}
 	t.Fatalf("no embedded migration ends %s", suffix)
 	return ""
-}
-
-// runSQL runs sql on a connection of its own to dsn, as psql runs it under ON_ERROR_STOP: a
-// statement that fails ends the run with its error, and the transaction it stood in is rolled
-// back. dsn is a URL a pgx pool reads (testdb.Database), which holds pgxpool's keys, and
-// pgx.Connect would send them to the server as settings it does not know, so the connection is
-// made to the same database by the URL with those keys taken out (testdb.DatabaseURL).
-func runSQL(t *testing.T, dsn, sql string) error {
-	t.Helper()
-	ctx := context.Background()
-	plain, err := testdb.DatabaseURL(dsn, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := pgx.Connect(ctx, plain)
-	if err != nil {
-		t.Fatalf("connect to %s: %v", plain, err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, sql); err != nil {
-		if _, rollback := conn.Exec(ctx, "rollback"); rollback != nil && !errors.Is(rollback, context.Canceled) {
-			t.Fatalf("roll back the failed statements: %v", rollback)
-		}
-		return err
-	}
-	return nil
 }

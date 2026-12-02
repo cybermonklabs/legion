@@ -893,8 +893,11 @@ What each part is for:
   whose reviewer step comes before its tester step), or the word `any`,
   which is also what a hook that leaves the key out takes.
   A pair that no line makes as a move back is refused, since the hook would never
-  fire: a move into `retro` or `merging`, which end every line, and a move from `implementing` to
-  `testing`, `reviewing` or `accepting`, whose steps come after the implementer's. A hook fires
+  fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
+  `retro` or `merging`, or from `retro` into `merging`, since the retro and the merge end every line
+  (`merging-retro` is a move back and is taken), and a move from `implementing` to `testing`,
+  `reviewing` or `accepting`, whose steps come after the implementer's.
+  A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`
   ([what it writes](/legion/legion/concepts/#review-signalling)). Each refusal at load names the

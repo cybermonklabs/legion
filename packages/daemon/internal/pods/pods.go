@@ -205,9 +205,13 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// StartWaitsForPodPrefix begins the last error of a start row that waits because the issue's
-// pod was built before the deployment defined its role (the outbox's roleWaitsForItsPod): the one
-// text the outbox writes and the idle view, the release's boundary and the served state read.
+// TODO(merge-6b): #5976's first form of pod wait 6b decides a waiting start by this text. #6743's
+// reviewed 6b decides it by the outbox column awaits_pod_since (StartWaitsForPodSQL, migration
+// 20261201160224_outbox_awaits_pod) and leaves this text to operators alone.
+// StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
+// because the issue's pod was built before the deployment defined its role (the outbox's
+// roleWaitsForItsPod), and operators read it there: the one text the outbox writes and the idle
+// view, the release's boundary and the served state read.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL

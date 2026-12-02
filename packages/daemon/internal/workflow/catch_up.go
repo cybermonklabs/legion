@@ -232,15 +232,15 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // (dispatch://INFRA-714 R7).
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
-// one claim: the issue is recorded and in the workflow, the worker of its open phase (OpenRoleOf,
-// the role of its running step at step) is this claim's, its tree does not linger, and its phase's
-// own terminating fact has not arrived (PhaseFinished) — a merged root stands in merging for as
-// long as the rest of its tree runs, and its merger must not be handed merging again at every
-// launch. A claim of another project's issue finds no record here, as a claim of an issue nobody
-// records finds none: the daemon's store reads no record of another project (internal/daemon's
-// projectRecords). A claim that holds a task is left alone: it has work, and a second task would
-// be a second prompt for work under way. So is a role a queued row already covers
-// (queuedRowCovers).
+// one claim: the issue is recorded and in the workflow, the worker of its open phase (OpenRoleOf)
+// is this claim's,
+// its tree does not linger, and its phase's own terminating fact has not arrived (PhaseFinished) —
+// a merged root stands in merging for as long as the rest of its tree runs, and its merger must
+// not be handed merging again at every launch. A claim of another project's issue finds no record
+// here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
+// another project (internal/daemon's projectRecords). A claim that holds a task is left alone: it
+// has work, and a second task would be a second prompt for work under way. So is a role a queued
+// row already covers (queuedRowCovers).
 //
 // The ready is the first moment a phase worker relaunched by an update round's replacement of its
 // pod is given its task back: the turn in which it answered the round retired the task it held

@@ -154,13 +154,15 @@ func TestADeploymentRoleLeavesTheStepPhase(t *testing.T) {
 	}
 }
 
-// MovePairs is every move the daemon counts: each pair of two different phases of Order and step,
-// and step-step. A task in another order than today's moves back by its own order (workflow's
-// Walk.MovesBack), so a move back of one task, testing-reviewing, is a forward pair of Order; a
-// task whose steps name two roles of the deployment runs both as step, so one moves back to the
-// other by step-step. It holds BackwardPairs first, in their order, then the 21 forward pairs of
-// Order, then the pairs of step. No other pair holds one phase two times, and a phase outside
-// Order and step is in no pair.
+// MovePairs is every move the daemon counts: each pair of two different phases of Order, each
+// pair of step with one of them, and step-step. A task in another order than today's moves back by
+// its own order (workflow's Walk.MovesBack), so a move back of one task, testing-reviewing, is a
+// forward pair of Order; a step of a role the deployment defines runs as step, so its fail back to
+// the implementer is step-implementing, and a task whose steps name two roles of the deployment
+// runs both as step, so one moves back to the other by step-step. It holds BackwardPairs first, in
+// their order, then the 21 forward pairs of Order, then the 15 pairs of step, step to each phase
+// of Order, then each phase of Order to step, then step-step. No other pair holds one phase two
+// times, and a phase outside Order and step is in no pair.
 func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	pairs := MovePairs()
 	if len(pairs) != 57 {
@@ -181,18 +183,16 @@ func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	if !slices.Equal(pairs[21:42], forward) {
 		t.Fatalf("MovePairs goes on %q, want the forward pairs %q", pairs[21:42], forward)
 	}
-	for _, pair := range pairs[42:] {
-		from, to, ok := ParsePair(pair)
-		if !ok || (from != Step && to != Step) || (from != Step && !slices.Contains(Order, from)) || (to != Step && !slices.Contains(Order, to)) {
-			t.Fatalf("MovePairs ends with %q, which is no pair of step and a phase of Order, nor step-step", pair)
-		}
+	var step []string
+	for _, to := range []string{"planning", "implementing", "testing", "reviewing", "accepting", "retro", "merging"} {
+		step = append(step, "step-"+to)
 	}
-	seen := map[string]bool{}
-	for _, pair := range pairs {
-		if seen[pair] {
-			t.Fatalf("MovePairs repeats %q", pair)
-		}
-		seen[pair] = true
+	for _, from := range []string{"planning", "implementing", "testing", "reviewing", "accepting", "retro", "merging"} {
+		step = append(step, from+"-step")
+	}
+	step = append(step, "step-step")
+	if !slices.Equal(pairs[42:], step) {
+		t.Fatalf("MovePairs ends %q, want the pairs of step %q", pairs[42:], step)
 	}
 	for _, tc := range []struct {
 		from, to Phase

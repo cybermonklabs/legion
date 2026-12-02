@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -172,4 +173,55 @@ func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 	h.wantState(StateSuspended)
 	h.wantCalls("Resume", 4)
 	wantAwaits(nil, "once the retry ran the held suspension,")
+}
+
+// A wait for a pod's round began at the refusal that first named its pod (Claim.AwaitsPodSince):
+// a retry refused for the same pod keeps that moment, and a refusal naming another pod begins a
+// new wait at its own moment. Claim, the view the sweep reads and Machine.AwaitsPod each report
+// the pod with that moment.
+func TestAWaitForAPodRoundBeganAtTheRefusalThatFirstNamedItsPod(t *testing.T) {
+	first := podProcess("6b0f2d4e-8a17-4c39-b5e2-1d9a7c3f0e58", 2)
+	other := podProcess("0d3c9e71-2f45-4b8a-9c16-7e5a4d2b1f03", 2)
+	refusing := func(pod runtime.Locator) func(context.Context) error {
+		return func(context.Context) error {
+			return fmt.Errorf("launch %s: %w", testToken, &runtime.AwaitingPodRound{Pod: pod,
+				Reason: "pod legion-legion-209 carries no exchange identity and dispatch_token_transition_file is not set; its update round replaces it"})
+		}
+	}
+	h := newBareHarness(t)
+	h.store.PutClaim(h.ctx, queuedClaim())
+	h.start(queuedClaim())
+	h.reach(StateIdle)
+	type reportedWait struct {
+		pod   *runtime.Locator
+		since time.Time
+	}
+	wantWait := func(pod runtime.Locator, since time.Time, when string) {
+		t.Helper()
+		awaited, began := h.m.AwaitsPod()
+		c, view := h.claim(), h.m.View()
+		for name, got := range map[string]reportedWait{
+			"Claim": {c.AwaitsPod, c.AwaitsPodSince}, "View": {view.AwaitsPod, view.AwaitsPodSince}, "AwaitsPod": {awaited, began},
+		} {
+			if !reflect.DeepEqual(got.pod, &pod) || !got.since.Equal(since) {
+				t.Fatalf("%s %s reports the wait on %+v since %s, want %+v since %s", when, name, got.pod, got.since, pod, since)
+			}
+		}
+	}
+
+	h.rt.OnResume = refusing(first)
+	began := h.clock.Now()
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: began}}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		t.Fatalf("the death's relaunch answered %v, want the runtime's wait for the pod's round", err)
+	}
+	wantWait(first, began, "at the refusal that began the wait,")
+
+	h.advance(podRoundRetry)
+	h.wantCalls("Resume", 2)
+	wantWait(first, began, "at a retry refused for the same pod,")
+
+	h.rt.OnResume = refusing(other)
+	h.advance(podRoundRetry)
+	h.wantCalls("Resume", 3)
+	wantWait(other, began.Add(2*podRoundRetry), "at a retry refused for another pod,")
 }

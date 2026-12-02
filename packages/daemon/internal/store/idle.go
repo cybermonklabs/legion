@@ -43,6 +43,8 @@ import (
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward"}
 
+// TODO(merge-6b): #6743's reviewed 6b tests the outbox column awaits_pod_since here
+// (pods.StartWaitsForPodSQL); the text predicate below is #5976's first form.
 // startWaitsForPodRow is the predicate of a start row that waits because the issue's pod was
 // built before the deployment defined its role (the outbox's roleWaitsForItsPod writes its last
 // error with pods.StartWaitsForPodPrefix, the parameter %s names). Such a start is no delivery the

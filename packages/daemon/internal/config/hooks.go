@@ -223,13 +223,13 @@ func (r *hookRoleRefusal) Error() string {
 // where its review comes before its test) is a forward move of another. A step of a role the
 // deployment defines runs as step, so a move may leave or reach step, and the move back from one
 // such step to another is step-step. A pair of two workflow phases that no line makes as a move
-// back is refused, since the hook would never fire, and so is any other phase paired with itself
-// or a word that is no pair, that one by its place in the list alone, never as written: only a
-// word of the closed set of pairs passes phase.ParsePair, and any other, a token pasted there
-// among them, is no word a refusal may print. The key left out, and the word `any`, each select
-// every move back, which is the empty list this answers. The empty list in the file is refused
-// instead: it selects nothing, so the hook could never fire, and the operator meant `any` or meant
-// to name a move.
+// back is refused, since the hook would never fire, naming why as plan gives it
+// (plan.MoveBackRefusal). So is any other phase paired with itself or a word that is no pair, that
+// one by its place in the list alone, never as written: only a word of the closed set of pairs
+// passes phase.ParsePair, and any other, a token pasted there among them, is no word a refusal may
+// print. The key left out, and the word `any`, each select every move back, which is the empty
+// list this answers. The empty list in the file is refused instead: it selects nothing, so the
+// hook could never fire, and the operator meant `any` or meant to name a move.
 func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	key := field + ".moves"
 	if value == nil {
@@ -253,8 +253,8 @@ func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two workflow phases, which differ but in step-step", key, index+1)
 		}
-		if !plan.CanMoveBack(from, to) {
-			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's", key, move)
+		if why := plan.MoveBackRefusal(from, to); why != "" {
+			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: %s", key, move, why)
 		}
 	}
 	return moves, nil

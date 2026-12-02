@@ -4282,6 +4282,10 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // under the number the row took before it, and the rule would end the start the retry had just
 // written.
 //
+// TODO(merge-6b): #6743's reviewed 6b copies nothing of the wait to the new row, since the wait is
+// the column awaits_pod_since and not the text of the last error; the exception below is #5976's
+// first form.
+//
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
 // task into it. The one exception is a replaced row of another role whose last error says its
@@ -4380,7 +4384,8 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // unwritten as though a human had moved it. A start of an issue's role waits while an older
 // issue_branch row of the issue is unfinished, so no role starts before its issue's branch exists
 // on GitHub (IssueBranch), and a create GitHub keeps refusing holds the issue's roles back while
-// the row retries. A start of an issue's role also waits while an older issue_release row of the
+// the row retries. A task_branch row holds no start: a task's branch serves the steps of that task
+// alone (TaskBranch). A start of an issue's role also waits while an older issue_release row of the
 // issue is in the outbox, and, once that release is committed, while its teardown row is, whatever
 // the start's age, so no role starts in the pod the release's teardown is about to take
 // (IssueRelease). And a start marked as waiting for the issue's admission slot

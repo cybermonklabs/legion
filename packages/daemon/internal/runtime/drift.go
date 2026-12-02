@@ -14,13 +14,12 @@ import "slices"
 type DriftKind string
 
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
-// leakCheckDrift, accountDrift and driftedInPod), one for a recorded shape that cannot be read, one
-// for the floor of the daemon contracts whose pods this daemon can still run roles in, and one for
-// the repository a pod was built from where the issue's record has left it. The daemon decides two
-// reasons itself: that repository (internal/daemon's repositoryDrift), and a role the pod was
-// built without whose start waits on its row (internal/daemon's waitingStartDrift, a reason of
-// DriftRoles). The exchange identity is two kinds: the drift under which a launch into the pod is
-// refused until a round replaces it, and every other drift of it.
+// leakCheckDrift, accountDrift, driftedInPod and rolesDrift), one for a recorded shape that cannot
+// be read, one for the floor of the daemon contracts whose pods this daemon can still run roles
+// in, and one for the repository a pod was built from where the issue's record has left it, a
+// reason the daemon decides itself (internal/daemon's repositoryDrift). The exchange identity is
+// two kinds: the drift under which a launch into the pod is refused until a round replaces it, and
+// every other drift of it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"

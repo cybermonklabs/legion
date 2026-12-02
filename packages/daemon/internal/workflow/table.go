@@ -54,9 +54,9 @@ type Snapshot struct {
 // Row is one declarative workflow transition. The engine interprets its effects transactionally.
 // FromPlace and ToPlace are where the task stands before and after the move, by the positions of
 // the line the row was built from (TableOf): a step at its place from 1, the retro and the merge at
-// place 0, and admitted and done at no place. A stored walk takes the row whose FromPlace is where
-// its task stands (Walk.row) and moves the task to its ToPlace, so two steps that run as one phase
-// are two rows; a walk with no plan rows reads neither.
+// place 0, admitted at no place, and done at the merge, where the task stays. A walk takes the row
+// whose FromPlace is where its task stands, and a walk with plan rows moves its task to the row's
+// ToPlace, so two steps that run as one phase are two rows.
 type Row struct {
 	From      phase.Phase
 	Trigger   TriggerKind
@@ -109,9 +109,9 @@ var stepRows = []struct {
 // rows on its role's trigger (stepRows), at each position of the line that phase stands at; the
 // merge, out of merging into done; and a backward row from each position of the line to each
 // position before it (backwardRows). A head that conflicts with its base moves no phase
-// (merge_forward.go). A failed step's return is one of those backward rows: to the first step of
-// the type implementation before it (Walk.returnTarget), or to the earlier step its completion
-// names, and a failed step with neither stops its task. Each row carries the places of
+// (merge_forward.go). A failed step's return is one of those rows: to the first step of the type
+// implementation before it (Walk.returnTarget), or to the earlier step its completion names
+// (StoredTableOf), and a failed step with neither stops its task. Each row carries the places of
 // its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
 // deployment defines, has a row for each. A row into accepting starts nobody, because accepting's
 // role is the tree's architect; every other row into a phase of the line starts its role. No row
@@ -185,7 +185,7 @@ func StoredTableOf(line []phase.Phase) []Row {
 }
 
 // placeAt is where a task stands at position at of line: the retro or the merge at place 0, and
-// any other phase at the step of place at+1.
+// any other phase at the step of place at+1, since the steps stand first on every line.
 func placeAt(line []phase.Phase, at int) record.TaskPlace {
 	switch line[at] {
 	case phase.Retro:

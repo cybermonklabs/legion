@@ -93,10 +93,12 @@ type Runtime interface {
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
-	// AdoptWorkingCopy hands the agent's working copy the git identity its commits are authored
-	// with, in the place the working copy actually lives (which under a sandbox is not a
-	// directory the daemon can see).
-	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity) error
+	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
+	// issue's own) the git identity its commits are authored with, in the place the working copy
+	// actually lives (which under a sandbox is not a directory the daemon can see). This release's
+	// shim adopts the issue's own working copy alone and refuses a task's branch, and its daemon
+	// sends none (shimwire.AdoptWorkingCopy).
+	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
 	// refusal of the shim's own is ErrStartAtRefused.
@@ -266,9 +268,9 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
 // R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod (DriftRoles, DriftKind.StartWaits; internal/daemon's waitingStartDrift): that kind drains,
-// so its reason carries no mark. A round records its reasons as one string at its open
-// (DriftReasons.String, RoundReasons, supervise.Claim.UpdateReasons), with every marked reason
+// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// records its reasons as one string at its open (DriftReasons.String, RoundReasons,
+// supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
 // whose reasons open on the mark replaces its pod whatever the read of its workspace finds, and
 // tells the issue's architect what it took. Every other round — the project's controller's
@@ -464,13 +466,14 @@ var ErrAwaitsPodUpdate = errors.New("the issue's pod was built before this role,
 // AwaitsPodUpdate is a runtime's refusal of a launch of role into the issue's live pod, which was
 // built before the deployment defined role: an error that is ErrAwaitsPodUpdate, and also an
 // AwaitingPodRound whose Pod is pod, the locator a process of the launch's claim in that pod would
-// have had. A launch with no start row to wait on reaches the runtime this way — an operator's
-// spawn, a resume, a retry, the boot's launch of an unfinished claim — and the supervisor then
-// charges nothing, tries again every minute and keeps the pod on the claim (supervise's
-// startWaitsForPodRound), so the daemon reads the pod's drift through that claim for its own role,
-// a reason of DriftRoles, and opens the pod's update round as it does for a start that waits on
-// its row. Charged as a launch failure, the claim would spend its launch budget on a pod a round
-// can repair, record no pod, and open no round.
+// have had. The AwaitingPodRound's Reason names the pod, the issue and the role alone, since
+// ErrAwaitsPodUpdate's sentence before it says why the launch waits. A launch with no start row
+// to wait on reaches the runtime this way — a resume, a retry, the boot's launch of an unfinished
+// claim — and the supervisor then charges nothing, tries again every minute and keeps the pod on
+// the claim (supervise's startWaitsForPodRound), so the daemon reads the pod's drift through that
+// claim for its own role, a reason of DriftRoles, and opens the pod's update round as it does for
+// a start that waits on its row. Charged as a launch failure, the claim would spend its launch
+// budget on a pod a round can repair, record no pod, and open no round.
 func AwaitsPodUpdate(pod Locator, issue string, role claim.Role) error {
 	uid := ""
 	if pod.Sandbox != nil {
@@ -478,7 +481,7 @@ func AwaitsPodUpdate(pod Locator, issue string, role claim.Role) error {
 	}
 	return fmt.Errorf("%w: %w", ErrAwaitsPodUpdate, &AwaitingPodRound{
 		Pod:    pod,
-		Reason: fmt.Sprintf("the pod %s of %s was built without the role %s; its update round replaces it", uid, issue, role),
+		Reason: fmt.Sprintf("the pod %s of %s, for the role %s", uid, issue, role),
 	})
 }
 
@@ -491,11 +494,11 @@ type IssuePodRoles interface {
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
 // as PodDrift reads it of a claim's pod: one reason per facet with its kind, nil when nothing
 // differs, and ErrPodGone where the Sandbox holds no pod podUID or none at all. roles are the
-// roles whose own facets are read (a role's overlays and its gh directories are its own). It
-// exists beside PodDrift for an update round whose claims record no pod (internal/daemon's
-// podlessRound): a round still open at a daemon's boot ends with no replacement where its pod's
-// drift only drains, and such a round has no claim to ask PodDrift through. A runtime whose
-// processes run in no pod implements nothing here.
+// roles the pod is read for, and a role the pod was built without adds a reason of the kind
+// DriftRoles. It exists beside PodDrift for an update round whose claims record no pod
+// (internal/daemon's podlessRound): a round still open at a daemon's boot ends with no replacement
+// where its pod's drift only drains, and such a round has no claim to ask PodDrift through. A
+// runtime whose processes run in no pod implements nothing here.
 type IssuePodDriftReader interface {
 	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
 }

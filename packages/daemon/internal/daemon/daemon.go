@@ -2278,6 +2278,8 @@ type supervision struct {
 	// nothing told. A restart forgets it, and each such wait begins again with it
 	// (supervise.Claim.AwaitsPodSince, startWaitDates).
 	podWaitHeldTold map[string]podWaitHeld
+	// TODO(merge-6b): #6743's reviewed 6b keeps no such memory: the walk dates each wait by the
+	// outbox row's awaits_pod_since (record.Store.StartsWaitingForPodSince), which a restart keeps.
 	// startWaitDates is, by issue and by role, when the walk first read a start of that role
 	// waiting on the issue's pod (dateStartWaits), by the walk's clock: the moment that start's
 	// wait began as the walk reads it against a decline of the pod (waitBegan, podKeepStands).
@@ -4324,9 +4326,10 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 // serializedTx runs write in one Transact under the lock every fact applies under
 // (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
 // or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
-// (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on
-// the transaction's context, where its commit hooks register (store.OnCommit). A lock not taken
-// is the error what names, wrapping the lock's own.
+// (renamePass.write), the refresher's read of the live records (refreshLive) and the write of a
+// task's join conflicts (writeJoinConflicts). write runs on the transaction's context, where its
+// commit hooks register (store.OnCommit). A lock not taken is the error what names, wrapping the
+// lock's own.
 func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
