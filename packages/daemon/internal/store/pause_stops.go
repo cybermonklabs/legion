@@ -313,7 +313,7 @@ func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, toke
 // take a pause's stop before it as what stopped the role last. Both reads of a pause's stop use
 // it, StoppedByAPause and stoppingPause, so the held message's debt, a wake and an update-stalled
 // notice can never read one release two ways. The close of a resume whose pod went away reads the
-// give-ups too, each against the resume's own time (ClosePodGoneResume). StoppingPauseTx also
+// give-ups too, each against the resume's own time (ClosePodGoneResume). stoppingPause also
 // compares a stop's end with the last deletion of a pod a pause held (heldPodDeleted). Every other
 // read of the issue's newest release reads pod_releases alone (LatestPodRelease, the release
 // measurements).
@@ -380,12 +380,12 @@ func (s *Store) StoppingPause(ctx context.Context, project, issue string, token 
 // that hold as `deleted` after that stop (heldPodDeleted): an update round's replacement of a pod
 // no role uses records no release, and that end is its record that the pod went. A recorded
 // release that names other roles alone, or none, such as the idle release of a role that ran in
-// the pod after the resume, left a claim the stop had already suspended as the stop left it: the
-// pause stopped that session, though such a release took the pod the pause had kept. A ready after
-// the stop is the agent of a launch since, such as the resume's, so something later stopped that
-// session: an idle release suspends the role (its outbox `suspend` row) before its teardown
-// records the release, and a wake taken in between is the release's. project is the project token,
-// as pod_releases holds it.
+// the pod after the resume, left a claim the stop had already suspended as the stop left it: where
+// it ended no hold of the pause's pod as `deleted`, the pause stopped that session, though such a
+// release took the pod the pause had kept. A ready after the stop is the agent of a launch since,
+// such as the resume's, so something later stopped that session: an idle release suspends the role
+// (its outbox `suspend` row) before its teardown records the release, and a wake taken in between
+// is the release's. project is the project token, as pod_releases holds it.
 func stoppingPause(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (int64, error) {
 	var pause int64
 	if err := tx.QueryRow(ctx, `select coalesce((select case when s.ended_as = $4

@@ -330,19 +330,20 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
 	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role})
 }
 
-// wakesItsRole reports whether item, a message to a role that no live session holds, raises the
-// role's wake report. Every message does, apart from one at urgency low that has no sender: it
-// names no source_session and carries no sender stamp. That is how the Legion daemon sends a text
-// its reader can act on at its next turn, and such a text brings no released pod back: the daemon
-// names no session, and publishes under the shared listener bearer, which proves none. A caller
-// other than the daemon that sends low with no session and no broker token gets no wake either.
+// wakesItsRole reports whether item raises a wake: the wake report of a role that no live session
+// holds, and of a session that follows item's topic. Every message does, apart from one at urgency
+// low that has no sender: it names no source_session and carries no sender stamp. That is how the
+// Legion daemon sends a text its reader can act on at its next turn, and such a text brings no
+// released pod back: the daemon names no session, and publishes under the shared listener bearer,
+// which proves none. A caller other than the daemon that sends low with no session and no broker
+// token gets no wake either.
 // The session a broker token proved is the sender of a message whose body names none, and the
 // route stamps it on the envelope as the sender (messageSender, senderStamp), so a low message
 // from an agent session still wakes the role, whether its body names its session or not. The
-// publish route (roleSend.noHolder) and the sweep (keptLaneWakesItsRole) both ask it, and the
-// kept copy carries the stamp, so a kept copy of the daemon's text wakes nothing later either and
-// a session's kept copy wakes its role on the sweep. The session is read trimmed, as the route's
-// own check of it is (sessionNotBound).
+// publish route (roleSend.noHolder), the sweep (keptLaneWakesItsRole) and the followed-topic wake
+// (reportFollowedWakes) all ask it, and the kept copy carries the stamp, so a kept copy of the
+// daemon's text wakes nothing later either and a session's kept copy wakes its role on the sweep.
+// The session is read trimmed, as the route's own check of it is (sessionNotBound).
 func wakesItsRole(item contracts.Envelope) bool {
 	return item.Urgency != "low" || item.Sender != nil || strings.TrimSpace(item.SourceSession) != ""
 }
