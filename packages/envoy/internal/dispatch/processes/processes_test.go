@@ -589,9 +589,9 @@ func livePeer(t *testing.T, tx pgx.Tx, setting string) string {
 	t.Helper()
 	var id string
 	if err := tx.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c9', 'build-c9', $1, $2)
-		returning instance::text`, fingerprints(t, setting), store.OwnerLockProtocol).Scan(&id); err != nil {
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, dependency_lock_protocol)
+		values (gen_random_uuid(), 'c9', 'build-c9', $1, $2, $3)
+		returning instance::text`, fingerprints(t, setting), store.OwnerLockProtocol, store.DependencyLockProtocol).Scan(&id); err != nil {
 		t.Fatalf("add a live peer holding %q: %v", setting, err)
 	}
 	return id

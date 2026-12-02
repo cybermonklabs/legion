@@ -68,10 +68,14 @@ func rowWait(t *testing.T) time.Duration {
 // wait in a test where no such build waits.
 func fleetProcess(t *testing.T, service *Service, version, creatable, ownerLockProtocol int, age time.Duration) {
 	t.Helper()
+	dependencyProtocol := 0
+	if ownerLockProtocol == store.OwnerLockProtocol {
+		dependencyProtocol = store.DependencyLockProtocol
+	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), '{fingerprint}', $1, $2, $3, now() - make_interval(secs => $4))`,
-		version, creatable, ownerLockProtocol, age.Seconds()); err != nil {
+		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at, dependency_lock_protocol)
+		values (gen_random_uuid(), '{fingerprint}', $1, $2, $3, now() - make_interval(secs => $4), $5)`,
+		version, creatable, ownerLockProtocol, age.Seconds(), dependencyProtocol); err != nil {
 		t.Fatalf("add a server process reading schema version %d: %v", version, err)
 	}
 }

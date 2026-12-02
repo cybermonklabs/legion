@@ -83,9 +83,9 @@ func registerFleetProcess(t *testing.T, s *Store, protocol int, age time.Duratio
 			returning instance::text`, age.Seconds()).Scan(&instance)
 	} else {
 		err = s.Pool.QueryRow(context.Background(), `
-			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), '{fingerprint}', now() - make_interval(secs => $1), $2)
-			returning instance::text`, age.Seconds(), protocol).Scan(&instance)
+			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol, dependency_lock_protocol)
+			values (gen_random_uuid(), '{fingerprint}', now() - make_interval(secs => $1), $2, $3)
+			returning instance::text`, age.Seconds(), protocol, DependencyLockProtocol).Scan(&instance)
 	}
 	if err != nil {
 		t.Fatalf("register a process of owner lock protocol %d: %v", protocol, err)

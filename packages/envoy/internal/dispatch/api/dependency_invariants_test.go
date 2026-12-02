@@ -25,17 +25,7 @@ func TestTwoReparentsThatCloseARingThroughTwoBlockersCommitOneAndRefuseTheOther(
 		{"two_projects", 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			fixture := dependencyFixture{rig, row.projects, func(t *testing.T, rig *dependencyRaceRig, projects []string) dependencyRoles {
-				roles := dependencyRoles{}
-				for i, root := range []string{"C", "P", "M", "N"} {
-					project := projects[i/2%len(projects)]
-					roles[root] = seedDependencyIssue(t, rig, project, root, "", nil)
-					roles[root+"1"] = seedDependencyIssue(t, rig, project, root+"1", roles[root], nil)
-				}
-				seedDependencyPatch(t, rig, roles["C"], map[string]any{"blocked_by": []string{roles["N"]}})
-				seedDependencyPatch(t, rig, roles["M"], map[string]any{"blocked_by": []string{roles["P"]}})
-				return roles
-			}}
+			fixture := dependencyFixture{rig, row.projects, seedCrossingDependencyReparents}
 			runDependencyInvariant(t, fixture, [2]string{"C_under_P", "M_under_N"},
 				dependencyReparent("v1", "C", "P"), dependencyReparent("v1", "M", "N"), false,
 				func(t *testing.T, got dependencyOutcome) {
@@ -184,6 +174,42 @@ func TestAPriorityWriteRacingAReparentUnderItGivesTheEventsOfOneSerialOrder(t *t
 				})
 		})
 	}
+}
+
+func seedCrossingDependencyReparents(t *testing.T, rig *dependencyRaceRig, projects []string) dependencyRoles {
+	t.Helper()
+	roles := dependencyRoles{}
+	for i, root := range []string{"C", "P", "M", "N"} {
+		project := projects[i/2%len(projects)]
+		roles[root] = seedDependencyIssue(t, rig, project, root, "", nil)
+		roles[root+"1"] = seedDependencyIssue(t, rig, project, root+"1", roles[root], nil)
+	}
+	seedDependencyPatch(t, rig, roles["C"], map[string]any{"blocked_by": []string{roles["N"]}})
+	seedDependencyPatch(t, rig, roles["M"], map[string]any{"blocked_by": []string{roles["P"]}})
+	return roles
+}
+
+func TestAReparentThatMovesATreesRootWhileAWalkReadsThatTreeCommitsOnlyASerialOutcome(t *testing.T) {
+	t.Parallel()
+	rig := newDependencyRaceRig(t)
+	fixture := dependencyFixture{rig, 3, func(t *testing.T, rig *dependencyRaceRig, projects []string) dependencyRoles {
+		r := seedDependencyIssue(t, rig, projects[0], "R", "", nil)
+		r1 := seedDependencyIssue(t, rig, projects[0], "R1", r, nil)
+		s := seedDependencyIssue(t, rig, projects[1], "S", "", nil)
+		s1 := seedDependencyIssue(t, rig, projects[1], "S1", s, nil)
+		w := seedDependencyIssue(t, rig, projects[2], "W", "", nil)
+		x := seedDependencyIssue(t, rig, projects[2], "X", "", nil)
+		seedDependencyPatch(t, rig, x, map[string]any{"blocked_by": []string{r1}})
+		seedDependencyPatch(t, rig, s1, map[string]any{"blocked_by": []string{w}})
+		return dependencyRoles{"R": r, "R1": r1, "S": s, "S1": s1, "W": w, "X": x}
+	}}
+	// The blocker walk reaches R through X and R1. It can reach S1, which waits on W,
+	// only when R's start also waits on S1's start.
+	runDependencyInvariant(t, fixture, [2]string{"blocker_walk", "root_move"},
+		dependencyBlock("v1", "W", "X"), dependencyReparent("v1", "R", "S1"), false,
+		func(t *testing.T, got dependencyOutcome) {
+			requireOneDependencyCommit(t, got, [2]string{"DEPENDENCY_CYCLE", "DEPENDENCY_CYCLE"})
+		})
 }
 
 func dependencyReparent(version, child, parent string) dependencyWriteOf {

@@ -794,8 +794,8 @@ func (s secondWrite) String() string {
 // TestTwoPriorityWritesOnOneTreeEndWithRightEvents (E6): a middle M, at its own P2, under a root
 // R at P1, with a child Mc (none). A person's clear of M's own priority is held once it has read M
 // under M's owner lock (server.afterIssueLoad), and a person's write of R's priority to 0 is sent
-// beside it: it must not answer until the clear is released, since both writes need the same
-// tree lock exclusively. The wait ends when the second write either answers, which fails the row,
+// beside it: it must not answer until the clear releases the exclusive lock on R's tree.
+// The wait ends when the second write either answers, which fails the row,
 // or waits on a lock in the test database, which releases the clear.
 // Once both answer, each of R, M and Mc reads as the two writes in that order
 // leave it, R 0 its own and M and Mc 0 from R, and its newest event says the priority its read

@@ -2525,9 +2525,9 @@ func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
 	// The bucketless process is this build's, started without DISPATCH_FILE_STORE_BUCKET, so its
 	// row names this build's owner lock protocol (processes.Register).
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol)
-		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1) returning instance::text`,
-		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol, dependency_lock_protocol)
+		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1, $2) returning instance::text`,
+		store.OwnerLockProtocol, store.DependencyLockProtocol).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
 	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
@@ -2636,9 +2636,9 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	// lock protocol of this build, as a peer of this build registers it (processes.admit), so the
 	// process does not find an earlier build in the fleet.
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
-		store.OwnerLockProtocol); err != nil {
+		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol, dependency_lock_protocol)
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1, $2)`,
+		store.OwnerLockProtocol, store.DependencyLockProtocol); err != nil {
 		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)
 	}
 

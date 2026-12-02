@@ -29,10 +29,10 @@ func registerProcess(t *testing.T, pool *store.Pool, heartbeatAge time.Duration)
 	t.Helper()
 	var instance string
 	if err := pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), now() - make_interval(secs => $1), $2)
+		insert into server_processes (instance, heartbeat_at, owner_lock_protocol, dependency_lock_protocol)
+		values (gen_random_uuid(), now() - make_interval(secs => $1), $2, $3)
 		returning instance::text
-	`, heartbeatAge.Seconds(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, heartbeatAge.Seconds(), store.OwnerLockProtocol, store.DependencyLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a server process: %v", err)
 	}
 	return instance

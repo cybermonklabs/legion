@@ -66,10 +66,10 @@ func seedServerProcess(t *testing.T, database *store.Store, heartbeatAge time.Du
 	t.Helper()
 	var instance string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol)
-		values (gen_random_uuid(), now() - make_interval(secs => $1), $2, $3, $4)
+		insert into server_processes (instance, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol, dependency_lock_protocol)
+		values (gen_random_uuid(), now() - make_interval(secs => $1), $2, $3, $4, $5)
 		returning instance::text
-	`, heartbeatAge.Seconds(), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, heartbeatAge.Seconds(), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, store.DependencyLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("seed a server process: %v", err)
 	}
 	return instance
