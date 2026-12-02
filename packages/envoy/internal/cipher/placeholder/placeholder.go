@@ -11,11 +11,15 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+
+	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 // Prefix opens every placeholder, so a value that leaks into a log or a bug report is
-// recognizable for what it is: a string that stands for a secret rather than a secret.
-const Prefix = "agent-secrets-placeholder-"
+// recognizable for what it is: a string that stands for a secret rather than a secret. It is
+// cipheraddr.PlaceholderPrefix, which packages/daemon, outside this module's internal packages,
+// reads too.
+const Prefix = cipheraddr.PlaceholderPrefix
 
 // MaxMintedWord is the longest word a minted kind's prefix may hold (MintedPrefix).
 const MaxMintedWord = 16

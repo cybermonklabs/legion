@@ -13,8 +13,8 @@
 # run reads its own Claude Code step's record (step-models-c-real): scripts/e2e/step-models-check.sh,
 # against the run's own Dispatch, with the daemon's log and an agents file the run writes from its
 # claims, transcripts and settings, prints `PASS: c-real: harness claude: …`, and the same reading
-# with --lower-one, its negative control, ends in `c-real: FAIL`; the notes and the evidence
-# directory hold both outputs.
+# with --lower-one, its negative control, prints `FAIL: c-real: harness claude: …`; the notes and
+# the evidence directory hold both outputs.
 #
 # It runs in two places. On a devbox, from the operator's own Oh My Pi session, on either GitHub
 # route below, with that session's gh as the proof human. In a Legion issue pod, on the proxy route,
@@ -182,7 +182,6 @@ nats_container="legion-e2ecc-nats-$$"
 pg_url=
 testpg_dir=
 nats_pid=
-nats_version=
 rig_postgres=
 rig_nats=
 # The directory whose package.json and package-lock.json pin the Claude Code a run with no claude on
@@ -202,10 +201,10 @@ port_nats=
 dispatch_base=
 dispatch_actor=
 proof_human_user=smoke
-# route_proof_human_gh sets both: rig_path, this shell's PATH as it was before that function ran,
-# which the daemon, the listener and Dispatch are given; and proof_human_bin, the directory of the
-# driver's proof-human gh it put first on PATH, empty where it wrote none.
-rig_path=
+# rig_path is the PATH the daemon, the listener and Dispatch are given: this shell's, before
+# route_proof_human_gh puts the driver's proof-human gh first on it. proof_human_bin is that gh's
+# directory, empty where route_proof_human_gh writes none.
+rig_path=$PATH
 proof_human_bin=
 # github_route is how the run's roles reach GitHub, `key` or `proxy`, which read_role_apps chooses;
 # airlock_bundle is where start_daemon copies the proxy run's certificate bundle on the proxy route,
@@ -317,9 +316,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # ---- the rig's Postgres and NATS, and the Claude Code and Oh My Pi it runs -----------------------
-# start_postgres and start_nats start the rig's Postgres and NATS, and stop_rig_services stops them;
-# each picks its way once, by whether docker is on PATH. With docker they are the containers this
-# run has always started. With none, as in a Legion issue pod, Postgres is a private cluster of the
+# start_postgres and start_nats start the rig's Postgres and NATS, stop_rig_services stops them, and
+# db_value reads the daemon's database; each picks its way by whether docker is on PATH. With docker
+# they are containers. With none, as in a Legion issue pod, Postgres is a private cluster of the
 # pod's legion-testpg in $work and NATS a `go run` of nats-server. Either way start_postgres sets
 # pg_url, from which write_legion_config and start_dispatch build their DSNs.
 start_postgres() {
@@ -355,6 +354,7 @@ start_postgres() {
 }
 
 start_nats() {
+  local nats_version
   if command -v docker >/dev/null; then
     # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
@@ -398,12 +398,26 @@ stop_rig_services() {
   stop_tree "$nats_pid" || true
 }
 
+# db_value SQL prints what SQL reads from the daemon's database, one bare value a line, in place of
+# lib/workflow.sh's, which reads it inside the Postgres container alone. It picks its way by whether
+# docker is on PATH, as start_postgres does: with docker it is that same `docker exec … psql`, since
+# a host with docker need not have psql; with none it is psql on legion-testpg's cluster, through
+# the DSN start_postgres built, as start_postgres runs it.
+db_value() {
+  if command -v docker >/dev/null; then
+    docker exec "$pg_container" psql -U legion -d legion -tAc "$1"
+  else
+    psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
+  fi
+}
+
 # resolve_claude_code sets claude_bin, the Claude Code the run runs: the claude on PATH, and with
 # none, as in a Legion issue pod, the release $claude_code_pin pins, installed into $work as an
 # issue pod's own Claude launch installs it (claudeCodeBlock and claudeCodeCheckScript,
 # packages/daemon/internal/runtime/sandbox/plugins.go). The pin's package.json and
 # package-lock.json are copied in and `npm ci` runs no scripts, the lockfile's integrity hashes
-# verifying every tarball; the binary is the platform package's own executable, never
+# verifying every tarball, with a cache in $work that is deleted once it succeeds, since nothing
+# reads it after; the binary is the platform package's own executable, never
 # node_modules/.bin/claude, a placeholder only the skipped postinstall replaces; and its --version
 # must name the release package.json pins.
 resolve_claude_code() {
@@ -424,6 +438,7 @@ resolve_claude_code() {
     fail "could not copy $claude_code_pin/package.json and package-lock.json into $dir"
   (cd "$dir" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$work/npm-cache") >"$evidence/logs/claude-code-install.log" 2>&1 ||
     fail "npm ci of the Claude Code $claude_code_pin/package-lock.json pins into $dir failed; see $evidence/logs/claude-code-install.log"
+  rm -rf -- "$work/npm-cache"
   claude_bin=$dir/node_modules/@anthropic-ai/claude-code-$platform/claude
   printed=$("$claude_bin" --version 2>&1) || fail "the installed Claude Code $claude_bin --version failed: $printed"
   read -r got _ <<<"$printed"
@@ -471,7 +486,6 @@ single_quoted() { local q="'"; printf "'%s'" "${1//$q/$q\\$q$q}"; }
 # driver's gh is the caller's, as on a devbox, where it is the operator's own session's.
 route_proof_human_gh() {
   local name=${LEGION_E2E_PROOF_HUMAN_SECRET:-} dir=$work/proof-human agent_secrets real_gh reason run_gh
-  rig_path=$PATH
   [ -n "$name" ] || return 0
   # The profile's name is the variable agent-secrets sets and the gh below reads as "$NAME", so it
   # is a shell variable's name: a leading digit would read a positional parameter instead.
@@ -495,9 +509,9 @@ route_proof_human_gh() {
 # ---- Legion's role Apps: the key route and the proxy route ---------------------------------------
 # read_role_apps chooses how the run's roles reach GitHub (github_route) and reads that route's App
 # inputs with lib/github-apps.sh's require_app_inputs. With LEGION_E2E_REVIEW_APP_KEY_COMMAND set it
-# takes the key route and reads both roles, as on main: a key command set to an empty value is the
-# key route's, which refuses it by name, since an empty input is a command that printed nothing and
-# not a choice. With it unset it takes the proxy route and reads the implement role alone, since
+# takes the key route and reads both roles: a key command set to an empty value is the key route's,
+# which refuses it by name, since an empty input is a command that printed nothing and not a
+# choice. With it unset it takes the proxy route and reads the implement role alone, since
 # both roles act as that App there. An input that only the key route reads is refused by name on the
 # proxy route, its value unprinted, rather than read by nothing: LEGION_E2E_REVIEW_APP_ID names a
 # second App, LEGION_E2E_IMPLEMENT_APP_SECRET a broker secret no token command of the route asks
@@ -629,8 +643,10 @@ EOF
   local -a pane_env=()
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL: $(jq -n --arg value "$model_base_url" '$value')")
   [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO: $(jq -n --arg value "$airlock_bundle" '$value')")
-  [ "${#pane_env[@]}" = 0 ] || printf 'runtime:\n  tmux:\n    pane_env:\n' >>"$work/legion.yaml"
-  [ "${#pane_env[@]}" = 0 ] || printf '      %s\n' "${pane_env[@]}" >>"$work/legion.yaml"
+  if [ "${#pane_env[@]}" -gt 0 ]; then
+    printf 'runtime:\n  tmux:\n    pane_env:\n'
+    printf '      %s\n' "${pane_env[@]}"
+  fi >>"$work/legion.yaml"
 }
 
 # start_daemon runs the Go daemon with the run's Claude Code launch pinned: the claude and bun it
@@ -976,8 +992,7 @@ unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending 
 write_step_models_agents() {
   local dir=$1 claims token role file harness model omp_model agents='{}'
   mkdir -p "$dir"
-  claims=$("$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token") ||
-    fail "legion claims list failed, so no agents file was written"
+  claims=$(claims_list) || fail "legion claims list failed, so no agents file was written"
   cp -- "$profile_agent/config.yml" "$dir/omp-config.yml" ||
     fail "could not keep a copy of the Oh My Pi profile's settings $profile_agent/config.yml in $dir"
   omp_model=$(bun -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
@@ -1018,8 +1033,9 @@ write_step_models_agents() {
 # ends a reading a failure left: its HOME, XDG directories, Envoy configuration (a file never
 # written) and Dispatch state are in a directory of the run's work directory, and its session is
 # its own, so no Dispatch, token or session of an operator's shell is read. The step fails unless
-# the first output holds the comparator's PASS line for the harness claude and the second's
-# last-but-one line, its c-real verdict, is `c-real: FAIL`. The first reading's own c-real verdict
+# the first output holds the comparator's PASS line for the harness claude and the second its FAIL
+# line for that harness, since the second's c-real verdict, `c-real: FAIL`, covers every harness
+# and an Oh My Pi step's fault alone would make it. The first reading's own c-real verdict
 # covers every harness of the agents file and is noted whatever it is, failing nothing: c-real's Oh
 # My Pi half passed in production on 2026-11-30, and this run exists for the Claude Code half. The
 # notes hold both outputs whole.
@@ -1045,8 +1061,8 @@ read_step_models() {
   note "step-models-check.sh exited $plain_status, its last two lines $(tail -n 2 "$plain" | tr '\n' ';' | sed 's/;$//') (c-real over every harness of the agents file; the run holds the harness claude alone to it), and with --lower-one exited $lower_status, its last two lines $(tail -n 2 "$lower" | tr '\n' ';' | sed 's/;$//')"
   grep -q '^PASS: c-real: harness claude: ' "$plain" ||
     fail "step-models-check.sh printed no 'PASS: c-real: harness claude: …' line (exit $plain_status; $plain)"
-  [ "$(tail -n 2 "$lower" | head -n 1)" = "c-real: FAIL" ] ||
-    fail "step-models-check.sh --lower-one, its negative control, did not end in c-real: FAIL (exit $lower_status; $lower)"
+  grep -q '^FAIL: c-real: harness claude: ' "$lower" ||
+    fail "step-models-check.sh --lower-one, its negative control, printed no 'FAIL: c-real: harness claude: …' line (exit $lower_status; $lower)"
 }
 
 begin prerequisites
@@ -1089,11 +1105,11 @@ fi
 refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 # docker and claude each have a second way, which needs tools of its own (start_postgres,
-# start_nats, resolve_claude_code).
+# start_nats, db_value, resolve_claude_code).
 if ! command -v docker >/dev/null; then
   command -v legion-testpg >/dev/null ||
     fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and a go run of nats-server"
-  command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster"
+  command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
 fi
 command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
@@ -1129,13 +1145,6 @@ bun_running=$(bun --version 2>/dev/null | tr -d '[:space:]') || bun_running=
 [ "$bun_running" = "$bun_pin" ] ||
   fail "refusing to run under Bun ${bun_running:-<no version>}: .bun-version pins $bun_pin, and the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568). Put the pinned Bun first on PATH ($(command -v bun) is the one found)"
 read_app_logins
-resolve_claude_code
-# The program the run's Claude Code runs: claude_bin when it is the program itself, and otherwise,
-# for a wrapper such as a devbox's dotfiles claude, the first claude on PATH that is (first_native,
-# lib/process-tree.sh), the one that wrapper hands the call to. claude_ready knows the agent by it;
-# a pane whose wrapper ends in another program shows no agent and fails its check by name.
-claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
-  fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
 # The daemon and every pane run with HOME moved to the run's own (make_omp_home), which hides mise's
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
 # to itself (exit 127), and the pane's MCP server finds no bun. So the real binaries mise resolves
@@ -1145,11 +1154,20 @@ claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) 
 # among them because the tmux runtime runs tmux with the pane allow-list alone, where a shimmed
 # tmux finds the operator's mise config untrusted.
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
-note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
 route_proof_human_gh
 require_proof_human
 note_github_route
 gh repo view "$repo" --json name >/dev/null || fail "the devbox's ordinary gh cannot read $repo"
+# The Claude Code the run runs, installed only once the refusals above, which download nothing,
+# have passed (resolve_claude_code).
+resolve_claude_code
+# The program the run's Claude Code runs: claude_bin when it is the program itself, and otherwise,
+# for a wrapper such as a devbox's dotfiles claude, the first claude on PATH that is (first_native,
+# lib/process-tree.sh), the one that wrapper hands the call to. claude_ready knows the agent by it;
+# a pane whose wrapper ends in another program shows no agent and fails its check by name.
+claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
+  fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
+note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"

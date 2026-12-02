@@ -10,6 +10,12 @@ import "net/url"
 // the secret's name: a name in a proxy URL reaches a proxy log and a client's own error text.
 const AirlockProxyUser = "agent-secrets"
 
+// PlaceholderPrefix opens every placeholder the broker hands a command in place of a value its
+// proxy holds. internal/cipher/placeholder.Prefix, by which the broker mints and masks
+// placeholders, and packages/daemon's leakguard.TokenChildKeeps, which tells a gh directory's
+// placeholder by its text, read it, so both read one string.
+const PlaceholderPrefix = "agent-secrets-placeholder-"
+
 // NamesAirlockProxy reports whether value, the value of a proxy variable such as HTTPS_PROXY, is
 // an airlock proxy URL: one whose user is AirlockProxyUser. packages/daemon's
 // leakguard.TokenChildKeeps reads it, and says why.

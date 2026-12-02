@@ -470,10 +470,10 @@ func TokenOf(environ []string) TokenSource {
 //     HTTPS_PROXY, which agent-secrets replaced, or in ALL_PROXY, which this leaves out, the call
 //     fails on its connection.
 //   - For a gh directory's token that is the airlock's placeholder (it starts with
-//     placeholderPrefix), where HTTPS_PROXY or https_proxy names the airlock, everything the
-//     first paragraph names is kept, the airlock's proxy included, and SSL_CERT_FILE too. A
-//     daemon run inside an `agent-secrets` command hands its roles such directories. Only the
-//     airlock swaps a placeholder for the real token, and a placeholder sent past it is a token
+//     cipheraddr.PlaceholderPrefix), where HTTPS_PROXY or https_proxy names the airlock,
+//     everything the first paragraph names is kept, the airlock's proxy included, and SSL_CERT_FILE
+//     too. A daemon run inside an `agent-secrets` command hands its roles such directories. Only
+//     the airlock swaps a placeholder for the real token, and a placeholder sent past it is a token
 //     GitHub refuses with 401, so the program must reach GitHub through the airlock and verify
 //     the airlock's certificate, which an authority of agent-secrets' own signs, whose bundle
 //     agent-secrets names in SSL_CERT_FILE. gh and curl each verify the airlock with
@@ -501,9 +501,8 @@ func TokenOf(environ []string) TokenSource {
 // never a word of the caller's for it, so no caller can hand a token that is no placeholder the
 // airlock's bundle; an empty token, as a caller that could not read one passes, is no placeholder.
 func TokenChildKeeps(environ []string, source TokenSource, token string) func(name, value string) bool {
-	airlocked := source == DirectoryToken &&
-		(cipheraddr.NamesAirlockProxy(value(environ, "HTTPS_PROXY")) || cipheraddr.NamesAirlockProxy(value(environ, "https_proxy")))
-	placeholder := airlocked && strings.HasPrefix(token, placeholderPrefix)
+	airlocked := source == DirectoryToken && NamesAirlock(environ)
+	placeholder := airlocked && strings.HasPrefix(token, cipheraddr.PlaceholderPrefix)
 	return func(name, val string) bool {
 		switch {
 		case placeholder:
@@ -519,6 +518,15 @@ func TokenChildKeeps(environ []string, source TokenSource, token string) func(na
 	}
 }
 
+// NamesAirlock reports whether environ's HTTPS_PROXY or https_proxy, each as exec reads it (the
+// last entry of its name wins), names the secrets broker's airlock proxy
+// (cipheraddr.NamesAirlockProxy), as `agent-secrets NAME -- command` names it to a command whose
+// NAME the broker holds back. TokenChildKeeps reads a gh directory's token only where it does, so
+// a caller that must read that token from a file reads it only there (cmd/legion's ghChildKeeps).
+func NamesAirlock(environ []string) bool {
+	return cipheraddr.NamesAirlockProxy(value(environ, "HTTPS_PROXY")) || cipheraddr.NamesAirlockProxy(value(environ, "https_proxy"))
+}
+
 // tokenChildNames are the names TokenChildKeeps keeps, each by its whole name, as
 // runtime/tmux's paneEnvAllowList lists the locale's.
 var tokenChildNames = map[string]bool{
@@ -529,13 +537,6 @@ var tokenChildNames = map[string]bool{
 	"HTTPS_PROXY": true, "https_proxy": true, "HTTP_PROXY": true, "http_proxy": true,
 	"ALL_PROXY": true, "all_proxy": true, "NO_PROXY": true, "no_proxy": true,
 }
-
-// placeholderPrefix opens every placeholder the secrets broker hands a command in place of a value
-// its airlock holds back: packages/envoy/internal/cipher/placeholder's Prefix, which this module
-// cannot import (Go's internal-package rule), so it is written again here, and
-// TestTheAirlocksPlaceholderPrefixIsTheBrokersOwn holds the two to one text. TokenChildKeeps tells
-// a gh directory's placeholder by it.
-const placeholderPrefix = "agent-secrets-placeholder-"
 
 // curlTransportExits are curl's exit statuses for a read that got no answer (the EXIT CODES of
 // curl's manual): 5 and 6, a proxy or a host whose name did not resolve; 7, no connection; 28, the
