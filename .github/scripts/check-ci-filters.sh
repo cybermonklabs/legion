@@ -118,14 +118,17 @@
 #      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
 #      pr-title and private-names), or named by an expression that can evaluate to one, that is not
-#      the job of that name. ci-ok must use `ci-ok (dispatch)` on a dispatch off main or at deep
-#      depth, and `ci-ok` otherwise. pr-title must use `pr-title (dispatch)` on every dispatch,
-#      `pr-title (schedule)` on a scheduled run, and `pr-title` otherwise. A dispatch off main
-#      tests that ref's tree and posts checks on the branch's head beside the pull request's checks,
-#      where a reader by name takes the newer. A scheduled run's pr-title checks nothing.
-#      The ci-ok job's step "Set every other ci-ok on this head to this job's conclusion" must
-#      skip limited dispatches and runs where the hold step runs. Otherwise it can set a pull
-#      request's ci-ok check runs to an unrelated verdict. The changes job must have the output
+#      the job of that name; ci-ok missing the `name:` expression that gives `ci-ok (dispatch)`
+#      on a dispatch off main or a `formal-models-deep` dispatch and `ci-ok` otherwise, since
+#      a limited dispatch must not report the required check; pr-title missing the `name:`
+#      expression that gives `pr-title (dispatch)` on every dispatch, `pr-title (schedule)` on
+#      a scheduled run, and `pr-title` otherwise, since an off-main dispatch tests its own tree
+#      and posts checks beside the pull request's checks, where a reader by name takes the
+#      newer, and a scheduled run's pr-title checks nothing; the ci-ok job's
+#      step "Set every other ci-ok on this head to this job's conclusion" without the `if:`
+#      that skips it on a limited dispatch or after the hold step and runs it even after a
+#      failed verdict otherwise, since a limited dispatch must not change a pull request's
+#      ci-ok checks and the hold step must end the job; the changes job lacking the output
 #      `ref_is_main: ${{
 #      steps.ref.outputs.is_main }}` or its one step `ref`, whose `run:` is exactly `if [
 #      "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >>

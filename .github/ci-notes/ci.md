@@ -1543,11 +1543,14 @@ pending run of a group when another is queued in it, whatever cancel-in-progress
 "Control the concurrency of workflows and jobs": "When a new job or workflow run is queued, any
 existing pending job or workflow run in the same group is canceled"). It is keyed on the run id,
 not the commit, because main can stay at one commit for a day and a re-run of an older scheduled
-run keeps that run's id, so no two scheduled runs share a group either. No run of another event
-can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
-a commit, and a dispatch of any other ref on that ref. browser-image.yaml's build job keys a
-scheduled run on its run id the same way (`browser-image-schedule-<run id>`), since a called
-workflow's `github` context is its caller's. ci-router-outputs.test.sh holds the group of a
+run keeps that run's id, so no two scheduled runs share a group either.
+No run of another event can have such a group.
+A pull request uses its number, and a merge group uses its commit.
+A dispatch without `formal-models-deep` uses its commit on main and its ref otherwise.
+A `formal-models-deep` dispatch of main or another branch uses `ci-formal-models-deep-<run id>`.
+browser-image.yaml's build job keys a scheduled run on its run id the same way
+(`browser-image-schedule-<run id>`), since a called workflow's `github` context is its caller's.
+ci-router-outputs.test.sh holds the group of a
 scheduled run, two scheduled runs at one commit, and a copy of this file whose group has no
 schedule arm, which keys a scheduled run on its commit.
 
@@ -1618,10 +1621,10 @@ a merge group with the same verdict selects, and every job when every filter say
 dispatch, `every-job` and a scheduled run select every job.
 
 The changes job's step "Find the commit this run's change is measured against"
-runs on such a dispatch, on a pull request (#the-commit-a-change-is-measured-against) and on no
-run that selects every job. It runs
-.github/scripts/edited-migrations-base.sh, which finds the same commit for envoy-go-build's
-migration check: it fetches main into refs/remotes/origin/main and both histories deep enough that
+runs on a pull request (#the-commit-a-change-is-measured-against).
+It also runs on a dispatch unless the dispatch selects every job or runs the formal models at deep depth.
+It runs .github/scripts/edited-migrations-base.sh, which finds the same commit for envoy-go-build's migration check:
+it fetches main into refs/remotes/origin/main and both histories deep enough that
 no newer common commit hides past the fetch, and prints the merge base, or fails the step when
 the two histories share none. The filter generation is handed that commit as `CI_FILTERS_BASE`, as
 a pull request's and a merge group's base are, so a branch whose diff changes how the filters are
@@ -1685,10 +1688,11 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 
 Dispatch `ci.yaml` with `formal-models-deep=true` on a branch. Set `formal-models-models`
 to space-separated model IDs, or leave it empty for every model. The scope step refuses
-tags and combinations with `every-job` or `two-builds-previous`. It skips the paths filter and
-the slow-suite statement and selects `formal_models` alone among filtered jobs. The router's
-always-run jobs and final checks still run. On main, this limited run reports `ci-ok (dispatch)`
-and does not change other `ci-ok` checks.
+tags and combinations with `every-job` or `two-builds-previous`.
+A deep dispatch skips the base step, the paths filter and the slow-suite statement.
+It selects only `formal_models` among filtered jobs.
+The router's always-run jobs and final checks still run.
+On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 
 The standalone `formal-models-deep.yaml` runs every model on main at 07:23 UTC and accepts
 the same selection as `models` on a manual dispatch. Each deep router dispatch has its own

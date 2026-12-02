@@ -2850,16 +2850,20 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
             if named != want_name:
                 carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
                 kind = " that another workflow posts on a pull request's head" if merge_group else ""
-                others = (f"every other run that runs the job reports {job_id}" if job_id == VERDICT_JOB else
-                          f"a pull request's and a merge group's run report {job_id}, and a dispatch of main "
-                          f"and a scheduled run, which carry no pull request's text to check, report "
-                          f"{job_id} (dispatch) and {job_id} (schedule)")
-                why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "
-                       f"merge group started, reports {job_id} (schedule), and every run that skips it posts the "
-                       f"expression's text, never a passing {job_id}" if merge_group else
-                       f"a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's tree "
-                       f"rather than a merge with the base, reports under a name of its own and never sits beside "
-                       f"the pull request's {job_id} on the branch's head, while {others}")
+                if merge_group:
+                    why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "
+                           f"merge group started, reports {job_id} (schedule), and every run that skips it posts the "
+                           f"expression's text, never a passing {job_id}")
+                elif job_id == VERDICT_JOB:
+                    why = (f"a dispatch of a ref other than refs/heads/main or any formal-models-deep dispatch reports "
+                           f"{job_id} (dispatch). Every other run reports {job_id}. An off-main dispatch's check "
+                           f"never sits beside the pull request's {job_id} on the branch's head under the same name")
+                else:
+                    why = (f"a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's tree "
+                           f"rather than a merge with the base, reports under a name of its own and never sits beside "
+                           f"the pull request's {job_id} on the branch's head, while a pull request's and a merge group's "
+                           f"run report {job_id}, and a dispatch of main and a scheduled run, which carry no pull "
+                           f"request's text to check, report {job_id} (dispatch) and {job_id} (schedule)")
                 problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
                                                 f"ruleset requires{kind}: give it `name: {want_name}`, so that {why}"))
             continue
