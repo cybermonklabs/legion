@@ -123,7 +123,10 @@ jobs:
       # to the SHA-256 that `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256` pins
       # before apt reads one index it signs, as daemon-go's step for PostgreSQL 18 does. It runs in
       # every leg: a test no group of .github/go-legs/packages/envoy/internal/dispatch/api.yaml names
-      # runs in the group go_legs.py's `placed` gives it, and a rebalance can move it.
+      # runs in the group `.github/scripts/go_legs.py#placed` gives it, and a rebalance can move it. The runner
+      # keeps its 16 too, and Debian's pg_wrapper at /usr/bin/pg_dump picks 16 for a remote server,
+      # so the step puts 18's own directory first on the job's PATH ($GITHUB_PATH), which every
+      # later step reads, and prints the versions found there.
       - name: Install the PostgreSQL 18 client (the API's dump and restore test)
         timeout-minutes: 5
         run: |
@@ -142,8 +145,10 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-18
-          pg_dump --version
-          pg_restore --version
+          bin=/usr/lib/postgresql/18/bin
+          "$bin/pg_dump" --version
+          "$bin/pg_restore" --version
+          echo "$bin" >> "$GITHUB_PATH"
       # go test counts a skipped test as a pass and, without -v, prints nothing for it, so the
       # package runs through packages/envoy/scripts/database-skips.sh, which runs it with -json
       # and counts that run's skips: it fails on any skip but those its EXPECTED_SKIPS names for

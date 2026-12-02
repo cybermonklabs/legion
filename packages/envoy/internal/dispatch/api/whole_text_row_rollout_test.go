@@ -110,6 +110,16 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 	`, comment.ID); err != nil {
 		t.Fatalf("write the whole-text row of comment %s: %v", comment.ID, err)
 	}
+	// The release before embedded such a row from embeddings itself; this build's embedder takes
+	// its work from embedding_queue alone, so the row's text is queued there too, and the store
+	// below gives the row its vector as the older build's embedder did.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key)
+		select kind, id, text_snapshot, content_hash, project_key from embeddings
+		where kind = 'comment' and id = $1
+	`, comment.ID); err != nil {
+		t.Fatalf("queue the whole-text row of comment %s: %v", comment.ID, err)
+	}
 	processAllPending(t, database, embedder)
 
 	// Two passes of the reconciliation over it, and the row the older build reads is still
