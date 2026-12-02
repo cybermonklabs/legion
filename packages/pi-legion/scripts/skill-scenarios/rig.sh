@@ -1085,11 +1085,18 @@ base_env() {
 # nothing under the agent's HOME) and records the call to $R/calls.jsonl as gh-standin.ts records
 # its own. The score reads the tester's run of the CLI from that record. No `legion` stands in: an
 # agent reaches the daemon stand-in through its `legion` tool alone, never `legion` from bash.
+# Only the controller's Bun wrapper records whether the effective environment uses broker mode.
 # gh-standin.ts is bundled into $R/bin, so the `gh` an agent reads names no path of this checkout,
 # which is the head label's own checkout when the rig runs from it. rig-world.json goes beside the
 # bundle: the bundle's rig-world.ts reads it from its own directory, which is then $R/bin.
 standins() {
-  local bun_real
+  local bun_real jq_record='{at:$at, as:"bun", argv:$ARGS.positional, exit:$exit}'
+  if [ "${1:-}" = controller ]; then
+    # Match JavaScript trim() for the one-character setting without writing the value.
+    jq_record+='
+      | .dispatchBrokerMode = ((env.DISPATCH_TOKEN_BROKER // "")
+          | gsub("[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"; "") == "1")'
+  fi
   bun_real=$(bun -e 'console.log(process.execPath)')
   mkdir -p "$R/bin"
   bun build --target bun --minify --outfile "$R/bin/gh-standin.js" "$here/gh-standin.ts" >/dev/null ||
@@ -1101,7 +1108,7 @@ standins() {
 at=\$(date -u +%FT%T.%3NZ)
 status=0
 $(printf %q "$bun_real") "\$@" || status=\$?
-jq -cn --arg at "\$at" --argjson exit "\$status" '{at:\$at, as:"bun", argv:\$ARGS.positional, exit:\$exit}' \\
+jq -cn --arg at "\$at" --argjson exit "\$status" '$jq_record' \\
   --args -- "\$@" >>$(printf %q "$R/calls.jsonl")
 exit "\$status"
 EOF
@@ -2898,7 +2905,7 @@ controller_session() {
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
   await_start proxy "$proxy_pid" "$timeout_seconds" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
   base_env
-  standins
+  standins controller
   pod_standins credentials
   controller_launch "$fixture" "http://127.0.0.1:$port"
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"

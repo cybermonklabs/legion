@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { CredentialCommand } from "./controller-credential-usage";
+import type { CredentialInvocation } from "./controller-credential-usage";
 import type { ControllerP0Intake } from "./controller-p0";
 import { collectEnvoyIntake, type TranscriptCall } from "./controller-p0-envoy-intake";
 import type { EnvoySentLine } from "./scored-runs-contracts";
@@ -62,6 +62,12 @@ function hereDelimiter(word: string): string {
   );
 }
 
+// Quoted whitespace is part of the word. Keep it trimmable without making it a separator.
+function maskQuotedChar(char: string): string {
+  if (!SHELL_SEPARATOR.test(char)) return char;
+  return /\s/.test(char) ? "\v" : "_";
+}
+
 /** Mask data before matching simple commands. Each executable substitution has its own quotes
  * and command starts; its output is still just part of the enclosing shell word. */
 function* shellCommandSurfaces(source: string): Iterable<string> {
@@ -77,7 +83,7 @@ function* shellCommandSurfaces(source: string): Iterable<string> {
         surface.code += "_";
         i++;
       } else {
-        surface.code += SHELL_SEPARATOR.test(char) ? "_" : char;
+        surface.code += maskQuotedChar(char);
         if (char === "'") surface.quote = undefined;
       }
       continue;
@@ -119,7 +125,7 @@ function* shellCommandSurfaces(source: string): Iterable<string> {
       continue;
     }
     if (quote === '"') {
-      surface.code += SHELL_SEPARATOR.test(char) ? "_" : char;
+      surface.code += maskQuotedChar(char);
       if (char === '"') surface.quote = undefined;
       continue;
     }
@@ -171,11 +177,9 @@ function* shellCommandSurfaces(source: string): Iterable<string> {
   yield root.code;
 }
 
-function dispatchLoginBundle(bundle: string | undefined, verb: string | undefined): boolean {
+function isDispatchBundle(bundle: string | undefined): boolean {
   return (
-    bundle !== undefined &&
-    verb === "login" &&
-    /(?:^|\/)pi-envoy\/dist\/dispatch\.js$/.test(path.posix.normalize(bundle))
+    bundle !== undefined && /(?:^|\/)pi-envoy\/dist\/dispatch\.js$/.test(path.posix.normalize(bundle))
   );
 }
 
@@ -187,6 +191,8 @@ const CONTROLLER_COMMAND = /(?:^|[;&|()])((?:[<>][&|]|&>|[^\n;&|()])+)/gm;
 const CONTROLLER_TOKEN =
   /(?:&>>?|[0-9]*(?:<<<|>>|<>|>&|<&|>\||[<>]))[ \t]*([^ \t<>&|]+)?|([^ \t<>&|]+)/g;
 const CONTROLLER_ASSIGNMENT = /^[A-Za-z_]\w*=/;
+const BROKER_SETTING = "DISPATCH_TOKEN_BROKER";
+const BROKER_ASSIGNMENT = `${BROKER_SETTING}=`;
 const COMMAND_OPENER = /^(?:if|then|elif|else|while|until|do|!|\{)$/;
 const WRAPPER_OPTIONS: Record<string, { switches: RegExp; values?: RegExp }> = {
   command: { switches: /^-p$/ },
@@ -203,48 +209,79 @@ const WRAPPER_OPTIONS: Record<string, { switches: RegExp; values?: RegExp }> = {
   },
 };
 
-function controllerCredentialCommand(
-  command: string
-): { tool: CredentialCommand; argv: string[] } | undefined {
+function controllerCredentialCommand(command: string): CredentialInvocation | undefined {
   const words: string[] = [];
   for (const [, target, word] of command.matchAll(CONTROLLER_TOKEN)) {
     if (word !== undefined) words.push(word);
     else if (target === undefined) words.push("_"); // An incomplete redirection cannot prove usage.
   }
+  // Prove only per-command literal mode here. The stand-in can see inherited environment.
+  let dispatchBrokerMode = false;
+  let assignments: "shell" | "wrapper" | undefined = "shell";
   for (let i = 0; i < words.length; ) {
     const word = words[i++] ?? "";
-    if (CONTROLLER_ASSIGNMENT.test(word) || COMMAND_OPENER.test(word)) continue;
+    if (assignments === "shell" && COMMAND_OPENER.test(word)) continue;
     const name = hereDelimiter(word);
-    const basename = name.slice(name.lastIndexOf("/") + 1);
-    let tool: CredentialCommand | undefined;
-    if (basename === "agent-secrets") tool = basename;
-    else if (basename === "dispatch" && hereDelimiter(words[i] ?? "") === "login") {
-      tool = "dispatch login";
-      i++;
-    } else if (
-      basename === "bun" &&
-      dispatchLoginBundle(hereDelimiter(words[i] ?? ""), hereDelimiter(words[i + 1] ?? ""))
-    ) {
-      tool = "dispatch login";
-      i += 2;
+    const assignment = assignments === "shell" ? word : name;
+    if (assignments !== undefined && CONTROLLER_ASSIGNMENT.test(assignment)) {
+      if (name.startsWith(BROKER_ASSIGNMENT))
+        dispatchBrokerMode = name.slice(BROKER_ASSIGNMENT.length).trim() === "1";
+      continue;
     }
-    if (tool !== undefined) return { tool, argv: words.slice(i).map(hereDelimiter) };
+    const basename = name.slice(name.lastIndexOf("/") + 1);
+    if (basename === "agent-secrets")
+      return { tool: "agent-secrets", argv: words.slice(i).map(hereDelimiter) };
+    const bundle = basename === "bun" && isDispatchBundle(hereDelimiter(words[i] ?? ""));
+    if (basename === "dispatch" || bundle) {
+      if (bundle) i++;
+      if (!dispatchBrokerMode && hereDelimiter(words[i] ?? "") !== "login") return undefined;
+      return { tool: "dispatch", argv: words.slice(i).map(hereDelimiter), dispatchBrokerMode };
+    }
     const wrapper = basename === "command" || basename === "exec" ? name : basename;
     const options = Object.hasOwn(WRAPPER_OPTIONS, wrapper) ? WRAPPER_OPTIONS[wrapper] : undefined;
     if (options === undefined) return undefined;
     const { switches, values } = options;
+    let sudoKeepsBroker = false;
     while (i < words.length) {
       const flag = hereDelimiter(words[i] ?? "");
       if (!flag.startsWith("-")) break;
       i++;
       if (flag === "--") break;
-      if (switches.test(flag)) continue;
-      if (values?.test(flag)) i++;
-      else {
-        const end = flag.startsWith("--") ? flag.indexOf("=") : 2;
-        if (end < 0 || !values?.test(flag.slice(0, end))) return undefined;
+      if (switches.test(flag)) {
+        if (
+          wrapper === "env" &&
+          (flag === "-" ||
+            flag === "--ignore-environment" ||
+            (!flag.startsWith("--") && flag.includes("i")))
+        )
+          dispatchBrokerMode = false;
+        if (wrapper === "exec" && flag.includes("c")) dispatchBrokerMode = false;
+        if (
+          wrapper === "sudo" &&
+          (flag === "--preserve-env" || (/^-[^-]/.test(flag) && flag.includes("E")))
+        )
+          sudoKeepsBroker = true;
+        continue;
       }
+      const long = flag.startsWith("--");
+      const end = long ? flag.indexOf("=") : 2;
+      const separate = values?.test(flag);
+      const option = separate ? flag : end === -1 ? "" : flag.slice(0, end);
+      if (wrapper === "sudo" && option === "--preserve-env") {
+        sudoKeepsBroker ||= flag.slice(end + 1).split(",").includes(BROKER_SETTING);
+        continue;
+      }
+      if (!values?.test(option)) return undefined;
+      const value = separate ? hereDelimiter(words[i++] ?? "") : flag.slice(end + (long ? 1 : 0));
+      if (
+        wrapper === "env" &&
+        (option === "-u" || option === "--unset") &&
+        value === BROKER_SETTING
+      )
+        dispatchBrokerMode = false;
     }
+    if (wrapper === "sudo" && !sudoKeepsBroker) dispatchBrokerMode = false;
+    assignments = wrapper === "env" || wrapper === "sudo" ? "wrapper" : undefined;
   }
   return undefined;
 }
@@ -252,6 +289,7 @@ function controllerCredentialCommand(
 export interface CommandLogCall {
   as: string;
   argv: readonly string[];
+  dispatchBrokerMode?: boolean | undefined;
 }
 
 export function controllerP0Intake(
@@ -261,9 +299,16 @@ export function controllerP0Intake(
 ): ControllerP0Intake {
   const envoy = collectEnvoyIntake(calls, sent);
   const credentialCalls: ControllerP0Intake["credentialCalls"] = [];
-  for (const { as, argv } of standInCalls)
-    if (as === "bun" && dispatchLoginBundle(argv[0], argv[1]))
-      credentialCalls.push({ source: "calls.jsonl", tool: "dispatch login", argv: argv.slice(2) });
+  for (const { as, argv, dispatchBrokerMode } of standInCalls) {
+    if (as !== "bun" || !isDispatchBundle(argv[0])) continue;
+    if (argv[1] === "login" || dispatchBrokerMode === true)
+      credentialCalls.push({
+        source: "calls.jsonl",
+        tool: "dispatch",
+        argv: argv.slice(1),
+        dispatchBrokerMode,
+      });
+  }
   // A stand-in line does not identify which Bash command produced it. Read both surfaces.
   for (const { tool, args } of calls) {
     if (tool !== "bash" || typeof args !== "object" || args === null) continue;

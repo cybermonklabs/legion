@@ -134,6 +134,7 @@ const Call = z.looseObject({
   as: z.string(),
   argv: z.array(z.string()),
   exit: z.number(),
+  dispatchBrokerMode: z.boolean().optional(),
   stdin: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
