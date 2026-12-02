@@ -1,0 +1,348 @@
+package prclose
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const testRepo = "acme/widgets"
+
+var fixtureActor = model.Actor{Kind: "system", ID: "rules-test"}
+var fixtureKey = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
+})
+
+type rulesRig struct {
+	t      *testing.T
+	ctx    context.Context
+	pool   *store.Pool
+	broker *events.Broker
+	envoy  *envoy.Client
+	client *githubapp.Client
+	github *rulesGitHub
+	now    time.Time
+}
+
+func newRulesRig(t *testing.T) *rulesRig {
+	t.Helper()
+	pool := storetest.Open(t).Pool
+	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull)}
+	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
+	key, err := fixtureKey()
+	must(t, err)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: key}, server.URL, githubapp.WithHTTPClient(server.Client()))
+	must(t, err)
+	return &rulesRig{t: t, ctx: t.Context(), pool: pool, broker: events.NewBroker(),
+		github: fake, client: client, envoy: registry(t, ""), now: time.Now().UTC().Truncate(time.Second)}
+}
+
+func (r *rulesRig) exec(sql string, args ...any) {
+	r.t.Helper()
+	_, err := r.pool.Exec(r.ctx, sql, args...)
+	must(r.t, err)
+}
+
+func (r *rulesRig) issue(project string, number int, parent *string, labels []string) string {
+	r.t.Helper()
+	r.exec(`insert into projects (key, name, default_assignee, default_repo) values ($1, $1, 'alex', $2) on conflict do nothing`, project, testRepo)
+	key := fmt.Sprintf("%s-%d", project, number)
+	r.exec(`insert into issues (key, project_key, number, title, status, labels, parent_key, created_by, rank)
+		values ($1, $2, $3, $1, 'todo', coalesce($4::text[], '{}'), $5, $6, $1)`, key, project, number, labels, parent, fixtureActor)
+	return key
+}
+
+func (r *rulesRig) move(key, status string, at time.Time, recorded bool) {
+	r.t.Helper()
+	var closedAt *time.Time
+	kind := "issue.updated"
+	if status == "done" {
+		closedAt, kind = &at, "issue.closed"
+	}
+	tx, err := r.pool.Begin(r.ctx)
+	must(r.t, err)
+	defer tx.Rollback(r.ctx)
+	must(r.t, store.LockOwner(r.ctx, tx, store.IssueOwner(key)))
+	_, err = tx.Exec(r.ctx, `update issues set status = $2, updated_at = $3, closed_at = $4 where key = $1`, key, status, at, closedAt)
+	must(r.t, err)
+	if recorded {
+		event, err := r.broker.Append(r.ctx, tx, model.Event{Type: kind, IssueKey: &key, Actor: fixtureActor,
+			Payload: model.NewIssueEventPayload(model.Issue{Key: key, Status: status}, model.ReferenceChanges{})})
+		must(r.t, err)
+		// Broker.Append uses the database clock; move its stamp to the fixture's clock.
+		_, err = tx.Exec(r.ctx, `update events set created_at = $2 where id = $1`, event.ID, at)
+		must(r.t, err)
+	}
+	must(r.t, tx.Commit(r.ctx))
+}
+
+func (r *rulesRig) priority(key string, gone bool) {
+	r.t.Helper()
+	tx, err := r.pool.Begin(r.ctx)
+	must(r.t, err)
+	defer tx.Rollback(r.ctx)
+	const id = "ship-widgets"
+	if _, exists, err := prioritystore.Read(r.ctx, tx, id); err != nil {
+		must(r.t, err)
+	} else if !exists {
+		must(r.t, prioritystore.Create(r.ctx, tx, id, map[string]string{"title": "Ship widgets"}, fixtureActor, r.now))
+	}
+	must(r.t, prioritystore.Advance(r.ctx, tx, key, id, fixtureActor, r.now))
+	if gone {
+		must(r.t, prioritystore.SetState(r.ctx, tx, id, prioritystore.StateGone, fixtureActor, r.now))
+	}
+	must(r.t, tx.Commit(r.ctx))
+}
+
+func (r *rulesRig) claim(key string, actor model.Actor) {
+	r.t.Helper()
+	r.exec(`update issues set claimed_by = $2, claimed_at = $3 where key = $1`, key, actor, r.now)
+}
+
+func (r *rulesRig) observe(key, field string, value any) {
+	r.t.Helper()
+	project, _, _ := strings.Cut(key, "-")
+	_, err := legion.PutSettings(r.ctx, r.pool, project, "http://daemon.example/v1/state", fixtureActor)
+	must(r.t, err)
+	if field == legion.FieldAdmission {
+		key = legion.AdmissionKey
+	}
+	raw, err := json.Marshal(value)
+	must(r.t, err)
+	r.exec(`insert into legion_observations (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)`, project, key, field, raw, r.now)
+}
+
+func (r *rulesRig) admission(key string, admission legion.Admission) {
+	r.t.Helper()
+	r.observe(key, legion.FieldAdmission, admission)
+}
+
+func (r *rulesRig) pull(number int, key string, storedAt, updatedAt time.Time, headRepo string) {
+	r.t.Helper()
+	pull := rulesPull{number: number, key: key, headRepo: headRepo, updated: updatedAt, state: "open"}
+	r.github.mu.Lock()
+	r.github.pulls[number] = pull
+	r.github.mu.Unlock()
+	must(r.t, delivery.UpsertPullRequestHead(r.ctx, r.pool, r.broker, delivery.PullRequestHead{
+		Repo: testRepo, Number: number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,
+		IssueKey: &key, AttributionSource: "title", AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &storedAt,
+	}))
+}
+
+func (r *rulesRig) pass() {
+	r.t.Helper()
+	closer := New(r.pool, r.client, r.broker, delivery.NewAttributor(refs.Renames{}), r.envoy)
+	must(r.t, closer.ClosePass(r.ctx, r.now))
+}
+
+func (r *rulesRig) assertPull(number int, key string, closes bool) {
+	r.t.Helper()
+	var writes []rulesRequest
+	for _, request := range r.github.requests() {
+		if request.method == http.MethodPatch && request.path == pullPath(number) ||
+			request.method == http.MethodPost && request.path == commentsPath(number) {
+			writes = append(writes, request)
+		}
+	}
+	want := 0
+	if closes {
+		want = 1
+		if len(writes) == 2 {
+			if writes[0].method != http.MethodPost || writes[1].method != http.MethodPatch || writes[1].body != `{"state":"closed"}` {
+				r.t.Errorf("pull %d: writes = %+v; want comment POST then closed PATCH", number, writes)
+			}
+		}
+	}
+	if len(writes) != 2*want {
+		r.t.Errorf("pull %d: got %d GitHub writes, want %d: %+v", number, len(writes), 2*want, writes)
+	}
+	var closed, closeEvents int
+	must(r.t, r.pool.QueryRow(r.ctx, `select count(*) from pull_request_closes where repo = $1 and number = $2 and closed_at is not null`, testRepo, number).Scan(&closed))
+	must(r.t, r.pool.QueryRow(r.ctx, `select count(*) from events where issue_key = $1 and type = 'issue.pull_request_closed'`, key).Scan(&closeEvents))
+	if closed != want || closeEvents != want {
+		r.t.Errorf("pull %d: closed rows = %d, close events = %d; want %d each", number, closed, closeEvents, want)
+	}
+}
+
+func registry(t *testing.T, state string) *envoy.Client {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if state == "" || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/holder" || r.URL.Query().Get("include") != "unresponsive" {
+			t.Errorf("unexpected registry request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if state == "unavailable" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if state == envoy.StateGone {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		encodeFixture(t, w, map[string]string{"session_id": "holder", "state": state})
+	}))
+	t.Cleanup(s.Close)
+	return envoy.New(s.URL, envoy.WithHTTPClient(s.Client()))
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func encodeFixture(t *testing.T, w http.ResponseWriter, value any) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		t.Errorf("write fixture: %v", err)
+	}
+}
+
+type rulesPull struct {
+	number               int
+	key, headRepo, state string
+	updated              time.Time
+}
+
+func (p rulesPull) sha() string   { return fmt.Sprintf("%040x", p.number) }
+func (p rulesPull) title() string { return p.key + ": work" }
+func (p rulesPull) url() string {
+	return fmt.Sprintf("https://github.com/%s/pull/%d", testRepo, p.number)
+}
+func pullPath(n int) string     { return fmt.Sprintf("/repos/%s/pulls/%d", testRepo, n) }
+func commentsPath(n int) string { return fmt.Sprintf("/repos/%s/issues/%d/comments", testRepo, n) }
+
+type rulesRequest struct {
+	method, path, body, bearer string
+}
+
+type rulesGitHub struct {
+	t        *testing.T
+	mu       sync.Mutex
+	pulls    map[int]rulesPull
+	comments map[int][]githubapp.IssueComment
+	log      []rulesRequest
+}
+
+func (f *rulesGitHub) requests() []rulesRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.log)
+}
+
+func (f *rulesGitHub) patches() []int {
+	var numbers []int
+	for _, request := range f.requests() {
+		if request.method == http.MethodPatch {
+			number, _ := strconv.Atoi(strings.TrimPrefix(request.path, "/repos/"+testRepo+"/pulls/"))
+			numbers = append(numbers, number)
+		}
+	}
+	return numbers
+}
+
+func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		f.t.Errorf("read fixture request: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log = append(f.log, rulesRequest{method: r.Method, path: r.URL.Path, body: string(body), bearer: r.Header.Get("Authorization")})
+	permissions := map[string]string{"pull_requests": "write", "contents": "read", "actions": "read"}
+	repo := map[string]any{"id": 37, "full_name": testRepo}
+	switch r.Method + " " + r.URL.Path {
+	case "GET /repos/" + testRepo + "/installation", "GET /app/installations/7":
+		encodeFixture(f.t, w, map[string]any{"id": 7, "permissions": permissions})
+		return
+	case "GET /repos/" + testRepo:
+		encodeFixture(f.t, w, repo)
+		return
+	case "POST /app/installations/7/access_tokens":
+		var mint struct {
+			RepositoryIDs []int64           `json:"repository_ids"`
+			Permissions   map[string]string `json:"permissions"`
+		}
+		if err := json.Unmarshal(body, &mint); err != nil {
+			f.t.Errorf("decode token request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		if len(mint.RepositoryIDs) == 0 {
+			encodeFixture(f.t, w, map[string]any{"token": "read-token", "expires_at": time.Now().Add(time.Hour), "permissions": mint.Permissions})
+		} else {
+			encodeFixture(f.t, w, map[string]any{"token": "close-token", "expires_at": time.Now().Add(time.Hour),
+				"permissions": mint.Permissions, "repositories": []any{repo}})
+		}
+		return
+	}
+	for n, pull := range f.pulls {
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + pullPath(n):
+			encodeFixture(f.t, w, map[string]any{"number": n, "title": pull.title(), "html_url": pull.url(), "state": pull.state,
+				"updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
+				"base": map[string]string{"ref": "main"}})
+			return
+		case "GET " + commentsPath(n):
+			comments := f.comments[n]
+			if comments == nil {
+				comments = []githubapp.IssueComment{}
+			}
+			encodeFixture(f.t, w, comments)
+			return
+		case "POST " + commentsPath(n):
+			var comment githubapp.IssueComment
+			if err := json.Unmarshal(body, &comment); err != nil || comment.Body == "" {
+				f.t.Errorf("invalid comment POST body %q: %v", body, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			comment.ID, comment.CreatedAt = int64(n)+900, time.Now().UTC()
+			comment.HTMLURL = fmt.Sprintf("%s#issuecomment-%d", pull.url(), comment.ID)
+			w.WriteHeader(http.StatusCreated)
+			encodeFixture(f.t, w, comment)
+			return
+		case "PATCH " + pullPath(n):
+			pull.state = "closed"
+			f.pulls[n] = pull
+			encodeFixture(f.t, w, map[string]string{"state": "closed"})
+			return
+		}
+	}
+	githubtest.Unexpected(f.t, w, r)
+}

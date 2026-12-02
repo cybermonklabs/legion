@@ -1,0 +1,269 @@
+// Package prclose closes stale pull requests during Dispatch's delivery reconcile.
+package prclose
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	closesPerPass     = 5
+	freshReadsPerPass = 20
+)
+
+// Closer closes stale pull requests under the delivery reconcile's lease.
+type Closer struct {
+	pool       *store.Pool
+	github     *githubapp.Client
+	broker     *events.Broker
+	attributor *delivery.Attributor
+	envoy      *envoy.Client
+}
+
+// New builds the delivery close step. With no Envoy client, R2 does not close any pull requests.
+func New(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *envoy.Client) *Closer {
+	return &Closer{pool: pool, github: github, broker: broker, attributor: attributor, envoy: envoyClient}
+}
+
+var _ delivery.PullRequestCloses = (*Closer)(nil)
+
+type pass struct {
+	*Closer
+	now                                                                 time.Time
+	envoyUnavailable                                                    bool
+	tokens                                                              map[string]string // empty means the repository was refused for a missing grant
+	missingGrants                                                       map[int64]struct{}
+	reads, closes, rateLimits, missing, githubRefusals, forks, rejudged int
+}
+
+// ClosePass limits GitHub reads and writes during both the first sweep and later passes.
+// A rate limit stops the pass (R3); a missing grant leaves the rest of the repositories eligible (R5).
+func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
+	p := pass{Closer: c, now: now, envoyUnavailable: c.envoy == nil}
+	rows, err := c.candidates(ctx, now)
+	defer func() {
+		slog.InfoContext(ctx, "dispatch pull request close: pass",
+			"candidates", len(rows), "fresh_reads", p.reads, "closes", p.closes,
+			"rate_limit", p.rateLimits, "missing_grant", p.missing, "github_refusal", p.githubRefusals,
+			"fork", p.forks, "rejudge", p.rejudged)
+	}()
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if p.closes == closesPerPass || p.reads == freshReadsPerPass {
+			break
+		}
+		if err := p.try(ctx, row); err != nil {
+			if limited, ok := githubapp.AsRateLimit(err); ok {
+				return limited
+			}
+			return fmt.Errorf("close %s PR #%d: %w", row.repo, row.number, err)
+		}
+	}
+	return nil
+}
+
+func (p *pass) try(ctx context.Context, row candidate) error {
+	ok, err := p.eligible(ctx, &row)
+	if err != nil || !ok {
+		return err
+	}
+	p.reads++
+	head, answered, err := p.attributor.FreshPullRequestHead(ctx, p.pool, p.github, p.broker, row.repo, row.number, p.now)
+	if err != nil {
+		return p.githubRefusal(ctx, row, "read the pull request", err)
+	}
+	if !answered {
+		return p.githubRefusal(ctx, row, "read the pull request", errors.New("GitHub did not return a pull request"))
+	}
+	// A fork, including one whose repository GitHub no longer names, is outside R1 and R2.
+	if head.HeadRepository == "" || !strings.EqualFold(head.HeadRepository, head.Repo) {
+		p.forks++
+		slog.DebugContext(ctx, "dispatch pull request close: fork", "repo", row.repo, "number", row.number, "head_repo", head.HeadRepository)
+		return nil
+	}
+	if !strings.EqualFold(head.Repo, row.repo) || head.Number != row.number {
+		p.rejudged++
+		return nil
+	}
+	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
+	if err != nil {
+		return err
+	}
+	if head.URL != "" {
+		row.url = head.URL
+	}
+	// An idle attempt may have lost the POST response after its comment changed GitHub's
+	// updated_at. Recover the marker before treating that timestamp as a new change (R2–R4).
+	probed := row.rule == ruleIdle && row.attempt.id != 0 && row.attempt.commentID == nil
+	commentURL := ""
+	if probed {
+		comment, err := p.findCloseComment(ctx, row, owner, repo)
+		if err != nil {
+			return p.githubRefusal(ctx, row, "find the close comment", err)
+		}
+		if comment.ID != 0 {
+			if err := p.recordComment(ctx, &row, comment); err != nil {
+				return err
+			}
+			commentURL = comment.HTMLURL
+		}
+	}
+	repair := head.State == "closed" && row.attempt.commentID != nil
+	ok = head.IssueKey != nil && *head.IssueKey == row.issue &&
+		(repair || (head.State == "open" && row.acceptFreshTime(head.EventAt, p.now)))
+	if ok {
+		ok, err = p.eligible(ctx, &row)
+	}
+	if err != nil || !ok {
+		p.rejudged++
+		if err == nil && probed && row.attempt.commentID == nil {
+			return p.discardEmptyAttempt(ctx, row.attempt.id)
+		}
+		return err
+	}
+	if repair {
+		return p.finish(ctx, row, commentURL)
+	}
+	token, err := p.closeToken(ctx, row, owner, repo)
+	if err != nil || token == "" {
+		return err
+	}
+	if row.attempt.id == 0 {
+		if ok, err := p.recordAttempt(ctx, &row); err != nil || !ok {
+			return err
+		}
+	}
+	if row.attempt.commentID == nil {
+		comment, err := p.closeComment(ctx, row, token, owner, repo, !probed)
+		if err != nil {
+			return p.githubRefusal(ctx, row, "find or post the close comment", err)
+		}
+		if err := p.recordComment(ctx, &row, comment); err != nil {
+			return err
+		}
+		commentURL = comment.HTMLURL
+	}
+	if err := p.github.ClosePullRequest(ctx, token, owner, repo, row.number); err != nil {
+		return p.githubRefusal(ctx, row, "close the pull request", err)
+	}
+	return p.finish(ctx, row, commentURL)
+}
+
+// acceptFreshTime uses GitHub's timestamp, not the old cached time, for a new idle attempt (R2, R3).
+// A retry may see the pass's own comment as the newest change, but never anything later.
+func (row *candidate) acceptFreshTime(updated *time.Time, now time.Time) bool {
+	if row.rule != ruleIdle {
+		return true
+	}
+	if updated == nil {
+		return false
+	}
+	cutoff := now.Add(-idleAfter)
+	if row.attempt.id == 0 {
+		if !updated.Before(cutoff) {
+			return false
+		}
+		row.idleSince, row.enteredAt = updated, *updated
+		return true
+	}
+	if !row.idleSince.Before(cutoff) {
+		return false
+	}
+	if row.attempt.commentedAt != nil {
+		return !updated.After(*row.attempt.commentedAt)
+	}
+	return updated.Equal(*row.idleSince)
+}
+
+// eligible checks that the store still covers this entry before and after the GitHub read (R3).
+// An unavailable Envoy listener prevents later R2 closes in this pass, not R1 closes (R2).
+func (p *pass) eligible(ctx context.Context, row *candidate) (bool, error) {
+	if row.rule == ruleIdle && p.envoyUnavailable {
+		return false, nil
+	}
+	ok, err := p.storeEligible(ctx, row, p.now)
+	if err != nil || !ok || row.rule != ruleIdle || row.claim == nil || row.claim.Kind != "session" {
+		return ok, err
+	}
+	session, err := p.envoy.Session(ctx, row.claim.ID)
+	switch {
+	case errors.Is(err, envoy.ErrNotFound):
+		return true, nil
+	case errors.Is(err, envoy.ErrUnavailable):
+		p.envoyUnavailable = true
+		slog.WarnContext(ctx, "dispatch pull request close: no more idle closes; cannot read session liveness",
+			"repo", row.repo, "number", row.number, "error", err)
+		return false, nil
+	case err != nil:
+		return false, err
+	default:
+		// An unknown state is not evidence that the claim holder is gone.
+		return session.State == envoy.StateGone, nil
+	}
+}
+
+// closeToken keeps the write token scoped to one repository and pass (R5). A missing grant is
+// logged once per installation, even when several of its repositories need the permission.
+func (p *pass) closeToken(ctx context.Context, row candidate, owner, repo string) (string, error) {
+	key := strings.ToLower(owner + "/" + repo)
+	if token, ok := p.tokens[key]; ok {
+		if token == "" {
+			p.missing++
+		}
+		return token, nil
+	}
+	token, _, err := p.github.RepositoryPullRequestsToken(ctx, owner, repo)
+	var missing *githubapp.PullRequestsGrantError
+	if errors.As(err, &missing) {
+		if p.missingGrants == nil {
+			p.missingGrants = make(map[int64]struct{})
+		}
+		if _, logged := p.missingGrants[missing.InstallationID]; !logged {
+			slog.WarnContext(ctx, "dispatch pull request close: installation lacks pull_requests: write",
+				"repo", row.repo, "installation", missing.InstallationID)
+			p.missingGrants[missing.InstallationID] = struct{}{}
+		}
+		p.missing++
+	} else if err != nil {
+		return "", p.githubRefusal(ctx, row, "mint the close token", err)
+	}
+	if p.tokens == nil {
+		p.tokens = make(map[string]string)
+	}
+	p.tokens[key] = token
+	return token, nil
+}
+
+func (p *pass) githubRefusal(ctx context.Context, row candidate, operation string, err error) error {
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		p.rateLimits++
+		return limited
+	}
+	p.githubRefusals++
+	slog.WarnContext(ctx, "dispatch pull request close: could not "+operation, "repo", row.repo, "number", row.number, "error", err)
+	return nil
+}
+
+func (p *pass) finish(ctx context.Context, row candidate, commentURL string) error {
+	if commentURL == "" {
+		commentURL = row.commentURL()
+	}
+	recorded, err := p.recordClose(ctx, row, commentURL)
+	if recorded {
+		p.closes++
+	}
+	return err
+}
