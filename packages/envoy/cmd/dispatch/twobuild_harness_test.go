@@ -2,7 +2,8 @@
 
 // Two builds of Dispatch serving one Postgres and one NATS at once, which is what a rolling release
 // runs: the build that serves now (the previous build) and the build that rolls in beside it (this
-// tree). Each row starts one envoy-dispatch of each build, on one database at this tree's schema
+// tree). Each row starts one Dispatch server of each build, the previous build's envoy-dispatch and
+// this tree's dispatchd-test, on one database at this tree's schema
 // that the builds migrated in production's order (laneDatabase: the previous build boots on it,
 // which is the SQL half of the rule in cmd/dispatch/README.md) and one NATS server, with one
 // signing key, and drives the surface the other build's clients use: the CLI
@@ -19,7 +20,8 @@
 // that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
+// than firstRolloutRelease. The current side is this tree: its server dispatchd-test, built with
+// -tags testhooks (dispatchdTestBinary), its CLI
 // run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
@@ -42,7 +44,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -68,12 +69,16 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // previousBuildParts is every part of a previous build's directory a row reads, as
-// build-dispatch-build.sh lays it out.
+// build-dispatch-build.sh lays it out. BUILD_TAGS says how the script built envoy-dispatch:
+// `testhooks` for a commit whose tree holds the tag, built with -tags testhooks, and empty for one
+// from before it, built with no tag, which mounts its hooks only with the setting
+// startDispatchProcessWith gives every process for such a build.
 var previousBuildParts = []struct {
 	path string
 	dir  bool
 }{
 	{"COMMIT", false},
+	{"BUILD_TAGS", false},
 	{"envoy-dispatch", false},
 	{"dispatch.js", false},
 	{"web/index.html", false},
@@ -158,7 +163,7 @@ func (b previousBuild) path(parts ...string) string {
 type twoBuilds struct {
 	*dispatchPair
 	build previousBuild
-	// binary is this tree's envoy-dispatch, built once so a restart runs the same binary.
+	// binary is this tree's dispatchd-test, built once so a restart runs the same binary.
 	binary string
 }
 
@@ -178,14 +183,14 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 // test unless build booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := dispatchdTestBinary(t)
 	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build, binary)), build: build, binary: binary}
 	requireEarlierBuildFirst(t, b)
 	return b
 }
 
 // laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's
-// envoy-dispatch: what each row of build and its owner lock probe run on.
+// dispatchd-test: what each row of build and its owner lock probe run on.
 func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store.Store {
 	t.Helper()
 	return laneDatabase(t, "two builds after "+build.dir, build.path("envoy-dispatch"), current)
@@ -267,7 +272,7 @@ func lanePage(t *testing.T) string {
 // requireEarlierBuildFirst fails the test unless b's earlier build booted first on b's database,
 // before this tree did, which is production's order. The database's row of lanePage keeps the
 // commit of the first process that published it (migrateInOrder), and of the two only the earlier
-// build's binary carries a commit (build-dispatch-build.sh stamps it; cmdtest.Build stamps none).
+// build's binary carries a commit (build-dispatch-build.sh stamps it; dispatchdTestBinary stamps none).
 // A database the earlier build never booted on, as storetest.Open's, holds no such row, and one
 // this tree booted first names the empty commit.
 func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
@@ -432,7 +437,7 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 		return protocol
 	}
 	name := "probe of the previous build (" + shortCommit(build.commit) + ")"
-	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
+	database := laneDatabaseAfter(t, build, dispatchdTestBinary(t))
 	_, nats := multiprocessNATS(t)
 	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
 		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})

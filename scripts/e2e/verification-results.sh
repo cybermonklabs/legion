@@ -194,11 +194,11 @@ evidence=$work
 note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
-  dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
-  note "built envoy-dispatch from $root/packages/envoy"
+  dispatch_bin=$work/bin/dispatchd-test
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  note "built dispatchd-test (-tags testhooks) from $root/packages/envoy"
 else
-  note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
+  note "the Dispatch server is DISPATCH_BIN=$dispatch_bin"
 fi
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
@@ -244,11 +244,15 @@ begin dispatch
 # harness's own server runs with (packages/dispatch/e2e/run-server.sh): it is what makes the
 # delivery intake run at all, and every call it makes goes to the fake GitHub above.
 #
-# The delivery reconcile runs every two seconds here, under the test hooks, in place of the five
-# minutes a deployment runs it at (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
+# The delivery reconcile runs every two seconds here, in place of the five minutes a deployment
+# runs it at (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, a setting of dispatchd-test;
 # packages/dispatch/e2e/run-server.sh runs it the same way), and its first pass runs as the server
 # starts: the attribution case waits for a pass to re-judge two stored rows, and a run that waited
-# five minutes for one would be no proof a reader runs.
+# five minutes for one would be no proof a reader runs. DISPATCH_BIN may name a base build from
+# before the testhooks tag, which takes those settings only with the switch test_hooks_env gives
+# it; dispatchd-test takes the switch and ignores it.
+# kept for one release: test-hooks-setting
+test_hooks_env=(DISPATCH_TEST_HOOKS=1)
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 dispatch_url=http://127.0.0.1:$dispatch_port
@@ -271,15 +275,15 @@ start_process dispatch env -i \
   DISPATCH_PORT="$dispatch_port" \
   DISPATCH_SERVER_URL="$dispatch_url" \
   DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s \
-  DISPATCH_TEST_HOOKS=1 \
+  "${test_hooks_env[@]}" \
   DISPATCH_TEST_RECONCILE_AT_START=1 \
   DISPATCH_WEB_DIST="$work/web-dist" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
   NATS_URLS="$nats_url" \
   "$dispatch_bin"
-await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
+await_start dispatch "$dispatch_pid" 60 "the Dispatch server to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
-note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"
+note "the Dispatch server on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"
 pass
 
 check=cases

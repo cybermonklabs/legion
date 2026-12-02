@@ -14,15 +14,15 @@ import (
 )
 
 // testHookAgentStream is the in-process agent conversation source a test hook publishes into, for
-// a process with test hooks and no NATS: the e2e harness has no session and no bus to take frames
-// from. The production build's twin answers nil.
+// dispatchd-test with no NATS: the e2e harness has no session and no bus to take frames from. The
+// production build's twin answers nil.
 func testHookAgentStream() agentstream.Source {
 	slog.Info("dispatch: agent conversation relay served from the test hook")
 	return agentstream.NewMemory()
 }
 
 // testHookAgentPublisher is the recorder a targeted message for a session no store holds is queued
-// in, for a process with test hooks and no NATS: the e2e harness reads it through GET
+// in, for dispatchd-test with no NATS: the e2e harness reads it through GET
 // /api/v1/messages/_test/queued. The production build's twin answers nil.
 func testHookAgentPublisher() api.AgentPublisher {
 	slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
@@ -54,15 +54,15 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 }
 
-// documentTestHooks turns the document service's test hooks on (docs.Deps.TestHooks), whatever
-// DISPATCH_TEST_HOOKS says: dispatchd-test serves every hook. documentDeps calls it. The
-// production build's twin does nothing.
+// documentTestHooks turns the document service's test hooks on (docs.Deps.TestHooks): dispatchd-test
+// serves every hook, with no setting to turn them on. documentDeps calls it. The production build's
+// twin does nothing.
 func documentTestHooks(built *docs.Deps) {
 	built.TestHooks = docs.TestHooks{Enabled: true}
 }
 
 // appTestHooks turns the API's test hooks on (api.Deps.TestHooks, through
-// routes.AppContextOptions), whatever DISPATCH_TEST_HOOKS says: dispatchd-test serves every hook.
+// routes.AppContextOptions): dispatchd-test serves every hook, with no setting to turn them on.
 // appContextOptions calls it. The production build's twin does nothing.
 func appTestHooks(built *routes.AppContextOptions) {
 	built.TestHooks = api.TestHooks{Enabled: true}

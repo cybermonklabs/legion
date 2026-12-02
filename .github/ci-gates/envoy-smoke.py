@@ -33,7 +33,8 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     (".github/scripts/disk_watch.py",
      f"{at('envoy-smoke', 'Start the machine watch over the live tests')} and "
      f"{at('envoy-smoke', 'Report what the live tests ran on')} run it"),
-    (f"{ENVOY}/docker/Dockerfile", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} builds it (its `file:`), and "
+    (f"{ENVOY}/docker/Dockerfile", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} and "
+                                   f"{at('envoy-smoke', DISPATCHD_TEST_IMAGE_STEP)} build it (their `file:`), and "
                                    f"{at('envoy-smoke', BASE_IMAGES_STEP)} reads its FROM lines"),
     (".dockerignore", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} builds with `context: .`, so the root .dockerignore "
                       "decides which of the files below reach any COPY of that Dockerfile"),

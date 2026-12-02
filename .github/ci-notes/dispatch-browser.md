@@ -171,9 +171,10 @@ go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
 
 ## What the binaries build writes, and why it is static
 
-One `go build -o <directory>/` writes one binary per package, each named after it:
-dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broker's, from
-./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
+The first build writes the Dispatch server, `dispatchd-test`, built with `-tags testhooks` so it
+serves the test hooks the suite drives. One `go build -o <directory>/` then writes one binary per
+package, each named after it: dev-oidc-issuer, requestseed and natsd; a last build names the
+broker's, from ./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on each build
 rather than left to the runner's default, so each binary is static by construction: the
 shard and alone jobs run them in a container of this repository's own image, and a
 binary with a PT_INTERP has a glibc there to disagree with. They are written under
@@ -1254,7 +1255,7 @@ go-envoy-test-Linux-go1.27.3, 677,668,128 bytes, 22 s of those 96.
 
 ## Why the two-process job restores go-envoy-test
 
-go-envoy-test, restored only: this job's `go build -o ./dispatch-e2e ./cmd/dispatch` builds with
+go-envoy-test, restored only: this job's `go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch` builds with
 cgo on, as go-envoy-test's fill does, so that family's entry holds its closure. Measured in the
 4-CPU build-cluster pod of .github/ci-notes/ci-caches.md#the-go-browser-binaries-family (main
 1cd586b462b): 6.2 s and 1 compile on a go-envoy-test entry, against 26.7 s and 250 compiles on a
@@ -1503,7 +1504,7 @@ and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job
 ## Why the visual job restores go-envoy-test
 
 go-envoy-test, restored only, for the reason the two-process job's step of this name gives:
-this job's run-server.sh builds the Dispatch server with `go build -o ./dispatch-e2e
+this job's run-server.sh builds the Dispatch server with `go build -tags testhooks -o ./dispatchd-test
 ./cmd/dispatch`, cgo on, the same build. It saves none.
 
 ## Why the visual job builds contracts

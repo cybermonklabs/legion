@@ -145,6 +145,25 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher
 
+# dispatchd-test: Dispatch's server built with -tags testhooks, which serves the end-to-end tests'
+# hooks, for the acceptance run of the Playwright suite (deploy/compose/dispatch.acceptance.compose.yml
+# builds this stage by its name, `build.target: dispatchd-test`). It is built from the build stage's
+# tree, carries the web app at /srv/dispatch-web and runs as the envoy user with /home/envoy, as the
+# release image does. The release stage below copies nothing from it and is the last stage, so an
+# image build that names no target builds the release, which ships no test binary.
+FROM build AS dispatchd-test
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -tags testhooks -o /out/dispatchd-test ./cmd/dispatch \
+    && install -m 0755 /out/dispatchd-test /usr/local/bin/dispatchd-test \
+    && addgroup -S envoy && adduser -S -D -G envoy -h /home/envoy envoy \
+    && mkdir -p /home/envoy/.local/share/dispatch \
+    && chown -R envoy:envoy /home/envoy
+COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
+ENV DISPATCH_WEB_DIST=/srv/dispatch-web
+WORKDIR /home/envoy
+USER envoy
+ENTRYPOINT ["/usr/local/bin/dispatchd-test"]
+
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)

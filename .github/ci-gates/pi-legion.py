@@ -27,7 +27,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     script_run(RUN_SERVER, DISPATCH_SERVER_BUILD,
                "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` in {at('pi-legion', 'Test pi-legion')}",
-               ENVOY, ["./cmd/dispatch"], mode="build"),
+               ENVOY, ["./cmd/dispatch"], mode="build", tags="testhooks"),
 ], reads=reads(
     ("packages/pi-legion/**", f"{at('pi-legion', 'Test pi-legion')} in packages/pi-legion"),
     ("packages/pi-envoy/**", "`packages/pi-legion/extensions/legion.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion.test.ts#envoyEntry` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntry` import ../../pi-envoy/extensions/envoy; `packages/pi-shared/test/omp-harness.ts#runLegionPane` loads it"),

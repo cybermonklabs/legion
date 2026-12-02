@@ -3,19 +3,608 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// addTestSettingCases adds to cases, TestEverySettingReachesItsReader's, a case for each of
+// dispatchd-test's own settings (testSettingRows), each handing its setting to its reader through
+// the settings read alone. Each case sets its setting by itself, with no other setting beside it:
+// dispatchd-test takes each of them with no switch to turn it on. The production build's twin adds
+// none, since that build's table lists none (TestTheProductionBuildRefusesEachTestSetting holds its
+// refusal of each).
+func addTestSettingCases(cases map[string]func(t *testing.T)) {
+	maps.Copy(cases, map[string]func(t *testing.T){
+		// kept for one release: test-hooks-setting
+		"DISPATCH_TEST_HOOKS": func(t *testing.T) {
+			// Taken and ignored: with it, with 0 and without it, dispatchd-test boots to one
+			// configuration.
+			unset := resolveWith(t, map[string]string{})
+			for _, value := range []string{"1", "0"} {
+				if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value}); !reflect.DeepEqual(boot, unset) {
+					t.Errorf("DISPATCH_TEST_HOOKS=%q: the boot configuration is %+v, want the one it has unset, %+v", value, boot, unset)
+				}
+			}
+			// The routes a build from before the testhooks tag mounted only with it: the e2e harness's
+			// hooks that close every open live socket, as a restart (1012) or the socket's age (4001)
+			// does. dispatchd-test serves them however it is set.
+			t.Run("router", func(t *testing.T) {
+				for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
+					for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {
+						request := signedIn(t, httptest.NewRequest(http.MethodPost, hook, nil), "alice")
+						request.Header.Set("Sec-Fetch-Site", "same-origin")
+						response := httptest.NewRecorder()
+						routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{}).ServeHTTP(response, request)
+						if response.Code != http.StatusOK {
+							t.Errorf("%v: POST %s answered %d %s, want %d", overrides, hook, response.Code, response.Body.String(), http.StatusOK)
+						}
+					}
+				}
+			})
+		},
+		"DISPATCH_TEST_SETTLE_DELAY": func(t *testing.T) {
+			const longDelay = 30 * time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_SETTLE_DELAY": longDelay.String(),
+			})
+			if boot.SettleDelay != longDelay {
+				t.Errorf("DISPATCH_TEST_SETTLE_DELAY: SettleDelay = %v, want %v", boot.SettleDelay, longDelay)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_SETTLE_DELAY": invalid},
+					fmt.Sprintf("DISPATCH_TEST_SETTLE_DELAY=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_MARK_WAIT": func(t *testing.T) {
+			const shortWait = 250 * time.Millisecond
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_MARK_WAIT": shortWait.String(),
+			})
+			if boot.MarkWait != shortWait {
+				t.Errorf("DISPATCH_TEST_MARK_WAIT: MarkWait = %v, want %v", boot.MarkWait, shortWait)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_MARK_WAIT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_MARK_WAIT=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_UNRECORDED_MARK_TTL": func(t *testing.T) {
+			const shortTTL = 4 * time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_UNRECORDED_MARK_TTL": shortTTL.String(),
+			})
+			if boot.UnrecordedMarkTTL != shortTTL {
+				t.Errorf("DISPATCH_TEST_UNRECORDED_MARK_TTL: UnrecordedMarkTTL = %v, want %v", boot.UnrecordedMarkTTL, shortTTL)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_UNRECORDED_MARK_TTL": invalid},
+					fmt.Sprintf("DISPATCH_TEST_UNRECORDED_MARK_TTL=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_ROUTE_ROSTER_TTL": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.RouteRosterTTL != 0 {
+				t.Errorf("DISPATCH_TEST_ROUTE_ROSTER_TTL unset: RouteRosterTTL = %v, want 0 (the server's own five seconds)", boot.RouteRosterTTL)
+			}
+			const longTTL = time.Minute
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_ROUTE_ROSTER_TTL": longTTL.String(),
+			})
+			if boot.RouteRosterTTL != longTTL {
+				t.Errorf("DISPATCH_TEST_ROUTE_ROSTER_TTL: RouteRosterTTL = %v, want %v", boot.RouteRosterTTL, longTTL)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.RouteRosterTTL != longTTL {
+				t.Errorf("DISPATCH_TEST_ROUTE_ROSTER_TTL: the router is handed RouteRosterTTL = %v, want %v", options.RouteRosterTTL, longTTL)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_ROUTE_ROSTER_TTL": invalid},
+					fmt.Sprintf("DISPATCH_TEST_ROUTE_ROSTER_TTL=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.ListenerTakeoverWindow != 0 {
+				t.Errorf("DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW unset: ListenerTakeoverWindow = %v, want 0 (the server's own twelve seconds)", boot.ListenerTakeoverWindow)
+			}
+			const shortWindow = time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": shortWindow.String(),
+			})
+			if boot.ListenerTakeoverWindow != shortWindow {
+				t.Errorf("DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW: ListenerTakeoverWindow = %v, want %v", boot.ListenerTakeoverWindow, shortWindow)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.ListenerTakeoverWindow != shortWindow {
+				t.Errorf("DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW: the router is handed ListenerTakeoverWindow = %v, want %v", options.ListenerTakeoverWindow, shortWindow)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": invalid},
+					fmt.Sprintf("DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_HORIZON_STALL_AFTER": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.HorizonStallAfter != 0 {
+				t.Errorf("DISPATCH_TEST_HORIZON_STALL_AFTER unset: HorizonStallAfter = %v, want 0 (the horizon's own horizonStallAfter, five seconds)", boot.HorizonStallAfter)
+			}
+			const quick = 250 * time.Millisecond
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_HORIZON_STALL_AFTER": quick.String(),
+			})
+			if boot.HorizonStallAfter != quick {
+				t.Errorf("DISPATCH_TEST_HORIZON_STALL_AFTER: HorizonStallAfter = %v, want %v", boot.HorizonStallAfter, quick)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.HorizonStallAfter != quick {
+				t.Errorf("DISPATCH_TEST_HORIZON_STALL_AFTER: the router is handed HorizonStallAfter = %v, want %v", options.HorizonStallAfter, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HORIZON_STALL_AFTER": invalid},
+					fmt.Sprintf("DISPATCH_TEST_HORIZON_STALL_AFTER=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_HORIZON_WARN_EVERY": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.HorizonWarnEvery != 0 {
+				t.Errorf("DISPATCH_TEST_HORIZON_WARN_EVERY unset: HorizonWarnEvery = %v, want 0 (the horizon's own horizonWarnEvery, thirty seconds)", boot.HorizonWarnEvery)
+			}
+			const quick = 250 * time.Millisecond
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_HORIZON_WARN_EVERY": quick.String(),
+			})
+			if boot.HorizonWarnEvery != quick {
+				t.Errorf("DISPATCH_TEST_HORIZON_WARN_EVERY: HorizonWarnEvery = %v, want %v", boot.HorizonWarnEvery, quick)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.HorizonWarnEvery != quick {
+				t.Errorf("DISPATCH_TEST_HORIZON_WARN_EVERY: the router is handed HorizonWarnEvery = %v, want %v", options.HorizonWarnEvery, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HORIZON_WARN_EVERY": invalid},
+					fmt.Sprintf("DISPATCH_TEST_HORIZON_WARN_EVERY=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_EDIT_NOTICE_QUIET": func(t *testing.T) {
+			const shortQuiet = 3 * time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_EDIT_NOTICE_QUIET": shortQuiet.String(),
+			})
+			if boot.EditNoticeQuiet != shortQuiet {
+				t.Errorf("DISPATCH_TEST_EDIT_NOTICE_QUIET: EditNoticeQuiet = %v, want %v", boot.EditNoticeQuiet, shortQuiet)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_EDIT_NOTICE_QUIET": invalid},
+					fmt.Sprintf("DISPATCH_TEST_EDIT_NOTICE_QUIET=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_RECONCILE_AT_START": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_RECONCILE_AT_START": "1"}); !boot.ReconcileAtStart {
+				t.Error("DISPATCH_TEST_RECONCILE_AT_START=1: ReconcileAtStart false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_RECONCILE_AT_START": "true"}); boot.ReconcileAtStart {
+				t.Error("DISPATCH_TEST_RECONCILE_AT_START=true: ReconcileAtStart true, want only 1 to set it")
+			}
+		},
+		"DISPATCH_TEST_HOLD_DECISIONS_STEP": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}); !boot.HoldDecisionsStep {
+				t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=1: HoldDecisionsStep false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "true"}); boot.HoldDecisionsStep {
+				t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=true: HoldDecisionsStep true, want only 1 to set it")
+			}
+		},
+		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.ArchitectureImportAtStart {
+				t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START unset: ArchitectureImportAtStart true")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"}); !boot.ArchitectureImportAtStart {
+				t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1: ArchitectureImportAtStart false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "true"}); boot.ArchitectureImportAtStart {
+				t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=true: ArchitectureImportAtStart true, want only 1 to set it")
+			}
+		},
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CIReconcileInterval != 0 {
+				t.Errorf("DISPATCH_TEST_CI_RECONCILE_INTERVAL unset: CIReconcileInterval = %v, want 0 (cireconcile.Interval's five minutes)", boot.CIReconcileInterval)
+			}
+			const quick = 2 * time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_CI_RECONCILE_INTERVAL": quick.String(),
+			})
+			if boot.CIReconcileInterval != quick {
+				t.Errorf("DISPATCH_TEST_CI_RECONCILE_INTERVAL: CIReconcileInterval = %v, want %v", boot.CIReconcileInterval, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_INTERVAL": invalid},
+					fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_INTERVAL=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_REDELIVERY_INTERVAL": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.RedeliveryInterval != 0 {
+				t.Errorf("DISPATCH_TEST_REDELIVERY_INTERVAL unset: RedeliveryInterval = %v, want 0 (redeliver.Interval's two minutes)", boot.RedeliveryInterval)
+			}
+			const quick = 2 * time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_REDELIVERY_INTERVAL": quick.String(),
+			})
+			if boot.RedeliveryInterval != quick {
+				t.Errorf("DISPATCH_TEST_REDELIVERY_INTERVAL: RedeliveryInterval = %v, want %v", boot.RedeliveryInterval, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_REDELIVERY_INTERVAL": invalid},
+					fmt.Sprintf("DISPATCH_TEST_REDELIVERY_INTERVAL=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.DeliveryReconcileInterval != 0 {
+				t.Errorf("DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL unset: DeliveryReconcileInterval = %v, want 0 (delivery.ReconcileInterval's five minutes)", boot.DeliveryReconcileInterval)
+			}
+			const quick = 2 * time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": quick.String(),
+			})
+			if boot.DeliveryReconcileInterval != quick {
+				t.Errorf("DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL: DeliveryReconcileInterval = %v, want %v", boot.DeliveryReconcileInterval, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": invalid},
+					fmt.Sprintf("DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.MaintenanceSweepInterval != 0 {
+				t.Errorf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL unset: MaintenanceSweepInterval = %v, want 0 (api.MaintenanceSweepInterval's minute)", boot.MaintenanceSweepInterval)
+			}
+			const quick = 2 * time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": quick.String(),
+			})
+			if boot.MaintenanceSweepInterval != quick {
+				t.Errorf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL: MaintenanceSweepInterval = %v, want %v", boot.MaintenanceSweepInterval, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": invalid},
+					fmt.Sprintf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_PROCESS_HEARTBEAT": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.ProcessHeartbeat != 0 {
+				t.Errorf("DISPATCH_TEST_PROCESS_HEARTBEAT unset: ProcessHeartbeat = %v, want 0 (processes.HeartbeatInterval's five seconds)", boot.ProcessHeartbeat)
+			}
+			const quick = 500 * time.Millisecond
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_PROCESS_HEARTBEAT": quick.String(),
+			})
+			if boot.ProcessHeartbeat != quick {
+				t.Errorf("DISPATCH_TEST_PROCESS_HEARTBEAT: ProcessHeartbeat = %v, want %v", boot.ProcessHeartbeat, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_PROCESS_HEARTBEAT=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.SearchFillReadTimeout != 0 {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT unset: SearchFillReadTimeout = %v, want 0 (searchFillBounds' client deadline, four seconds past the statement timeout)", boot.SearchFillReadTimeout)
+			}
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": stagedPastTheRun.String(),
+			})
+			if boot.SearchFillReadTimeout != stagedPastTheRun {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT: SearchFillReadTimeout = %v, want %v", boot.SearchFillReadTimeout, stagedPastTheRun)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected a positive Go duration)", invalid))
+			}
+			// The floor: a deadline that is not past the statement timeout the lock timeout gives
+			// (searchFillBounds) would end a read before Postgres's own timeouts could.
+			refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "6s"},
+				`DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT="6s" (expected longer than 6s`)
+			refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "500ms", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "1.5s"},
+				`DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT="1.5s" (expected longer than 1.5s`)
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "500ms", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "2s"}); boot.SearchFillReadTimeout != 2*time.Second {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=2s past a 1.5s statement timeout: SearchFillReadTimeout = %v, want 2s", boot.SearchFillReadTimeout)
+			}
+		},
+		"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CoverageFillTimeout != 0 {
+				t.Errorf("DISPATCH_TEST_COVERAGE_FILL_TIMEOUT unset: CoverageFillTimeout = %v, want 0 (embedqueue's own)", boot.CoverageFillTimeout)
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": "1s"})
+			if boot.CoverageFillTimeout != time.Second {
+				t.Errorf("DISPATCH_TEST_COVERAGE_FILL_TIMEOUT: CoverageFillTimeout = %v, want 1s", boot.CoverageFillTimeout)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_COVERAGE_FILL_TIMEOUT=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CoverageStatementTimeout != 0 {
+				t.Errorf("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT unset: CoverageStatementTimeout = %v, want 0 (embedqueue's 10 s)", boot.CoverageStatementTimeout)
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms"})
+			if boot.CoverageStatementTimeout != 200*time.Millisecond {
+				t.Errorf("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT: CoverageStatementTimeout = %v, want 200ms", boot.CoverageStatementTimeout)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT=%q (expected a positive Go duration)", invalid))
+			}
+		},
+		"DISPATCH_TEST_COVERAGE_FILL_FAILURES": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CoverageFillFailures != 0 {
+				t.Errorf("DISPATCH_TEST_COVERAGE_FILL_FAILURES unset: CoverageFillFailures = %d, want 0", boot.CoverageFillFailures)
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_FILL_FAILURES": "2"})
+			if boot.CoverageFillFailures != 2 {
+				t.Errorf("DISPATCH_TEST_COVERAGE_FILL_FAILURES: CoverageFillFailures = %d, want 2", boot.CoverageFillFailures)
+			}
+			for _, invalid := range []string{"two", "-1", "0", "1.5"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_FILL_FAILURES": invalid},
+					fmt.Sprintf("DISPATCH_TEST_COVERAGE_FILL_FAILURES=%q (expected a positive integer)", invalid))
+			}
+		},
+		"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{})
+			if boot.SearchFillLockTimeout != 0 {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT unset: SearchFillLockTimeout = %v, want 0 (searchFillTableLockTimeout's five seconds)", boot.SearchFillLockTimeout)
+			}
+			if got, want := searchFillBounds(boot.SearchFillLockTimeout), (searchFillReadBounds{lock: 5 * time.Second, statement: 6 * time.Second, client: 10 * time.Second}); got != want {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT unset: the reads' bounds are %+v, want a deployment's %+v", got, want)
+			}
+			const quick = 500 * time.Millisecond
+			boot = resolveWith(t, map[string]string{
+				"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": quick.String(),
+			})
+			if got, want := searchFillBounds(boot.SearchFillLockTimeout), (searchFillReadBounds{lock: quick, statement: quick + time.Second, client: quick + 5*time.Second}); got != want {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%s: the reads' bounds are %+v, want %+v", quick, got, want)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected a positive Go duration)", invalid))
+			}
+			// The floor: a millisecond is taken, and anything shorter would reach Postgres as 0ms,
+			// no lock timeout at all.
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "1ms"}); boot.SearchFillLockTimeout != time.Millisecond {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=1ms: SearchFillLockTimeout = %v, want 1ms", boot.SearchFillLockTimeout)
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "999us"},
+				`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT="999us" (expected at least 1ms`)
+		},
+		"DISPATCH_TEST_HTTP_DRAIN": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.HTTPDrain != 0 {
+				t.Errorf("DISPATCH_TEST_HTTP_DRAIN unset: HTTPDrain = %v, want 0 (httpDrainBeforeDocuments' eleven seconds)", boot.HTTPDrain)
+			}
+			const quick = 2 * time.Second
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": quick.String()}); boot.HTTPDrain != quick {
+				t.Errorf("DISPATCH_TEST_HTTP_DRAIN: HTTPDrain = %v, want %v", boot.HTTPDrain, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": invalid},
+					fmt.Sprintf("DISPATCH_TEST_HTTP_DRAIN=%q (expected a positive Go duration)", invalid))
+			}
+			// The ceiling: a deployment's drain is taken, and anything longer would end the
+			// document service's budget past the outbox's wait (outboxStopBudget).
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "11s"}); boot.HTTPDrain != 11*time.Second {
+				t.Errorf("DISPATCH_TEST_HTTP_DRAIN=11s: HTTPDrain = %v, want 11s", boot.HTTPDrain)
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "11.001s"},
+				`DISPATCH_TEST_HTTP_DRAIN="11.001s" (expected at most 11s`)
+		},
+		"DISPATCH_TEST_ROSTER_UNCACHED": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_ROSTER_UNCACHED": "1"}); !boot.ListenerRosterUncached {
+				t.Error("DISPATCH_TEST_ROSTER_UNCACHED=1: ListenerRosterUncached false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_ROSTER_UNCACHED": "true"}); boot.ListenerRosterUncached {
+				t.Error("DISPATCH_TEST_ROSTER_UNCACHED=true: ListenerRosterUncached true, want only 1 to set it")
+			}
+			// Its reader: two agents lists within the copy's five seconds ask the listener twice
+			// with the copy off, once with it on.
+			t.Run("router", func(t *testing.T) {
+				for value, want := range map[string]int32{"1": 2, "": 1} {
+					var calls atomic.Int32
+					listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						calls.Add(1)
+						_, _ = w.Write([]byte("[]"))
+					}))
+					t.Cleanup(listener.Close)
+					router := routerFor(t, resolveWith(t, map[string]string{
+						"DISPATCH_TEST_ROSTER_UNCACHED": value,
+						"ENVOY_URL":                     listener.URL,
+					}), routes.AppContextOptions{Store: storetest.Open(t), Lifetime: t.Context()})
+					for range 2 {
+						response := httptest.NewRecorder()
+						router.ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))
+						if response.Code != http.StatusOK {
+							t.Fatalf("DISPATCH_TEST_ROSTER_UNCACHED=%q: GET /api/v1/agents: %d %s", value, response.Code, response.Body.String())
+						}
+					}
+					if got := calls.Load(); got != want {
+						t.Errorf("DISPATCH_TEST_ROSTER_UNCACHED=%q: two GET /api/v1/agents called the listener %d times, want %d", value, got, want)
+					}
+				}
+			})
+		},
+		"DISPATCH_TEST_EMBEDDER_OFF": func(t *testing.T) {
+			// Azure's own environment, the one shape that builds an embedder with no AWS SDK and
+			// no model service reachable, so the switch is what decides and not the credentials.
+			if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{
+				"DISPATCH_TEST_EMBEDDER_OFF": "1",
+			})); !boot.EmbedderOff {
+				t.Error("DISPATCH_TEST_EMBEDDER_OFF=1: EmbedderOff false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_EMBEDDER_OFF": "true"}); boot.EmbedderOff {
+				t.Error("DISPATCH_TEST_EMBEDDER_OFF=true: EmbedderOff true, want only 1 to set it")
+			}
+			if boot := resolveWith(t, map[string]string{}); boot.EmbedderOff {
+				t.Error("unset: EmbedderOff true")
+			}
+		},
+		"DISPATCH_TEST_CREATE_STAGED": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}); !boot.CreateStaged {
+				t.Error("DISPATCH_TEST_CREATE_STAGED=1: CreateStaged false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "true"}); boot.CreateStaged {
+				t.Error("DISPATCH_TEST_CREATE_STAGED=true: CreateStaged true, want only 1 to set it")
+			}
+			if boot := resolveWith(t, map[string]string{}); boot.CreateStaged {
+				t.Error("unset: CreateStaged true")
+			}
+			// Its reader: a process started with it takes a document that puts a decision block,
+			// and a plan that puts plan_role, both of which its manifest stages for the next
+			// version, into a document that holds none. The same process started without it refuses
+			// each, as a typed block it reads but cannot write yet. A subprocess runs the shipped
+			// manifest alone, so this case writes the elements the shipped manifest stages now that
+			// stand in a document by themselves: decision and plan_role, since a reading sits in a
+			// decision or an ask and shaped is an attribute of an ask. It moves to the next staged
+			// element at each version that makes decision or plan_role creatable; pmdoc's
+			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
+			// This manifest creates plan_task's merges, so each process, with the setting or without
+			// it, takes a plan that puts merges into a document that holds none.
+			t.Run("process", func(t *testing.T) {
+				staged := []struct{ element, name, content string }{
+					{"decision", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+					{"plan_role", "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+				}
+				merges, err := json.Marshal(map[string]string{
+					"name":    "merges.md",
+					"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, run := range []struct {
+					env     map[string]string
+					status  int
+					refuses bool
+				}{
+					{env: nil, status: http.StatusBadRequest, refuses: true},
+					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
+				} {
+					database := storetest.Open(t)
+					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
+					process.waitHealthy(t)
+					process.createProject(t, "ACME", "Acme")
+					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
+					for _, document := range staged {
+						body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
+						if err != nil {
+							t.Fatal(err)
+						}
+						answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+						var refused struct {
+							Error string `json:"error"`
+						}
+						refusal := ""
+						if run.refuses {
+							refusal = fmt.Sprintf("this Dispatch build reads typed block %q but cannot write it yet", document.element)
+						}
+						if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
+							t.Errorf("%v: the post of a document holding a %s block answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
+						}
+					}
+					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
+					if planned.status != http.StatusCreated {
+						t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
+					}
+				}
+			})
+		},
+	})
+}
+
+// dispatchd-test's own rows of the settings table (testSettingRows, which its init appends), the
+// names the production build refuses (testSettingNames) and the base's DISPATCH_TEST_* settings
+// (baseTestSettingNames) are one list: the production build refuses exactly what dispatchd-test
+// takes, and dispatchd-test takes every setting the base took. The table ends with those rows, in
+// the base's order, so `dispatchd-test settings` prints the base's test rows as the base printed
+// them.
+func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
+	t.Parallel()
+	var rows []string
+	for _, row := range testSettingRows {
+		rows = append(rows, row.Name)
+	}
+	for _, mismatch := range nameMismatches("the testhooks rows", rows, "testSettingNames", testSettingNames) {
+		t.Error(mismatch)
+	}
+	for _, mismatch := range nameMismatches("testSettingNames", testSettingNames, "the base's settings", baseTestSettingNames) {
+		t.Error(mismatch)
+	}
+	if len(settings) < len(rows) {
+		t.Fatalf("the settings table holds %d rows, fewer than dispatchd-test's own %d", len(settings), len(rows))
+	}
+	var tail []string
+	for _, row := range settings[len(settings)-len(rows):] {
+		tail = append(tail, row.Name)
+	}
+	if !slices.Equal(tail, baseTestSettingNames) {
+		t.Errorf("the settings table ends with %q, want the base's DISPATCH_TEST_* rows in the base's order, %q", tail, baseTestSettingNames)
+	}
+}
+
+// nameMismatches names each name of a that b does not hold, and each name of b that a does not
+// hold, under the lists' own names, so two lists that lose one name and gain another fail naming
+// both.
+func nameMismatches(aName string, a []string, bName string, b []string) []string {
+	var mismatches []string
+	for _, name := range a {
+		if !slices.Contains(b, name) {
+			mismatches = append(mismatches, fmt.Sprintf("%s hold %s, which %s do not", aName, name, bName))
+		}
+	}
+	for _, name := range b {
+		if !slices.Contains(a, name) {
+			mismatches = append(mismatches, fmt.Sprintf("%s hold %s, which %s do not", bName, name, aName))
+		}
+	}
+	return mismatches
+}
+
+// dispatchd-test serves its hooks with no setting to turn them on: started with no
+// DISPATCH_TEST_HOOKS at all (NoHooksSetting), it answers the live rotate hook as the base, started
+// with DISPATCH_TEST_HOOKS=1, answered it (200: INFRA-7385's base readings, hook-requests.md), and
+// its boot log says the agent conversation relay and the queue of targeted messages are the test
+// hooks' (testHookAgentStream, testHookAgentPublisher).
+func TestDispatchdTestServesItsHooksWithoutTheSetting(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NoHooksSetting: true})
+	for _, variable := range process.Cmd.Env {
+		if strings.HasPrefix(variable, "DISPATCH_TEST_HOOKS=") {
+			t.Fatalf("dispatchd-test was started with %s, want no such setting", variable)
+		}
+	}
+	process.waitHealthy(t)
+	if answer := process.send(t, http.MethodPost, "/api/v1/live/_test/rotate", "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
+		t.Errorf("POST /api/v1/live/_test/rotate answered %s, want the base's 200", answer)
+	}
+	for _, line := range []string{
+		"dispatch: agent conversation relay served from the test hook",
+		"dispatch: targeted messages for a session no store holds go to the test hook's recorder",
+	} {
+		if !strings.Contains(process.Output.String(), line) {
+			t.Errorf("dispatchd-test's boot log holds no %q:\n%s", line, process.Output.String())
+		}
+	}
+}
+
 // The document service main builds carries its test hooks switched on in dispatchd-test, whatever
-// DISPATCH_TEST_HOOKS says (documentDeps, documentTestHooks).
+// the settings say (documentDeps, documentTestHooks): set or not, the old switch changes nothing.
 func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	t.Parallel()
-	for _, boot := range []bootConfig{{}, {TestHooksEnabled: true}} {
-		if got := documentDeps(boot, "", docs.Deps{}).TestHooks; !got.Enabled {
-			t.Errorf("DISPATCH_TEST_HOOKS read as %t: docs.Deps.TestHooks = %+v, want the document test hooks on in the testhooks build",
-				boot.TestHooksEnabled, got)
+	for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {
+		if got := documentDeps(resolveWith(t, overrides), "", docs.Deps{}).TestHooks; !got.Enabled {
+			t.Errorf("%v: docs.Deps.TestHooks = %+v, want the document test hooks on in dispatchd-test", overrides, got)
 		}
 	}
 }

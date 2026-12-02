@@ -8,14 +8,14 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
                + at(TWO_BUILDS_JOB, "Browser-test each build's page against the other build's server")
                + " and "
                + at(TWO_BUILDS_JOB, "Browser-test each build's page against the first-rollout build's server"),
-               ENVOY, ["./cmd/dispatch"], mode="build"),
+               ENVOY, ["./cmd/dispatch"], mode="build", tags="testhooks"),
     ceiling_run(TWO_BUILDS_JOB),
     ceiling_run(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB)),
 ], exact=[
     two_builds_go_step(),
     two_builds_same_step(),
-    pinned_step(TWO_BUILDS_JOB, "Build the Dispatch server", ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
-        (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
+    pinned_step(TWO_BUILDS_JOB, "Build the Dispatch server", ENVOY, "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", [
+        (ENVOY, ["./cmd/dispatch"], "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", {"mode": "build", "tags": "testhooks"}),
     ]),
     # The browser half's stack connection limit, read before its two browser steps, which
     # start the harness's own Postgres rather than using the service.

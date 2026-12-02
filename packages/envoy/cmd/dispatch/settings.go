@@ -43,7 +43,8 @@ type setting struct {
 // listener, projects, the issues the search bar files and the rule between a parent's status and
 // its children's, the GitHub App, cookies, service-account tokens, the secrets broker and the
 // Legion status scope it grants, meaning search's model service, the model the server generates
-// text with, the dashboard, the end of /api/v1, and local and test runs.
+// text with, the dashboard, the end of /api/v1, and local runs. dispatchd-test, the build with
+// -tags testhooks, appends its own rows for test runs after these (settings_testhooks.go).
 var settings = []setting{
 	{Name: "DATABASE_URL", Required: "yes",
 		Description: "Postgres connection string. The server migrates the database before serving; `census`, `versions`, `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-files`, `rebuild-refs` and `stored-order` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written."},
@@ -209,59 +210,6 @@ var settings = []setting{
 		Description: "With `DISPATCH_DEV_SIGNIN=1`, a secret every process of one local harness is given, so a session cookie one of them mints is accepted by the others; each signs with HMAC-SHA256 of it under a dev-only label, never with the value itself, so no value placed here signs a cookie a production server accepts. Refused without `DISPATCH_DEV_SIGNIN=1`."},
 	{Name: "DISPATCH_DEV_EMBEDDER", Required: "no",
 		Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER` and the `DISPATCH_AZURE_*` settings."},
-	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
-		Description: "Set to `1` to mount the end-to-end tests' hook routes; never in a real deployment."},
-	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
-		Description: "Document settlement delay for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_MARK_WAIT", Default: "`1s`", Required: "no",
-		Description: "How long a mark a browser says it wrote is waited for before the server answers that the document does not hold it, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_UNRECORDED_MARK_TTL", Default: "`1m0s`", Required: "no",
-		Description: "How long a mark no comment, ask or suggestion records is kept before the settlement sweep expires it, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_ROUTE_ROSTER_TTL", Default: "`5s`", Required: "no",
-		Description: "How long a test process's stored listener answer serves issue reads' `route_status` and `GET /api/v1/agents`; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", Default: "`12s`", Required: "no",
-		Description: "How long a test process's sender keeps trying a listener that is being replaced before a send to a session that is gone settles failed; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_HORIZON_STALL_AFTER", Default: "`5s`", Required: "no",
-		Description: "How long a test process's pending event-horizon observation waits before the process logs its stall warning, in place of the five seconds a deployment waits; a positive Go duration, for an end-to-end test whose own wait keys on that warning. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_HORIZON_WARN_EVERY", Default: "`30s`", Required: "no",
-		Description: "How often a test process repeats each of its three event-horizon warnings (the stall warning while the stall stands, the failed-observation warning and the failed-persist warning), in place of the thirty seconds a deployment repeats them at; a positive Go duration, for an end-to-end test whose own wait keys on the stall warning. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_EDIT_NOTICE_QUIET", Default: "`30s`", Required: "no",
-		Description: "How long a document stays quiet after a person's last settled version before its `artifact.human_edited` notice goes, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",
-		Description: "Set to `1` so every read of the listener's session list (an issue's `route_status`, `GET /api/v1/agents`) asks the listener rather than Dispatch's five-second copy, for an end-to-end test process whose fake listener changes between reads. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_EMBEDDER_OFF", Required: "no",
-		Description: "Set to `1` so the server builds no embedder whatever `DISPATCH_EMBEDDER` and the AWS SDK's own variables would have built: meaning search answers keyword-only and says so, and the embedding queue does nothing, for an end-to-end test process whose AWS variables address a file store rather than a model service. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_CREATE_STAGED", Required: "no",
-		Description: "Set to `1` so a test process creates each element its manifest stages for the next version. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_RECONCILE_AT_START", Required: "no",
-		Description: "Set to `1` so a test process runs the delivery reconcile's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	// kept for one release: decisions-step
-	{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Required: "no",
-		Description: "Set to `1` so a test process runs no phase of the decisions step - the backfill of the asks and ask followers the release before wrote, and the catch-up of what a process of another build writes - at boot or on its tick, so a test driver's own command (`envoy-dispatch backfill-graph-store`) makes the first move. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
-		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
-		Description: "How often a test process's CI reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_REDELIVERY_INTERVAL", Default: "`2m`", Required: "no",
-		Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
-		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
-		Description: "How often a test process's maintenance sweep runs - the Idempotency-Keys and spent DPoP proofs past their windows, and the deliveries a process that died left owed - in place of the minute a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`5s`", Required: "no",
-		Description: "How often a test process stamps its row in the registry of live server processes, in place of the five seconds a deployment runs it at; the live window a heartbeat is judged by stays three of it, so no run can set a window shorter than its own heartbeat, and a process refused at boot waits that window and one heartbeat for its refuser to lapse. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", Required: "no",
-		Description: "How long a test process's fill of the search coverage counts may run before it is a failed fill, in place of the bound a deployment runs it under; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
-		Description: "The statement_timeout of a test process's `GET /api/v1/search/coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_COVERAGE_FILL_FAILURES", Required: "no",
-		Description: "How many of a test process's fills of the search coverage counts fail before their first statement, each logged and tried again as a failed fill is; a whole number of 1 or more, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
-		Description: "The lock timeout of each read a test process booted with `DISPATCH_SEARCH_FILL=off` makes of the tables the keyword fill writes, in place of the five seconds a deployment waits; the statement timeout stays one second past it and the client's deadline four seconds past that, unless `DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT` sets the deadline, so a lock wait still ends with Postgres's lock timeout and a read that runs on with its statement timeout. A Go duration of at least `1ms`, since the reads send it to Postgres in whole milliseconds and Postgres reads `0ms` as no lock timeout, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", Default: "`10s`, four seconds past the statement timeout", Required: "no",
-		Description: "How long a test process booted with `DISPATCH_SEARCH_FILL=off` waits on its own deadline for each read of whether a table the keyword fill writes holds a row, in place of the four seconds past the statement timeout a deployment waits (ten seconds in all at a deployment's lock timeout); Postgres's own lock timeout (`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT`) and statement timeout still end the read at the server. A Go duration longer than the statement timeout, for an end-to-end test that stages it past its run so that only Postgres ends the read, and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_HTTP_DRAIN", Default: "`11s`", Required: "no",
-		Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of the eleven seconds a deployment waits; a positive Go duration of at most `11s`, so the document service's budget after it still ends at least five seconds inside the thirty-second stop grace, for an end-to-end test whose request holds the drain. Set only with `DISPATCH_TEST_HOOKS=1`."},
 }
 
 // removedSettings are the variables a release stopped reading, each with what replaced it. None is
@@ -295,13 +243,64 @@ func refuseRemovedSettings(env settingValues) error {
 	return nil
 }
 
+// testSettingNames are the settings only dispatchd-test, the build with -tags testhooks, takes:
+// the end-to-end tests' own, its rows of the table (settings_testhooks.go), in their order. The
+// production build reads each of them (readSettings) only to refuse it (refuseTestSettings). A
+// DISPATCH_TEST_ variable this list does not hold, such as the tests' DISPATCH_TEST_DATABASE_URL
+// or dispatch-ui's DISPATCH_TEST_BUILD, is no setting of either build and is never read.
+var testSettingNames = []string{
+	"DISPATCH_TEST_HOOKS", // kept for one release: test-hooks-setting
+	"DISPATCH_TEST_SETTLE_DELAY",
+	"DISPATCH_TEST_MARK_WAIT",
+	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
+	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
+	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW",
+	"DISPATCH_TEST_HORIZON_STALL_AFTER",
+	"DISPATCH_TEST_HORIZON_WARN_EVERY",
+	"DISPATCH_TEST_EDIT_NOTICE_QUIET",
+	"DISPATCH_TEST_ROSTER_UNCACHED",
+	"DISPATCH_TEST_EMBEDDER_OFF",
+	"DISPATCH_TEST_CREATE_STAGED",
+	"DISPATCH_TEST_RECONCILE_AT_START",
+	"DISPATCH_TEST_HOLD_DECISIONS_STEP", // kept for one release: decisions-step
+	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_REDELIVERY_INTERVAL",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_PROCESS_HEARTBEAT",
+	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
+	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
+	"DISPATCH_TEST_COVERAGE_FILL_FAILURES",
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
+	"DISPATCH_TEST_HTTP_DRAIN",
+}
+
+// refuseTestSettings names the first of dispatchd-test's settings (testSettingNames) env sets, in
+// a build that does not take them (testSettingsTaken false: the production build), so a deployment
+// never starts a production server with a test setting it would silently ignore. In dispatchd-test
+// it refuses none. resolveBootConfig runs it right after refuseRemovedSettings.
+func refuseTestSettings(env settingValues) error {
+	if testSettingsTaken {
+		return nil
+	}
+	for _, name := range testSettingNames {
+		if env.get(name) != "" {
+			return fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name)
+		}
+	}
+	return nil
+}
+
 // fileVariable is the _FILE form of a setting that has one.
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
 
 // settingValues is the environment as the table read it: each row's variable, the _FILE form of a
-// row that has one, and each removed setting, with whether it was set.
+// row that has one, each removed setting, and each of dispatchd-test's settings (testSettingNames),
+// with whether it was set.
 type settingValues map[string]settingValue
 
 type settingValue struct {
@@ -309,9 +308,10 @@ type settingValue struct {
 	set   bool
 }
 
-// readSettings looks up every variable the table lists, and every removed setting, once.
+// readSettings looks up every variable the table lists, every removed setting and each of
+// dispatchd-test's settings, once: in the production build that last read is only for the refusal.
 func readSettings(lookup func(string) (string, bool)) settingValues {
-	values := make(settingValues, len(settings)+len(removedSettings))
+	values := make(settingValues, len(settings)+len(removedSettings)+len(testSettingNames))
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -324,6 +324,9 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	}
 	for _, removed := range removedSettings {
 		read(removed.Name)
+	}
+	for _, name := range testSettingNames {
+		read(name)
 	}
 	return values
 }

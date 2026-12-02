@@ -157,9 +157,8 @@ type bootConfig struct {
 	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
 	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
 	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
-	NATSReplicas     int
-	StreamMaxBytes   int64
-	TestHooksEnabled bool
+	NATSReplicas   int
+	StreamMaxBytes int64
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
@@ -477,14 +476,12 @@ func main() {
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
 	// subscription must not be lost to the publisher client replacing a shared one, and this
-	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead (testHookAgentStream, which the production
-	// build answers nil).
+	// connection never touches JetStream. With no NATS, dispatchd-test serves it from an
+	// in-process source the e2e harness publishes into instead (testHookAgentStream, which the
+	// production build answers nil, so there the relay is off).
 	var agentStream agentstream.Source
 	if natsClient == nil {
-		if boot.TestHooksEnabled {
-			agentStream = testHookAgentStream()
-		}
+		agentStream = testHookAgentStream()
 		if agentStream == nil {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
@@ -500,15 +497,14 @@ func main() {
 
 	// A person's targeted message to a session that neither the listener's registry nor its
 	// known-session store holds is queued on that session's own subject, published through the
-	// NATS client. With test hooks and no NATS it goes to an in-process recorder the e2e harness
-	// reads (GET /api/v1/messages/_test/queued) instead (testHookAgentPublisher, which the
+	// NATS client. With no NATS, dispatchd-test queues it in an in-process recorder the e2e
+	// harness reads (GET /api/v1/messages/_test/queued) instead (testHookAgentPublisher, which the
 	// production build answers nil), and with neither such a message settles failed. Only a value
 	// that is there is put in the interface: a nil *bus.Client in it would read as a publisher.
 	var agentPublisher api.AgentPublisher
-	switch {
-	case natsClient != nil:
+	if natsClient != nil {
 		agentPublisher = natsClient
-	case boot.TestHooksEnabled:
+	} else {
 		agentPublisher = testHookAgentPublisher()
 	}
 	if agentPublisher == nil {
@@ -1536,9 +1532,9 @@ func main() {
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
 	// returns at once, rolling back the fill, fold or recount in flight. The three
-	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
-	// timeout and the route's bound and make fills fail, for a test of each (applyCoverageSettings,
-	// which the production build answers with nothing).
+	// DISPATCH_TEST_COVERAGE_* settings, which only dispatchd-test takes, shorten the fill's timeout
+	// and the route's bound and make fills fail, for a test of each (applyCoverageSettings, which
+	// the production build answers with nothing).
 	applyCoverageSettings(boot)
 	countsStopped := make(chan struct{})
 	go func() {
@@ -1845,9 +1841,13 @@ func gitHubAPIBaseRefusal(raw string) error {
 // reach their readers from env instead, through the table's lookup: the GitHub App credentials
 // (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
 // bus connects). A new setting goes wherever its reader takes it, and always into the table.
-// A variable a release removed (removedSettings) refuses startup before anything else is read.
+// A variable a release removed (removedSettings) refuses startup before anything else is read, and
+// so, in the production build, does a setting only dispatchd-test takes (refuseTestSettings).
 func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err := refuseRemovedSettings(env); err != nil {
+		return bootConfig{}, err
+	}
+	if err := refuseTestSettings(env); err != nil {
 		return bootConfig{}, err
 	}
 	boot := bootConfig{
@@ -1863,7 +1863,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
 		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
 		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
-		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
 		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
@@ -1937,47 +1936,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
 		return bootConfig{}, err
 	}
-	for _, setting := range []struct {
-		name   string
-		target *time.Duration
-	}{
-		{"DISPATCH_TEST_SETTLE_DELAY", &boot.SettleDelay},
-		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
-		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
-		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
-		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
-		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
-		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
-		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
-		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
-		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
-		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
-		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
-		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
-		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},
-		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
-		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
-		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
-		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
-	} {
-		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
-			return bootConfig{}, err
-		}
-	}
-	if err := testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures); err != nil {
+	// dispatchd-test's own settings (settings_testhooks.go); the production build's twin reads none.
+	if err := resolveTestSettings(env, &boot); err != nil {
 		return bootConfig{}, err
-	}
-	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor)
-	}
-	if read, statement := boot.SearchFillReadTimeout, searchFillBounds(boot.SearchFillLockTimeout).statement; read > 0 && read <= statement {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the reads' statement timeout, so that Postgres's own timeouts still end a read before the client's deadline)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement)
-	}
-	if boot.HTTPDrain > httpDrainBeforeDocuments {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
 	}
 	if boot.ReviewerAppID, err = reviewerAppID(env); err != nil {
 		return bootConfig{}, err
@@ -1987,22 +1948,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}
 	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
 		return bootConfig{}, err
-	}
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
-		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
-		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
-		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-	} {
-		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
-			return bootConfig{}, err
-		}
 	}
 	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
 	case "", "off":
@@ -3151,59 +3096,6 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 		})
 	}
-}
-
-// testHookDuration reads the test-only duration setting name into target, leaving target as it
-// is when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so
-// is any value that is not a positive Go duration.
-func testHookDuration(env settingValues, name string, testHooksEnabled bool, target *time.Duration) error {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 {
-		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
-	}
-	*target = value
-	return nil
-}
-
-// testHookBool reads the test-only yes/no setting name into target, leaving target as it is when
-// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1; set, only "1"
-// turns the hook on, so a value meant as a yes in another spelling leaves it off rather than
-// quietly changing the server a test reads.
-func testHookBool(env settingValues, name string, testHooksEnabled bool, target *bool) error {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	*target = raw == "1"
-	return nil
-}
-
-// testHookCount reads the test-only count setting name into target, leaving target as it is when
-// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any
-// value positiveSetting refuses.
-func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
-	if strings.TrimSpace(env.get(name)) == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	value, err := positiveSetting(env, name)
-	if err != nil {
-		return err
-	}
-	*target = value
-	return nil
 }
 
 // roleHolderWindows are the session windows Dispatch judges a role route's holder by, read

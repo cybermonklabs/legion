@@ -233,19 +233,22 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
 fi
 
 # The server binary, read before the sweep below: DISPATCH_E2E_SERVER_BIN names a prebuilt
-# envoy-dispatch this run executes instead of building one from this checkout
+# Dispatch server this run executes instead of building dispatchd-test from this checkout
 # (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent), which
 # scripts/e2e/dispatch-two-builds.sh gives the build of an older commit so a base build and this
 # one run against one database, and which the browser harness gives B from DISPATCH_E2E_BINARY_B,
 # a previous release's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
 # two builds at once. That build gets the same environment: a release ignores a setting it does
-# not know and refuses only the ones it removed, none of which is set here. A build the harness
+# not know and refuses only the ones it removed, none of which is set here, and a release from
+# before the testhooks tag mounts its hooks and takes the DISPATCH_TEST_* settings below only with
+# the setting test_hooks_env gives it. A build the harness
 # gives must be legion-envoy-v30.11.0 or later (build-dispatch-build.sh refuses an older one):
 # that release adopts the held socket (DISPATCH_LISTEN_FD) and knows
 # DISPATCH_DEV_SIGNIN_SHARED_KEY, so it starts on the port the caller holds for it and signs
 # cookies with the run's shared key, exactly as a build from this tree does. Unset, the build
-# below is this checkout's, as it always was. The path is made absolute here, against the
-# caller's directory, since this script changes to packages/envoy before it runs it.
+# below is this checkout's dispatchd-test, as it always was this checkout's. The path is made
+# absolute here, against the caller's directory, since this script changes to packages/envoy
+# before it runs it.
 server_bin="${DISPATCH_E2E_SERVER_BIN:-}"
 if [ -n "$server_bin" ]; then
   [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
@@ -269,14 +272,15 @@ spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
 # sweep below: a settlement is when an `:::ask` block becomes an ask row and when live typing is
 # written as a version, so it is what every row that waits for one waits for. 250ms in place of
 # the document service's own 2 s default (internal/dispatch/docs/service.go), passed as
-# DISPATCH_TEST_SETTLE_DELAY under the DISPATCH_TEST_HOOKS=1 below, which the server requires with
-# it. The one class of row it changes is a row that proves a settlement did NOT happen inside a
-# window: that window must now be shorter than this delay, which the slow-row work owns. A caller
-# that set the variable itself keeps its own value, as it does for DISPATCH_E2E_SERVER_WEB_DIST.
+# DISPATCH_TEST_SETTLE_DELAY, a setting of dispatchd-test (test_hooks_env below says what an older
+# build needs with it). The one class of row it changes is a row that proves a settlement did NOT
+# happen inside a window: that window must now be shorter than this delay, which the slow-row work
+# owns. A caller that set the variable itself keeps its own value, as it does for
+# DISPATCH_E2E_SERVER_WEB_DIST.
 settle_delay="${DISPATCH_TEST_SETTLE_DELAY:-250ms}"
 
 # The two waits a provisional comment, ask or suggestion mark lives by, read before the sweep
-# below and passed under the same DISPATCH_TEST_HOOKS=1. A mark no row records is swept one
+# below and passed as dispatchd-test's settings. A mark no row records is swept one
 # unrecorded-mark TTL after the settlement that first saw it: 4s in place of the document
 # service's own minute (internal/dispatch/docs/service.go), which is the shortest value that
 # still lets a row tell that sweep from a socket reconnect - a reconnect takes about two seconds
@@ -289,7 +293,7 @@ mark_wait="${DISPATCH_TEST_MARK_WAIT:-250ms}"
 unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 
 # How long a sender keeps trying a listener that is being replaced before a send settles failed,
-# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 500ms in place of
+# read before the sweep below and passed as a setting of dispatchd-test. 500ms in place of
 # the server's own 12 s (listenerTakeoverWindow, internal/dispatch/api/envoy_resolve.go), which a
 # production sender spends so a send made as a listener hands over still reaches the session. No
 # row here proves that hand-off - the Go tests of internal/dispatch/api do - while a row whose
@@ -300,8 +304,8 @@ unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 # above.
 listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
-# How often the delivery reconcile pass runs, read before the sweep below and passed under the
-# same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
+# How often the delivery reconcile pass runs, read before the sweep below and passed as a setting
+# of dispatchd-test. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
 # caller that does not ask. A caller that sets it (a run proving a row survives a pass landing
 # inside its window) gets passes at that interval instead.
@@ -340,7 +344,7 @@ done
 # and logs it (merge-base run 41085647285 did that 1,522 times with the canary alone). Almost no
 # row reads a meaning-search result - the suite has no model service, so search answers
 # keyword-only whether the call is made and refused or never made at all - so
-# DISPATCH_TEST_EMBEDDER_OFF=1, under the DISPATCH_TEST_HOOKS=1 below, builds no embedder: the
+# DISPATCH_TEST_EMBEDDER_OFF=1, a setting of dispatchd-test, builds no embedder: the
 # queue's Run returns at once and no query is embedded. A caller that set the variable itself
 # keeps its own value, as it does for the settle delay above.
 #
@@ -443,9 +447,14 @@ cd "$(dirname "$0")/../../envoy"
 # inode it started from. The port is chosen only after the build, and held-port.py execs `env`,
 # which execs the server, so the pid a caller started is still the server's.
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
-  server_bin=./dispatch-e2e
+  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch
+  server_bin=./dispatchd-test
 fi
+# The switch below is for a server from before the testhooks tag, which DISPATCH_E2E_SERVER_BIN
+# may name (a previous release's build): such a build mounts its hooks and takes the DISPATCH_TEST_*
+# settings below only with it. dispatchd-test, the build above, takes it and ignores it.
+# kept for one release: test-hooks-setting
+test_hooks_env=(DISPATCH_TEST_HOOKS=1)
 # The settings that hold a secret, the caller's DATABASE_URL (password and all), the App key made
 # above and the sign-in keys (signin_secret_env), are exported and so reach the server through the
 # environment held-port.py and env hand on, never through their arguments, which every user of
@@ -470,7 +479,7 @@ exec "${listen[@]}" env \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
-  DISPATCH_TEST_HOOKS=1 \
+  "${test_hooks_env[@]}" \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \

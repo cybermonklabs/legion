@@ -1571,9 +1571,9 @@ type dispatchOptions struct {
 	SigningKey string
 	// SettleDelay is DISPATCH_TEST_SETTLE_DELAY; zero leaves the server's own default.
 	SettleDelay time.Duration
-	// Binary is the envoy-dispatch binary to run. Empty builds the command's own, unstamped
-	// (cmdtest.Build); a row whose processes serve given builds builds each once with
-	// cmdtest.BuildStamped and runs it here, and the two-build test names an earlier build's
+	// Binary is the Dispatch binary to run. Empty builds dispatchd-test, this tree's build with its
+	// test hooks (dispatchdTestBinary); a row whose processes serve given builds builds each once
+	// with stampedDispatchdTest and runs it here, and the two-build test names an earlier build's
 	// binary here (twobuild_test.go).
 	Binary string
 	// Env overrides and adds to the rows below, by name: a row the caller names wins over the
@@ -1591,12 +1591,17 @@ type dispatchOptions struct {
 	// Without names rows below the process does not get at all, as a deployment that leaves
 	// them unset.
 	Without []string
+	// NoHooksSetting leaves the hooks switch below out of the process's environment. Every other
+	// process is given it, which only a build from before the testhooks tag reads (dispatchd-test
+	// takes it and ignores it); the row that proves dispatchd-test serves its hooks without it sets
+	// this.
+	NoHooksSetting bool
 }
 
-// startDispatchProcess builds Dispatch and starts it on a loopback port it holds against
+// startDispatchProcess builds dispatchd-test and starts it on a loopback port it holds against
 // databaseURL, with no NATS and nothing from the caller's environment or home, and kills it when the
-// test ends if it still runs. DISPATCH_TEST_HOOKS serves the agent conversation relay in-process,
-// as the browser harness does, since there is no NATS to relay it from.
+// test ends if it still runs. dispatchd-test serves the agent conversation relay in-process, as the
+// browser harness's does, since there is no NATS to relay it from.
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{})
 }
@@ -1627,7 +1632,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	home := t.TempDir()
 	binary := options.Binary
 	if binary == "" {
-		binary = cmdtest.Build(t, "envoy-dispatch")
+		binary = dispatchdTestBinary(t)
 	}
 	webDist := options.WebDist
 	if webDist == "" {
@@ -1647,7 +1652,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
 		"DISPATCH_PORT":                    strconv.Itoa(held.Port),
 		"DISPATCH_WEB_DIST":                webDist,
-		"DISPATCH_TEST_HOOKS":              "1",
+		// A build from before the testhooks tag mounts its hooks and takes the DISPATCH_TEST_*
+		// settings below only with it; dispatchd-test ignores it.
+		// kept for one release: test-hooks-setting
+		"DISPATCH_TEST_HOOKS": "1",
 		// Both thresholds, so the stall warning arrives and repeats inside a test's patience
 		// (horizontest.StallWarning, which the events_start wait keys on).
 		"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
@@ -1663,6 +1671,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	if options.SettleDelay > 0 {
 		environment["DISPATCH_TEST_SETTLE_DELAY"] = options.SettleDelay.String()
+	}
+	if options.NoHooksSetting {
+		// kept for one release: test-hooks-setting
+		delete(environment, "DISPATCH_TEST_HOOKS")
 	}
 	maps.Copy(environment, options.Env)
 	for _, name := range options.Without {
@@ -1687,6 +1699,21 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		releaseConnections()
 		releaseSlot()
 	}), port: held.Port, database: config.Database, databaseURL: databaseURL}
+}
+
+// dispatchdTestBinary builds dispatchd-test, this tree's Dispatch with its test hooks (go build
+// -tags testhooks), once per test binary: the server every process test starts.
+func dispatchdTestBinary(t testing.TB) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatchd-test", Flags: []string{"-tags=testhooks"}})
+}
+
+// stampedDispatchdTest builds dispatchd-test as name, stamped with commit as the image build stamps
+// its binaries (-X main.buildCommit, cmdtest.BuildStamped's): a row whose processes serve given
+// builds builds one binary per commit.
+func stampedDispatchdTest(t testing.TB, name, commit string) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: []string{"-tags=testhooks", "-ldflags", "-X main.buildCommit=" + commit}})
 }
 
 func (p *dispatchProcess) url(path string) string {

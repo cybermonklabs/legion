@@ -43,6 +43,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -236,8 +237,10 @@ func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.C
 // binary. The commit is the one BASELINE_SHA names (testbaseline.Commit): the fork point with
 // main for a branch that lands on main, the parent's head for a child stacked on it. The source is
 // that commit's own tree, taken out of the repository with `git archive` into a directory of this
-// test's own, so the build is that commit's and not this working copy's. The directory and the
-// binary go when the test ends, so every run extracts and builds again, which is about a minute.
+// test's own, so the build is that commit's and not this working copy's. A tree that holds the
+// testhooks tag (treeHoldsTestHooks) is built with it, as dispatchd-test, and one from before it
+// with none, as its own launchers built it. The directory and the binary go when the test ends, so
+// every run extracts and builds again, which is about a minute.
 func baseBuild(t *testing.T) string {
 	t.Helper()
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
@@ -269,14 +272,50 @@ func baseBuild(t *testing.T) string {
 	if err := extract.Wait(); err != nil {
 		t.Fatalf("extract the tree of %s: %v", commit, err)
 	}
+	envoyDir := filepath.Join(source, "packages", "envoy")
+	var flags []string
+	if treeHoldsTestHooks(t, envoyDir) {
+		flags = []string{"-tags=testhooks"}
+	}
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:   "envoy-dispatch-base",
-		Dir:    filepath.Join(source, "packages", "envoy"),
+		Dir:    envoyDir,
 		Target: "./cmd/dispatch",
+		Flags:  flags,
 		Env:    os.Environ(),
 	})
-	t.Logf("the older build is %s, from %s", binary, commit)
+	t.Logf("the older build is %s, from %s, built with the tags %q", binary, commit, flags)
 	return binary
+}
+
+// testHooksBuildLine is a //go:build line that names the testhooks tag, alone or with others.
+var testHooksBuildLine = regexp.MustCompile(`^//go:build .*\btesthooks\b`)
+
+// treeHoldsTestHooks is the rule every launcher that may build an older commit applies
+// (packages/envoy/scripts/build-dispatch-build.sh says so): a tree holds the testhooks tag when its
+// cmd/dispatch, under envoyDir, holds a .go file whose //go:build line names testhooks. Each file is
+// read up to its package clause, where a build constraint ends.
+func treeHoldsTestHooks(t *testing.T, envoyDir string) bool {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(envoyDir, "cmd", "dispatch", "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("list the Go files of %s/cmd/dispatch: %d files, %v", envoyDir, len(files), err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		for line := range strings.Lines(string(data)) {
+			if strings.HasPrefix(line, "package ") {
+				break
+			}
+			if testHooksBuildLine.MatchString(strings.TrimRight(line, "\r\n")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func gitOutput(t *testing.T, dir string, args ...string) string {

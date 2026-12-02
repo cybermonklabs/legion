@@ -824,7 +824,7 @@ k10_pair_calls() {
 k10_control_tree() { # <directory>
 	local dir="$1" load="$1/internal/cipher/policy/load.go"
 	mkdir -p "$dir"
-	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
 	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, nil\n\t\t\}\n\t\}\n/\n/' "$load"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load")" = 0 ]
@@ -1600,7 +1600,7 @@ check_k10f() {
 # (Machine.judgeKey), the judge's own admin check, which stops a run before any model is asked
 # (Runner.checks), and the guard currentPolicyAdmits makes for the judge inside the decision
 # transaction. The copy leaves out
-# the two large build products at the module root (out/ and the dispatch-e2e binary), which no
+# the two large build products at the module root (out/ and the dispatchd-test binary), which no
 # build of cmd/cipherd reads, and GOWORK=off below builds it as the module it is rather than
 # through the repository's workspace, so nothing of this run touches go.work.sum.
 #
@@ -1610,7 +1610,7 @@ check_k10f() {
 k10g_control_tree() { # <directory>
 	local dir="$1"
 	mkdir -p "$dir"
-	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	# The judge's check: the tag the policy read answers is read no longer, so the admin check
 	# always passes and the model is asked about an administrator's secret.
 	perl -0777 -pi -e 's/\tnow, withheld, admin, err :=/\tnow, withheld, _, err :=/;
@@ -1770,7 +1770,7 @@ k43_case() { # <reason>
 k43_control_tree() { # <directory>
 	local dir="$1"
 	mkdir -p "$dir"
-	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	grep -q 'row.calls = r.askEachKey(ctx, data)' "$dir/internal/cipher/judge/judge.go" || return 1
 	perl -0777 -pi -e 's/\t\t\trow\.calls = r\.askEachKey\(ctx, data\)\n/\t\t\tone := keyCall{key: "every key"}\n\t\t\tone.verdict, one.usage, one.raw, one.err = r.opts.Model.Ask(ctx, data)\n\t\t\trow.calls = []keyCall{one}\n/' \
 		"$dir/internal/cipher/judge/judge.go"

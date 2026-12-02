@@ -98,10 +98,13 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   page ("Running Envoy on one machine") walks through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
-- `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
-  deployed-image acceptance run, building the image itself; it is separate so production Compose
-  commands need no acceptance-only harness variables, and the acceptance recipe none of
-  production's.
+- `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for the
+  Playwright acceptance run against a container built from this tree: it builds the Dockerfile's
+  `dispatchd-test` stage (`build.target`), Dispatch built with `-tags testhooks`, as the image
+  `dispatchd-test:local`, never the release image, which ships no test binary. Run it with
+  `FAKE_ENVOY_PORT` set as `packages/dispatch/README.md` ("Acceptance run against a container
+  built from this tree") shows. It is separate so production Compose commands need no
+  acceptance-only harness variables, and the acceptance recipe none of production's.
 - `scripts/up-listener.sh` — starts the listener with `docker compose`.
 - `scripts/up-dispatch.sh` — starts Dispatch with `docker compose`.
 - `scripts/sync-host.sh` — rsyncs `deploy/` to a remote host.

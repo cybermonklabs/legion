@@ -1052,6 +1052,38 @@ func TestTheSplitterIsDeterministic(t *testing.T) {
 	}
 }
 
+// A test hook's route file builds only under the testhooks tag, as each of package api's does: the
+// splitter opens the file of each row of the frozen table's hooks block (its 15 hooks) with
+// `//go:build testhooks` and a blank line above the package clause, and the file of no other row.
+func TestTheSplitterWritesEachHookRouteFileUnderTheTesthooksTag(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		tableFile: fixture(t, oldTableFixture), shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := splitOldLayout(dirTree(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := 0
+	for name, content := range files {
+		hook := regexp.MustCompile(`\n\tTestHook: +true,\n`).Match(content)
+		tagged := bytes.HasPrefix(content, []byte("//go:build testhooks\n\npackage api\n"))
+		if hook {
+			hooks++
+		}
+		if hook != tagged {
+			t.Errorf("%s: a test hook %t, opening with the testhooks build constraint %t; want both or neither:\n%s", name, hook, tagged, content)
+		}
+	}
+	if hooks != 15 {
+		t.Errorf("the frozen table split into %d test hooks' route files, want its hooks block's 15", hooks)
+	}
+}
+
 // A commit the checkout does not hold is answered as a missing commit, before the split reads any
 // file. git show answers a full-length id it does not hold as it answers a file the commit lacks
 // ("does not exist in"), so the split said routes_table.go did not exist at a commit it had never

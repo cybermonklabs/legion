@@ -2699,7 +2699,7 @@ CLAIM_MODEL_SCRIPT = (f"{gotestsum_prefix('claim-model', verbose=True)} -count=1
 
 RUN_SERVER = "packages/dispatch/e2e/run-server.sh"
 BUILD_BINARIES = "docs/site/scripts/build-binaries.sh"
-DISPATCH_SERVER_BUILD = "flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch"
+DISPATCH_SERVER_BUILD = "flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch"
 # The commands of the real broker's harness rows, and the Dispatch server with them: the
 # binaries job of dispatch-browser.yaml builds them all, since the shard and alone jobs run
 # them in a container and so run no go command of their own (that file says why).
@@ -2711,7 +2711,8 @@ BUS_PKGS = ["./internal/testnats/cmd/natsd"]
 BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
 BROWSER_BINARIES_SCRIPT = """\
 mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+CGO_ENABLED=0 go build -ldflags='-s -w' -tags testhooks -o "$RUNNER_TEMP/dispatch-e2e-bin/dispatchd-test" ./cmd/dispatch
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
 BROWSER_DASHBOARD_STEP = "Build dispatch dashboard"
 # The steps that read the stacks' connection limit before a browser step starts its stacks
@@ -2806,6 +2807,9 @@ EDITED_MIGRATIONS_SCRIPT = "\n".join([
 ])
 SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"
 BASE_IMAGES_STEP = "Read the smoke image's base images"
+# The envoy-smoke step that builds the Dockerfile's dispatchd-test stage, the image the acceptance
+# compose file runs (`build.target: dispatchd-test`).
+DISPATCHD_TEST_IMAGE_STEP = "Build the Dockerfile's dispatchd-test stage"
 FOLD_CHECK_STEP = "Check every changelog fragment renders"
 CHECK_STEP = "Check every CI filter matches every file its job reads"
 TC_LINKS_STEP = "Check no command or self-starting test binary links testcontainers-go"
@@ -2950,8 +2954,11 @@ def browser_gate(filter, job):
         # pinned whole; the Run carries that CGO_ENABLED, since the closure go lists without
         # cgo is the one this build compiles.
         pinned_step(BROWSER_BINARIES, BROWSER_BINARIES_STEP, ENVOY, BROWSER_BINARIES_SCRIPT, [
-            (ENVOY, ["./cmd/dispatch"] + BROKER_PKGS + BUS_PKGS,
-             "CGO_ENABLED=0 go build of the Dispatch server, the real broker, its dev OIDC issuer, the seeding step and natsd",
+            (ENVOY, ["./cmd/dispatch"],
+             "CGO_ENABLED=0 go build -tags testhooks of the Dispatch server, dispatchd-test",
+             {"mode": "build", "tags": "testhooks", "env": {"CGO_ENABLED": "0"}}),
+            (ENVOY, BROKER_PKGS + BUS_PKGS,
+             "CGO_ENABLED=0 go build of the real broker, its dev OIDC issuer, the seeding step and natsd",
              {"mode": "build", "env": {"CGO_ENABLED": "0"}}),
         ], workflow=BROWSER_SITE),
         # The stacks' connection limit, read on the host for the shard and alone jobs, whose
@@ -2971,13 +2978,13 @@ def browser_gate(filter, job):
         # The line has an `-o`, which is no form this check reduces, so the entry pins the whole
         # script and names the one package it compiles - which is the closure run-server.sh
         # compiles in that same job.
-        pinned_step(BROWSER_MP, BROWSER_MP_BUILD, ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
-            (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
+        pinned_step(BROWSER_MP, BROWSER_MP_BUILD, ENVOY, "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", [
+            (ENVOY, ["./cmd/dispatch"], "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", {"mode": "build", "tags": "testhooks"}),
         ], workflow=BROWSER_SITE),
         # The embedder job builds it once for the same reason, and names its step for its own
         # lane because this check looks a step up by name across the workflow.
-        pinned_step(BROWSER_EMBEDDER, BROWSER_EMBEDDER_BUILD, ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
-            (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
+        pinned_step(BROWSER_EMBEDDER, BROWSER_EMBEDDER_BUILD, ENVOY, "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", [
+            (ENVOY, ["./cmd/dispatch"], "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", {"mode": "build", "tags": "testhooks"}),
         ], workflow=BROWSER_SITE),
     ], reads=reads(
         ("packages/dispatch/**", f"{BROWSER_SUITE_STEPS} run the suite, "

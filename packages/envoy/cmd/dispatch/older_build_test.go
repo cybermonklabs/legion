@@ -161,7 +161,7 @@ func buildAtNewerVersion(t *testing.T, newer int) string {
 	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
 		t.Fatalf("write the overlay: %v", err)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-overlay", overlayFile}})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatchd-test-newer", Flags: []string{"-tags=testhooks", "-overlay", overlayFile}})
 }
 
 // createSpecThrough creates an issue of the project OLDR whose spec is markdown, through p, and

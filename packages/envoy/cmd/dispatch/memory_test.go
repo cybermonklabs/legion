@@ -945,7 +945,7 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
-	memory.env = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}
+	memory.env = []string{"DISPATCH_TEST_SETTLE_DELAY=1h"}
 	server := memory.start(t)
 	numbered := func(format string) string {
 		var markdown strings.Builder
