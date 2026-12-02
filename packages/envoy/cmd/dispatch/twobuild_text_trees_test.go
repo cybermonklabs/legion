@@ -96,7 +96,7 @@ func TestTheReleaseBeforeServesAndStoresTreesAcrossTheRename(t *testing.T) {
 	if !alreadyMigrated && (original.migrations != 0 || original.indexed || original.retired) {
 		t.Fatalf("the previous build left a partial text_trees migration: %+v", original)
 	}
-	logStart := previous.Output.Len()
+	logStart := len(previous.logLines(rolloutFillMessage))
 	b.startCurrent(t, nil)
 	replacement := rolloutTreeTableState(t, ctx, database)
 	if replacement.migrations != 3 || !replacement.indexed || replacement.retired || alreadyMigrated != (original.oid == replacement.oid) {
@@ -108,7 +108,7 @@ func TestTheReleaseBeforeServesAndStoresTreesAcrossTheRename(t *testing.T) {
 	// The original process stays up across the rename and answers both requests again.
 	requireSameRolloutTrees(t, "the previous process still serving", rolloutTreeReads(t, previous, commentsPath, textPath), before)
 	stop(t, previous)
-	requireNoRolloutFill(t, "the previous process after this build booted", previous.Output.String()[logStart:])
+	requireNoRolloutFill(t, "the previous process after this build booted", previous, logStart)
 
 	if alreadyMigrated {
 		// In dispatch-two-builds-same the first build already installed the new table.
@@ -133,7 +133,7 @@ func TestTheReleaseBeforeServesAndStoresTreesAcrossTheRename(t *testing.T) {
 	requireSameRolloutTrees(t, "the previous build's cold reads", after, before)
 	waitForTrees("after the cold reads", after)
 	stop(t, cold)
-	requireNoRolloutFill(t, "the restarted previous build", cold.Output.String())
+	requireNoRolloutFill(t, "the restarted previous build", cold, 0)
 	requireCursor("after the cold reads")
 }
 
@@ -223,12 +223,14 @@ func rolloutTreeTableState(t *testing.T, ctx context.Context, database *store.St
 	return state
 }
 
-// requireNoRolloutFill checks that the previous process did no batches. The same-build lane
-// logs even a pass that sees the done cursor and returns without doing any work.
-func requireNoRolloutFill(t *testing.T, stage, output string) {
+const rolloutFillMessage = `msg="dispatch: display tree fill"`
+
+// requireNoRolloutFill checks that the process did no batches after the first start matching
+// lines. The same-build lane logs even a pass that finds the done cursor and does no work.
+func requireNoRolloutFill(t *testing.T, stage string, process *dispatchProcess, start int) {
 	t.Helper()
-	for line := range strings.SplitSeq(output, "\n") {
-		if strings.Contains(line, `msg="dispatch: display tree fill"`) && !strings.Contains(line, "batches=0 finished=true") {
+	for _, line := range process.logLines(rolloutFillMessage)[start:] {
+		if !strings.Contains(line, "batches=0 finished=true") {
 			t.Errorf("%s filled display trees again: %s", stage, line)
 		}
 	}
