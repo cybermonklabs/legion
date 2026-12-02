@@ -560,20 +560,24 @@ func FormatBlockRef(ref Ref) (string, bool) {
 // this Dispatch that a text cites: ref is what Extract read written as, and written is the URL as
 // the text writes it (ReferenceAt). It is the form the page asks the names read for
 // (`citedReferences` in web/src/features/issue-page/row-references.ts, which writes
-// buildDispatchReference over referenceRouteFromHref, web/src/features/refs/routes.ts):
+// buildDispatchReference over referenceRouteFromHref, web/src/features/refs/routes.ts), and
+// `testdata/dashboard-references.json` is the one table this and that form are both tested
+// against:
 //
 //   - an issue, and every tab of it, `dispatch://<KEY>`;
-//   - an issue's spec `dispatch://<KEY>/spec` and any other document of it, its Decisions tab
-//     among them, `dispatch://<KEY>/artifact/<slug>`; a version of either (`?v=<N>`), the spec's
-//     included, `dispatch://<KEY>/artifact/<slug>@v<N>`;
+//   - an issue's spec on its Spec tab (`/issues/<KEY>/spec`) `dispatch://<KEY>/spec`, and any other
+//     document of it, its Decisions tab and the spec under its slug (`artifacts/spec`) among them,
+//     `dispatch://<KEY>/artifact/<slug>`; a version of either (`?v=<N>`), the spec's included,
+//     `dispatch://<KEY>/artifact/<slug>@v<N>`;
 //   - a project's document `dispatch://<PROJECT>/artifact/<slug>`, `@v<N>` after the slug where its
 //     page names a version (`?version=<N>`), and an agent conversation's
 //     `dispatch://agent/<session>/artifact/<slug>`, `@v<N>` where its page names one (`?v=<N>`);
 //   - an ask, a comment or a message of an issue `dispatch://<KEY>/<kind>/<id>`, and an ask or a
 //     comment of a project's document that document's reference, its version included, then
-//     `/<kind>/<id>`;
-//   - a block of a document as FormatBlockRef writes it, and a block of an issue's ask, comment
-//     or message its item's reference, `#b-` and the block's id as EncodeBlockID writes it.
+//     `/<kind>/<id>`, the id as Extract decoded it and as escapeComponent writes it;
+//   - a block of a document as FormatBlockRef writes it, the spec under its slug written as
+//     `artifact/spec`, and a block of an issue's ask, comment or message its item's reference,
+//     `#b-` and the block's id as EncodeBlockID writes it.
 //
 // A version is read as Extract reads the page it stands on: a version page names the document
 // whatever its fragment, and the Decisions tab names its document whatever its query. It is false
@@ -594,6 +598,13 @@ func DashboardReference(ref Ref, written string) (string, bool) {
 		}
 		return ""
 	}
+	// Whether the URL is the page of an issue's tab: its last segment, right after the issue's key.
+	// Extract reads the Spec tab and the spec under its slug as one Ref, and the dashboard writes
+	// the two pages' references apart.
+	onTab := func(tab string) bool {
+		rest, found := strings.CutSuffix(strings.TrimSuffix(page.Path, "/"), "/"+tab)
+		return found && issueKeyPattern.MatchString(rest[strings.LastIndexByte(rest, '/')+1:])
+	}
 	switch ref.Kind {
 	case "issue":
 		return "dispatch://" + ref.IssueKey, ref.IssueKey != ""
@@ -606,32 +617,67 @@ func DashboardReference(ref Ref, written string) (string, bool) {
 		case ref.IssueKey == "":
 			return "", false
 		}
-		segments := strings.Split(strings.TrimSuffix(page.Path, "/"), "/")
-		decisionsTab := len(segments) >= 2 && segments[len(segments)-1] == "decisions" &&
-			issueKeyPattern.MatchString(segments[len(segments)-2])
-		if pinned := version("v"); pinned != "" && !decisionsTab {
+		if pinned := version("v"); pinned != "" && !onTab("decisions") {
 			return "dispatch://" + ref.IssueKey + "/artifact/" + ref.ID + pinned, true
 		}
-		if ref.ID == "spec" {
+		if ref.ID == "spec" && onTab("spec") {
 			return "dispatch://" + ref.IssueKey + "/spec", true
 		}
 		return "dispatch://" + ref.IssueKey + "/artifact/" + ref.ID, true
 	case "ask", "comment", "message":
 		if ref.Project != "" {
 			return "dispatch://" + ref.Project + "/artifact/" + ref.Document + version("version") +
-				"/" + ref.Kind + "/" + url.PathEscape(ref.ID), ref.Document != ""
+				"/" + ref.Kind + "/" + escapeComponent(ref.ID), ref.Document != ""
 		}
-		return "dispatch://" + ref.IssueKey + "/" + ref.Kind + "/" + url.PathEscape(ref.ID), ref.IssueKey != ""
+		return "dispatch://" + ref.IssueKey + "/" + ref.Kind + "/" + escapeComponent(ref.ID), ref.IssueKey != ""
 	case "block":
 		if ref.Item == "" {
+			// A dashboard page names no pinned block, so the spec under its slug needs no pin here.
+			if ref.IssueKey != "" && ref.ID == "spec" && !onTab("spec") {
+				return "dispatch://" + ref.IssueKey + "/artifact/spec#b-" + EncodeBlockID(ref.Block), ref.Block != ""
+			}
 			return FormatBlockRef(ref)
 		}
 		if ref.IssueKey == "" {
 			return "", false
 		}
-		return "dispatch://" + ref.IssueKey + "/" + ref.Item + "/" + url.PathEscape(ref.ID) + "#b-" + EncodeBlockID(ref.Block), true
+		return "dispatch://" + ref.IssueKey + "/" + ref.Item + "/" + escapeComponent(ref.ID) + "#b-" + EncodeBlockID(ref.Block), true
 	}
 	return "", false
+}
+
+// escapeComponent writes an item's id as the dashboard writes it in the reference it asks for,
+// JavaScript's encodeURIComponent: ASCII letters, digits and - _ . ! ~ * ' ( ) as they are, and
+// every other byte of the UTF-8 as `%` and two upper-case hex digits. url.PathEscape keeps
+// characters this escapes (`:`, `+`, `@`) and escapes some this keeps (`'`), and a reference the
+// page did not write is one it asks for again.
+func escapeComponent(id string) string {
+	kept := func(c byte) bool {
+		return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
+			strings.IndexByte("-_.!~*'()", c) >= 0
+	}
+	first := 0
+	for first < len(id) && kept(id[first]) {
+		first++
+	}
+	if first == len(id) {
+		return id
+	}
+	const digits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(id) + 2*(len(id)-first))
+	b.WriteString(id[:first])
+	for i := first; i < len(id); i++ {
+		c := id[i]
+		if kept(c) {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(digits[c>>4])
+		b.WriteByte(digits[c&15])
+	}
+	return b.String()
 }
 
 // CanonicalBlockRef reads value as one block of a document written exactly as FormatBlockRef
