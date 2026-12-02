@@ -88,6 +88,8 @@ export const PHASE_WORDS = freeze({
   awaiting_children: "Waiting on children",
   /** `integrating`, which marks Merging. */
   integrating: "Integrating",
+  /** `verifying`, where a merged issue's close waits for its checks, which marks Merging. */
+  verifying: "Verifying",
   /** `held`, which marks no step. */
   held: "Held",
   /** `step`, a step of a role the Legion deployment defines, which marks no step: such a step may
