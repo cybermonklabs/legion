@@ -4,6 +4,12 @@ body: |-
     connection string, a URL or keyword pairs, the last of a repeated key winning. The daemon's
     boot probe of a tmux pane user reads the connection's `passfile` and `sslkey` through it, so
     it asks about the file the connection itself opens.
+
+    `pgdsn.URLHasPassword(dsn)` answers whether a postgres:// or postgresql:// URL carries a
+    password where a reader of it takes one: pgx's user info and query (`password` and
+    `sslpassword`, as pgx decodes them), a user info a reader ends at the last `@` ahead of the
+    host, as net/url does, and a query a reader cuts at the URL's first `?`. The daemon reads every
+    URL in a tmux pane's variable through it, so a value that carries a password reaches no pane.
 time: 2026-12-01T01:00:00Z
 custom:
     Issue: INFRA-3930

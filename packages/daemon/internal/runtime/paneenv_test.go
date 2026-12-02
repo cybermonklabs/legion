@@ -68,6 +68,30 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 		{"WIDGETS_DSN_EMPTY_SSLPASSWORD", "postgres://db.internal.example/widgets?sslpassword=&sslmode=verify-full", ""},
 		{"WIDGETS_DSN_UPPER", "postgres://db.internal.example/widgets?PASSWORD=" + password, ""},
 		{"WIDGETS_ONLY_PASSWORD", "redis://:" + password + "@cache.internal.example:6379", withSecret},
+		// pgx cuts a URL's user info at the first "@" ahead of the first "/", and its password at the
+		// user info's first ":", so a "#" or a "?" in the password, a space before it and a "#" in
+		// the user name each leave a password pgx reads.
+		{"WIDGETS_DSN_HASH_IN_PASSWORD", "postgres://acme:zq#" + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_DSN_QUESTION_IN_PASSWORD", "postgres://acme:zq?" + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_DSN_SPACE_BEFORE_PASSWORD", "postgres://acme: " + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_DSN_HASH_IN_USER", "postgres://ac#me:" + password + "@db.internal.example/widgets", withSecret},
+		// A user name holding an unencoded "@", as an Azure `user@server` login does: net/url, which
+		// a NATS client reads its URL with, ends the user info at the last "@" and reads the
+		// password after the first ":".
+		{"WIDGETS_DSN_AT_IN_USER", "postgres://acme@widgets-server:" + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_NATS_AT_IN_USER", "nats://acme@widgets-server:" + password + "@h2.internal.example:4222", withSecret},
+		// Another URL in a query value ends nothing: pgx reads the pairs after it.
+		{"WIDGETS_DSN_URL_BEFORE_PASSWORD", "postgres://db.internal.example/widgets?application_name=https://ci.example/run/1&password=" + password, withSecret},
+		// pgx drops the spaces at a key's ends, so `password =` names the password.
+		{"WIDGETS_DSN_SPACE_IN_KEY", "postgres://db.internal.example/widgets?password =" + password, withSecret},
+		// net/url cuts the query at the first "?", which pgx reads as part of the user name.
+		{"WIDGETS_DSN_QUERY_IN_USER", "postgres://acme?password=" + password + "@db.internal.example/widgets", withSecret},
+		// An empty query password overrides the user info's for pgx, and for no other reader.
+		{"WIDGETS_DSN_EMPTY_QUERY_PASSWORD", "postgres://acme:" + password + "@db.internal.example/widgets?password=", withSecret},
+		// A URL with no password passes: one whose query holds another URL, and an Azure login with
+		// its "@" encoded.
+		{"WIDGETS_DSN_NO_PASSWORD", "postgresql://acme@db.internal.example:5432/widgets?sslmode=require&application_name=https://ci.example/run/1", ""},
+		{"WIDGETS_DSN_ENCODED_AT_IN_USER", "postgres://acme%40widgets-server@db.internal.example/widgets", ""},
 		{"ELAN_HOME", "/opt/elan", ""},
 		{"DISPATCH_PUBLIC_URL", "https://dispatch.example:8443/acme@widgets", ""},
 		{"WIDGETS_MIRROR", "https://acme@mirror.internal.example/widgets", ""},

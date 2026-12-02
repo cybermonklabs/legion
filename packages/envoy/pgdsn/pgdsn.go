@@ -390,8 +390,8 @@ func atPastUserinfo(dsn string) bool {
 // at its first byte with a lower-case postgres:// or postgresql://; its user info, the text after
 // the scheme up to the first "@" ahead of the first "/", and whether it has one (only a "/" stops
 // that search); and the rest, after that "@", or after the scheme when it has none. It is the one
-// cut refusalOf, atPastUserinfo, urlSettings and dsnSecrets read, so they cannot disagree on where
-// the user info ends.
+// cut refusalOf, atPastUserinfo, urlSettings, URLHasPassword and dsnSecrets read, so they cannot
+// disagree on where the user info ends.
 func cutURL(dsn string) (userinfo string, hasUserinfo bool, rest string, isURL bool) {
 	rest, isURL = strings.CutPrefix(dsn, "postgresql://")
 	if !isURL {
@@ -429,6 +429,52 @@ func Setting(dsn, key string) string {
 		}
 	}
 	return value
+}
+
+// URLHasPassword is whether dsn, a postgres:// or postgresql:// URL as pgx reads one (cutURL),
+// carries a password where a reader of the URL takes one, and false for any other value. Each of
+// three readings finds one:
+//   - pgx's and libpq's (urlSettings): a password that is not empty in the user info, cut at the
+//     first "@" ahead of the first "/" and then at its first ":", or a password or sslpassword of
+//     the query that is not empty. Every entry of a repeated key counts, so an empty
+//     `?password=`, which overrides the user info's password for pgx, hides it from no other
+//     reader;
+//   - a reader's that ends the user info at the last "@" ahead of the host, as Go's net/url and
+//     the WHATWG URL parser behind Node's pg do: any "@" after pgx's user info and ahead of the
+//     first "/". A user name holding an unencoded "@" puts one there (an Azure `user@server`
+//     login: `postgres://user@server:<pw>@h/x`, which pgx cannot parse and net/url reads the
+//     password of), and so does a password holding one, which the rule cannot tell apart;
+//   - a reader's that cuts the query at the URL's first "?", as net/url and the WHATWG parser do,
+//     where pgx reads that "?" as part of the user name (`postgres://u?password=<pw>@h/x`): a
+//     password or sslpassword of that query that is not empty.
+//
+// Each part is decoded as pgx decodes it (urlDecoded): the spaces at its ends dropped, so
+// `?password =<pw>` and `postgres://u: <pw>@h` set a password, and percent-decoded, so
+// `?%70assword=<pw>` does too. The key is compared exactly, as pgx compares it, so `?PASSWORD=`
+// is another parameter. A "#" ends nothing, as it ends nothing of pgx's reading:
+// `postgres://u:a#<pw>@h/x` has the password `a#<pw>`, and `postgres://u#x:<pw>@h/x` the user
+// `u#x` and a password.
+func URLHasPassword(dsn string) bool {
+	_, _, rest, isURL := cutURL(dsn)
+	if !isURL {
+		return false
+	}
+	if hosts, _, _ := strings.Cut(rest, "/"); strings.Contains(hosts, "@") {
+		return true
+	}
+	settings := urlSettings(dsn)
+	if _, query, asked := strings.Cut(dsn, "?"); asked {
+		for _, pair := range strings.Split(query, "&") {
+			key, value, _ := strings.Cut(pair, "=")
+			settings = append(settings, keywordSetting{urlDecoded(key), urlDecoded(value)})
+		}
+	}
+	for _, setting := range settings {
+		if (setting.key == "password" || setting.key == "sslpassword") && setting.value != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ConnectError is err, a failure to parse, open or reach the Postgres dsn names, as an operator
