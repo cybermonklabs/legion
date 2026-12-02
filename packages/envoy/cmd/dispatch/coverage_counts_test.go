@@ -262,8 +262,8 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 		ages := got.OldestLackingSeconds == nil && oldest == nil ||
 			got.OldestLackingSeconds != nil && oldest != nil && max(*got.OldestLackingSeconds-max(*oldest, 0), max(*oldest, 0)-*got.OldestLackingSeconds) <= 2
 		if !ok || got.Items != items || got.Current != current || got.Failed != failed || got.Lacking != items-current-failed || !ages {
-			differences = append(differences, fmt.Sprintf("%s: the route answers %+v, %s items %d, current %d, failed %d, oldest %v",
-				kind, got, side, items, current, failed, oldest))
+			differences = append(differences, fmt.Sprintf("%s: the route answers items %d, current %d, lacking %d, failed %d, oldest %s; %s items %d, current %d, failed %d, oldest %s",
+				kind, got.Items, got.Current, got.Lacking, got.Failed, coverageAge(got.OldestLackingSeconds), side, items, current, failed, coverageAge(oldest)))
 		}
 		delete(kinds, kind)
 	}
@@ -272,13 +272,23 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 	}
 	for kind, got := range kinds {
 		if got != (model.SearchCoverageCounts{}) {
-			differences = append(differences, fmt.Sprintf("%s: the route answers %+v, %s no row: no item", kind, got, side))
+			differences = append(differences, fmt.Sprintf("%s: the route answers items %d, current %d, lacking %d, failed %d, oldest %s; %s no row: no item",
+				kind, got.Items, got.Current, got.Lacking, got.Failed, coverageAge(got.OldestLackingSeconds), side))
 		}
 	}
 	for kind, counted := range notIndexed {
 		differences = append(differences, fmt.Sprintf("%s: the route counts %d, %s no row", kind, counted, side))
 	}
 	return differences
+}
+
+// coverageAge prints an oldest lacking age by value, so a difference names the seconds and
+// not the address of the field that holds them.
+func coverageAge(seconds *int64) string {
+	if seconds == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%d s", *seconds)
 }
 
 func takeUpkeepLaneHold(t *testing.T, database *store.Store) *duty.Hold {

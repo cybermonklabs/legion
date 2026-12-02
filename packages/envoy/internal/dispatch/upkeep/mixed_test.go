@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -239,9 +238,11 @@ func requireItemState(t *testing.T, f *fixture, windows map[itemID]itemState) {
 		want[itemID{"issue", key}] = itemState{hash(body), project}
 	}
 	must(t, rows.Err())
+	// An item that neither waits in the queue nor holds a vector, such as an old-shape row the
+	// kept triggers left pending, reads as no hash, so a missed enqueue names its item below.
 	rows, err = tx.Query(ctx, `select coalesce(e.kind,q.kind), coalesce(e.id,q.id),
-		coalesce(q.content_hash, e.embedded_hash), coalesce(q.project_key, e.project_key, ''),
-		coalesce(q.text_snapshot, e.text_snapshot)
+		coalesce(q.content_hash, e.embedded_hash, ''), coalesce(q.project_key, e.project_key, ''),
+		coalesce(q.text_snapshot, e.text_snapshot, '')
 		from embeddings e full join embedding_queue q using (kind,id)`)
 	must(t, err)
 	got := map[itemID]itemState{}
@@ -250,13 +251,28 @@ func requireItemState(t *testing.T, f *fixture, windows map[itemID]itemState) {
 		var v itemState
 		var body string
 		must(t, rows.Scan(&k.kind, &k.id, &v.hash, &v.project, &body))
-		if v.hash != hash(body) {
+		if v.hash != "" && v.hash != hash(body) {
 			t.Errorf("%+v holds a hash that does not describe its text", k)
 		}
 		got[k] = v
 	}
 	must(t, rows.Err())
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("items = %+v, source = %+v", got, want)
+	keys := map[itemID]bool{}
+	for k := range got {
+		keys[k] = true
+	}
+	for k := range want {
+		keys[k] = true
+	}
+	for k := range keys {
+		g, inGot := got[k]
+		w, inWant := want[k]
+		if inGot != inWant || g != w {
+			t.Errorf("%s %s holds or waits for %q in project %q (present %t); the source wants %q in project %q (present %t)",
+				k.kind, k.id, g.hash, g.project, inGot, w.hash, w.project, inWant)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
 	}
 }
