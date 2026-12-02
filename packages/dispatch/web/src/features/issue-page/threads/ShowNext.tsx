@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { pageLineBorder, pageMutedText } from "../../../theme/classes";
+import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { authorText, pageChrome } from "../page-structure";
 import { DASHBOARD_WORDS } from "../page-words";
 

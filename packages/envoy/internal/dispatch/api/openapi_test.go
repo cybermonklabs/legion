@@ -213,8 +213,8 @@ func walkOpenAPI(node any, path string, visit func(path string, m map[string]any
 
 // A test hook is a route a deployment may leave out, so each document marks each one and nothing
 // else: a client generated from it keeps the hooks out of the API it offers, and a hook that lost
-// its mark would be offered as an ordinary route. Each version serves the 15 hooks, /api/v2 at
-// /api/v2/_test/....
+// its mark would be offered as an ordinary route. Each version serves each hook testHookNames
+// names, /api/v2 at /api/v2/_test/....
 func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
@@ -228,9 +228,7 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 			}
 		}
 		hooks := openAPIHookRoutes(version)
-		if len(hooks) != 15 {
-			t.Fatalf("the table mounts %d test hooks with Deps.TestHooksEnabled, want 15", len(hooks))
-		}
+		requireRouteNames(t, "the test hooks the table mounts with Deps.TestHooksEnabled and not without", hooks, testHookNamesAt(version))
 		for name := range hooks {
 			if !marked[name] {
 				t.Errorf("%s is a test hook and its operation carries no x-test-hook", name)

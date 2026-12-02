@@ -394,6 +394,7 @@ var (
 	SearchCoverageFoldBehind       = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
 	SearchCoverageNotFilled        = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
+	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
@@ -438,6 +439,29 @@ var (
 	// same name.
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
 	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+)
+
+// The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
+// path, the hit a person opened from a search's answer in the command bar (the api package's
+// search_opened_hits.go). One row serves both versions, so both answer each code alike.
+var (
+	// SearchRecordNotFound answers an {id} that names no search record: an id no search made, or
+	// the id of a search whose record is not stored yet, since a search stores its record only once
+	// it has answered. The command bar sends a hit this refuses once more, a second later, under a
+	// new Idempotency-Key.
+	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound)
+	// SearchRecordNotYours refuses a hit of a search another caller made: the record's caller kind
+	// and id are not the caller's, compared as both are stored: cut as the request's access-log
+	// line cuts them, and, where the id holds text a column cannot store, with each run of bytes
+	// that are not UTF-8, and each U+0000, replaced by U+FFFD before the cut.
+	SearchRecordNotYours = both("SEARCH_RECORD_NOT_YOURS", http.StatusForbidden)
+	// OpenedHitNotAtRank refuses a hit the search's record does not hold at its rank: no result of
+	// the hit's kind and id at its place in the answer's results plus the answer's offset.
+	OpenedHitNotAtRank = both("OPENED_HIT_NOT_AT_RANK", http.StatusConflict)
+	// SearchRecordsWindowOver24Hours refuses a read of the search records whose window is no window
+	// of at most 24 hours: from or to left out, or to more than 24 hours after from, so no read
+	// counts or scans more than one day of records.
+	SearchRecordsWindowOver24Hours = both("SEARCH_RECORDS_WINDOW_OVER_24_HOURS", http.StatusBadRequest)
 )
 
 // The codes the contracts package names for its clients, whose names are those constants, so a
@@ -744,8 +768,8 @@ var (
 	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
 	// CheckNotThisJobs refuses a check whose test part names another job than the run's.
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
-	// WorkflowNotShown refuses a check run whose job only the run's workflow file says, where
-	// GitHub refuses Dispatch that file for good, with its 403 or 404.
+	// WorkflowNotShown refuses a check run whose job only the workflow file the run's job ran says,
+	// where GitHub refuses Dispatch that file for good, with its 403 or 404.
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
 	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the
 	// read of the check run, the spec files or the workflow file: the result was not judged, and

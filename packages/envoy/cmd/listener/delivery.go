@@ -51,8 +51,8 @@ type listenerDeliveryHandlerConfig struct {
 	// no role message for a role's next holder and hands no kept lane over (keepForNextHolder,
 	// drainKeptRole, startKeptRoleSweep): the shared listeners' sweeps hand every lane over, a
 	// role held at the edge among them. It publishes a delivery exception only on a lane the
-	// grant holds (edgeGrant.publishesException). And it publishes no agent wake report, since
-	// the grant may not publish the wake topic (reportNoRecordWake).
+	// grant holds (edgeGrant.publishesException). It publishes no agent or followed-topic wake
+	// report, since the grant may not publish the wake topic (reportNoRecordWake, reportFollowedWakes).
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
 	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
@@ -75,6 +75,8 @@ type listenerDeliveryHandlerConfig struct {
 	roleForwards *roleForwarder
 	registry     *store.Registry
 	sessions     *session.SessionRegistry
+	// followedWakes is shared by this listener's handlers, including a durable rebind.
+	followedWakes *followedWakeMemo
 	// known is the known-session store a handover pass reads both sessions' last registrations
 	// from (handoverStands), the store listenerDeps.known is; nil on a listener with no store,
 	// whose handover passes copy nothing and end at their first judge, as on a store whose bucket
@@ -103,15 +105,21 @@ type listenerDeliveryHandlerConfig struct {
 	// Dispatch an expiry notice for a copy of its delivery of a post (bus.KeptCopyDispatchDelivery), so
 	// a reading that climbs says messages kept for roles go unread by any holder in their hour.
 	roleKeptExpired *metrics.Counter
+	// roleKeptExpiredUnaccounted counts the kept role copies a walk ended telling no one
+	// (envoy_role_kept_expired_unaccounted_total): a copy the listener kept whose publish named no
+	// source session (bus.KeptCopyUnanswered), owed no dead letter or expiry notice. The walk
+	// logs at ERROR when the copy ends at its hour, on a delivery-mode refusal, or at a
+	// terminal key conflict. An hour-end drop also increments roleKeptExpired.
+	roleKeptExpiredUnaccounted *metrics.Counter
 	// roleDeadLetters counts the dead letters a walk sent the sender of a kept copy it dropped
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.
 	roleDeadLetters *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
-	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, at the end of its hour, and a
-	// copy of Dispatch's delivery of a post, at the end of its hour or when the role's live holder
-	// does not take its delivery mode. It counts under the label result: stored for one the stream
+	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept and a copy of Dispatch's delivery
+	// of a post, each at the end of its hour or when the role's live holder does not take its
+	// delivery mode. It counts under the label result: stored for one the stream
 	// took, refused for one it refused for good, which is not sent again.
 	roleKeptExpiryNotices *metrics.Counter
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
@@ -219,7 +227,8 @@ type listenerDeliveryHandlerConfig struct {
 	// on it (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out
 	// on the machine's clock. Every other bound, pause and loop on this list then waits on that
 	// fake too, and ends only where the test moves it. A copy's age is measured on now, not on
-	// this clock.
+	// this clock. The one attempt (wakeReportAttempt) of the agent delivery's wake report
+	// (storeAgentWake) runs on it too.
 	clock clock.Clock
 	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
 	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the
@@ -593,15 +602,19 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 // currently holds the role), a direct agent subject, or the general interest fanout.
 //
 // cfg arrives by value, so every handler built from one config shares the set of agent messages
-// held back for the agent wait, and the guards one role's drains take, only because each field is
-// a pointer; a config without either is a programming error, refused here at construction rather
-// than at the first wait or the first drain.
+// held back for the agent wait, the guards one role's drains take, and the memo of the
+// followed-topic wakes the stream stored (followedWakeMemo), only because each field is a
+// pointer; a config without any of them is a programming error, refused here at construction
+// rather than at the first wait, the first drain or the first followed-topic wake.
 func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMessage) {
 	if cfg.deferredUnplaceable == nil {
 		panic("listener delivery handler built without its deferral set (deferredUnplaceable)")
 	}
 	if cfg.roleKeepDrains == nil {
 		panic("listener delivery handler built without its kept-lane drain guards (roleKeepDrains)")
+	}
+	if cfg.followedWakes == nil {
+		panic("listener delivery handler built without its followed-topic wake memo (followedWakes)")
 	}
 	return func(message deliveryMessage) {
 		var item contracts.Envelope
@@ -825,7 +838,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	})
 	if verdict.kind != forwardAllowed {
-		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines))
+		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(item.DedupeKey, sessionID)
@@ -865,14 +878,16 @@ var roleLaneRefusalLines = roleForwardRefusalLines{
 
 // refusedRoleForwardOutcome is what a forward to a role's holder that beforeForward refused is
 // owed, for either path that makes one: the role lane (roleTopicDelivery) and the kept lane's
-// drain (keptRoleForwardAllowed). An echo of the holder's own message is skipped and a copy it
-// already took is a dedupe, each counted and logged and neither reported to its sender; a payload
-// its delivery modes do not take, and one whose mode cannot be read, are failed, counted and
-// answered with the delivery_failed a stale holder is answered with. extra is what the path adds
-// to every line of its own, the drain's role among them.
-func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, extra ...slog.Attr) deliveryOutcome {
+// drain (keptRoleRefusalReport). An echo of the holder's own message is skipped and a copy it
+// already took is a dedupe, each counted and logged at INFO and neither reported to its sender; a
+// payload its delivery modes do not take, and one whose mode cannot be read, are failed, counted,
+// logged at failedLevel and answered with the delivery_failed a stale holder is answered with: the
+// lane logs them at WARN, and the drain at ERROR for a copy whose end tells no one
+// (keptRoleRefusalReport). extra is what the path adds to every line of its own, the drain's role
+// among them.
+func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, failedLevel slog.Level, extra ...slog.Attr) deliveryOutcome {
 	outcome := deliveryOutcome{sessionID: sessionID}
-	line, level, attrs := "", slog.LevelWarn, extra
+	line, level, attrs := "", failedLevel, extra
 	switch verdict.kind {
 	case forwardEcho:
 		line, level, outcome.metricStatus = lines.echo, slog.LevelInfo, "skipped"
@@ -952,8 +967,9 @@ const deliverySessionReadTimeout = 2 * time.Second
 // agent the Legion agent registry names, whose project answers, has the message handed to its
 // daemon with no wake, and any other session gets one wake report. That holds also when the
 // session's row names this listener, as a released Legion role's row does until the reaper
-// deletes it. A read of the record that did not answer sends the message back for the wait, and
-// the stream's last delivery decides it as one with no record (unreadAgentDelivery).
+// stops or deletes it. A stopped row names no listener and leaves the decision to the record.
+// A read of the record that did not answer sends the message back for the wait, and the stream's
+// last delivery decides it as one with no record (unreadAgentDelivery).
 func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	sessionID := agentSubjectSession(item.Topic)
 	if cfg.dedupeCache.Seen(item.DedupeKey, sessionID) {
@@ -1188,8 +1204,14 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 // the topic only through a topic its consumer filter leaves out, an earlier build's row, is no
 // recipient and is skipped with its WARN line (skipLeftOutInterest), where it would otherwise be
 // read as a session whose own consumer relays the message.
+// Before settling the message it waits for any followed-topic wake reports to be stored.
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
+	if reportFollowedWakes(cfg, message, item, items) {
+		cfg.messagesNAKed.Inc()
+		message.finalize(true)
+		return
+	}
 	if len(items) == 0 {
 		// No interests is no failure: listenerDeliveryHandler routes every role and agent topic
 		// elsewhere, so a fanout topic is never a control topic and owes no delivery exception,

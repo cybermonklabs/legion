@@ -36,6 +36,12 @@ export interface ActionsRun {
   readonly repository: string;
   /** The workflow file's path in the repository, as `.github/workflows/<name>.yaml`. */
   readonly workflow: string;
+  /** The `job_workflow_ref` of the job, `<owner>/<name>/<path>@<ref>`: the copy of the workflow
+   *  file the job is written in. Left out, it is the run's own workflow at its own ref, as for a
+   *  job written directly in the workflow the run entered through; a result entry's run names the
+   *  entry's workflow at the default branch, which the branch's workflow calls as a reusable
+   *  workflow. */
+  readonly jobWorkflowRef?: string;
   /** The ref the run was pushed to, as `refs/heads/<branch>`. */
   readonly ref: string;
   /** The commit the run tested, 40 lowercase hex characters. */
@@ -166,11 +172,14 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           repository: run.repository,
           repository_owner: owner,
           workflow_ref: workflowRef,
-          // A job written directly in its workflow, as each job here is, gets job_workflow_ref
-          // equal to workflow_ref (measured on real runs on 2026-11-16), though GitHub's OIDC
-          // reference describes the claim for a reusable workflow. The broker refuses a token
-          // without it.
-          job_workflow_ref: workflowRef,
+          // A job written directly in its workflow gets job_workflow_ref equal to workflow_ref
+          // (measured on real runs on 2026-11-16); a job of a reusable workflow gets that file at
+          // the ref it was called at (run.jobWorkflowRef), as a result entry's run is. The broker
+          // refuses a token without it.
+          job_workflow_ref: run.jobWorkflowRef ?? workflowRef,
+          // The commit of that file the job ran, which the broker requires of a result entry's
+          // run: here the run's own commit, the one commit setFile serves the file at.
+          job_workflow_sha: run.sha,
           ref: run.ref,
           ref_type: "branch",
           sha: run.sha,

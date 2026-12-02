@@ -149,6 +149,15 @@ func (p *liveProof) log() *slog.Logger {
 	return slog.New(slog.NewTextHandler(evidenceFile(p.t, path), &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
+// turnStartRecorded is whether the store holds a start of token's turn at or after since, the
+// moment a fake agent took just before it wrote that turn's agent_start. The store keeps
+// LastTurnStart to the microsecond, so since is read at that precision too: a start stamped in
+// the same microsecond is not taken for an earlier one. A read that fails answers false.
+func (p *liveProof) turnStartRecorded(token claim.Token, since time.Time) bool {
+	held, found, err := p.st.ReadClaim(context.Background(), token)
+	return err == nil && found && !held.LastTurnStart.Before(since.Truncate(time.Microsecond))
+}
+
 // evidenceFile opens path, a file of the run's evidence, to append to, and closes it when the test
 // ends: the daemon's own log, and the log of the Dispatch a driver starts beside it.
 func evidenceFile(t *testing.T, path string) *os.File {
@@ -219,7 +228,7 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	p.t.Helper()
 	payload, err := json.Marshal(map[string]string{
 		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": "merge-" + head, "head_sha": head, "base_ref": base, "head_ref": claim.IssueBranch(issue),
+		"merge_commit_sha": "merge-" + head, "head_sha": head, "base_ref": base, "head_ref": claim.IssueBranch(issue), "head_repo": liveRepo,
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {

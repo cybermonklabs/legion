@@ -168,6 +168,7 @@ const validCalls = {
   dispatch_project_update: { project: "CORE", proven_sessions: "off" },
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
+  dispatch_spec_source: specFor("dispatch_spec_source").example,
   dispatch_open_asks: {},
   dispatch_answers: {},
   dispatch_whoami: {},
@@ -294,6 +295,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_project_update",
       "dispatch_priorities",
       "dispatch_architecture_sync",
+      "dispatch_spec_source",
       "dispatch_open_asks",
       "dispatch_answers",
       "dispatch_whoami",
@@ -404,7 +406,8 @@ describe("dispatchToolSpecs", () => {
 
     // The key's length limits, and anchors that hold at the ends of the whole value rather than
     // of a line, are what keep the search URL short (the URL budget in `SEARCH_QUERY_MAX`'s doc
-    // comment, src/dispatch-tools.ts), and this copy of the pattern changes without a migration.
+    // comment, src/dispatch-tools-constants.ts), and this copy of the pattern changes without a
+    // migration.
     for (const project of [undefined, "", "AB", "K8S", "LEGION", "LEGSMOKE", "ABCDEFGHIJ"]) {
       expect(schema.safeParse({ query: "ok", project }).success).toBe(true);
     }
@@ -458,6 +461,36 @@ describe("dispatchToolSpecs", () => {
         refused.error?.issues.map((issue) => issue.message),
         JSON.stringify(repo)
       ).toEqual(["repo is not a repository: give it as owner/name, such as acme/infra."]);
+    }
+  });
+
+  // Each mode of the cross-field check takes its own valid call and refuses, by the check's one
+  // message, a field its mode does not take or a repository that is not owner/name.
+  test("dispatch_spec_source takes add, list and remove each with its own fields, refusing anything else by name", () => {
+    const schema = schemaFor("dispatch_spec_source");
+
+    for (const call of [
+      { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+      { action: "list", project: "CORE" },
+      { action: "remove", project: "CORE", repo: "acme/app" },
+    ]) {
+      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
+    }
+    for (const call of [
+      { action: "list", project: "CORE", repo: "acme/app" },
+      { action: "remove", project: "CORE", repo: "acme/app", branch: "main" },
+      { action: "add", project: "CORE", repo: "acme/app" },
+      { action: "add", project: "CORE", repo: "acme/app", branch: " " },
+      { action: "add", project: "CORE", repo: "acme", branch: "main" },
+      { action: "remove", project: "CORE", repo: "acme" },
+    ]) {
+      const refused = schema.safeParse(call);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(call)
+      ).toEqual([
+        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+      ]);
     }
   });
 
@@ -680,6 +713,7 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
+    expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
     const owner =
       "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs stored for checks of the spec files at commit.";
     expect(refusal({})).toEqual([owner]);
@@ -692,9 +726,16 @@ describe("dispatchToolSpecs", () => {
     ).toEqual([
       "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
-    expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1", json: true })).toEqual([
-      "With issue, the read takes at, brief and as_of alone, and this call also carries commit, check, json.",
-    ]);
+    expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
+    const issueWithProjectFields = { issue: "DSP-1", commit: project.commit, check: "p-1" };
+    const problems = refusal({ ...issueWithProjectFields, json: true });
+    expect(problems).toEqual(refusal(issueWithProjectFields));
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
+      expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
+    }
   });
 
   test("dispatch_send_to_agent takes a session, a body and one delivery mode, and nothing else", () => {
@@ -2156,8 +2197,8 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
 
   // Each row is the bounds a route holds a field to, one of each kind among them: a text's length,
   // a list's count of items and a number's value. An upper bound is a constant gen-go writes into
-  // Go for the handler that enforces it: one of dispatch-api-limits.ts, or SEARCH_QUERY_MAX of
-  // dispatch-tools.ts. A lower bound is the route's refusal of an empty value (1) or of a
+  // Go for the handler that enforces it: one of dispatch-api-constants.ts, or SEARCH_QUERY_MAX of
+  // dispatch-tools-constants.ts. A lower bound is the route's refusal of an empty value (1) or of a
   // one-character search (2). The field's generated Go states the same bounds, no looser and no
   // tighter.
   test.each([

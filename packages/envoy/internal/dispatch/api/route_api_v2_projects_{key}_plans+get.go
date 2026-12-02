@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/projects/{key}/plans"),
 		Description: "The finished issues of the project, those whose status is done and whose closed_at is set, " +
 			"newest close first, their close within from and to on closed_at, RFC3339, from inclusive and to exclusive " +
 			"(400 INVALID_QUERY when from is not before to): each {issue, title, closed_at, plan, ratings, " +
@@ -24,8 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Dispatch cannot count; failed_steps counts its step records of kind step that failed, and fixes its step " +
 			"records that name a fix_check, the runs that fixed a failed CI check; experiment and " +
 			"variant are the experiment a draw put the issue in and the variant it drew there, as the step records " +
-			"of its newest run name them, each null where they name none. It writes nothing, and a read-only token " +
-			"may call it. limit 1 to 200 (default 50) and offset. 404 " +
+			"of its newest run name them, each null where they name none. planned_or_rated=true keeps only an " +
+			"issue with a plan or at least one rating, and total then counts those alone. It writes nothing, and a " +
+			"read-only token may call it. limit 1 to 200 (default 50) and offset. 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  s.listProjectPlansV2,
 		Resource: "plans", Kind: kindCollection, TimeFields: []string{"closed_at"},

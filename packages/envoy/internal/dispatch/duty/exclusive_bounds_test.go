@@ -115,8 +115,6 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	waitForRelease(t, database, name)
 }
 
-// The lease take must refuse the pass when the fake reaches the take's deadline. The held write
-// never reaches Postgres, so another session can take the lease without waiting for cleanup.
 func TestExclusiveBoundsATakeThatGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -166,6 +164,61 @@ func TestExclusiveBoundsAnUnlockThatGetsNoAnswer(t *testing.T) {
 	requireLeaseDeadlineLog(t, &logs, "dispatch duty: free the lease")
 	requireConnections(t, leases, 0, 0, "a connection whose unlock reached its deadline must be destroyed")
 	waitForRelease(t, database, name)
+}
+
+// PeriodServed reads the period record under the bound Exclusive's own read of it runs under
+// (LeaseCallTimeout), on the caller's context: a woken loop's context has no deadline, and on a
+// half-open connection a read with none waits until TCP gives up, and the loop makes no pass and
+// no refresh meanwhile. Negative control: a read on the caller's context alone has no deadline.
+func TestPeriodServedBoundsItsRead(t *testing.T) {
+	t.Parallel()
+	var reader deadlineReader
+	if _, err := duty.PeriodServed(t.Context(), &reader, "period-served-bound", tickDue, time.Hour); err != nil {
+		t.Fatalf("PeriodServed: %v", err)
+	}
+	if latest := time.Now().Add(duty.LeaseCallTimeout); !reader.bounded || reader.deadline.After(latest) {
+		t.Fatalf("PeriodServed read the period under deadline %v (bounded %t), want one no later than %v", reader.deadline, reader.bounded, latest)
+	}
+}
+
+func TestPeriodServedReadsThePeriodExclusiveRecorded(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	const name, period = "period-served-record", time.Hour
+	if !duty.Exclusive(t.Context(), nil, leases, name, tickDue, period, func(context.Context) {}) {
+		t.Fatal("Exclusive served no period")
+	}
+	for _, row := range []struct {
+		name string
+		due  time.Time
+		want bool
+	}{
+		{"the period Exclusive recorded", tickDue, true},
+		{"the next period", tickDue.Add(period), false},
+	} {
+		served, err := duty.PeriodServed(t.Context(), database.Pool, name, row.due, period)
+		if err != nil || served != row.want {
+			t.Fatalf("PeriodServed for %s = %t, %v; want %t", row.name, served, err, row.want)
+		}
+	}
+}
+
+type deadlineReader struct {
+	deadline time.Time
+	bounded  bool
+}
+
+func (r *deadlineReader) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	r.deadline, r.bounded = ctx.Deadline()
+	return notServedRow{}
+}
+
+type notServedRow struct{}
+
+func (notServedRow) Scan(dest ...any) error {
+	*dest[0].(*bool) = false
+	return nil
 }
 
 func warmPeriodStatements(t *testing.T, ctx context.Context, fake *clocktest.Fake, leases *pgxpool.Pool, name string) {
@@ -267,8 +320,6 @@ func stallingLeasePool(t *testing.T, ctx context.Context, database *store.Store,
 	return leases, conn
 }
 
-// stallingConn withholds a write until pgx's context watcher sets a socket deadline or the
-// connection closes. Once broken, it never sends another byte.
 type stallingConn struct {
 	net.Conn
 	stall   atomic.Bool
