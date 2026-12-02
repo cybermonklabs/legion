@@ -85,22 +85,31 @@ issuer_url=$(await "$issuer_pid" "$work/issuer.log" 'the dev issuer URL' reporte
   'issuer listening url=(?<address>http://127\.0\.0\.1:[0-9]+)$' "$work/issuer.log")
 
 shared_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-env -i PATH="$PATH" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 \
-  ENVOY_API_TOKEN="$shared_token" ENVOY_OIDC_ISSUER="$issuer_url" ENVOY_OIDC_AUDIENCE="$audience" \
-  ENVOY_DISPATCH_PRINCIPAL="$dispatch_account" ENVOY_MACHINE_ID=fixture-listener NATS_URLS="nats://$nats_address" \
-  "$binaries/listener" >"$work/listener.log" 2>&1 &
+path=$PATH
+# The listener starts with only its own settings, as env -i would start it, but from a subshell
+# that exports them, so the shared token is in no process's arguments.
+(
+  while IFS= read -r name; do unset -v "$name" 2>/dev/null || true; done < <(compgen -e)
+  export PATH="$path" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 \
+    ENVOY_API_TOKEN="$shared_token" ENVOY_OIDC_ISSUER="$issuer_url" ENVOY_OIDC_AUDIENCE="$audience" \
+    ENVOY_DISPATCH_PRINCIPAL="$dispatch_account" ENVOY_MACHINE_ID=fixture-listener NATS_URLS="nats://$nats_address"
+  exec "$binaries/listener"
+) >"$work/listener.log" 2>&1 &
 listener_pid=$!
 listener_addr=$(await "$listener_pid" "$work/listener.log" 'the listener address' listener_address "$work/listener.log")
 listener_url="http://$listener_addr"
 await "$listener_pid" "$work/listener.log" 'the listener ready to serve /v1' ready "$listener_url" >/dev/null
-dispatch_token=$(<"$work/dispatch.token")
+# Each request reads its bearer from a header file in this run's own directory (curl -H @file), so
+# neither token is in a command line; printf is a shell builtin and starts no process.
+printf 'Authorization: Bearer %s\n' "$shared_token" >"$work/shared.header"
+printf 'Authorization: Bearer %s\n' "$(<"$work/dispatch.token")" >"$work/dispatch.header"
 
 # register writes a session's topics through the same consumer registration route as clients.
 register() {
   local session=$1 body
   shift
   body=$(jq -cn --arg id "$session" '{session_id:$id, topics:$ARGS.positional, delivery:{consumer:true, epoch:"capture"}}' --args "$@")
-  curl -q -fsS --noproxy '*' --max-time 10 -H "Authorization: Bearer $shared_token" -H 'Content-Type: application/json' \
+  curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" -H 'Content-Type: application/json' \
     --data "$body" "$listener_url/v1/interests/subscribe" >/dev/null || fail "register $session"
 }
 
@@ -115,32 +124,32 @@ register "$A" "$a_topic" 'notifications.team.fixture-a.>'
 register "$B" "$b_topic"
 register "$C" 'notifications.team.fixture-c.>'
 
-curl -q -fsS --noproxy '*' --max-time 10 -H "Authorization: Bearer $shared_token" \
+curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
   "$listener_url/v1/sessions?ids=$A,$B" -o "$work/sessions-by-ids.json" || fail 'capture sessions-by-ids.json'
 jq -e --arg a "$A" --arg b "$B" 'map(.session_id) | sort == [$a, $b]' "$work/sessions-by-ids.json" >/dev/null \
   || fail "sessions-by-ids.json: expected exactly $A and $B"
 
-curl -q -fsS --noproxy '*' --max-time 10 -H "Authorization: Bearer $shared_token" \
+curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
   "$listener_url/v1/interests/?topic=$subject" -o "$work/interests-by-topic.json" || fail 'capture interests-by-topic.json'
 jq -e --arg a "$A" --arg b "$B" --arg at "$a_topic" --arg bt "$b_topic" \
   'map([.session_id, .topics]) | sort == [[$a, [$at]], [$b, [$bt]]]' "$work/interests-by-topic.json" >/dev/null \
   || fail "interests-by-topic.json: expected exactly $A and $B with only their matching topics"
 
-curl -q -fsS --noproxy '*' --max-time 10 -H "Authorization: Bearer $shared_token" \
+curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
   "$listener_url/v1/interests/$A?topic=$subject" -o "$work/interest-of-session-by-topic.json" || fail 'capture interest-of-session-by-topic.json'
 jq -e --arg a "$A" --arg topic "$a_topic" '.session_id == $a and .topics == [$topic]' \
   "$work/interest-of-session-by-topic.json" >/dev/null || fail "interest-of-session-by-topic.json: expected $A with only $a_topic"
 
 publish='{"topic":"notifications.role.fixture-vacant","message":"For the next fixture role holder","source":"dispatch","idempotency_key":"fixture-keep","keep_for":"3h"}'
 captured_at=$(jq -n 'now * 1000 | floor')
-kept=$(curl -q -fsS --noproxy '*' --max-time 10 -H "Authorization: Bearer $dispatch_token" -H 'Content-Type: application/json' \
+kept=$(curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/dispatch.header" -H 'Content-Type: application/json' \
   --data "$publish" "$listener_url/v1/messages/publish" -o "$work/publish-kept-for.json" -w '%{http_code}') || fail "publish-kept-for.json: expected 202, got $kept"
 [[ "$kept" == 202 ]] || fail "publish-kept-for.json: expected 202, got $kept"
 jq -e --argjson at "$captured_at" '.kept == true and ((.kept_until - $at) | . >= 10740000 and . <= 10860000)' \
   "$work/publish-kept-for.json" >/dev/null || fail 'publish-kept-for.json: expected kept_until between 2h59m and 3h01m after capture'
 
 # --fail-with-body preserves the expected HTTP error's JSON, unlike -f.
-refused=$(curl -q -sS --fail-with-body --noproxy '*' --max-time 10 -H "Authorization: Bearer $shared_token" -H 'Content-Type: application/json' \
+refused=$(curl -q -sS --fail-with-body --noproxy '*' --max-time 10 -H @"$work/shared.header" -H 'Content-Type: application/json' \
   --data "$publish" "$listener_url/v1/messages/publish" -o "$work/publish-kept-for-refused.json" -w '%{http_code}') \
   || [[ $? == 22 ]] || fail 'capture publish-kept-for-refused.json'
 [[ "$refused" == 403 ]] || fail "publish-kept-for-refused.json: expected 403, got $refused"

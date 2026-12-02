@@ -1,1 +1,18 @@
-[{"session_id":"ses_fixture_a","machine_id":"fixture-listener","dir":"","topics":["notifications.dispatch.issue.T-1.\u003e"],"updated_at":1796183433328,"last_seen":1796183433329},{"session_id":"ses_fixture_b","machine_id":"fixture-listener","dir":"","topics":["notifications.dispatch.issue.*.marker"],"updated_at":1796183433360,"last_seen":1796183433360}]
+[
+  {
+    "session_id": "ses_fixture_a",
+    "machine_id": "fixture-listener",
+    "dir": "",
+    "topics": ["notifications.dispatch.issue.T-1.\u003e"],
+    "updated_at": 1796183433328,
+    "last_seen": 1796183433329
+  },
+  {
+    "session_id": "ses_fixture_b",
+    "machine_id": "fixture-listener",
+    "dir": "",
+    "topics": ["notifications.dispatch.issue.*.marker"],
+    "updated_at": 1796183433360,
+    "last_seen": 1796183433360
+  }
+]
