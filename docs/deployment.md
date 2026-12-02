@@ -395,7 +395,7 @@ on the issue's repository; a marker a person set, or one a renamed remote carrie
 In a pod, the sweep that knives runs after each write to a fork's shared ledger (`knives ledger
 sweep`) pushes this machine's own ref, `refs/knives/<machine>`, to the fork's ledger repository
 with plain git, from a directory that is no clone. The git configuration entries every role is
-given (`gitConfigPairs`, [Anatomy of a Sandbox pod](kubernetes.md#anatomy-of-a-sandbox-pod)) name
+given (`sandbox.GitConfigPairs`, [Anatomy of a Sandbox pod](kubernetes.md#anatomy-of-a-sandbox-pod)) name
 `!legion git-credential` there too, so it answers that push as it answers the shared clone's, and
 no person's token is used.
 

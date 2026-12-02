@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // controllerSpec is the launch of the project's controller the daemon launches itself
@@ -38,8 +37,7 @@ func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
 // issue key a tree pane stamps its commits with, and the empty Slack channel list the plugin
 // requires of a daemon-launched controller in place of the workspace: exactly the runtime's own
 // names for a tree pane, less those four, plus the controller's two (controllerOwned) and the
-// composed ones, which every pane carries (composed), so a spec can override none of them. The
-// deployment names a GitHub base other than the default, so the pane is told that one too.
+// composed ones, which every pane carries (composed), so a spec can override none of them.
 func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	spec := controllerSpec(t, "omp")
 	spec.Env = nil
@@ -48,7 +46,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: runtime.GHConfigDir("/state", spec.Claim), GHDefault: "acme", GH: "/usr/bin/gh",
-		LeakCheckManifestSHA256: strings.Repeat("5e", 32), GitHubURL: workspace.MustParseGitHubURL("http://github.com"),
+		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
 	}
 	pairs := panePairs(spec, in, secretFiles("/state", spec))
 	told := map[string]string{}

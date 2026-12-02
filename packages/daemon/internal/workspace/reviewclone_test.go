@@ -657,7 +657,7 @@ printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 `)
 	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
 	run := NewRunnerIn(env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
-	base := MustParseGitHubURL("http://github.com")
+	base := HTTPGitHub
 
 	// The branch moves at GitHub, and the shared clone does not fetch it.
 	second := f.commit(t, "base\nfirst\nsecond\n")

@@ -109,10 +109,6 @@ type outbox struct {
 	// is shared, and another project's rows are another daemon's.
 	dispatchProject string
 	stateDir        string
-	// githubURL is the deployment's GitHub base (config.Config.GitHubURL, `github_url`): what a
-	// tmux provision clones and fetches from and scopes the shared clone's helper to
-	// (workspace.Request.GitHubURL).
-	githubURL workspace.GitHubBase
 	// gatedSteps are the design-gate steps the project gates (gates.design), which a root
 	// architect's catch-up this runner delivers states (readNoticeTree, workflow.TreeCatchUp; a
 	// child's catch-up states none), whose standing gate a root's facts read
@@ -4987,8 +4983,8 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
 	if err := r.provisionReview(ctx, workspace.ReviewRequest{
-		Clone: located.Clone, Dir: dir, Repo: repo, GitHubURL: r.githubURL, Issue: key, DefaultBranch: defaultBranch, Head: head,
-		Origin:    workspace.OriginWithToken(r.githubURL.RepositoryURL(repo), mint, r.stateDir),
+		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
+		Origin:    workspace.OriginWithToken(workspace.GitHubBase{}.RepositoryURL(repo), mint, r.stateDir),
 		StoreLock: store, CheckoutSlot: r.provisions.slot,
 		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
 	}); err != nil {
@@ -5080,7 +5076,6 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	defer releaseStore()
 	if _, err := r.provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
-		GitHubURL:    r.githubURL,
 		Source:       workspace.FromGitHub(mint, r.stateDir),
 		Log:          func(line string) { r.log.Warn("provisioning: "+line, "issue", key) },
 		StoreLock:    store,

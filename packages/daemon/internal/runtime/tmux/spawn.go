@@ -74,10 +74,6 @@ var runtimeOwned = map[string]bool{
 	// The deployment's manifest digest (Options.LeakCheckManifestSHA256), told where the deployment names a shared
 	// leak check: the daemon's setting alone, so no operator's pane variable and no spec moves it.
 	leakguard.CheckerVar: true,
-	// The deployment's GitHub base (Options.GitHubURL), told where the deployment sets one: the
-	// daemon's setting alone, since an operator's pane variable or a spec naming another base would
-	// send every git credential of the pane there.
-	workspace.GitHubURLVar: true,
 }
 
 // controllerOwned are the variables a controller pane is told in place of a tree pane's
@@ -276,10 +272,6 @@ type PaneInputs struct {
 	// public write with the setup error naming the check; told neither, it refuses none for the
 	// check's absence.
 	LeakCheck, LeakCheckManifestSHA256 string
-	// GitHubURL is the deployment's GitHub base (Options.GitHubURL), the pane's
-	// workspace.GitHubURLVar where it is not GitHub's own; a pane under GitHub's own base is told
-	// no such variable.
-	GitHubURL workspace.GitHubBase
 }
 
 // panePairs are a pane's -e pairs, in one order: the variables every Legion pane is told (the
@@ -300,8 +292,7 @@ type PaneInputs struct {
 // settings overlay at all — empty where none of the three names one), the
 // four XDG base directories under `<state_dir>/home`, PUBLIC_LEAK_CHECK where the daemon
 // resolved a shared public leak check on its own machine (LeakCheck) and nothing where it
-// resolved none, the deployment's manifest digest where it names one (LeakCheckManifestSHA256),
-// the deployment's GitHub base where it is not GitHub's own (GitHubURL), the operator's
+// resolved none, the deployment's manifest digest where it names one (LeakCheckManifestSHA256), the operator's
 // pane variables sorted, less the composed one (composed), then
 // OTEL_RESOURCE_ATTRIBUTES itself, the operator's own spend attributes with this launch's issue
 // and role written after them (runtime.SpendResourceAttributes), so a pane's attributes name the
@@ -370,9 +361,6 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	}
 	if in.LeakCheckManifestSHA256 != "" {
 		add(leakguard.CheckerVar, in.LeakCheckManifestSHA256)
-	}
-	if !in.GitHubURL.IsZero() {
-		add(workspace.GitHubURLVar, in.GitHubURL.URL())
 	}
 	for _, name := range sortedKeys(in.OperatorEnv) {
 		if !composed[name] {
@@ -711,7 +699,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: r.roleConfigFiles[spec.Role],
-		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256, GitHubURL: r.githubURL,
+		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 	}, files)
 	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
 }

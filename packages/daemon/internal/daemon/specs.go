@@ -41,9 +41,6 @@ var _ supervise.Specs = specs{}
 type specs struct {
 	stateDir string
 	project  string
-	// github is the deployment's GitHub base (config.Config.GitHubURL), whose credential settings
-	// the reviewer's git is told (reviewerGit).
-	github workspace.GitHubBase
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
 	// configuration names none, and copies every copy of an instructions file, which SpawnSpec
 	// reads again before it builds a launch (instructionsCopies.refresh), so an edited file
@@ -362,7 +359,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // PATH that is otherwise the daemon's own — the PATH every pane inherits, which the runtime then
 // puts its launcher directory in front of, so the launcher's git wrapper hands each command on to
 // the shim — no global or system configuration, and the GIT_CONFIG pairs every pod's role carries
-// (sandbox.GitConfigPairs, for the deployment's GitHub base), then the fsmonitor off and the hooks at /dev/null
+// (sandbox.GitConfigPairs), then the fsmonitor off and the hooks at /dev/null
 // (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are there for
 // `legion gh`, which hands the git gh runs only a caller's pairs that are one of those
 // (cmd/legion's ghChildGitConfig): they hold that git's fsmonitor off and its hooks at /dev/null
@@ -378,7 +375,7 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	if err != nil {
 		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
 	}
-	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs(s.github)), nil
+	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs(workspace.GitHubBase{})), nil
 }
 
 // reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now

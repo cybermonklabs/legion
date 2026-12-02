@@ -14,8 +14,8 @@ import (
 // The deployment's GitHub base reaches each process of a pod that reaches GitHub by the route that
 // hands it its other settings: an issue pod's workspace-init and a repository cache pod's process
 // are given --github-url, and a role is told LEGION_GITHUB_URL beside git credential settings
-// scoped to the base. A runtime under GitHub's own base, whether it was given no URL or GitHub's
-// own, adds none of them, and a role's GIT_CONFIG keys name https://github.com.
+// scoped to the base. A runtime under GitHub's own base adds none of them, and a role's GIT_CONFIG
+// keys name https://github.com.
 func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
@@ -25,8 +25,7 @@ func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 		told string
 	}{
 		{name: "no base", base: workspace.GitHubBase{}, told: ""},
-		{name: "GitHub's own URL", base: workspace.MustParseGitHubURL("https://github.com"), told: ""},
-		{name: "a base", base: workspace.MustParseGitHubURL("http://github.com"), told: "http://github.com"},
+		{name: "a base", base: workspace.HTTPGitHub, told: "http://github.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -38,7 +37,7 @@ func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 			}
 			var flag []string
 			if tc.told != "" {
-				flag = []string{"--github-url", tc.told}
+				flag = []string{workspace.GitHubURLFlag, tc.told}
 			}
 
 			init := containerNamed(t, podOf(t, r, workerSpec(t)), initContainer)

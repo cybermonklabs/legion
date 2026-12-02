@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // One window per issue, named for it; a key too long for a window name keeps a prefix and a hash
@@ -482,7 +481,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
-		LeakCheckManifestSHA256: strings.Repeat("5e", 32), GitHubURL: workspace.MustParseGitHubURL("http://github.com"),
+		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
 	}
 	owned := maps.Clone(runtimeOwned)
 	maps.Copy(owned, composed)
@@ -541,33 +540,6 @@ func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
 				t.Errorf("the pane was told %s %q, want %q", leakguard.CheckerVar, told, tc.want)
 			}
 		})
-	}
-}
-
-// A pane is told the deployment's GitHub base (workspace.GitHubURLVar) exactly where it is not
-// GitHub's own, once and with the base's own URL, which its `legion git-credential` and `legion
-// gh` read. A pane under GitHub's own base is told nothing of it: its pairs are those of a pane
-// under another base less the base's, pair for pair.
-func TestAPaneIsToldTheGitHubBaseOnlyWhereTheDeploymentSetsOne(t *testing.T) {
-	spec := testSpec()
-	plain := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43"}
-	based := plain
-	based.GitHubURL = workspace.MustParseGitHubURL("http://github.com")
-	without := panePairs(spec, plain, secretFiles("/state", spec))
-	with := panePairs(spec, based, secretFiles("/state", spec))
-	var told []string
-	at := -1
-	for i, pair := range with {
-		if value, ok := strings.CutPrefix(pair, workspace.GitHubURLVar+"="); ok {
-			told, at = append(told, value), i
-		}
-	}
-	if !slices.Equal(told, []string{"http://github.com"}) {
-		t.Fatalf("a pane under a base was told %s %q, want it once as http://github.com", workspace.GitHubURLVar, told)
-	}
-	// The pair is one -e and its NAME=value; the pane under no base carries every other pair as is.
-	if rest := slices.Concat(with[:at-1], with[at+1:]); with[at-1] != "-e" || !slices.Equal(rest, without) {
-		t.Errorf("a pane under no base is told %q, want a pane under a base's pairs less the base's, %q", without, rest)
 	}
 }
 

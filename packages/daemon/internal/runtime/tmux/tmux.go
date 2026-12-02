@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
@@ -149,10 +148,6 @@ type Options struct {
 	// deployment that runs no shared leak check, whose panes are told nothing of it and refuse no
 	// write for its absence.
 	LeakCheckManifestSHA256 string
-	// GitHubURL is the deployment's GitHub base (config's github_url), which every pane is told as
-	// workspace.GitHubURLVar (panePairs) where it is not GitHub's own, so its `legion
-	// git-credential` and `legion gh` reach the base its shared clone names.
-	GitHubURL workspace.GitHubBase
 	// ExperimentVariants is every arm of every experiment the project declares
 	// (config.Project.ExperimentsDeclared), in the order the file declares the experiments and,
 	// within one experiment, the order it declares the arms. A pane names the overlays of the
@@ -240,8 +235,6 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
-	// githubURL is Options.GitHubURL, the base every pane is told.
-	githubURL workspace.GitHubBase
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.
@@ -399,7 +392,6 @@ func New(opts Options) (*Runtime, error) {
 		roleConfigFiles:         opts.RoleConfigFiles,
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
-		githubURL:               opts.GitHubURL,
 		readProc:                os.ReadFile,
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},

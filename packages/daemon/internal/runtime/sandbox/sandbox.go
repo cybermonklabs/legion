@@ -559,7 +559,7 @@ func (r *Runtime) githubFlag() []string {
 	if r.github.IsZero() {
 		return nil
 	}
-	return []string{"--github-url", r.github.URL()}
+	return []string{workspace.GitHubURLFlag, r.github.URL()}
 }
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the

@@ -1000,26 +1000,17 @@ func (b GitHubBase) CredentialPairs() [][2]string {
 	}
 }
 
-// ConfigureRepositoryCredential brings the shared clone of repository to the GitHub base github and
-// to GitHubCredentialHelper, and reports whether it wrote anything: its origin, where it names
-// repository's URL under another base (configureRepositoryOrigin), then its helper and its
-// credential.useHttpPath (configureRepositoryCredential), the helper for the base among them. The
-// daemon runs it at every boot over a clone an earlier daemon provisioned, whose helper may still
-// name that daemon's (`legion credential`, or `gh auth git-credential`, which answers every
-// repository from one owner's files), so a pane's git answers from the owner's gh files as a clone
-// provisioned now does, and whose origin may name the base that daemon ran under, so a pane's git
-// reaches the base its helper answers. A clone whose origin moved has its helper written too. A
-// clone whose origin is current, whose two helper keys already end in GitHubCredentialHelper and
-// whose useHttpPath is true is left as it is, so the ordinary boot runs one read of origin and one
-// per key rather than six writes, and logs no rewrite.
-func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir string, repository ghrepo.Repository, github GitHubBase) (bool, error) {
-	moved, err := configureRepositoryOrigin(ctx, run, cloneDir, repository, github)
-	if err != nil {
-		return false, err
-	}
-	if moved {
-		return true, configureRepositoryCredential(ctx, run, cloneDir, GitHubCredentialHelper, github)
-	}
+// ConfigureRepositoryCredential brings the shared clone's helper to GitHubCredentialHelper and its
+// credential.useHttpPath to true (configureRepositoryCredential) and reports whether it wrote
+// anything: the daemon runs it at every boot over a clone an earlier daemon provisioned, whose
+// helper may still name that daemon's (`legion credential`, or `gh auth git-credential`, which
+// answers every repository from one owner's files), so a pane's git answers from the owner's gh
+// files as a clone provisioned now does. github is the GitHub base the helper is scoped to: the
+// boot gives GitHub's own, the one base the tmux runtime takes (internal/config's github_url). A
+// clone whose two helper keys already end in GitHubCredentialHelper and whose useHttpPath is true
+// is left as it is, so the ordinary boot runs one read per key rather than six writes, and logs no
+// rewrite.
+func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir string, github GitHubBase) (bool, error) {
 	gitDir := cloneDir + "/.git"
 	current := true
 	for _, check := range []struct{ key, want string }{

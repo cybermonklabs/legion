@@ -85,7 +85,7 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	defaultBranch := cmd.Flags().String("default-branch", "", "the repository's default branch as GitHub names it, where an issue with no branch starts (required)")
 	root := cmd.Flags().String("root", "/legion", "issue volume root directory")
 	credentialHelper := cmd.Flags().String("credential-helper", "", "git credential helper written into the clone's config (required)")
-	githubURL := cmd.Flags().String("github-url", "", "the GitHub base the clone is filled from and its helper is scoped to, the daemon's github_url (empty is "+workspace.DefaultGitHubURL+")")
+	githubURL := cmd.Flags().String(strings.TrimPrefix(workspace.GitHubURLFlag, "--"), "", "the GitHub base the clone is filled from and its helper is scoped to, the daemon's github_url (empty is "+workspace.DefaultGitHubURL+")")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
 		return issuePodInitExit(cmd, workspaceInit(ctx, ws, provisionFlags{
@@ -203,7 +203,7 @@ func provisionInputs(ws workspaceProcess, flags provisionFlags) (provisionInput,
 		return provisionInput{}, fmt.Errorf("--default-branch is required: %s", workspaceProvisionUsage)
 	}
 	inputs := provisionInput{repository: repository, cacheURL: ws.getenv(cacheURLEnv)}
-	if inputs.githubURL, err = workspace.ParseOptionalGitHubURL("--github-url", flags.githubURL); err != nil {
+	if inputs.githubURL, err = workspace.ParseOptionalGitHubURL(workspace.GitHubURLFlag, flags.githubURL); err != nil {
 		return provisionInput{}, err
 	}
 	if inputs.cacheURL != "" {

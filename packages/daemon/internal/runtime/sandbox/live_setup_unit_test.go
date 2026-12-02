@@ -1206,7 +1206,7 @@ func (r *setupRig) poisons() map[string]map[string]string {
 func (r *setupRig) configuredClone() string {
 	r.t.Helper()
 	clone := r.plainClone()
-	if _, err := workspace.ConfigureRepositoryCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone, setupRigRepository(r.t), r.base); err != nil {
+	if _, err := workspace.ConfigureRepositoryCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone, r.base); err != nil {
 		r.t.Fatalf("configure repository credential: %v", err)
 	}
 	return clone

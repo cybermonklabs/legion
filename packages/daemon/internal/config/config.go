@@ -187,11 +187,9 @@ type Config struct {
 
 	// GitHubURL is the deployment's GitHub base (`github_url`, readGitHubURL): where every
 	// provision, fetch and clone remote Legion makes, every clone's credential helper scope and
-	// every role's git credential settings reach GitHub, in either runtime, a tmux shared clone made
-	// under the other base included (workspace.ConfigureRepositoryCredential); under a base other
-	// than GitHub's own the git settings a role is told also take GitHub's own URLs to it
-	// (sandbox.GitConfigPairs). A deployment whose file names no key, or names GitHub's own URL,
-	// hands its pods and panes nothing.
+	// every role's git settings (sandbox.GitConfigPairs) reach GitHub. Only runtime: kubernetes
+	// takes a base other than GitHub's own; the loader refuses one under tmux. A deployment whose
+	// file names no key, or names GitHub's own URL, hands its pods nothing.
 	GitHubURL workspace.GitHubBase
 
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
@@ -1642,6 +1640,10 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	if file.GitHubURL != nil {
 		cfg.GitHubURL = *file.GitHubURL
+	}
+	if !cfg.GitHubURL.IsZero() && cfg.Runtime.Name != "kubernetes" {
+		return Config{}, fmt.Errorf("github_url %s is refused under runtime %s: the daemon gives a base to the git of each role of a Kubernetes pod and to nothing a tmux pane runs, whose git reads the host's own configuration, so under tmux only GitHub's own base, %s, is honoured; take github_url out, or run under runtime kubernetes",
+			cfg.GitHubURL.URL(), cfg.Runtime.Name, workspace.DefaultGitHubURL)
 	}
 
 	if err := resolveStage2(file, configDir, &cfg); err != nil {

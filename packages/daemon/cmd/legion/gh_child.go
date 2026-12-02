@@ -173,12 +173,8 @@ var ghForcedGitConfig = [][2]string{
 
 // ghChildGitConfig is the GIT_CONFIG_COUNT block the git gh runs reads, as it reads `-c`: of the
 // caller's GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs, only those that are one of the pairs the
-// runtime itself sets for the GitHub base the caller is told (sandbox.GitConfigPairs: the base's
-// credential helper reset and set to `legion git-credential`, useHttpPath, core.fsmonitor,
-// core.hooksPath, the four pack settings of workspace.PackWindowConfig, and under a base other than
-// GitHub's own the base's url.<base>/.insteadOf of https://github.com/, which takes the
-// https://github.com/<owner>/<repo> gh clones whatever the base to the base), key and value alike,
-// in the caller's order, then ghForcedGitConfig. Any other pair the caller names (an http.proxy, an
+// runtime itself sets for the GitHub base the caller is told (sandbox.GitConfigPairs), key and
+// value alike, in the caller's order, then ghForcedGitConfig. Any other pair the caller names (an http.proxy, an
 // http.sslCAInfo, an http.sslVerify, another url.<base>.insteadOf, an include.path, another
 // credential helper, a core.sshCommand or core.gitProxy) is dropped, whatever its case or URL
 // scope. A count that is no count, and a pair with a half missing, are dropped too, and so is

@@ -16,27 +16,34 @@ const DefaultGitHubURL = "https://github.com"
 
 // GitHubURLVar is the variable a role process is told the deployment's github_url in, where the
 // deployment's base is not GitHub's own: a Kubernetes role's environment
-// (internal/runtime/sandbox's mainEnvironment) and a tmux pane's (internal/runtime/tmux). The
-// `legion` processes a role runs that hand git its GitHub credential read it there
-// (GitHubURLOrDefault): `legion git-credential`, which answers the base's protocol and host,
-// `legion gh`, which hands the git gh runs the credential settings of the base, and the leak
-// guard's read of a push's destination, which carries those settings on its command line. A role
-// told nothing reaches DefaultGitHubURL. The leak guard's read with no credential always reaches
-// DefaultGitHubURL.
+// (internal/runtime/sandbox's mainEnvironment), since only runtime: kubernetes takes a base other
+// than GitHub's own (internal/config's github_url). The `legion` processes a role runs that hand
+// git its GitHub credential read it there (GitHubURLOrDefault): `legion git-credential`, which
+// answers the base's protocol and host, `legion gh`, which hands the git gh runs the credential
+// settings of the base, and the leak guard's read of a push's destination, which carries those
+// settings on its command line. A role told nothing reaches DefaultGitHubURL. The leak guard's
+// read with no credential always reaches DefaultGitHubURL.
 const GitHubURLVar = "LEGION_GITHUB_URL"
 
+// GitHubURLFlag is the flag `legion workspace-init provision` and `legion workspace-init cache`
+// read the GitHub base from, which the Sandbox runtime gives an issue pod's workspace-init and a
+// repository cache's process where the deployment's base is not GitHub's own.
+const GitHubURLFlag = "--github-url"
+
 // GitHubBase is a GitHub base: the scheme and host where every provision, fetch and clone remote
-// Legion makes, every clone's credential helper scope and every role's git credential settings
-// reach GitHub; under a base other than GitHub's own, the git settings a role is told also take
-// GitHub's own URLs to the base (internal/runtime/sandbox's GitConfigPairs), so a clone a role
-// makes of one reaches it too. Its zero value is GitHub's own, DefaultGitHubURL, which a
-// deployment that sets no github_url, and one that sets that URL, both hold; ParseGitHubURL reads
-// every other base from text. Only the two bases ParseGitHubURL answers can be held, so a holder
-// never reads one again.
+// Legion makes, every clone's credential helper scope and every role's git settings
+// (internal/runtime/sandbox's GitConfigPairs) reach GitHub. It holds one of two values: its zero
+// value, GitHub's own, DefaultGitHubURL, which a deployment that sets no github_url, and one that
+// sets that URL, both hold; and HTTPGitHub. ParseGitHubURL reads either from text, and no other
+// value can be held, so a holder never reads one again.
 type GitHubBase struct {
 	// url is the base's URL, empty for GitHub's own.
 	url string
 }
+
+// HTTPGitHub is the base http://github.com, the one a cluster whose stand-in answers github.com
+// over plain HTTP names.
+var HTTPGitHub = GitHubBase{url: "http://github.com"}
 
 // ParseGitHubURL reads value as a GitHub base URL, what naming where it came from (a key, a flag or
 // a variable): an absolute http or https URL whose host is github.com, with no port, user info,
@@ -80,11 +87,10 @@ func ParseGitHubURL(what, value string) (GitHubBase, error) {
 	case parsed.Path != "" || parsed.RawPath != "":
 		return GitHubBase{}, fmt.Errorf("%s names a path, and a base is a scheme and a host alone: `legion git-credential` reads a repository's owner from the first segment of its path", what)
 	}
-	base := parsed.Scheme + "://" + strings.ToLower(parsed.Host)
-	if base == DefaultGitHubURL {
+	if parsed.Scheme == "https" {
 		return GitHubBase{}, nil
 	}
-	return GitHubBase{url: base}, nil
+	return HTTPGitHub, nil
 }
 
 // ParseOptionalGitHubURL is ParseGitHubURL for an input whose absence is GitHub's own base: the
@@ -94,17 +100,6 @@ func ParseOptionalGitHubURL(what, value string) (GitHubBase, error) {
 		return GitHubBase{}, nil
 	}
 	return ParseGitHubURL(what, value)
-}
-
-// MustParseGitHubURL is ParseGitHubURL of a base the caller wrote as a literal, a test's fixture or
-// a list of both bases (internal/runtime/sandbox's runtimeOwned): it panics on one ParseGitHubURL
-// refuses.
-func MustParseGitHubURL(value string) GitHubBase {
-	base, err := ParseGitHubURL("base", value)
-	if err != nil {
-		panic(err)
-	}
-	return base
 }
 
 // GitHubURLOrDefault is the GitHub base getenv names in GitHubURLVar as ParseGitHubURL reads it,

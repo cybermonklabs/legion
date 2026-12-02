@@ -592,7 +592,7 @@ func templateRebased(s *sandbox, flag []string) bool {
 			continue
 		}
 		var told []string
-		if i := slices.Index(c.Command, "--github-url"); i >= 0 {
+		if i := slices.Index(c.Command, workspace.GitHubURLFlag); i >= 0 {
 			told = c.Command[i:min(i+2, len(c.Command))]
 		}
 		return !slices.Equal(told, flag)

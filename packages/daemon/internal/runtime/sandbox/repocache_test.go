@@ -1763,13 +1763,13 @@ func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *te
 func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateReachesAnotherGitHubBase(t *testing.T) {
 	t.Parallel()
 	name := CacheSandboxName(testProject, cacheRepo)
-	own, plain := workspace.GitHubBase{}, workspace.MustParseGitHubURL("http://github.com")
+	own, plain := workspace.GitHubBase{}, workspace.HTTPGitHub
 	under := func(base workspace.GitHubBase) func(*Options) { return func(o *Options) { o.GitHubURL = base } }
 	// told is the base spec's cache container is told: the value of its --github-url, "" for none.
 	told := func(t *testing.T, spec corev1.PodSpec) string {
 		t.Helper()
 		command := containerNamed(t, spec, cacheContainer).Command
-		if i := slices.Index(command, "--github-url"); i >= 0 && i+1 < len(command) {
+		if i := slices.Index(command, workspace.GitHubURLFlag); i >= 0 && i+1 < len(command) {
 			return command[i+1]
 		}
 		return ""

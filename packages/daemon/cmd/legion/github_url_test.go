@@ -61,7 +61,7 @@ func TestGitCredentialAnswersTheGitHubBaseItIsTold(t *testing.T) {
 // runs.
 func TestGhsGitFollowsTheGitHubBase(t *testing.T) {
 	t.Parallel()
-	base := workspace.MustParseGitHubURL("http://github.com")
+	base := workspace.HTTPGitHub
 	told := gitConfigEnviron(sandbox.GitConfigPairs(base))
 	caller := append([]string{"PATH=/usr/bin", workspace.GitHubURLVar + "=" + base.URL()}, told...)
 	if got, want := gitConfigPairsOf(t, ghChildGitConfig(caller)), append(sandbox.GitConfigPairs(base), ghForcedGitConfig...); !slices.Equal(got, want) {
@@ -102,7 +102,7 @@ func TestGhsGitFollowsTheGitHubBase(t *testing.T) {
 // plain-HTTP listener. Nothing reaches GitHub over https: that proxy refuses every connection.
 func TestGhsGitClonesAGitHubHTTPSURLAtTheHTTPBase(t *testing.T) {
 	t.Parallel()
-	base := workspace.MustParseGitHubURL("http://github.com")
+	base := workspace.HTTPGitHub
 	github := fakegithub.Start(t, fakegithub.Options{PlainHTTP: true})
 	repo := github.NewRepository(t, "acme", "widgets", false)
 	const token = "ghs_acme_widgets_read"

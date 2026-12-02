@@ -1,19 +1,28 @@
 kind: Added
 body: |-
-    A new top-level `github_url` key names the GitHub base the daemon's pods and panes reach
-    GitHub's git at: `https://github.com`, the default, or `http://github.com`, which a cluster
-    that answers github.com with a plain-HTTP stand-in names. A deployment that names no key, or
-    names `https://github.com` itself, hands its pods and panes nothing they were not handed
-    before. Any other value is refused, naming why: another host or a port, user info, a path, a
-    query, a fragment or a trailing slash. The base is the repository URL every provision,
-    repository cache and clone Legion makes fetches from, and the URL every clone's credential
-    helper and every role's git credential settings are scoped to; a provision's or a cache's git,
-    which reaches a remote over https alone, reaches `http://github.com` over http alone. Under
-    `http://github.com` the git settings a role is told (each role of a pod, and a tmux reviewer)
-    also take `https://github.com/` to the base (`url.http://github.com/.insteadOf`), so a clone a
-    role makes of a `https://github.com` URL, as `legion gh repo clone` does whatever the base,
-    reaches the base too. The REST and GraphQL APIs stay at `https://api.github.com`, and the leak
-    guard's read with no credential stays at `https://github.com`. Under `runtime: kubernetes`, an
+    A new top-level `github_url` key names the GitHub base the daemon's pods reach GitHub's git
+    at: `https://github.com`, the default, or `http://github.com`, which a cluster that answers
+    github.com with a plain-HTTP stand-in names. Under `runtime: tmux` only `https://github.com`
+    is taken: the loader refuses `http://github.com` there and says why, since the daemon tells no
+    tmux pane's git a base and that git reads the host's own configuration. A deployment that
+    names no key, or names `https://github.com` itself, hands its pods nothing they were not
+    handed before. Any other value is refused, naming why: another host or a port, user info, a
+    path, a query, a fragment or a trailing slash. The base is the repository URL every
+    provision, repository cache and clone Legion makes in a pod fetches from, and the URL every
+    such clone's credential helper and every role's git credential settings are scoped to; a
+    provision's or a cache's git, which reaches a remote over https alone, reaches
+    `http://github.com` over http alone. Under `http://github.com` the git settings each role of a
+    pod is told also take `https://github.com/` to the base (`url.http://github.com/.insteadOf`),
+    so a clone a role makes of a `https://github.com` URL, as `legion gh repo clone` does whatever
+    the base, reaches the base too. The REST and GraphQL APIs stay at `https://api.github.com`,
+    and the leak guard's read with no credential stays at `https://github.com`. An issue pod's
+    `workspace-init` and a repository cache pod are handed it as `--github-url`, and each role is
+    told it as `LEGION_GITHUB_URL`, which `legion git-credential` and `legion gh` read, taking a
+    value that is no base as `https://github.com`; the name is the runtime's own, so a
+    `runtime.kubernetes.pod.env` entry naming it is refused. A change of the key reaches a pod as
+    it is next started, and a repository cache as the daemon's next ensure of it makes its pod
+    again.
+time: kubernetes`, an
     issue pod's `workspace-init` and a repository cache pod are handed it as `--github-url`, and
     each role is told it as `LEGION_GITHUB_URL`, which `legion git-credential` and `legion gh`
     read, taking a value that is no base as `https://github.com`; the name is the runtime's own, so

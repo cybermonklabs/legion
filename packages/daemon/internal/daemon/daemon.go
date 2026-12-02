@@ -2068,7 +2068,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
-		GitHubURL:               cfg.GitHubURL,
 		Log:                     log,
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
@@ -2079,15 +2078,12 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 }
 
 // reconfigureCloneCredential brings every shared clone an earlier daemon provisioned under the state
-// directory, one per repository, to the helper every clone gets now, scoped to the deployment's
-// GitHub base, and its origin to its repository's URL under that base where it names the
-// repository's URL under another (workspace.ConfigureRepositoryCredential, cfg.GitHubURL): a clone
-// provisioned before each pane read GitHub from its own gh files names that daemon's `legion
-// credential` by the pane launcher's path, which answers no pane now, so its first push would
-// fail, and a clone made before the deployment changed github_url names the other base, which the
-// helper answers nothing for. It runs the git boot resolved (tools), as the outbox's provisioning
-// does, and logs each clone it rewrote. A state directory with no clone yet is nothing to do:
-// provisioning writes the helper into a clone it makes.
+// directory, one per repository, to the helper every clone gets now
+// (workspace.ConfigureRepositoryCredential): a clone provisioned before each pane read GitHub from
+// its own gh files names that daemon's `legion credential` by the pane launcher's path, which
+// answers no pane now, so its first push would fail. It runs the git boot resolved (tools), as the
+// outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
+// is nothing to do: provisioning writes the helper into a clone it makes.
 func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, log *slog.Logger) error {
 	if tools == nil {
 		return nil
@@ -2097,13 +2093,12 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		return err
 	}
 	for _, clone := range clones {
-		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), clone.Clone, clone.Repo, cfg.GitHubURL)
+		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), clone.Clone, workspace.GitHubBase{})
 		if err != nil {
 			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
 		}
 		if changed {
-			log.Info("legion daemon set the shared clone's git credential helper", "clone", clone.Clone, "helper", workspace.GitHubCredentialHelper,
-				"base", cfg.GitHubURL.URL())
+			log.Info("legion daemon set the shared clone's git credential helper", "clone", clone.Clone, "helper", workspace.GitHubCredentialHelper)
 		}
 	}
 	return nil
@@ -2508,7 +2503,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Conns:   listener,
 		Store:   pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs: specs{
-			stateDir: cfg.StateDir, project: p.project, github: cfg.GitHubURL, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
+			stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 			identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 			appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 			designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,

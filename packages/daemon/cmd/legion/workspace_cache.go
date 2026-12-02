@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,7 +23,7 @@ func newWorkspaceCacheCommand(stdout, stderr io.Writer, ws workspaceProcess) *co
 	root := cmd.Flags().String("root", "", "the cache's own volume, where the bare clone lives (required)")
 	listen := cmd.Flags().String("listen", fmt.Sprintf(":%d", repocache.Port), "the address the cache serves /healthz, /tar and /packs on")
 	refresh := cmd.Flags().Duration("refresh", 10*time.Minute, "how long between fetches from GitHub")
-	githubURL := cmd.Flags().String("github-url", "", "the GitHub base the cache fetches from, the daemon's github_url (empty is "+workspace.DefaultGitHubURL+")")
+	githubURL := cmd.Flags().String(strings.TrimPrefix(workspace.GitHubURLFlag, "--"), "", "the GitHub base the cache fetches from, the daemon's github_url (empty is "+workspace.DefaultGitHubURL+")")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
 		return workspaceInitExit(cmd, workspaceCache(ctx, ws, *repo, *root, *listen, *githubURL, *refresh, stdout, stderr), stderr)
@@ -56,7 +57,7 @@ func workspaceCache(ctx context.Context, ws workspaceProcess, repo, root, listen
 	if refresh <= 0 {
 		return fmt.Errorf("--refresh must be positive (got %s)", refresh)
 	}
-	base, err := workspace.ParseOptionalGitHubURL("--github-url", githubURL)
+	base, err := workspace.ParseOptionalGitHubURL(workspace.GitHubURLFlag, githubURL)
 	if err != nil {
 		return err
 	}
