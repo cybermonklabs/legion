@@ -8,21 +8,17 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 const roomRelay = "dispatch.rooms.doc-1.relay"
@@ -36,71 +32,33 @@ type roomConnectionTest struct {
 
 func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) roomConnectionTest {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	_, url := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
-		NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"},
-	})
-	pair, err := nkeys.FromSeed([]byte(adminSeed))
-	require.NoError(t, err)
-	t.Cleanup(pair.Wipe)
 	logger := slog.New(slog.DiscardHandler)
-	admin, err := nats.Connect(url, nats.Nkey(adminKey, pair.Sign))
-	require.NoError(t, err)
-	t.Cleanup(admin.Close)
-	js, err := admin.JetStream()
-	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
-	require.NoError(t, err)
 
 	const account = "system:serviceaccount:dispatch:dispatch"
-	services, err := config.ParseNATSServices("dispatch/example-dispatch/*=" + account)
-	require.NoError(t, err)
-	dir := t.TempDir()
-	write := func(name, text string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
-		return path
-	}
 	type tokenClaims struct {
 		Sub string `json:"sub"`
 		Iat int64  `json:"iat"`
 		Exp int64  `json:"exp"`
 	}
-	service, err := natscallout.Start(t.Context(), natscallout.Settings{
-		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
-		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
-	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
-			parts := strings.Split(raw, ".")
-			if len(parts) != 3 {
-				return identity.Caller{}, errors.New("expected three service token parts")
-			}
-			payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-			if err != nil {
-				return identity.Caller{}, err
-			}
-			var claims tokenClaims
-			if err := json.Unmarshal(payload, &claims); err != nil {
-				return identity.Caller{}, err
-			}
-			return identity.Caller{
-				Account:  identity.Account{Kind: services[0].Account.Kind, Address: claims.Sub},
-				IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0),
-			}, nil
-		},
-		Log: logger,
-	})
-	require.NoError(t, err)
-	t.Cleanup(service.Close)
-	require.NoError(t, service.Ready(testwait.Context(t)))
 	encode := base64.RawURLEncoding.EncodeToString
-	now := time.Now()
-	payload, err := json.Marshal(tokenClaims{account, now.Unix(), now.Add(50 * time.Minute).Unix()})
+	now := time.Now().Truncate(time.Second)
+	expires := now.Add(50 * time.Minute)
+	payload, err := json.Marshal(tokenClaims{account, now.Unix(), expires.Unix()})
 	require.NoError(t, err)
 	token := encode([]byte(`{"alg":"none"}`)) + "." + encode(payload) + ".unsigned"
-	env := map[string]string{bus.ServiceTokenFileEnvVar: write("token", token), bus.AllowRemoteEnvVar: "1"}
-	proxy := testnats.StartProxy(t, url)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0o600))
+	hub := testnatscallout.Start(t, "dispatch/example-dispatch/*="+account,
+		func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+			if raw != token {
+				return "", false, time.Time{}, time.Time{}, errors.New("unknown test service token")
+			}
+			return account, false, now, expires, nil
+		})
+	admin := hub.Admin(t)
+	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
+	env := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
+	proxy := testnats.StartProxy(t, hub.URL())
 	client, err := bus.Connect([]string{proxy.URL()}, bus.Answered(t, bus.WithLogger(logger), bus.WithEnvironment(func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok

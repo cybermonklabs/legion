@@ -125,13 +125,15 @@ func wrapHandler(handler func(RoomMessage)) func(bus.RoomMessage) {
 
 // Request sends once, then passes each reply, including empty replies, to each
 // on the caller's goroutine until it returns true or the context ends. Request
-// requires a deadline, closes its reply subscription before returning, and
+// requires a callback and a deadline, closes its reply subscription before returning, and
 // reports ErrNoResponders when no subscription matched. If the context ends
 // after a reply was dropped, the error also matches ErrRepliesDropped.
 func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound QueueBound, each func(RoomMessage) (done bool)) (Replies, error) {
-	replies, err := r.rooms.Request(ctx, subject, data, bus.RoomQueueBound(bound), func(m bus.RoomMessage) bool {
-		return each(roomMessage(m))
-	})
+	var callback func(bus.RoomMessage) bool
+	if each != nil {
+		callback = func(m bus.RoomMessage) bool { return each(roomMessage(m)) }
+	}
+	replies, err := r.rooms.Request(ctx, subject, data, bus.RoomQueueBound(bound), callback)
 	return Replies{Read: replies.Read, Dropped: RoomDrops(replies.Dropped)}, err
 }
 

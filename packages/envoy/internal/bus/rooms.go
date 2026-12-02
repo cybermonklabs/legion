@@ -258,8 +258,8 @@ func (r *Rooms) Subscribe(pattern string, bound RoomQueueBound, handler func(Roo
 }
 
 // Request sends once and calls each on the calling goroutine until it returns
-// true or the context ends. A deadline is required. Request unsubscribes from
-// the reply subject before returning.
+// true or the context ends. A callback and a deadline are required. Request
+// unsubscribes from the reply subject before returning.
 //
 // ErrNoResponders means no subscription matched, not that a particular
 // responder is absent. A member's document-wide pattern counts as a match.
@@ -278,6 +278,9 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	}
 	if _, ok := ctx.Deadline(); !ok {
 		return replies, ErrNoDeadline
+	}
+	if each == nil {
+		return replies, errors.New("bus: room request requires a callback")
 	}
 	if err := ctx.Err(); err != nil {
 		return replies, err

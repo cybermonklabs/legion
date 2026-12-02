@@ -117,35 +117,42 @@ func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
 				names = append(names, name)
 				visit(name, decl.Type)
 			case *ast.GenDecl:
-				for _, spec := range decl.Specs {
-					switch spec := spec.(type) {
-					case *ast.TypeSpec:
-						if spec.Name.IsExported() {
-							name := spec.Name.Name
-							names = append(names, name)
-							visit(name, spec.Type)
-							if spec.TypeParams != nil {
-								for _, field := range spec.TypeParams.List {
-									visit(name, field.Type)
-								}
-							}
-						}
-					case *ast.ValueSpec:
-						for _, id := range spec.Names {
-							if id.IsExported() {
-								names = append(names, id.Name)
-								require.NotNil(t, spec.Type, "%s needs an explicit type so this test can audit it", id.Name)
-								visit(id.Name, spec.Type)
-							}
-						}
-					}
-				}
+				visitRoomGenDecl(t, decl, &names, visit)
 			}
 		}
 	}
 	slices.Sort(names)
 	slices.Sort(leaks)
 	return slices.Compact(names), slices.Compact(leaks)
+}
+
+func visitRoomGenDecl(t *testing.T, decl *ast.GenDecl, names *[]string, visit func(string, ast.Expr)) {
+	t.Helper()
+	for _, spec := range decl.Specs {
+		switch spec := spec.(type) {
+		case *ast.TypeSpec:
+			if !spec.Name.IsExported() {
+				continue
+			}
+			name := spec.Name.Name
+			*names = append(*names, name)
+			visit(name, spec.Type)
+			if spec.TypeParams != nil {
+				for _, field := range spec.TypeParams.List {
+					visit(name, field.Type)
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range spec.Names {
+				if !id.IsExported() {
+					continue
+				}
+				*names = append(*names, id.Name)
+				require.NotNil(t, spec.Type, "%s needs an explicit type so this test can audit it", id.Name)
+				visit(id.Name, spec.Type)
+			}
+		}
+	}
 }
 
 func rawRoomImport(importPath string) bool {

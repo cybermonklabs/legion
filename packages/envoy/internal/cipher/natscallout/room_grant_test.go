@@ -29,7 +29,7 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	)
 	session := newSession(t, "ses_a", 15*time.Minute)
 	now := time.Now()
-	startServiceWith(t, serviceSettings(t, url, keys), Deps{
+	startService(t, url, keys, Deps{
 		Introspect: introspector(session),
 		ServiceToken: serviceTokens(map[string]platformToken{
 			"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},

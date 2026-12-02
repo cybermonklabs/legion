@@ -396,8 +396,9 @@ func TestDispatchPermissions(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
-func TestOnlyDispatchsSetReachesTheRoomSubjects(t *testing.T) {
-	sets := map[string]core.Permissions{
+func permissionSets(t *testing.T) map[string]core.Permissions {
+	t.Helper()
+	return map[string]core.Permissions{
 		"listener":              core.ListenerPermissions("example-host-a"),
 		"listener host":         core.ListenerHostPermissions("example-host-a"),
 		"webhook listener host": core.WebhookListenerHostPermissions("example-host-a"),
@@ -407,7 +408,10 @@ func TestOnlyDispatchsSetReachesTheRoomSubjects(t *testing.T) {
 		"dispatch":              core.DispatchPermissions("example-host-a"),
 		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
 	}
-	for name, p := range sets {
+}
+
+func TestOnlyDispatchsSetReachesTheRoomSubjects(t *testing.T) {
+	for name, p := range permissionSets(t) {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, roomSetProblem(name, p, name == "dispatch"))
 		})
@@ -486,17 +490,7 @@ func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
 // nats-server takes a repeated entry, so a duplicate would be noise in every rendered block; none of
 // the sets holds one, the union included.
 func TestNoSetRepeatsAnEntry(t *testing.T) {
-	sets := map[string]core.Permissions{
-		"listener":              core.ListenerPermissions("example-host-a"),
-		"listener host":         core.ListenerHostPermissions("example-host-a"),
-		"webhook listener host": core.WebhookListenerHostPermissions("example-host-a"),
-		"session":               core.SessionPermissions(),
-		"host":                  core.HostPermissions("example-host-a"),
-		"daemon":                core.DaemonPermissions(),
-		"dispatch":              core.DispatchPermissions("example-host-a"),
-		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
-	}
-	for name, p := range sets {
+	for name, p := range permissionSets(t) {
 		for direction, entries := range map[string][]string{
 			"publish": p.Publish.Allow, "publish deny": p.Publish.Deny, "subscribe": p.Subscribe.Allow,
 		} {

@@ -124,7 +124,7 @@ func createNotificationStream(t *testing.T, nc *nats.Conn) {
 
 func roomEnvironment(tokenFile string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
-		if name == "NATS_SERVICE_TOKEN_FILE" && tokenFile != "" {
+		if name == bus.ServiceTokenFileEnvVar && tokenFile != "" {
 			return tokenFile, true
 		}
 		return "", false
@@ -207,11 +207,8 @@ func roomInbox(t *testing.T, r *envoybus.Rooms, subject string) (*envoybus.RoomS
 
 func noRoomMessage(t *testing.T, inbox <-chan envoybus.RoomMessage, period time.Duration) {
 	t.Helper()
-	select {
-	case m := <-inbox:
-		t.Fatalf("unexpected message on %s (%d bytes)", m.Subject, len(m.Data))
-	case <-time.After(period):
-	}
+	testwait.Quiet(t, "the room inbox", inbox, period,
+		"room deliveries use real NATS sockets, and a marker on another subscription does not order calls on this subscription's worker")
 }
 
 func (h roomHub) patterns(t *testing.T) {
@@ -333,7 +330,9 @@ func (l roomLoad) settled(t *testing.T, sent int) (envoybus.RoomRetained, envoyb
 		_, _, ok := read()
 		return ok
 	})
-	<-time.After(100 * time.Millisecond) // The plan requires a second settled reading.
+	// The channel must stay empty and every sent message must stay accounted for.
+	testwait.Span(t, 100*time.Millisecond,
+		"the channel length and counts are separate reads; a NATS marker orders network delivery, not the forwarder's updates to those counts")
 	retained, drops, ok := read()
 	require.True(t, ok, "second reading: retained %+v, dropped %+v, handled %d, sent %d", retained, drops, l.handled.Load(), sent)
 	return retained, drops
@@ -580,7 +579,8 @@ func (h roomHub) publishAcrossClose(t *testing.T) {
 	require.NoError(t, testwait.Receive(t, "second publisher to finish", finished))
 	load.release()
 	testwait.Receive(t, "the held handler to finish", load.sub.Done())
-	<-time.After(200 * time.Millisecond) // Check that the counts stay fixed after Close.
+	testwait.Span(t, 200*time.Millisecond,
+		"Done waits for the handler, not the forwarder; the subscription exposes no forwarder completion signal, and no later publish reaches the unsubscribed worker")
 	require.Equal(t, cutoff, load.sub.Dropped())
 	require.GreaterOrEqual(t, cutoff.Channel+cutoff.Queue, uint64(91))
 	require.EqualValues(t, 1, load.handled.Load(), "no handler call starts after Close")
@@ -591,7 +591,8 @@ func (h roomHub) fullChannel(t *testing.T) {
 	sendNumbers(t, load.pub, data, 11, 18)
 	load.passMarker(t, load.pub)
 	require.Equal(t, 8, load.sub.Retained().ChannelMessages)
-	<-time.After(100 * time.Millisecond) // Check again with the forwarder still held.
+	testwait.Span(t, 100*time.Millisecond,
+		"the channel length is a snapshot, and the NATS marker confirms delivery but cannot show that the held forwarder stays stopped between reads")
 	require.Equal(t, 8, load.sub.Retained().ChannelMessages)
 	sendNumbers(t, load.pub, data, 19, 20)
 	load.passMarker(t, load.pub)
@@ -813,11 +814,8 @@ func (h roomHub) watchSubjects(t *testing.T, subjects ...string) <-chan *nats.Ms
 
 func noAdminMessage(t *testing.T, inbox <-chan *nats.Msg) {
 	t.Helper()
-	select {
-	case m := <-inbox:
-		t.Fatalf("admin saw an unexpected publish on %s", m.Subject)
-	case <-time.After(time.Second):
-	}
+	testwait.Quiet(t, "the admin's subject taps", inbox, time.Second,
+		"admin delivery uses real NATS sockets; the recorder's end marker neither waits for those deliveries nor rules out a delayed send")
 }
 
 func (h roomHub) outsideSubjects(t *testing.T) {
@@ -919,8 +917,7 @@ func (h roomHub) isolatedRoomConnection(t *testing.T) {
 	load, data, _, release := h.prepareHeldDrop(t, 8)
 	listener := h.listener(t)
 	const core = "notifications.team.x"
-	const listenerProbe = "dispatch.rooms.doc-1.relay"
-	tap := roomTap(t, h.admin, listenerProbe)
+	tap := roomTap(t, h.admin, relaySubject)
 	// Use another file for the token of the non-room client, too.
 	raw, err := os.ReadFile(h.dispatchToken)
 	require.NoError(t, err)
@@ -949,8 +946,8 @@ func (h roomHub) isolatedRoomConnection(t *testing.T) {
 	load.passMarker(t, load.pub)
 	// Core NATS reports permission errors asynchronously. A listener publish
 	// looks accepted locally, but must not reach the admin.
-	require.NoError(t, listener.Publish(listenerProbe, []byte("denied listener")))
-	h.waitForPublishRefusal(t, listenerProbe)
+	require.NoError(t, listener.Publish(relaySubject, []byte("denied listener")))
+	h.waitForPublishRefusal(t, relaySubject)
 	release[10]()
 	_, drops := load.settled(t, 60)
 	require.Equal(t, envoybus.RoomDrops{Queue: 9, Channel: 42}, drops)
@@ -1015,7 +1012,6 @@ func (h roomHub) namedReply(t *testing.T) {
 	bBody, bReply := h.replyWhen(t, "B", b)
 	cBody, cReply := h.replyWhen(t, "C", c)
 	tap := roomTap(t, h.admin, querySubject+".*")
-	marker := roomTap(t, h.admin, wireMarker)
 	body := bytes.Repeat([]byte{0, 127, 255}, 1024)
 	seen := make(chan string, 3)
 	result := make(chan roomResult, 1)
@@ -1054,10 +1050,9 @@ func (h roomHub) namedReply(t *testing.T) {
 	require.NoError(t, tap.Unsubscribe())
 	require.NoError(t, h.admin.FlushWithContext(testwait.Context(t)))
 
-	// T1: Request queued UNSUB on this very connection. The admin must see a
-	// later publish from it before probing, or the probe can beat the UNSUB.
-	require.NoError(t, requester.Publish(wireMarker, []byte("after request")))
-	require.Equal(t, "after request", string(tapMessage(t, marker).Data))
+	// The requester's publish after Request returns reaches the admin only
+	// after the server has read the reply subscription's UNSUB.
+	publishedAfterSubs(t, h.admin, requester)
 	_, err := h.admin.RequestWithContext(testwait.Context(t), first.Subject, []byte("probe"))
 	require.ErrorIs(t, err, nats.ErrNoResponders)
 }
@@ -1147,6 +1142,16 @@ func (h roomHub) noDeadline(t *testing.T) {
 	require.ErrorIs(t, err, envoybus.ErrNoDeadline)
 	publishedAfterSubs(t, h.admin, r)
 	noTapMessage(t, tap, time.Second)
+
+	t.Run("nil callback", func(t *testing.T) {
+		h.replyWhen(t, "unexpected", nil) // Force a real reply if Request sends.
+		ctx, cancel := context.WithTimeout(t.Context(), longRequest)
+		defer cancel()
+		_, err := r.Request(ctx, querySubject, []byte("not sent"), normalBound, nil)
+		require.EqualError(t, err, "bus: room request requires a callback")
+		publishedAfterSubs(t, h.admin, r)
+		noTapMessage(t, tap, time.Second)
+	})
 }
 
 func (h roomHub) refusedByGrant(t *testing.T) {
