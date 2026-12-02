@@ -69,6 +69,8 @@ worker_boot_timeout_seconds: 180
 worker_boot_registration_deadline_intervals: 2
 worker_rpc_timeout_seconds: 8
 worker_stop_timeout_seconds: 30
+worker_take_timeout_seconds: 240
+worker_turn_start_timeout_seconds: 1800
 tree_stop_timeout_seconds: 90
 slow_command_timeout_seconds: 600
 probe_interval_seconds: 20

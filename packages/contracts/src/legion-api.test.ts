@@ -73,7 +73,13 @@ import {
   LegionSessionActivity,
   LegionSignOffRequest,
   LegionStateResponse,
+  LegionTakeRequest,
+  LegionTakeResponse,
+  LegionTaskRequest,
+  LegionTaskResponse,
+  LegionTaskSeenRequest,
   LegionTaskStopRequest,
+  LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
@@ -225,6 +231,7 @@ const schemas: Record<string, z.ZodType> = {
   // 20261125174131 state-seq).
   "observed-state.json": LegionObservedStateResponse,
   "register.json": LegionRegisterResponse,
+  "register-take.json": LegionRegisterResponse,
   // The claim wire's `claim.ReadyRequest` with a capability report: what a session posts on
   // `claims/ready` (contract 21).
   "ready.json": LegionReadyRequest,
@@ -234,6 +241,10 @@ const schemas: Record<string, z.ZodType> = {
   // `claim.TurnOutcomeResponse`: what a producer's report of one turn comes back as, the run of
   // refused turns the claim now ends with (`LegionTurnOutcomeResponse` says what `failed` holds).
   "turn-outcome.json": LegionTurnOutcomeResponse,
+  "task.json": LegionTaskResponse,
+  "take-accepted.json": LegionTakeResponse,
+  "take-refused.json": LegionTakeResponse,
+  "take-dropped.json": LegionTakeResponse,
   // What a pod reads of its deployment's idle release: every release, resume and hold of the
   // window it named (`api.ReleaseRecordsResponse`).
   "release-records.json": LegionReleaseRecordsResponse,
@@ -628,6 +639,8 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "project-resume": [LegionProjectResumeResponse],
   "plan-register": [LegionPlanRegisterResponse],
   "intake-discard": [LegionIntakeDiscardResponse],
+  task: [LegionTaskResponse],
+  take: [LegionTakeResponse],
   "p0-bound": [LegionP0BoundResponse],
   "pod-update": [LegionPodUpdateResponse],
   owed: [LegionOwedResponse],
@@ -3057,6 +3070,81 @@ test("the register golden names the task agents the role's prompts dispatch", ()
   expect(LegionRegisterResponse.safeParse(mutated).success).toBeFalse();
 });
 
+test("the take registration adds optional fields and the task read requires both", () => {
+  const registration = LegionRegisterResponse.parse(fixture("register-take.json"));
+  expect(registration.task).toEqual({
+    number: 4,
+    epoch: "2026-11-13T16:21:44.123456789Z",
+    revision: 12,
+  });
+  expect(registration.finished).toBe(3);
+  expect(LegionTaskResponse.parse(fixture("task.json"))).toEqual({ task: null, finished: 4 });
+
+  for (const key of ["task", "finished"]) {
+    const withoutRegisterKey = fixtureBody("register-take.json");
+    delete withoutRegisterKey[key];
+    expect(LegionRegisterResponse.safeParse(withoutRegisterKey).success).toBeTrue();
+    const withoutTaskKey = fixtureBody("task.json");
+    delete withoutTaskKey[key];
+    expect(LegionTaskResponse.safeParse(withoutTaskKey).success).toBeFalse();
+  }
+});
+
+test("the take goldens have the three possible answers", () => {
+  expect(LegionTakeResponse.parse(fixture("take-accepted.json")).outcome).toBe("accepted");
+  expect(LegionTakeResponse.parse(fixture("take-refused.json"))).toEqual({
+    outcome: "refused",
+    hold: "stale-plugin",
+  });
+  expect(LegionTakeResponse.parse(fixture("take-dropped.json"))).toEqual({ outcome: "dropped" });
+  expect(LegionTakeResponse.safeParse({ outcome: "accepted" }).success).toBeFalse();
+  expect(LegionTakeResponse.safeParse({ outcome: "refused" }).success).toBeFalse();
+  expect(LegionTakeResponse.safeParse({ outcome: "queued" }).success).toBeFalse();
+  expect(
+    LegionTakeResponse.safeParse({ outcome: "refused", hold: "a-hold-a-later-daemon-names" })
+      .success
+  ).toBeTrue();
+});
+
+test("task requests use either caller and reports may name the taken or held task", () => {
+  const callers = [
+    {
+      claimToken: "legion-legion-legion-209-implementer",
+      sessionId: "ses_worker",
+      secret: CLAIM_SECRET,
+    },
+    { bootToken: "boot-209" },
+  ];
+  for (const caller of callers) {
+    const read = { ...caller, generation: 5 };
+    expect(LegionTaskRequest.parse(read)).toEqual(read);
+    const value = { ...read, number: 4, epoch: "2026-11-13T16:21:44Z", revision: 12 };
+    expect(LegionTakeRequest.parse(value)).toEqual(value);
+    expect(LegionTaskSeenRequest.parse(value)).toEqual(value);
+    const report = { ...read, sequence: 3, outcome: "refused" as const };
+    const refused = {
+      ...report,
+      task: 4,
+      providerError: {
+        status: 529,
+        provider: "anthropic",
+        model: "claude-opus",
+        message: "overloaded",
+        retryable: true,
+      },
+    };
+    expect(LegionTurnOutcomeRequest.parse(refused)).toEqual(refused);
+    const held = { ...report, outcome: "clean" as const, held: 4 };
+    expect(LegionTurnOutcomeRequest.parse(held)).toEqual(held);
+    expect(LegionTurnOutcomeRequest.parse(report)).toEqual(report);
+    expect(LegionTurnOutcomeRequest.safeParse({ ...held, held: 0 }).success).toBeFalse();
+    expect(LegionTurnOutcomeRequest.safeParse({ ...held, held: "4" }).success).toBeFalse();
+  }
+  expect(
+    LegionTaskRequest.safeParse({ ...callers[0], ...callers[1], generation: 5 }).success
+  ).toBeFalse();
+});
+
 test("the ready golden carries the session's capability report", () => {
   const ready = LegionReadyRequest.parse(fixture("ready.json"));
 
@@ -3588,6 +3676,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     .records.map((record) => record.contract)
     .filter((contract) => contract < repositoriesLiveContract);
   expect(served.contract).toEqual({ caller: Math.max(...recordedBelow) });
+  expect(served).not.toHaveProperty("unseenTaskValues");
   expect("intakeGiveUps" in served).toBeFalse();
   const {
     repositories: _narrowedBlock,
@@ -3601,6 +3690,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     lowestPluginContract: _lowest,
     dispatchCredential: _credential,
     intakeGiveUps: _giveUps,
+    unseenTaskValues: _unseen,
     ...rest
   } = fixtureBody("state.json");
   const daemon = rest.daemon as Record<string, unknown>;
@@ -3887,6 +3977,34 @@ test("the state golden names the held lifecycle rows, and the list may be left o
   const dropped = fixture("state.json") as Record<string, unknown>;
   delete dropped.heldOutboxRows;
   expect(LegionStateResponse.safeParse(dropped).success).toBeTrue();
+});
+
+test("state names unseen task values and older state may omit the list", () => {
+  const state = fixtureBody("state.json");
+  expect(LegionStateResponse.parse(state).unseenTaskValues).toEqual([]);
+  delete state.unseenTaskValues;
+  expect(LegionStateResponse.parse(state).unseenTaskValues).toBeUndefined();
+
+  const value = {
+    claim: "legion-legion-legion-209-tester",
+    issue: "LEGION-209",
+    role: "tester" as const,
+    task: 2,
+    writtenAt: "2026-09-22T09:15:30Z",
+  };
+  expect(
+    LegionStateResponse.parse({ ...state, unseenTaskValues: [value] }).unseenTaskValues
+  ).toEqual([value]);
+  for (const wrong of [
+    { ...value, task: 0 },
+    { ...value, task: "2" },
+    { ...value, writtenAt: "yesterday" },
+    { ...value, role: "intern" },
+  ]) {
+    expect(
+      LegionStateResponse.safeParse({ ...state, unseenTaskValues: [wrong] }).success
+    ).toBeFalse();
+  }
 });
 
 // The wakes the pacing holds (contract 53): the golden names one of each kind the daemon paces,

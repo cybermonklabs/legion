@@ -113,7 +113,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	c := m.Claim()
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
-	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{
+	registration := claim.RegisterResponse{
 		ClaimToken:   c.Token,
 		Tree:         c.Tree,
 		Issue:        c.Issue,
@@ -122,7 +122,18 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		Secret:       secret,
 		PromptAgents: s.promptAgentsList(),
 		Replaces:     replacedSession(c, req.SessionID),
-	})
+	}
+	if c.Pending != nil && c.Pending.Number != 0 {
+		registration.Finished = c.TaskFinished
+		current, err := m.CurrentTask(ctx)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: the registration answers no task value: the task bucket could not be read", "claim", c.Token)
+		} else {
+			registration.Task = (*claim.TaskValue)(current.Value)
+			registration.Finished = current.Finished
+		}
+	}
+	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, registration)
 }
 
 // replacedSession is the session a registration of session on claim c replaces, which the answer
@@ -318,6 +329,13 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 			"claim", token, "generation", req.Generation, "sequence", req.Sequence, "code", code)
 		code = ""
 	}
+	var providerError *supervise.ProviderError
+	if req.ProviderError != nil {
+		providerError = &supervise.ProviderError{
+			Status: req.ProviderError.Status, Provider: req.ProviderError.Provider, Model: req.ProviderError.Model,
+			Message: req.ProviderError.Message, Retryable: req.ProviderError.Retryable,
+		}
+	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
 	// The answer is read under the report's own decision (supervise's HandleTurnOutcome), so
@@ -326,6 +344,7 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		Claim: token, Generation: req.Generation, Sequence: req.Sequence,
 		Refused: req.Outcome == claim.TurnRefused, Message: req.Message,
 		HTTPStatus: status, Unprompted: req.Unprompted, Code: code,
+		Task: req.Task, ProviderError: providerError, Held: req.Held,
 	})
 	if err != nil {
 		s.claimFailure(w, r, "turn outcome", token, err)
@@ -395,10 +414,81 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return "", nil, false
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	c := m.Claim()
+	if (c.Pending == nil || c.Pending.Number == 0) && s.refuseIfStaleClaim(w, r, c) {
 		return "", nil, false
 	}
 	return caller.ClaimToken, m, true
+}
+
+// callerRefusal is the coded refusal shared by the three task routes. Turn outcomes keep
+// their own caller and refusal path.
+type callerRefusal struct {
+	status        int
+	code, message string
+}
+
+func refusalOf(refusal claim.Refusal) *callerRefusal {
+	return &callerRefusal{status: refusal.Status, code: refusalCode(refusal), message: refusal.Message}
+}
+
+func refusalCode(refusal claim.Refusal) string {
+	switch refusal {
+	case claim.InvalidBootToken:
+		return "INVALID_BOOT_TOKEN"
+	case claim.InvalidSecret:
+		return "INVALID_SESSION_SECRET"
+	case claim.StaleGeneration:
+		return "STALE_GENERATION"
+	case claim.SameAgentRefusal:
+		return "SESSION_MISMATCH"
+	default:
+		return "CLAIM_REFUSED"
+	}
+}
+
+func (s *server) claimCaller(r *http.Request, request string, caller claim.Caller, generation uint64) (claim.Token, *supervise.Machine, *callerRefusal) {
+	switch caller := caller.(type) {
+	case claim.BootCaller:
+		return s.callerByBootToken(r, request, caller, generation)
+	case claim.AgentCaller:
+		return s.callerBySecret(caller)
+	default:
+		return "", nil, &callerRefusal{status: http.StatusBadRequest, code: "INVALID_CALLER",
+			message: fmt.Sprintf("a %s names its caller with claimToken, sessionId and secret, or with bootToken; give one", request)}
+	}
+}
+
+func (s *server) callerByBootToken(r *http.Request, request string, caller claim.BootCaller, generation uint64) (claim.Token, *supervise.Machine, *callerRefusal) {
+	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: resolve a caller's boot token", "request", request)
+		return "", nil, &callerRefusal{status: http.StatusInternalServerError, code: "BOOT_TOKEN_UNAVAILABLE",
+			message: request + " failed: the daemon could not resolve the boot token"}
+	}
+	m, supervised := s.supervisor.Machine(launch.Claim)
+	if !known || launch.Stale || !supervised {
+		return "", nil, refusalOf(claim.InvalidBootToken)
+	}
+	if generation != launch.Generation {
+		s.log.Warn("api: refused a request made for another generation than its boot token's launch", "request", request,
+			"claim", launch.Claim, "launch", launch.Generation, "reported", generation)
+		return "", nil, refusalOf(claim.StaleGeneration)
+	}
+	return launch.Claim, m, nil
+}
+
+func (s *server) callerBySecret(caller claim.AgentCaller) (claim.Token, *supervise.Machine, *callerRefusal) {
+	if name, blank := blankField(
+		field{"claimToken", string(caller.ClaimToken)}, field{"sessionId", caller.SessionID}, field{"secret", caller.Secret},
+	); blank {
+		return "", nil, &callerRefusal{status: http.StatusBadRequest, code: "MISSING_FIELD", message: name + " is required"}
+	}
+	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
+	if !ok {
+		return "", nil, refusalOf(claim.InvalidSecret)
+	}
+	return caller.ClaimToken, m, nil
 }
 
 // activity is a live role's session reporting what it is doing, after each of its turns and
@@ -835,15 +925,22 @@ func (s *server) claimSecretCheck(w http.ResponseWriter, r *http.Request, body [
 
 type field struct{ name, value string }
 
+func blankField(fields ...field) (string, bool) {
+	for _, f := range fields {
+		if strings.TrimSpace(f.value) == "" {
+			return f.name, true
+		}
+	}
+	return "", false
+}
+
 // requireFields refuses the first field that is blank, by its wire name, with the sentence alone:
 // the claim and operator routes' refusal shape (the credential and workflow routes add a code,
 // requireFailureFields).
 func (s *server) requireFields(w http.ResponseWriter, r *http.Request, fields ...field) bool {
-	for _, f := range fields {
-		if strings.TrimSpace(f.value) == "" {
-			s.refuse(w, r, http.StatusBadRequest, f.name+" is required")
-			return false
-		}
+	if name, blank := blankField(fields...); blank {
+		s.refuse(w, r, http.StatusBadRequest, name+" is required")
+		return false
 	}
 	return true
 }

@@ -2413,6 +2413,23 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 	return waiting
 }
 
+// unseenTaskValues reads the machines' published views without waiting on their decisions.
+func (s *supervision) unseenTaskValues() []api.UnseenTaskValue {
+	if s.supervisor == nil {
+		return nil
+	}
+	var values []api.UnseenTaskValue
+	for _, m := range s.supervisor.supervised() {
+		if value := m.UnseenTaskValue(); value != nil {
+			values = append(values, api.UnseenTaskValue(*value))
+		}
+	}
+	slices.SortFunc(values, func(a, b api.UnseenTaskValue) int {
+		return strings.Compare(string(a.Claim), string(b.Claim))
+	})
+	return values
+}
+
 // pacedCatchUps is every catch-up the wake pacing is still holding, as the state names them beside
 // the machines' own wakes (api.State.WakesWaiting): the notice a start writes to an architect
 // already running in place of a launch waits on its row's next_at rather than in a machine
@@ -2602,6 +2619,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			RPC:                   cfg.WorkerRPCTimeout,
 			Probe:                 cfg.ProbeInterval,
 			Stop:                  cfg.WorkerStopTimeout,
+			Take:                  cfg.WorkerTakeTimeout,
+			TurnStart:             cfg.WorkerTurnStartTimeout,
 			LaunchBackoff:         launchBackoffFirst,
 		},
 		WakePace: supervise.WakePace{
@@ -3804,8 +3823,9 @@ type source struct {
 	reports func() map[claim.Token]capabilities.Report
 	// wakes is every wake the daemon's machines hold, as each machine last published it
 	// (supervision.waitingWakes); nil for a daemon that supervises nothing.
-	wakes    func() []supervise.WaitingWake
-	catchUps *catchUpPacing
+	wakes            func() []supervise.WaitingWake
+	unseenTaskValues func() []api.UnseenTaskValue
+	catchUps         *catchUpPacing
 	// repositories is the repository state the workflow fills, empty for a daemon with no
 	// workflow, whose state serves no repository.
 	repositories *repositories
@@ -3863,25 +3883,26 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 	stateRun string,
 ) *source {
 	return &source{
-		store:        st,
-		records:      records,
-		project:      cfg.Project,
-		projectToken: p.project,
-		runtime:      cfg.Runtime.Name,
-		admissionCap: cfg.AdmissionCap,
-		p0Bound:      cfg.AdmissionP0Bound,
-		startedAt:    startedAt,
-		now:          p.clock.Now,
-		secretsLogin: p.secretsLogin,
-		deployment:   s.deploymentWith,
-		reports:      s.capabilityReports,
-		wakes:        s.waitingWakes,
-		catchUps:     catchUps,
-		repositories: p.repositories,
-		caches:       s.cacheStatuses,
-		gatedSteps:   cfg.Gates.Steps(),
-		experiments:  cfg.ExperimentsDeclared(),
-		settings:     api.SettingsOf(cfg),
+		store:            st,
+		records:          records,
+		project:          cfg.Project,
+		projectToken:     p.project,
+		runtime:          cfg.Runtime.Name,
+		admissionCap:     cfg.AdmissionCap,
+		p0Bound:          cfg.AdmissionP0Bound,
+		startedAt:        startedAt,
+		now:              p.clock.Now,
+		secretsLogin:     p.secretsLogin,
+		deployment:       s.deploymentWith,
+		reports:          s.capabilityReports,
+		wakes:            s.waitingWakes,
+		unseenTaskValues: s.unseenTaskValues,
+		catchUps:         catchUps,
+		repositories:     p.repositories,
+		caches:           s.cacheStatuses,
+		gatedSteps:       cfg.Gates.Steps(),
+		experiments:      cfg.ExperimentsDeclared(),
+		settings:         api.SettingsOf(cfg),
 		// The same rule the lane itself reads, over the same configuration, so the count the state
 		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
 		// NoPluginInstall option).
@@ -4398,6 +4419,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	state.StrandedClaims = api.StrandedClaimsOf(stranded)
+	if s.unseenTaskValues != nil {
+		state.UnseenTaskValues = s.unseenTaskValues()
+	}
 	// Which arms of the architect-stalled reading hold for each root, read in the same snapshot
 	// by the reading the admission pass wakes the controller from (admit's ArchitectStallArms),
 	// and served on each root's own view whether or not the controller was told. It is the

@@ -238,6 +238,7 @@ export const LEGION_FAILURE_CAUSES = [
   "launch_refused",
   "died",
   "never_registered",
+  "never_reconnected",
   "stale_plugin",
   "prompt_retires_exhausted",
   "provider_error",
@@ -817,6 +818,15 @@ const legionWakeWaiting = z.object({
   role: z.enum(LEGION_ROLES).optional(),
   ...legionPacedWake,
   dueAt: timestamp,
+});
+
+/** A claim's last task-value write after a whole wait without a seen report. */
+const legionUnseenTaskValue = z.object({
+  claim: nonEmptyString,
+  issue: issueKey,
+  role: z.enum(LEGION_ROLES),
+  task: z.number().int().positive(),
+  writtenAt: timestamp,
 });
 
 /** `api.AssignmentView` — one experiment's answer for an issue (contract 141): the name the
@@ -1776,6 +1786,7 @@ export const LegionStateResponse = z.object({
   strandedClaims: z.array(legionStrandedClaim).optional(),
   wakesWaiting: z.array(legionWakeWaiting).optional(),
   claimsToRefresh: z.number().int().nonnegative().optional(),
+  unseenTaskValues: z.array(legionUnseenTaskValue).optional(),
   paused: legionPaused.optional(),
   lastPause: legionEndedPause.optional(),
   controllerLocator: legionControllerLocator.optional(),
@@ -1976,6 +1987,12 @@ export const LegionHealthResponse = z.object({
 
 export type LegionHealth = z.output<typeof LegionHealthResponse>;
 
+const legionTaskValue = z.object({
+  number: z.number().int().positive(),
+  epoch: nonEmptyString,
+  revision: z.number().int().positive(),
+});
+
 /** `claim.RegisterResponse`, the body of `POST /legion/v1/claims/register`: the claim the agent
  * holds, the secret its ready and exit authenticate with, and `promptAgents`, the sorted names of
  * the task agents the role's prompts dispatch — what the session's subagents check measures its
@@ -1993,6 +2010,8 @@ export const LegionRegisterResponse = z.object({
   secret: nonEmptyString,
   promptAgents: z.array(nonEmptyString),
   replaces: nonEmptyString.optional(),
+  task: legionTaskValue.optional(),
+  finished: z.number().int().nonnegative().optional(),
 });
 
 export type LegionRegistration = z.output<typeof LegionRegisterResponse>;
@@ -2026,6 +2045,14 @@ export const LegionReadyRequest = z.strictObject({
 
 export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
 
+const legionProviderError = z.strictObject({
+  status: z.number().int().nonnegative(),
+  provider: z.string(),
+  model: z.string(),
+  message: z.string(),
+  retryable: z.boolean(),
+});
+
 /** The half of `claim.TurnOutcomeRequest` that is the turn rather than the caller: `sequence` is
  * the producer's own count of the turns it has ended at `generation`, from 1, and the daemon
  * keeps the report under the pair, so a report that arrives late or out of order lands in its own
@@ -2053,18 +2080,26 @@ const turnOutcomeFields = {
   sequence: z.number().int().positive(),
   outcome: z.enum(["clean", "refused"]),
   message: z.string().optional(),
+  task: z.number().int().positive().optional(),
+  providerError: legionProviderError.optional(),
+  held: z.number().int().positive().optional(),
   httpStatus: z.number().int().min(100).max(599).optional(),
   unprompted: z.boolean().optional(),
   code: z.literal("cyber_policy").optional(),
 };
 
+const agentCaller = {
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+};
+const bootCaller = { bootToken: nonEmptyString };
+
 /** `claim.AgentCaller`'s report: the producer inside the agent's own session — pi-legion's
  * `agent_end` hook for an Oh My Pi session — which holds the secret its registration was issued
  * and names the claim with it, as the ready does. */
 export const LegionTurnOutcomeAgentRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
+  ...agentCaller,
   ...turnOutcomeFields,
 });
 
@@ -2074,7 +2109,7 @@ export const LegionTurnOutcomeAgentRequest = z.strictObject({
  * it to that launch: a token of a launch the claim has moved past, and a report for any other
  * generation, are refused. */
 export const LegionTurnOutcomeBootRequest = z.strictObject({
-  bootToken: nonEmptyString,
+  ...bootCaller,
   ...turnOutcomeFields,
 });
 
@@ -2104,6 +2139,43 @@ export const LegionTurnOutcomeResponse = z.object({
 });
 
 export type LegionTurnOutcome = z.output<typeof LegionTurnOutcomeResponse>;
+
+/** The agent's registration secret or the boot token for the request's generation. */
+function eitherCaller<Fields extends z.ZodRawShape>(fields: Fields) {
+  return z.union([
+    z.strictObject({ ...agentCaller, ...fields }),
+    z.strictObject({ ...bootCaller, ...fields }),
+  ]);
+}
+
+const taskGeneration = { generation: z.number().int().positive() };
+const taskValueFields = { ...taskGeneration, ...legionTaskValue.shape };
+
+/** POST /legion/v1/claims/task reads the claim's current value. */
+export const LegionTaskRequest = eitherCaller(taskGeneration);
+export type LegionTaskRequestBody = z.output<typeof LegionTaskRequest>;
+
+export const LegionTaskResponse = z.object({
+  task: legionTaskValue.nullable(),
+  finished: z.number().int().nonnegative(),
+});
+export type LegionTask = z.output<typeof LegionTaskResponse>;
+
+/** POST /legion/v1/claims/task-seen records the revision seen and answers 204. */
+export const LegionTaskSeenRequest = eitherCaller(taskValueFields);
+export type LegionTaskSeenRequestBody = z.output<typeof LegionTaskSeenRequest>;
+
+/** POST /legion/v1/claims/take asks for the task named by the worker's value. */
+export const LegionTakeRequest = eitherCaller(taskValueFields);
+export type LegionTakeRequestBody = z.output<typeof LegionTakeRequest>;
+
+// Holds are open strings so a hold from a newer daemon remains readable.
+export const LegionTakeResponse = z.discriminatedUnion("outcome", [
+  z.object({ outcome: z.literal("accepted"), text: nonEmptyString }),
+  z.object({ outcome: z.literal("refused"), hold: nonEmptyString }),
+  z.object({ outcome: z.literal("dropped") }),
+]);
+export type LegionTake = z.output<typeof LegionTakeResponse>;
 
 /** `claim.ReadyForUpdateRequest`, the body of `POST /legion/v1/claims/ready-for-update`: the
  * worker's answer to its pod's update message, which says it has pushed everything it wants kept

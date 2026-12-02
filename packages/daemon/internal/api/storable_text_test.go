@@ -173,6 +173,9 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/claims/ready-for-update":                reads("sessionId"),
 		"POST /legion/v1/claims/exit":                            reads("reason"),
 		"POST /legion/v1/claims/turn-outcome":                    reads("message"),
+		"POST /legion/v1/claims/task":                            reads("sessionId"),
+		"POST /legion/v1/claims/task-seen":                       reads("epoch"),
+		"POST /legion/v1/claims/take":                            reads("epoch"),
 		"POST /legion/v1/claims/activity":                        reads("sessionId"),
 		"POST /legion/v1/claims/owed":                            reads("sessionId"),
 		"POST /legion/v1/claims/release-records":                 reads("since"),
@@ -222,6 +225,11 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
 	}
+	codedBodyRefusals := map[string]string{
+		"POST /legion/v1/claims/task":      "INVALID_BODY",
+		"POST /legion/v1/claims/task-seen": "INVALID_BODY",
+		"POST /legion/v1/claims/take":      "INVALID_BODY",
+	}
 
 	served := (&server{}).routes()
 	if len(served) == 0 {
@@ -250,6 +258,10 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 				t.Fatalf("%s answered a body holding a NUL %d %s, want no 5xx", pattern, recorder.Code, recorder.Body)
 			}
 			if row.refusal != "" {
+				if code := codedBodyRefusals[pattern]; code != "" {
+					refusedSaying(t, recorder, http.StatusBadRequest, code, "invalid request body: "+row.refusal)
+					return
+				}
 				wantRefusal(t, recorder, http.StatusBadRequest, "invalid request body: "+row.refusal)
 				return
 			}

@@ -396,7 +396,7 @@ func (s *server) resumeEvent(w http.ResponseWriter, r *http.Request, c supervise
 }
 
 func stopEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestStop{Claim: c.Token, By: supervise.SuspendedByOperator}, true
+	return supervise.RequestStop{Claim: c.Token, By: supervise.SuspendedByOperator, WaitForReport: true}, true
 }
 
 // readOptionalBody decodes a request body the route reads when there is one: an operator command

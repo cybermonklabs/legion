@@ -97,7 +97,10 @@ func withoutUnadmittedFailureCauses(issue Issue, restore int) (Issue, bool) {
 // `unrecorded`, the word for a failure whose cause the reader was not told, for any word the table
 // names no stand-in for. Both arrived with the field, so every reader that knows it admits them.
 func failureCauseStandIn(cause supervise.FailureCause) supervise.FailureCause {
-	if cause == supervise.CauseCyberPolicy {
+	switch cause {
+	case supervise.CauseNeverReconnected:
+		return supervise.CauseNeverRegistered
+	case supervise.CauseCyberPolicy:
 		return supervise.CauseProviderError
 	}
 	return supervise.CauseUnrecorded

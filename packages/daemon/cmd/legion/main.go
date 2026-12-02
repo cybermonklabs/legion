@@ -764,6 +764,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
+	fmt.Fprintln(stdout, unseenTaskValuesSummary(state.UnseenTaskValues))
 	for _, line := range repositoryLines(state.Repositories.Live) {
 		fmt.Fprintln(stdout, line)
 	}
@@ -1508,6 +1509,21 @@ func entrySummary(issues map[string]api.Issue) string {
 	}
 	return fmt.Sprintf("roles not given their phase entry, and roots a wake names: %d — %s",
 		len(behind), strings.Join(named, "; "))
+}
+
+func unseenTaskValuesSummary(unseen []api.UnseenTaskValue) string {
+	if len(unseen) == 0 {
+		return "task values nobody reported seeing: none"
+	}
+	var line strings.Builder
+	fmt.Fprintf(&line, "task values nobody reported seeing: %d — ", len(unseen))
+	for i, value := range unseen {
+		if i > 0 {
+			line.WriteString("; ")
+		}
+		fmt.Fprintf(&line, "%s task %d written %s", value.Claim, value.Task, value.WrittenAt.Format(time.RFC3339))
+	}
+	return line.String()
 }
 
 // wakesWaitingSummary is the line an operator reads for the wakes the daemon's pacing is holding

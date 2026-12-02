@@ -81,6 +81,28 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # architect, including when the report blocks working-copy
 #                                      # adoption. The notice does not release the hold. Default 4.
 #                                      # The value must exceed worker_silence_minutes.
+# worker_take_timeout_seconds: 300     # how long a ready, idle worker under no hold that reported its
+#                                      # task's value seen has to ask to take it before it is charged;
+#                                      # that wait runs only while the worker's connection shows the
+#                                      # daemon every frame of its turns, and starts again whole once
+#                                      # the agent answers the daemon's ask after its shim's reconnect
+#                                      # hello, or a turn starts or ends. A value nobody reported
+#                                      # seeing charges nobody and is written again once per this
+#                                      # bound. 300 by default; a value that is not a positive integer
+#                                      # is refused
+# worker_turn_start_timeout_seconds: 1500  # how long after an accepted take the task's turn has to
+#                                      # start before the worker is charged and the task taken back:
+#                                      # it holds the harness's setup, an automatic compaction among
+#                                      # it. It also bounds how late the take's report may be after
+#                                      # its turn ends; below about 1200 that is shorter than the
+#                                      # producers' retries, and a task can run twice. Both run only
+#                                      # while the worker's connection shows the daemon every frame of
+#                                      # its turns: time with the connection cut counts toward
+#                                      # neither, and each starts again whole once the agent answers
+#                                      # the daemon's ask after its shim's reconnect hello, or a turn
+#                                      # starts or ends. 1500 by default, twice the compaction timeout
+#                                      # and the longest measured setup added; the default is no
+#                                      # floor, and a value that is not a positive integer is refused
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 dispatch_url: https://dispatch.example.com

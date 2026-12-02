@@ -339,6 +339,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(replacesContract) {
 			registration.Replaces = ""
 		}
+		if strip < entryNumber(taskTakeContract) {
+			registration = withoutTaskReading(registration)
+		}
 		return registration, took
 	case AnswerRegisterController:
 		registration, isRegistration := body.(ControllerRegisterResponse)
@@ -2165,6 +2168,17 @@ func withoutIntakeGiveUps(state State) (State, bool) {
 	return state, true
 }
 
+// withoutUnseenTaskValues leaves the key absent, including when the list was empty.
+func withoutUnseenTaskValues(state State) (State, bool) {
+	state.UnseenTaskValues, state.unseenTaskValuesHidden = nil, true
+	return state, true
+}
+
+func withoutTaskReading(registration claim.RegisterResponse) claim.RegisterResponse {
+	registration.Task, registration.Finished = nil, 0
+	return registration
+}
+
 // withoutP0Start is state with no `admission.p0Holders` or `admission.p0Bound`, the two keys
 // p0BoundContract added to the state; its routes are no keys of this one. `cap` stays, and says to
 // every reader what it always said: the cap of the slots, which now counts no P0 holder. Both are
@@ -2422,7 +2436,7 @@ func placedByPod(id AnswerID, body any) bool {
 		}
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)
-		return isRegistration && registration.Replaces != ""
+		return isRegistration && (registration.Replaces != "" || registration.Task != nil || registration.Finished != 0)
 	case AnswerRegisterController:
 		registration, isRegistration := body.(ControllerRegisterResponse)
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0)

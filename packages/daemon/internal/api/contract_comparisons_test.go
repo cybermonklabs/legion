@@ -82,6 +82,20 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The registrations' replaced session", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(replacesContract)"),
 	}},
+	{row: "The registration's task value", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(taskTakeContract)"),
+	}},
+	{row: "Enabling numbered task delivery", compares: []comparisonSite{
+		comparedIn("internal/daemon/supervisor.go", "supervisor.wakeIssueClaims", "s.deps.TaskTakeContract == 0"),
+		comparedIn("internal/supervise/connview.go", "Machine.helloWithoutTask", "m.deps.TaskTakeContract == 0"),
+		comparedIn("internal/supervise/machine.go", "Deps.check", "d.TaskTakeContract < 0"),
+		comparedIn("internal/supervise/machine.go", "Machine.build", "m.deps.TaskTakeContract != 0"),
+		comparedIn("internal/supervise/table.go", "closed", "m.deps.TaskTakeContract != 0"),
+		comparedIn("internal/supervise/table.go", "turnEnded", "m.deps.TaskTakeContract != 0"),
+		comparedIn("internal/supervise/table.go", "blindTurnEnded", "m.deps.TaskTakeContract != 0"),
+		comparedIn("internal/supervise/take.go", "takesTasks", "takeContract != 0", "pluginContract >= takeContract"),
+		comparedIn("internal/supervise/taskvalue.go", "valueRead", "m.deps.TaskTakeContract == 0"),
+	}},
 	// The watched-workflows entry's row of shapeAnswer (contract_20261127193422_watched-workflows.go),
 	// which takes `watchedWorkflows` off the controller's registration; the Design's table predates
 	// the entry.
@@ -169,7 +183,7 @@ var contractComparisonRows = []contractComparisonRow{
 	// (internal/api's staleClaim), and compares nothing of its own.
 	{row: "Stale claims", compares: []comparisonSite{
 		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract != daemonContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
+		comparedIn("internal/supervise/plugin.go", "Machine.refreshPluginAt", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),

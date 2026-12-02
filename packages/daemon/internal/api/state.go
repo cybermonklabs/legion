@@ -83,6 +83,8 @@ type State struct {
 	// number stands at what that lane cannot act on, beside the Error line such a daemon writes
 	// for each of those claims (supervise.NoPluginSourceMessage).
 	ClaimsToRefresh int `json:"claimsToRefresh"`
+	// UnseenTaskValues lists claims whose task value went unseen for a whole take wait.
+	UnseenTaskValues []UnseenTaskValue `json:"unseenTaskValues"`
 	// Paused is the project's open pause while the project is paused (dispatch://INFRA-3759,
 	// decision 25): who paused, since when and why, the claims whose stop it still waits on, and
 	// every row it holds (PausedView, PauseStateTx). Absent while the project runs, and from a body
@@ -157,7 +159,8 @@ type State struct {
 	claimsToRefreshHidden bool
 	// intakeGiveUpsHidden is the same for IntakeGiveUps, set on the copy the route serves a caller
 	// below shaping.go's intakeGiveUpsContract (api's withoutIntakeGiveUps).
-	intakeGiveUpsHidden bool
+	intakeGiveUpsHidden    bool
+	unseenTaskValuesHidden bool
 }
 
 // ClaimsToRefreshField is the name ClaimsToRefresh carries on the wire, read from here by the
@@ -600,14 +603,18 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.WakesWaiting == nil {
 		out.WakesWaiting = []WakeWaiting{}
 	}
-	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden {
+	if out.UnseenTaskValues == nil {
+		out.UnseenTaskValues = []UnseenTaskValue{}
+	}
+	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden && !s.unseenTaskValuesHidden {
 		return json.Marshal(out)
 	}
 	shadow := struct {
 		wire
-		WakesWaiting    *[]WakeWaiting     `json:"wakesWaiting,omitempty"`
-		ClaimsToRefresh *int               `json:"claimsToRefresh,omitempty"`
-		IntakeGiveUps   *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
+		WakesWaiting     *[]WakeWaiting     `json:"wakesWaiting,omitempty"`
+		ClaimsToRefresh  *int               `json:"claimsToRefresh,omitempty"`
+		IntakeGiveUps    *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
+		UnseenTaskValues *[]UnseenTaskValue `json:"unseenTaskValues,omitempty"`
 	}{wire: out}
 	if !s.wakesWaitingHidden {
 		shadow.WakesWaiting = &shadow.wire.WakesWaiting
@@ -617,6 +624,9 @@ func (s State) MarshalJSON() ([]byte, error) {
 	}
 	if !s.intakeGiveUpsHidden {
 		shadow.IntakeGiveUps = &shadow.wire.IntakeGiveUps
+	}
+	if !s.unseenTaskValuesHidden {
+		shadow.UnseenTaskValues = &shadow.wire.UnseenTaskValues
 	}
 	return json.Marshal(shadow)
 }
@@ -2223,6 +2233,15 @@ func StrandedByMove(stranded []StrandedClaim, suspended Suspenders) map[Stranded
 		grouped[move] = append(grouped[move], strandedKey(c.Issue, c.Role))
 	}
 	return grouped
+}
+
+// UnseenTaskValue names the claim, task and last write of a value its worker has not seen.
+type UnseenTaskValue struct {
+	Claim     claim.Token `json:"claim"`
+	Issue     string      `json:"issue"`
+	Role      claim.Role  `json:"role"`
+	Task      uint64      `json:"task"`
+	WrittenAt time.Time   `json:"writtenAt"`
 }
 
 // WakeWaiting is one wake the daemon's pacing holds until its turn, as the state names it
