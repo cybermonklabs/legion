@@ -27,8 +27,8 @@ import (
 // TestTheServerReadsGitHubAndTheWeb: the agent's reads outside Dispatch, which the server makes
 // for it. A GitHub read of a repository no project maps is refused. A web read reads an address in
 // the person's words or in a tool result of the run, and refuses one in neither; it stops at 1 MiB
-// and at 10 s, and says it was cut; and a redirect to a private address is refused, judged on the
-// connection itself. The web server of this test listens on loopback, which the reads admit beside
+// and at 10 s, and says it was cut, and an address that sends nothing in 10 s is refused; and a
+// redirect to a private address is refused, judged on the connection itself. The web server of this test listens on loopback, which the reads admit beside
 // the public addresses the server's own check admits; the check itself is held to addresses.
 func TestTheServerReadsGitHubAndTheWeb(t *testing.T) {
 	t.Parallel()
@@ -48,6 +48,11 @@ func TestTheServerReadsGitHubAndTheWeb(t *testing.T) {
 			case <-time.After(15 * time.Second):
 			case <-r.Context().Done():
 			}
+		case "/silent":
+			select {
+			case <-time.After(15 * time.Second):
+			case <-r.Context().Done():
+			}
 		case "/away":
 			http.Redirect(w, r, "http://10.0.0.1/", http.StatusFound)
 		default:
@@ -59,7 +64,7 @@ func TestTheServerReadsGitHubAndTheWeb(t *testing.T) {
 	rig := newGoingAgentRig(t, func(agent *AgentListener) {
 		agent.web.admit = func(address netip.Addr) bool { return address == loopback || goingPublicAddress(address) }
 	})
-	words := "read " + web.URL + "/large, then " + web.URL + "/slow, then " + web.URL + "/away"
+	words := "read " + web.URL + "/large, then " + web.URL + "/slow, then " + web.URL + "/silent, then " + web.URL + "/away"
 	webRead := func(run, token string, call int, address string) (agentwire.CallAnswer, error) {
 		return rig.call(agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: call, Kind: agentwire.KindWeb, URL: address})
 	}
@@ -86,6 +91,17 @@ func TestTheServerReadsGitHubAndTheWeb(t *testing.T) {
 		took := time.Since(started)
 		if err != nil || answer.Status != http.StatusOK || len(answer.Body) != 1024 || !answer.Cut || took < goingWebReadTime || took > goingWebReadTime+3*time.Second {
 			t.Fatalf("a read of 15 s answered %d with %d bytes, cut %v, after %s, %v; want what it read by 10 s, marked cut", answer.Status, len(answer.Body), answer.Cut, took, err)
+		}
+	})
+
+	t.Run("an address that sends nothing in 15 s is refused at 10 s", func(t *testing.T) {
+		run, token := rig.working(t, "alice", words)
+		started := time.Now()
+		_, err := webRead(run, token, 1, web.URL+"/silent")
+		took := time.Since(started)
+		requireAgentCode(t, err, agentwire.CodeWebFailed, "a read of an address that sends nothing in 15 s")
+		if took < goingWebReadTime || took > goingWebReadTime+3*time.Second {
+			t.Fatalf("the read of an address that sends nothing was refused after %s, want at 10 s", took)
 		}
 	})
 
