@@ -198,10 +198,10 @@ func TestStartWaitsDecidesEachWait(t *testing.T) {
 	const proof, logins = "GitHub App key proof", "GitHub App logins read"
 	// step is one refusal of an App call.
 	type step struct {
-		at     time.Duration // the clock, from the start
+		at     time.Duration
 		call   string
 		answer *githubrest.Answer
-		until  time.Duration // the wait's end, from the start: at itself for no wait
+		until  time.Duration
 		waited time.Duration
 		ended  bool
 	}

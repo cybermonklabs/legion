@@ -1595,7 +1595,7 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
-At 126 connections per app pod, three app pods can use 378 of the default tier's 497 usable connections; four would need 504 and are refused.
+At 127 connections per app pod, three app pods can use 381 of the default tier's 497 usable connections; four would need 508 and are refused.
 The default is one app replica; size the database for all pods that can still hold connections during a roll.
 The previous default was `db-custom-1-3840` (3.75 GB, 100 connections), whose one vCPU served
 every query. A deployment that left `databaseTier` unset moves to the new default on its next
@@ -1956,10 +1956,13 @@ exits at boot. With either group unset, nothing renders and the app's pod templa
 
 `verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
 rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
-CI reconcile pass, which the App's key runs, leaves that App's check suites out of the CI record, as
-the listener does under `ENVOY_VERDICT_APP_ID` (`aws:WebhookListener`'s `verdictAppId`). Set the
-listener's and this one to the same App id, or neither: with the listener's set and this one unset,
-the pass writes the App's completed suite back into a settled record and the head is published twice.
+CI reconcile pass, which the App's key runs, records a `tester` or `architect` check run only from
+that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the CI
+record, as the listener does under its verdict App. Set this one to the listener's verdict
+App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `verdictAppId` is not
+given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App. With this one
+unset, the pass writes that App's completed suite back into a settled record, and the head is
+published twice.
 
 The Azure embedder's inputs are a third optional group, which takes no secret value either, and
 which reaches the app's `envoy-dispatch` container alone. `azureEmbedEndpoint` turns meaning search
@@ -3491,8 +3494,8 @@ Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`
 | `apiTokenSecretVersionId` | required | The token's secret version. The component only orders the task definition after it, so pass your `SecretVersion`'s `versionId` output: a literal orders nothing. |
 | `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
-| `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. |
-| `verdictAppId` | optional, with `github` | The App whose own check suites the listener leaves out of the CI record. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the same App id (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), or the head is published twice: Dispatch's CI reconcile pass otherwise writes the App's completed suite back into a settled record. |
+| `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
+| `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), or the head is published twice: Dispatch's CI reconcile pass otherwise writes the App's completed suite back into a settled record. |
 | `slackSigningSecretArn` | with `slack` | Required while `webhooks` lists `slack`, refused while it does not. |
 | `clusterArn`, `executionRoleArn`, `taskRoleArn` | required | The ECS cluster and the task's two roles. |
 | `executionRoleName` | required | The execution role's name, which the read policies attach to. |

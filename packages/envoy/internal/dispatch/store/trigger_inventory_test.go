@@ -135,6 +135,15 @@ func dispatchTriggers() []triggerListing {
 		}
 		add(relation, table+"_search_term_queue", table+"_search_term_queue", "keyword")
 	}
+	// The search table's queue (20261201082432_search_items_queue): one row of search_items_queue
+	// for each write of a searchable item, which the search upkeep worker does not read.
+	for _, table := range []string{"artifacts", "asks", "comments"} {
+		add(table, table+"_search_items_queue", "search_items_queue_by_id", "keyword")
+	}
+	for _, table := range []string{"issues", "messages"} {
+		add(table, table+"_search_items_queue", table+"_search_items_queue", "keyword")
+	}
+	add("document_search", "document_search_items_queue", "document_search_items_queue", "keyword")
 	for _, table := range []string{"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "delivery_session_groups", "delivery_settings"} {
 		add(table, table+"_changed", table+"_changed", "delivery")
 	}
