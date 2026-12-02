@@ -540,8 +540,8 @@ type takeoverPassResult struct {
 // holder's subject in each of its forms (lastInEachForm). It finishes without reading the claim
 // if nothing remains at or after Next in either form. Otherwise it scans through that bound,
 // including the last message, reading each form only through its own last sequence
-// (nextInFormsThrough), with the usual claim and floor checks. The role forward fence ensures
-// eligible forwards are already stored.
+// (bus.NextInEitherForm through formsThrough), with the usual claim and floor checks. The role
+// forward fence ensures eligible forwards are already stored.
 //
 // While the claim (readRoleClaimHolder) names the record's
 // previous holder - its claim did not land yet or at all, or the role went back to it - the pass
@@ -565,7 +565,7 @@ type takeoverPassResult struct {
 // before the record's base time: the claim's time, or the last time a pass found the previous
 // holder holding the role again (HolderSeenAt) where that is later, since it read its messages
 // until then. It then reads the previous holder's agent subject from there, in either form
-// (bus.NextInEitherForm, or nextInFormsThrough once the record's hour is over), at most the
+// (bus.NextInEitherForm, through formsThrough once the record's hour is over), at most the
 // configuration's scan bound (keptScanBound) of messages, and
 // copies each role message of the record's role stored roleKeepWindow before that base time or
 // later to the role's kept lane (keepTakenRoleFrame). Such a pass writes the record when it
@@ -678,21 +678,22 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	agent := contracts.LegacyAgentSubject(record.Previous)
 	bounded := lifeOver && !handover
-	// forms are agent in either form, and lasts the newest sequence each held, at the start of a
-	// bounded pass; last is the newest of them.
-	var forms []string
-	var lasts []uint64
+	// reader reads agent in either form: through the newest sequence each form held at the start of
+	// a bounded pass (formsThrough), and to each form's end otherwise; last is the newest of those
+	// sequences.
+	var reader bus.NextStoredReader = cfg.client
 	var last uint64
 	if bounded {
-		forms = bus.InEitherForm(agent)
-		var err error
-		if lasts, err = lastInEachForm(ctx, cfg.client, forms); err != nil {
+		forms := bus.InEitherForm(agent)
+		lasts, err := lastInEachForm(ctx, cfg.client, forms)
+		if err != nil {
 			return result, err
 		}
 		if last = slices.Max(lasts); last == 0 || last < record.Next {
 			record.Finished = true
 			return settle(record, true, nil)
 		}
+		reader = formsThrough{client: cfg.client, forms: forms, lasts: lasts}
 	}
 	holder, err := readRoleClaimHolder(ctx, cfg, record.Role)
 	if err != nil {
@@ -756,13 +757,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		var message bus.StoredMessage
-		var err error
-		if bounded {
-			message, err = nextInFormsThrough(ctx, cfg.client, forms, lasts, next)
-		} else {
-			message, err = bus.NextInEitherForm(ctx, cfg.client, agent, next)
-		}
+		message, err := bus.NextInEitherForm(ctx, reader, agent, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break

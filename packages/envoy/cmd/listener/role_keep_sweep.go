@@ -344,37 +344,25 @@ func nextStoredThrough(ctx context.Context, client *bus.Client, subject string, 
 	return stored, err
 }
 
-// nextInFormsThrough reads the first message at or after next on any of forms, the forms of one
-// subject (bus.InEitherForm), that is at or below its form's bound in lasts, the newest sequence
-// each form held when read (lastInEachForm). It reads the forms in order, and only those whose
-// bound is at or after next, so a read finds nothing only where retention removed what a bound
-// named. The lower sequence is the answer, and a message at next itself ends the reads. It answers
-// nats.ErrMsgNotFound where no form holds such a message, and the first other error a read answers
-// as it is.
-func nextInFormsThrough(ctx context.Context, client *bus.Client, forms []string, lasts []uint64, next uint64) (bus.StoredMessage, error) {
-	var first bus.StoredMessage
-	for i, form := range forms {
-		if lasts[i] == 0 || lasts[i] < next {
-			continue
-		}
-		stored, err := nextStoredThrough(ctx, client, form, next, lasts[i])
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return bus.StoredMessage{}, err
-		}
-		if stored.Sequence == next {
-			return stored, nil
-		}
-		if first.Sequence == 0 || stored.Sequence < first.Sequence {
-			first = stored
-		}
-	}
-	if first.Sequence == 0 {
+// formsThrough is a bus.NextStoredReader that reads each of forms, the forms of one subject
+// (bus.InEitherForm), only through its bound in lasts, the newest sequence that form held when
+// read (lastInEachForm), so bus.NextInEitherForm through it reads each form that far and no
+// further. A form whose bound is 0 or below the sequence asked for answers nats.ErrMsgNotFound
+// with no read, so a read finds nothing only where retention removed what a bound named.
+type formsThrough struct {
+	client *bus.Client
+	forms  []string
+	lasts  []uint64
+}
+
+// NextStoredMessage reads the next message on form at or after seq, through form's bound
+// (nextStoredThrough). A form not among forms has no bound, and answers nats.ErrMsgNotFound.
+func (f formsThrough) NextStoredMessage(ctx context.Context, form string, seq uint64) (bus.StoredMessage, error) {
+	at := slices.Index(f.forms, form)
+	if at < 0 || f.lasts[at] == 0 || f.lasts[at] < seq {
 		return bus.StoredMessage{}, nats.ErrMsgNotFound
 	}
-	return first, nil
+	return nextStoredThrough(ctx, f.client, form, seq, f.lasts[at])
 }
 
 // readBackStands reports whether the stream still holds mark (keptRoleSweep.mark) at its sequence
