@@ -157,6 +157,7 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 		}
 	})
 	fixture := &anchoredWriteFixture{service: service, anchors: anchors}
+	prepared := mustPrepareSeed(b, markdown)
 	fixture.commit(b, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('BENCH', 'Benchmark', 'alice')`); err != nil {
 			return err
@@ -174,7 +175,7 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 		`).Scan(&fixture.artifactID); err != nil {
 			return err
 		}
-		canonical, err := service.SeedText(ctx, fixture.artifactID, markdown, anchoredWriteActor)
+		canonical, err := service.SeedText(ctx, fixture.artifactID, prepared, anchoredWriteActor)
 		if err != nil {
 			return err
 		}

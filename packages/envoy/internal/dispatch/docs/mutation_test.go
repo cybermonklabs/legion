@@ -50,11 +50,12 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		t.Fatalf("read the document's token: %v", err)
 	}
 	insert := []model.EditOp{{Op: "insert", After: "end", Markdown: "more"}}
+	prepared := mustPrepareSeed(t, "seeded")
 	for _, write := range []struct {
 		name string
 		run  func() error
 	}{
-		{"SeedText", func() error { _, err := service.SeedText(unjoined, artifactID, "seeded", alice); return err }},
+		{"SeedText", func() error { _, err := service.SeedText(unjoined, artifactID, prepared, alice); return err }},
 		{"SnapshotVersion", func() error { _, err := service.SnapshotVersion(unjoined, artifactID, alice); return err }},
 		{"NamedVersion", func() error { _, err := service.NamedVersion(unjoined, artifactID, "named", alice); return err }},
 		{"ReplaceText", func() error { _, err := service.ReplaceText(unjoined, artifactID, "replaced", alice, nil); return err }},
@@ -105,7 +106,8 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	}
 	seedCtx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	canonical, err := service.SeedText(seedCtx, artifactID, "## Database\nUse SQLite", model.Actor{Kind: "user", ID: "seed"})
+	prepared := mustPrepareSeed(t, "## Database\nUse SQLite")
+	canonical, err := service.SeedText(seedCtx, artifactID, prepared, model.Actor{Kind: "user", ID: "seed"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +149,8 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 		t.Fatalf("begin seed transaction: %v", err)
 	}
 	seedCtx, ledger := service.Join(context.Background(), tx)
-	if _, err := service.SeedText(seedCtx, artifactID, "# Rolled back", model.Actor{Kind: "user", ID: "seed"}); err != nil {
+	prepared := mustPrepareSeed(t, "# Rolled back")
+	if _, err := service.SeedText(seedCtx, artifactID, prepared, model.Actor{Kind: "user", ID: "seed"}); err != nil {
 		t.Fatalf("seed text: %v", err)
 	}
 	if err := tx.Rollback(context.Background()); err != nil {

@@ -47,6 +47,7 @@ func deferredList(items int) string {
 // event, and then what the node write and the block index stated, appended under that event.
 func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database *store.Store, slug, markdown string) string {
 	t.Helper()
+	prepared := mustPrepareSeed(t, markdown)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -76,7 +77,7 @@ func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	stored, err := service.SeedText(joined, artifactID, markdown, alice)
+	stored, err := service.SeedText(joined, artifactID, prepared, alice)
 	if err != nil {
 		t.Fatalf("seed %s: %v", slug, err)
 	}

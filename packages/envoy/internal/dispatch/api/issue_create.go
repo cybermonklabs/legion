@@ -461,7 +461,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
+	prepared, err := docs.PrepareSeed(markdown)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, prepared, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -474,12 +479,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The spec is a stored text, so its display tree is stored once this transaction commits
 	// (docs.Ledger.storeVersionTrees); this route queues the version row itself.
 	ledger.WroteVersionText(artifactID, markdown)
-	// documentReadBack is the rendering the seed stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
+	// The advice's block counts reuse the seed's read-back instead of parsing the same markdown
+	// again (documentBlocksFor).
 	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
 	// The count is queued after the version's insert, so it names that version (LEGION-542).
-	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown); err != nil {
+	if err := docs.RecordPreparedTaskProgress(documentCtx, tx, artifactID, prepared.TaskProgress()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

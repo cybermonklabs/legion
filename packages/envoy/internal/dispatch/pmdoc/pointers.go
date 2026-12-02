@@ -126,16 +126,25 @@ type BlockWriting struct {
 // targets, and answers where the write lands and the block each target names by node id
 // (text.TargetID), with none for an id no block has. Its error is returned as it is.
 func CheckBlockPointers(tree, prior *Node, resolve func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error)) error {
+	return CheckIntroducedBlockPointers(IntroducedBlockPointers(tree, prior), resolve)
+}
+
+// IntroducedBlockPointers lists the pointers CheckBlockPointers checks: those with a target
+// type restriction that prior did not hold, in document order.
+func IntroducedBlockPointers(tree, prior *Node) []BlockPointer {
 	pointers := BlockPointers(tree)
 	if len(pointers) == 0 {
 		return nil
 	}
-	held := make(map[[4]string]struct{})
-	for _, pointer := range BlockPointers(prior) {
-		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = struct{}{}
+	var held map[[4]string]struct{}
+	if prior != nil {
+		held = make(map[[4]string]struct{})
+		for _, pointer := range BlockPointers(prior) {
+			held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = struct{}{}
+		}
 	}
-	var introduced []BlockPointer
-	var targets []text.Ref
+	// BlockPointers gave us a fresh slice, so the filtered list can reuse its storage.
+	introduced := pointers[:0]
 	for _, pointer := range pointers {
 		if len(pointer.Targets) == 0 {
 			continue
@@ -144,10 +153,23 @@ func CheckBlockPointers(tree, prior *Node, resolve func(targets []text.Ref) (Blo
 			continue
 		}
 		introduced = append(introduced, pointer)
-		targets = append(targets, pointer.Target)
 	}
 	if len(introduced) == 0 {
 		return nil
+	}
+	clear(pointers[len(introduced):])
+	return introduced
+}
+
+// CheckIntroducedBlockPointers resolves and checks the targets of IntroducedBlockPointers.
+// It calls resolve once when there are pointers to check, and not at all otherwise.
+func CheckIntroducedBlockPointers(introduced []BlockPointer, resolve func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error)) error {
+	if len(introduced) == 0 {
+		return nil
+	}
+	targets := make([]text.Ref, len(introduced))
+	for i, pointer := range introduced {
+		targets[i] = pointer.Target
 	}
 	writing, found, err := resolve(targets)
 	if err != nil {

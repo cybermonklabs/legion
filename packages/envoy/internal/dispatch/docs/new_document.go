@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -237,7 +236,16 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	var stored string
 	var err error
 	if created {
-		stored, err = documents.SeedText(ctx, artifactID, markdown, actor)
+		var prepared PreparedSeed
+		prepared, err = PrepareSeed(markdown)
+		if err != nil {
+			return WrittenText{}, err
+		}
+		seedCtx := ctx
+		if isVersionedSeed(ctx) && !seedOwesSettlement(prepared) {
+			seedCtx = withUnowedAppend(ctx)
+		}
+		stored, err = documents.SeedText(seedCtx, artifactID, prepared, actor)
 	} else {
 		stored, err = documents.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 	}
@@ -332,11 +340,8 @@ func isVersionedSeed(ctx context.Context) bool {
 // the caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the
 // parse took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks);
 // and a new document has no ask row, pending author or check result to reconcile.
-func seedOwesSettlement(tree *pmdoc.Node) bool {
-	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
-		slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {
-			return CarriesCICheck(CheckAttributesOf(node))
-		})
+func seedOwesSettlement(seed PreparedSeed) bool {
+	return len(seed.checks) > 0 || pmdoc.BlockIDRepairCount(seed.rendered.tree) > 0 || pmdoc.HoldsAskBlock(seed.rendered.tree)
 }
 
 // RecordWrittenTaskProgress records the task count of the document a write just stored, queued on

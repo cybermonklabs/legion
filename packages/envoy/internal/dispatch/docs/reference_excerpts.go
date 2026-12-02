@@ -118,7 +118,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		changes, err := s.indexUnrenderedVersion(ctx, tx, artifactID, version, versionAt, markdown)
 		return changes, graphstore.Uncaused{}, err
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree)
+	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered)
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -141,8 +141,8 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // transaction (refs.Reader.Mentions), so the document's own edges, its blocks' and their
 // excerpts read the bare keys, `#id`s and short ids it writes alike. The reading resolves the
 // short ids for the version's writer, the one its block index states every node and tuple as
-// written by (indexedVersionOf). blocks index into markdown, the render they came from; tree,
-// when the caller holds it, is the tree markdown was rendered from, and nil otherwise. The event
+// written by (indexedVersionOf). blocks index into markdown, the render they came from; rendered
+// supplies its tree and any prepared pointers when the caller holds them. The event
 // the caller appends names the counted targets the document's references and their excerpts, its
 // blocks and its blocks' links moved (replaceVersionRefs), since a node is counted once for each
 // block citing it. The reading, the index's plans and the counted targets are worked out where it
@@ -159,7 +159,7 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocksIndexed). A pass that lost - a newer version's
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered renderedTree) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -170,7 +170,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	// surviving target already holds and a new one gets with this same time.
 	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
-		Markdown: markdown, Blocks: blocks, Located: located, Pointers: blockPointers(s.logger, artifactID, markdown, blocks, tree),
+		Markdown: markdown, Blocks: blocks, Located: located, Pointers: blockPointers(s.logger, artifactID, markdown, blocks, rendered),
 		Origins: s.origins,
 	})
 	if err != nil {
@@ -184,24 +184,30 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 }
 
 // blockPointers is each `block[]` value of the version (pmdoc.BlockPointers) as the block index
-// writes it: none when the schema declares no `block[]` attribute or the version has no blocks;
-// otherwise those of tree, or, with no tree, of markdown read back. A version whose markdown does
-// not read back is indexed with no pointers, as one the server cannot read is with no blocks, and
-// logged to logger, the indexing service's (logTo).
-func blockPointers(logger *slog.Logger, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointer {
-	if len(blocks) == 0 || !pmdoc.HasLinkKinds() {
+// writes it: none when the version has no blocks; otherwise the prepared seed's pointers, those
+// of the rendered tree, or, with neither, those of markdown read back. A version whose markdown
+// does not read back is indexed with no pointers, and the refusal goes to logger (logTo).
+func blockPointers(logger *slog.Logger, artifactID, markdown string, blocks []model.ArtifactBlock, rendered renderedTree) []refs.Pointer {
+	if len(blocks) == 0 {
 		return nil
 	}
-	if tree == nil {
+	var found []pmdoc.BlockPointer
+	switch {
+	case rendered.seed != nil:
+		found = rendered.seed.pointers
+	case !pmdoc.HasLinkKinds():
+		return nil
+	case rendered.tree != nil:
+		found = pmdoc.BlockPointers(rendered.tree)
+	default:
 		read, err := pmdoc.ParseRendering(markdown)
 		if err != nil {
 			logTo(logger).Warn("dispatch: a document version's block pointers are not indexed: its markdown does not read back",
 				"artifact", artifactID, "error", err)
 			return nil
 		}
-		tree = read
+		found = pmdoc.BlockPointers(read)
 	}
-	found := pmdoc.BlockPointers(tree)
 	pointers := make([]refs.Pointer, len(found))
 	for index, pointer := range found {
 		pointers[index] = refs.Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets}

@@ -54,17 +54,28 @@ const RenderStampValues = `(select version from head),
 // the empty stamp, which stores neither and reads as an unstamped version does; the warning of
 // such a tree goes to logger, the writing service's (logTo).
 func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
+	stamp, err := stampTree(tree)
+	logStampError(logger, artifactID, err)
+	return stamp
+}
+
+func stampTree(tree *pmdoc.Node) (RenderStamp, error) {
 	if tree == nil {
-		return RenderStamp{}
+		return RenderStamp{}, nil
 	}
 	token, err := nodeToken(tree)
 	if err != nil {
-		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
-			"artifact", artifactID, "error", err)
-		return RenderStamp{}
+		return RenderStamp{}, err
 	}
 	renderer := pmdoc.RendererVersion
-	return RenderStamp{Token: &token, Renderer: &renderer}
+	return RenderStamp{Token: &token, Renderer: &renderer}, nil
+}
+
+func logStampError(logger *slog.Logger, artifactID string, err error) {
+	if err != nil {
+		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+			"artifact", artifactID, "error", err)
+	}
 }
 
 // RenderStampOf is the render stamp of a version row storing markdown, for a version a caller
@@ -73,11 +84,17 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 // and an issue's first spec (api/issue_create.go). It stamps the tree this transaction's write of
 // artifactID left, and only where that tree is what markdown was rendered from, as
 // IndexDocumentReferences shares the write's rendering only where it is the version's markdown.
-// Any other markdown takes the empty stamp.
+// Any other markdown takes the empty stamp. A prepared seed already carries its stamp.
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	rendered := l.writtenRendering(artifactID)
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
+	}
+	if seed := rendered.seed; seed != nil {
+		if seed.stampErr != nil {
+			logStampError(l.logger(), artifactID, seed.stampErr)
+		}
+		return seed.stamp
 	}
 	return renderStampOf(l.logger(), artifactID, rendered.tree)
 }

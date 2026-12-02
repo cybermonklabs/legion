@@ -250,7 +250,7 @@ func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, updat
 // pod (sjawhar/legion#2519). Bytes a caller sends, which no document encoded, are decoded as
 // they were (PgVersioned.AppendUpdatesWithCredit).
 func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {
-	if err := refuseUpdateItemCap(update); err != nil {
+	if err := refuseUpdateItemCap(update, maxUpdateItems); err != nil {
 		return 0, err
 	}
 	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived, !isUnowedAppend(ctx))
@@ -1146,20 +1146,20 @@ func itemCapError(update []byte, maxItems int, err error) error {
 }
 
 // refuseUpdateItemCap is the refusal of update - one this process encoded from a document it
-// built (AppendUpdateTx) - that holds more items than one document update may (maxUpdateItems),
+// built (AppendUpdateTx) - that holds more items than maxItems (maxUpdateItems in production),
 // which is what ygo refuses such an update for before it integrates anything of
 // it. The count comes from the update's header (updateItems), which names it exactly for the one
 // client a server-encoded update is written by. An update of several clients declares no single
 // count, and one whose header does not read is no update at all: both are decoded to be judged,
 // and ygo's own refusal of such an update stands as it is - the cap is a count this header never
 // declared, so no decode of one of them ever reached it (itemCapError).
-func refuseUpdateItemCap(update []byte) error {
+func refuseUpdateItemCap(update []byte, maxItems int) error {
 	items, named := updateItems(update)
 	if !named {
 		return crdt.ApplyUpdateV1(newDocumentCopy(), update, nil)
 	}
-	if items > maxUpdateItems {
-		return itemCapRefusal(items, maxUpdateItems)
+	if items > uint64(maxItems) {
+		return itemCapRefusal(items, maxItems)
 	}
 	return nil
 }
