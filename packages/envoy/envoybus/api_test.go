@@ -19,7 +19,7 @@ func TestTheRoomPackageHandsOutNoRawHandle(t *testing.T) {
 	names, leaks := readRoomAPI(t, ".")
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
-		"ConnectRooms", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRepliesDropped", "ErrTooLarge",
+		"ConnectRooms", "ErrClosed", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRepliesDropped", "ErrTooLarge",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",
 		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue",

@@ -11,6 +11,7 @@ body: |-
   message past that bound, and counts and signals on `Lost()` each drop in the channel nats.go
   fills and each connection event. A room request reads its replies as they come, until the
   reply its caller names or its deadline. No Dispatch server code uses the subjects yet.
+  A closed `Rooms` refuses each operation with `ErrClosed`, and room tokens must be valid UTF-8.
 time: 2026-12-02T21:24:27Z
 custom:
     Issue: INFRA-7456

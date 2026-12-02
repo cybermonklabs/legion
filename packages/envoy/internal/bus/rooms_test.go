@@ -124,6 +124,8 @@ func TestRoomSubjectGrammar(t *testing.T) {
 		{"dispatch.rooms.a\u00a0.b", false, false, false},
 		{"dispatch.rooms.a.\x00", false, false, false},
 		{"dispatch.rooms.a.\u0085", false, false, false},
+		{"dispatch.rooms.a\xff.b", false, false, false},
+		{"dispatch.rooms.a.b\xff", false, false, false},
 		{"dispatch.rooms.a.>", false, false, false},
 		{"dispatch.rooms.a>.b", false, false, false},
 		{"dispatch.rooms.a*.b", false, false, false},
@@ -134,6 +136,7 @@ func TestRoomSubjectGrammar(t *testing.T) {
 		{subject + ".", false, false, false},
 		{subject + ".x ", false, false, false},
 		{subject + ".\x7f", false, false, false},
+		{subject + ".r\xff", false, false, false},
 		{"dispatch.roomsx.a.b", false, false, false},
 		{"dispatch.room.a.b", false, false, false},
 		{"notifications.a.b", false, false, false},
@@ -153,6 +156,8 @@ func TestRoomSubjectGrammar(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "dispatch.rooms.*.*", built)
 	_, err = RoomSubject("*", "query")
+	require.ErrorIs(t, err, ErrNotRoomSubject)
+	_, err = RoomSubject("doc\xff", "query")
 	require.ErrorIs(t, err, ErrNotRoomSubject)
 	_, err = RoomPattern("doc-1", ">")
 	require.ErrorIs(t, err, ErrNotRoomSubject)

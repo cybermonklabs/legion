@@ -16,6 +16,9 @@
 // dropped by the responder's receive channel also gets no refusal reply;
 // callers must treat the request's deadline as the refusal in that case.
 //
+// Once Rooms.Close begins, Publish, Request, Subscribe and Reply return
+// ErrClosed. An in-flight request also ends with ErrClosed.
+//
 // A subscription's final drop-count read during Close is the cutoff. Messages
 // still held or received after that read are discarded without being counted.
 // A connection event can also lose messages that no count includes. Lost

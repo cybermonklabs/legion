@@ -6,15 +6,17 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
 )
 
 // RoomSubjectPrefix starts the document-room subjects. A room subject is
-// dispatch.rooms.<document>.<kind>; the document and kind are nonempty single
+// dispatch.rooms.<document>.<kind>; the document and kind are nonempty UTF-8
 // NATS tokens without dots, wildcards, whitespace, or control characters.
 // A room subscription can replace either or both tokens with a whole-token *;
 // it cannot use >. A reply adds one NUID token to the request's subject, so
@@ -28,6 +30,8 @@ const RoomSubjectPrefix = "dispatch.rooms."
 var (
 	// ErrNotRoomSubject means an operation refused a subject outside the room grammar.
 	ErrNotRoomSubject = errors.New("not a room subject")
+	// ErrRoomsClosed means Close has begun on the rooms connection.
+	ErrRoomsClosed = errors.New("bus: rooms are closed")
 	// ErrNoResponders means the server found no subscriber for the room request.
 	ErrNoResponders = errors.New("no room responders")
 	// ErrNoDeadline means the request's context did not name a deadline.
@@ -87,7 +91,7 @@ func validRoomToken(token string, pattern bool) bool {
 	if pattern && token == "*" {
 		return true
 	}
-	if token == "" {
+	if token == "" || !utf8.ValidString(token) {
 		return false
 	}
 	for _, ch := range token {
@@ -127,10 +131,7 @@ type Rooms struct {
 
 	mu     sync.Mutex
 	subs   map[*RoomSubscription]struct{}
-	closed bool
-
-	closeOnce sync.Once
-	closeErr  error
+	closed atomic.Bool
 }
 
 // NewRooms takes ownership of client. Do not share client with other operations
@@ -158,37 +159,65 @@ func (r *Rooms) MaxPayload() int64 {
 	return conn.MaxPayload()
 }
 
-// Close ends every subscription before draining the connection. It does not wait for handlers.
+// Close refuses new operations with ErrRoomsClosed, ends the subscriptions and
+// drains the connection if it is up. During an outage it closes the connection
+// without draining. It does not wait for handlers. Later calls return nil.
 func (r *Rooms) Close() error {
-	r.closeOnce.Do(func() {
-		r.mu.Lock()
-		r.closed = true
-		for sub := range r.subs {
-			r.closeErr = errors.Join(r.closeErr, sub.close())
-		}
-		clear(r.subs)
-		r.mu.Unlock()
-		r.closeErr = errors.Join(r.closeErr, r.client.Drain(5*time.Second))
-	})
-	return r.closeErr
+	if !r.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	r.mu.Lock()
+	var err error
+	for sub := range r.subs {
+		err = errors.Join(err, sub.close())
+	}
+	clear(r.subs)
+	r.mu.Unlock()
+
+	if !r.client.Connected() {
+		// The client buffers no publishes while reconnecting.
+		r.client.Close()
+		return nil
+	}
+	drainErr := r.client.Drain(5 * time.Second)
+	if errors.Is(drainErr, nats.ErrConnectionReconnecting) {
+		return nil // Drain closed the connection.
+	}
+	return errors.Join(err, drainErr)
 }
 
 // Publish sends one core message. It does not wait for a connection or confirm
 // receipt. An oversized body returns ErrTooLarge; an outage returns ErrReconnecting.
+// Once Close begins, Publish returns ErrRoomsClosed instead.
 func (r *Rooms) Publish(subject string, data []byte) error {
+	if r.closed.Load() {
+		return ErrRoomsClosed
+	}
 	if !validRoomSubject(subject, false) {
 		return fmt.Errorf("%w: %q", ErrNotRoomSubject, subject)
 	}
-	return publishRoom(r.client.Connection(), subject, "", data)
+	return r.publish(subject, data)
 }
 
 // Reply sends data to the reply address of request. It refuses a missing address
-// or one that is not the request's subject followed by one literal token.
+// or one that is not the request's subject followed by one literal UTF-8
+// token. Once Close begins, Reply returns ErrRoomsClosed.
 func (r *Rooms) Reply(request RoomMessage, data []byte) error {
+	if r.closed.Load() {
+		return ErrRoomsClosed
+	}
 	if !validRoomReply(request.Subject, request.reply) {
 		return fmt.Errorf("%w: reply %q for %q", ErrNotRoomSubject, request.reply, request.Subject)
 	}
-	return publishRoom(r.client.Connection(), request.reply, "", data)
+	return r.publish(request.reply, data)
+}
+
+func (r *Rooms) publish(subject string, data []byte) error {
+	err := publishRoom(r.client.Connection(), subject, "", data)
+	if err != nil && r.closed.Load() {
+		return ErrRoomsClosed
+	}
+	return err
 }
 
 func publishRoom(conn *nats.Conn, subject, reply string, data []byte) error {
@@ -237,7 +266,11 @@ func roomSendError(conn *nats.Conn, err error, size int) error {
 // A subscription made before the first connection is sent when it connects.
 // nats.go resends the subscription on a reconnect in place. On a replacement
 // connection, Rooms binds the open subscription again.
+// Once Close begins, Subscribe returns ErrRoomsClosed.
 func (r *Rooms) Subscribe(pattern string, bound RoomQueueBound, handler func(RoomMessage), dropped func(RoomMessage)) (*RoomSubscription, error) {
+	if r.closed.Load() {
+		return nil, ErrRoomsClosed
+	}
 	if !validRoomSubject(pattern, true) {
 		return nil, fmt.Errorf("%w: %q", ErrNotRoomSubject, pattern)
 	}
@@ -272,7 +305,19 @@ func (r *Rooms) Subscribe(pattern string, bound RoomQueueBound, handler func(Roo
 // A query that the responder's channel drops also goes unanswered; treat that
 // deadline as a refusal. If the request itself dropped replies, the context
 // error also wraps ErrRepliesDropped.
+// Close ends an in-flight request with ErrRoomsClosed and refuses new requests
+// with the same error.
 func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound RoomQueueBound, each func(RoomMessage) (done bool)) (replies RoomReplies, err error) {
+	if r.closed.Load() {
+		return replies, ErrRoomsClosed
+	}
+	defer func() {
+		// Close can race the connection or the context that ends the request, so a request that
+		// fails once Close has begun reports the close. One whose callback finished keeps nil.
+		if err != nil && r.closed.Load() {
+			err = ErrRoomsClosed
+		}
+	}()
 	if !validRoomSubject(subject, false) {
 		return replies, fmt.Errorf("%w: %q", ErrNotRoomSubject, subject)
 	}
@@ -337,7 +382,7 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 		select {
 		case <-sub.ready:
 		case <-sub.stop:
-			return replies, errStopped
+			return replies, ErrRoomsClosed
 		case <-ctx.Done():
 			return replies, ctx.Err()
 		}
@@ -360,8 +405,8 @@ func roomMessage(msg *nats.Msg) RoomMessage {
 // subscribe starts the common receive path. The caller holds r.mu. A reply
 // subscription belongs to its original connection, never to its replacement.
 func (r *Rooms) subscribe(pattern string, bound RoomQueueBound, conn *nats.Conn, persistent bool, dropped func(RoomMessage)) (*RoomSubscription, error) {
-	if r.closed {
-		return nil, errStopped
+	if r.closed.Load() {
+		return nil, ErrRoomsClosed
 	}
 	if bound.Messages <= 0 || bound.Bytes <= 0 {
 		return nil, errors.New("bus: room queue bounds must be positive")

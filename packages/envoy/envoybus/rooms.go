@@ -12,6 +12,9 @@ const RoomSubjectPrefix string = bus.RoomSubjectPrefix
 var (
 	// ErrNotRoomSubject means an operation refused a subject outside the room grammar.
 	ErrNotRoomSubject error = bus.ErrNotRoomSubject
+	// ErrClosed is returned by Publish, Request, Subscribe and Reply once Close
+	// begins. It also ends an in-flight Request.
+	ErrClosed error = bus.ErrRoomsClosed
 	// ErrNoResponders means no subscription matched a room request.
 	ErrNoResponders error = bus.ErrNoResponders
 	// ErrNoDeadline means the request's context did not have a deadline.
@@ -84,7 +87,8 @@ type Replies struct {
 }
 
 // RoomSubject builds a room subject from two literal tokens: document and kind.
-// It returns ErrNotRoomSubject for empty tokens, dots, wildcards, whitespace, or controls.
+// It returns ErrNotRoomSubject for empty or invalid UTF-8 tokens, dots,
+// wildcards, whitespace or control characters.
 func RoomSubject(document, kind string) (string, error) {
 	return bus.RoomSubject(document, kind)
 }
@@ -97,6 +101,7 @@ func RoomPattern(document, kind string) (string, error) {
 
 // Publish sends one message on a room subject without confirming receipt. It
 // returns ErrTooLarge for an oversized send and ErrReconnecting while disconnected.
+// Once Close begins, it returns ErrClosed instead.
 func (r *Rooms) Publish(subject string, data []byte) error {
 	return r.rooms.Publish(subject, data)
 }
@@ -108,6 +113,7 @@ func (r *Rooms) Publish(subject string, data []byte) error {
 //
 // A subscription made before connection binds when the client connects. Open
 // subscriptions remain active on a reconnect and bind again on a replacement.
+// Once Close begins, Subscribe returns ErrClosed.
 func (r *Rooms) Subscribe(pattern string, bound QueueBound, handler func(RoomMessage), dropped func(RoomMessage)) (*RoomSubscription, error) {
 	sub, err := r.rooms.Subscribe(pattern, bus.RoomQueueBound(bound), wrapHandler(handler), wrapHandler(dropped))
 	if err != nil {
@@ -128,6 +134,8 @@ func wrapHandler(handler func(RoomMessage)) func(bus.RoomMessage) {
 // requires a callback and a deadline, closes its reply subscription before returning, and
 // reports ErrNoResponders when no subscription matched. If the context ends
 // after a reply was dropped, the error also matches ErrRepliesDropped.
+// Close ends an in-flight request with ErrClosed and refuses new requests
+// with the same error.
 func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound QueueBound, each func(RoomMessage) (done bool)) (Replies, error) {
 	var callback func(bus.RoomMessage) bool
 	if each != nil {
@@ -139,7 +147,7 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 
 // Reply sends data to the reply address carried by request. It returns
 // ErrNotRoomSubject if the address is missing or is not the request's subject
-// followed by one literal token.
+// followed by one literal UTF-8 token. Once Close begins, Reply returns ErrClosed.
 func (r *Rooms) Reply(request RoomMessage, data []byte) error {
 	original := request.request
 	original.Subject = request.Subject
@@ -155,7 +163,9 @@ func (r *Rooms) ConnectionChanged() <-chan struct{} { return r.rooms.ConnectionC
 // MaxPayload returns the server's payload limit in bytes, or zero before the first connection.
 func (r *Rooms) MaxPayload() int64 { return r.rooms.MaxPayload() }
 
-// Close ends every subscription and drains the connection. It does not wait for handlers.
+// Close ends every subscription and drains the connection if it is up. During
+// an outage it closes the connection without draining. It does not wait for
+// handlers. Later calls return nil.
 func (r *Rooms) Close() error { return r.rooms.Close() }
 
 // Dropped returns the cumulative drops recorded at the queue and the receive

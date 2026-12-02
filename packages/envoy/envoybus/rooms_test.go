@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus"
@@ -66,6 +67,8 @@ func TestTheRoomOperationsOnDispatchsUser(t *testing.T) {
 	t.Run("O10b", rig.outsideSubjects)
 	t.Run("O10c", rig.replyTargetsAndWireControls)
 	t.Run("O11", rig.isolatedRoomConnection)
+	t.Run("O12", rig.closedRooms)
+	t.Run("O13", closeRoomsDuringOutage)
 	t.Run("R1", rig.namedReply)
 	t.Run("R2", rig.deadline)
 	t.Run("R3", rig.deadlineWithDrops)
@@ -778,6 +781,7 @@ func (h roomHub) malformedSubjects(t *testing.T) {
 		"dispatch.rooms.a.>", "dispatch.rooms.a>.b", "dispatch.rooms.a*.b",
 		"dispatch.rooms.a.b.*", "dispatch.rooms.a.b.>", "dispatch.rooms.a.b.",
 		"dispatch.rooms.a.b.x ", "dispatch.rooms.a.b.\x7f",
+		"dispatch.rooms.a\xff.b", "dispatch.rooms.a.b\xff", "dispatch.rooms.a.b.r\xff",
 	}
 	wildcards := []string{"dispatch.rooms.a.*", "dispatch.rooms.*.b", "dispatch.rooms.*.*"}
 	writeWireMarker(t, r, "start")
@@ -956,6 +960,48 @@ func (h roomHub) isolatedRoomConnection(t *testing.T) {
 		require.Equal(t, 1024, len(tapMessage(t, tap).Data))
 	}
 	noTapMessage(t, tap, 100*time.Millisecond)
+}
+
+func (h roomHub) closedRooms(t *testing.T) {
+	r := h.dispatch(t, "closed")
+	_, inbox := roomInbox(t, r, relaySubject)
+	publishedAfterSubs(t, h.admin, r)
+	require.NoError(t, h.admin.PublishRequest(relaySubject, relaySubject+".r1", []byte("reply after close")))
+	request := testwait.Receive(t, "the admin's request on the rooms subscription", inbox)
+
+	silent := roomTap(t, h.admin, querySubject)
+	ctx := testwait.Context(t)
+	result := make(chan error, 1)
+	go func() {
+		_, err := r.Request(ctx, querySubject, []byte("wait for close"), normalBound, readMore)
+		result <- err
+	}()
+	require.Equal(t, "wait for close", string(tapMessage(t, silent).Data))
+
+	require.NoError(t, r.Close())
+	assertRoomsClosed(t, testwait.Receive(t, "the in-flight Request to return after Close", result), "in-flight Request")
+	for _, op := range subjectOperations(t) {
+		assertRoomsClosed(t, op.call(r, querySubject), op.name)
+	}
+	assertRoomsClosed(t, r.Reply(request, nil), "Reply with a received request")
+	require.NoError(t, r.Close())
+}
+
+func closeRoomsDuringOutage(t *testing.T) {
+	h := startRoomHub(t)
+	r := h.dispatch(t, "closed-during-outage")
+	h.StopServer(t)
+	testwait.Eventually(t, "the rooms connection to go down", func() bool { return !r.Connected() })
+
+	assert.NoError(t, r.Close(), "first Close during the outage")
+	assert.NoError(t, r.Close(), "second Close")
+	assertRoomsClosed(t, r.Publish(relaySubject, nil), "Publish after closing during the outage")
+}
+
+func assertRoomsClosed(t *testing.T, err error, operation string) {
+	t.Helper()
+	assert.ErrorIs(t, err, envoybus.ErrClosed, operation)
+	assert.NotErrorIs(t, err, envoybus.ErrReconnecting, operation)
 }
 
 type roomResult struct {
