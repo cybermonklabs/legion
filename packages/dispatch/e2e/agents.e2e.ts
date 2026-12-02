@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
 import {
+  agentFilter,
   agentGroupToggle,
   agentRow,
   BROADCAST_REFUSED,
@@ -9,6 +10,8 @@ import {
   type FakeSession,
   getSentMessages,
   isBroadcastInput,
+  openAgentFilter,
+  openAgentFilters,
   pickAgentFilter,
   postedBroadcasts,
   QUEUED,
@@ -35,10 +38,12 @@ import {
 } from "./api";
 import { recordClipboard } from "./clipboard";
 import { holdFirstRequest } from "./editor";
+import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
-import { type KeyedWrite, keyedWrite } from "./keyed-writes";
+import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
+import { closeControlPanel } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -1311,7 +1316,7 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   await page.goto("/agents");
   await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
   await expect(composer).toBeVisible();
-  await composer.getByRole("combobox", { name: "Delivery mode" }).selectOption("btw");
+  await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
   return {
     agents,
     composer,
@@ -1517,18 +1522,18 @@ test("a typed broadcast survives clearing the selection and picking again, and a
     const header = agents.getByRole("checkbox", { name: "Select all matching agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
     const message = composer.getByRole("textbox", { name: "Broadcast message" });
-    const mode = composer.getByRole("combobox", { name: "Delivery mode" });
+    const mode = listTrigger(composer, "Delivery mode");
     const sends = page.getByRole("region", { name: "Sends" });
 
     await header.click();
     await message.fill("Keep this draft.");
-    await mode.selectOption("aside");
+    await pickFromList(mode, "Aside");
     // Clearing the selection takes the composer away; picking again brings the draft back.
     await header.click();
     await expect(composer).toHaveCount(0);
     await header.click();
     await expect(message).toHaveValue("Keep this draft.");
-    await expect(mode).toHaveValue("aside");
+    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
 
     // Send hands the draft to the queue, so the composer goes with the selection. The server
     // refuses it, and the send's row keeps it: Restore draft puts the message, its mode and its
@@ -1565,7 +1570,7 @@ test("a typed broadcast survives clearing the selection and picking again, and a
     await expect(restore).toBeEnabled();
     await restore.click();
     await expect(message).toHaveValue("Keep this draft.");
-    await expect(mode).toHaveValue("aside");
+    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 2 of 2 selected" })
     ).toBeVisible();
@@ -1690,7 +1695,7 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
 
     await header.click();
     await message.fill("Refused first.");
-    await composer.getByRole("combobox", { name: "Delivery mode" }).selectOption("aside");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Aside");
     const refusal = await refuseBroadcasts(page);
     await composer.getByRole("button", { name: "Send to 2" }).click();
     const failed = row("Refused first.");
@@ -1716,8 +1721,12 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
       row("Refused first.").getByRole("link", { name: "Sent to 2 agents" })
     ).toBeVisible();
     await expect(sends.getByText(/^Could not send/)).toHaveCount(0);
-    expect(posted).toHaveLength(3);
-    expect(posted[0]).toEqual({
+    // Three writes, counted by key: a request the store sent again under its key, after a dropped
+    // answer, is the same write. The third is the refused one's message under a key of its own.
+    const keys = distinctKeys(posted);
+    expect(keys).toHaveLength(3);
+    const refused = posted[0];
+    expect(refused).toEqual({
       input: {
         body: "Refused first.",
         delivery: "aside",
@@ -1725,8 +1734,10 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
       },
       key: expect.any(String),
     });
-    expect(posted[2]).toEqual({ input: posted[0]?.input, key: expect.any(String) });
-    expect(posted[2]?.key).not.toBe(posted[0]?.key);
+    expect(posted.find((write) => write.key === keys[2])).toEqual({
+      input: refused?.input,
+      key: expect.any(String),
+    });
   } finally {
     await alice.close();
   }
@@ -1864,11 +1875,11 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
     await page.goto("/agents");
     const agents = page.getByRole("region", { name: "Agents" });
     const composer = page.getByRole("region", { name: "Broadcast" });
-    const mode = composer.getByRole("combobox", { name: "Delivery mode" });
+    const mode = listTrigger(composer, "Delivery mode");
     const message = composer.getByRole("textbox", { name: "Broadcast message" });
     await agents.getByRole("checkbox", { name: "Select all matching agents" }).click();
     await message.fill("Report status.");
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
 
     // The label refuses rather than counting, and the reason rides the button itself: the
     // Excluded line, which names each agent, why, and the mode that would reach them. The line
@@ -1901,7 +1912,7 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
     expect(await getSentMessages()).toEqual([]);
 
     // The mode was the whole cause: switching to the one named brings Send back.
-    await mode.selectOption("steer");
+    await pickFromList(mode, "Send");
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
     await expect(send).not.toHaveAttribute("title");
@@ -2242,6 +2253,100 @@ test("an agent row's directory is still shown beside the longest name in use, so
         `against ${Math.round(control?.width ?? 0)}px in the same row with a short name`
     ).toBeGreaterThan(0);
     await expect(directory).toBeVisible();
+  } finally {
+    await context.close();
+    await setLiveSessions([]);
+  }
+});
+
+test("the Agents filters fit a phone beside a 59-character machine name, and the Machine dropdown holds the whole name @phone", async ({
+  browser,
+}) => {
+  // A 59-character machine id: a control sized to its text at this length is wider than a 390 px
+  // phone, which zooms out to fit it. Counted here rather than trusted, since a shorter name would
+  // prove nothing about the strip's width.
+  const machine59 = "legion-pod-sjawhar-legion-infra-341-dispatch-web-builder-01";
+  expect(machine59).toHaveLength(59);
+
+  const onLongMachine: FakeSession = {
+    capabilities: ["aside", "btw"],
+    dir: "/workspaces/filters",
+    last_seen: Date.now(),
+    machine_id: machine59,
+    roles: ["implementer"],
+    session_id: "long-machine-session",
+    title: "Filter bar",
+  };
+  // A second session on a short machine name, so the pick below has a row to take away.
+  const onShortMachine: FakeSession = {
+    ...onLongMachine,
+    machine_id: "build-host",
+    session_id: "short-machine-session",
+    title: "Other machine",
+  };
+  await setLiveSessions([onLongMachine, onShortMachine]);
+
+  // Dispatch activity of its own, so both rows sit under `Active`, at the top of the list where
+  // the window draws them.
+  await createProject({ key: "MACH", name: "Machines" });
+  const issue = await createIssue({ project: "MACH", title: "Agent filter widths" });
+  for (const session of [onLongMachine, onShortMachine]) {
+    await createComment(
+      issue.key,
+      { body: `Working from ${session.dir}.` },
+      { actor: { id: session.session_id, kind: "session" }, as: "agent" }
+    );
+  }
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    await expect(agentRow(page, onLongMachine.session_id)).toBeVisible();
+    await expect(shownAgentRows(page)).toHaveCount(2);
+
+    // Nothing on the page is wider than the screen, so the browser never zooms out, and each
+    // filter fits inside that screen on its own. Each filter is a `MultiSelect` in the panel the
+    // control row's one **Filter** trigger opens: a trigger reads `Machine · 1` and never an
+    // option's own text, so what is measured here is the control and not what it holds.
+    await assertPageFits(page);
+    const viewport = page.viewportSize()?.width ?? 0;
+    await openAgentFilters(page);
+    for (const filter of ["machine", "role"] as const) {
+      const trigger = agentFilter(page, filter);
+      await expect(trigger).toBeVisible();
+      const box = await trigger.boundingBox();
+      expect(
+        Math.round(box?.width ?? 0),
+        `the ${filter} filter is ${Math.round(box?.width ?? 0)}px wide in a ${viewport}px viewport`
+      ).toBeLessThanOrEqual(viewport);
+    }
+
+    // The name the control's width cuts short is one hover away, inside it: the machine filter's
+    // own option carries the whole name, and the list it is drawn in is still inside the screen.
+    const machine = agentFilter(page, "machine");
+    await openAgentFilter(page, "machine");
+    const option = page.getByRole("option", { exact: true, name: machine59 });
+    await expect(option).toBeVisible();
+    await expect(option.locator("[title]")).toHaveAttribute("title", machine59);
+    const drawn = await option.boundingBox();
+    const right = Math.round((drawn?.x ?? 0) + (drawn?.width ?? 0));
+    expect(
+      right,
+      `the machine option ends at ${right}px in a ${viewport}px viewport`
+    ).toBeLessThanOrEqual(viewport);
+    await assertPageFits(page);
+
+    // And picking it filters by that whole name while the trigger keeps its own width, and the
+    // row's chip that names the pick leaves the page as wide as the screen.
+    await option.click();
+    await expect(machine).toHaveText("Machine · 1");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await closeControlPanel(page);
+    await expect(shownAgentRows(page)).toHaveCount(1);
+    await expect(agentRow(page, onLongMachine.session_id)).toBeVisible();
+    await assertPageFits(page);
   } finally {
     await context.close();
     await setLiveSessions([]);

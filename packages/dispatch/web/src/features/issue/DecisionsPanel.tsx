@@ -6,14 +6,14 @@ import { api } from "../../api/client";
 import type { Artifact, Decision, DisplayTree, IssueAskRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { decisionUnsureAccent } from "../../theme/classes";
 import {
   card,
-  decisionUnsureAccent,
   linkHoverText,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   cardPaths,
   fromDecision,
@@ -30,8 +30,8 @@ import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
-import { buildIssuePath } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { decisionHeadingTree, useDecisionHeadingWords } from "./decision-heading";
 

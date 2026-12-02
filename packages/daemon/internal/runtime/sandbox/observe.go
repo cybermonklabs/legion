@@ -146,10 +146,9 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	// What ended the pod the process ran in, as the informer saw that end (captureEndReading): the
 	// one value the supervisor decides the end on, read here for every claim of the pod and for
 	// every kind of pod, since the reading is of the cause of the end and not of the kind of pod.
-	// An end of the pod's own that the daemon tells in plain words carries its cause beside it
-	// (endReading.death), read there because the kubelet's message it comes from leaves with the
-	// pod; a cause the verdict read off the container itself (markOutOfMemory) is the nearer one
-	// and stands.
+	// An end of the pod's own memory or disk use carries its cause beside it (endReading.death),
+	// read there because the kubelet's message it comes from leaves with the pod; a cause the
+	// verdict read off the container itself (markOutOfMemory) is the nearer one and stands.
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
 			if end.reading != "" {
@@ -282,11 +281,11 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 // that predate the update round's contract and have no way to signal. Every role of such a pod
 // reads so, so each is relaunched uncharged and they move into one new pod together, rather than
 // the first relaunch for some other reason replacing the pod under the rest. A pod that has merely
-// drifted from the configuration is never StaleAddress (PodDrift): its roles keep running until
-// its update round replaces it, once every worker of the pod has answered, no turn runs and no
-// claim's activity report holds it (internal/daemon's roundEnd.holding), or at the round's
-// bound, which is the whole point of the round — repointing one of them would end the pod's turns
-// mid-flight, which this verdict must never do.
+// drifted from the configuration is never StaleAddress (PodDrift): its roles keep running, until
+// a release of the pod where its drift only drains, and until its update round replaces it where
+// a kind of it breaks the pod, once every worker of the pod has answered, no turn runs and no
+// claim's activity report holds it (internal/daemon's roundEnd.holding), or at the round's bound
+// — repointing one of them would end the pod's turns mid-flight, which this verdict must never do.
 // In a pod no update round covers (roundCovers, today the project controller's) movedInPod holds
 // every facet, so each of those reads StaleAddress there and its launch replaces the pod, which is
 // what keeps such a pod from being left behind by a configuration it cannot carry.
@@ -299,7 +298,8 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return observation{Observation: runtime.Observation{Locator: loc, Kind: kind, At: r.now(), Detail: fmt.Sprintf(format, args...)}}
 	}
 	name, container := loc.Sandbox.Name, loc.Sandbox.Container
-	role, _ := loc.Claim.Role()
+	slot, _ := loc.Claim.Slot()
+	role := claim.Role(slot)
 	switch {
 	case v.sandbox == nil:
 		return observe(runtime.Gone, "sandbox %s/%s is absent", r.namespace, name)
@@ -519,11 +519,12 @@ func outOfMemory(container string, state *corev1.ContainerStateTerminated) bool 
 }
 
 // markOutOfMemory marks o, a Gone of a process in pod, with an out-of-memory end where ranOut says
-// the end is one the note is for (outOfMemory): OutOfMemory, and the cause the daemon tells it by,
-// the memory limit pod's spec holds the issue pod's one container to (runtime.DeathMemoryLimit),
-// which is the limit the kubelet ended it for passing. ranOut is true only for that container, so
-// its limit is the one read. A container the spec gives no memory limit carries no cause: the
-// kernel ended it for the node's memory, under no limit of its own, and there is no number to tell.
+// the end is one the note is for (outOfMemory): OutOfMemory, and its cause
+// (runtime.Observation.Cause), the memory limit pod's spec holds the issue pod's one container to
+// (runtime.DeathMemoryLimit), which is the limit the kubelet ended it for passing. ranOut is true
+// only for that container, so its limit is the one read. A container the spec gives no memory limit
+// carries no cause: the kernel ended it for the node's memory, under no limit of its own, and there
+// is no number to carry.
 func (o *observation) markOutOfMemory(pod *corev1.Pod, ranOut bool) {
 	o.OutOfMemory = ranOut
 	if !ranOut {
@@ -675,7 +676,7 @@ func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim
 	if quote == "" {
 		quote = fmt.Sprintf("(none of the container's last %d lines is %s's)", tail, role)
 	}
-	if own := containerLines(text, logTailLines); own != "" {
+	if own := containerLines(text, logTailLines, r.issueRoles); own != "" {
 		quote += "\n" + containerLinesHeader + "\n" + own
 	}
 	if bounded {
@@ -778,22 +779,23 @@ func roleLines(log string, role claim.Role, n int) string {
 	return strings.Join(own[max(0, len(own)-n):], "\n")
 }
 
-// containerLines is the last n lines of an issue pod's one container's log that no role wrote:
-// every role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is
-// the launcher's own, PID 1's.
-func containerLines(log string, n int) string {
+// containerLines is the last n lines of an issue pod's one container's log that no role of roles
+// wrote (the runtime's issue roles, Legion's six and each role the deployment defines): every
+// role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
+// launcher's own, PID 1's.
+func containerLines(log string, n int, roles []claim.Role) string {
 	var own []string
 	for line := range strings.Lines(log) {
-		if line = strings.TrimRight(line, "\n"); !rolePrefixed(line) {
+		if line = strings.TrimRight(line, "\n"); !rolePrefixed(line, roles) {
 			own = append(own, line)
 		}
 	}
 	return strings.Join(own[max(0, len(own)-n):], "\n")
 }
 
-// rolePrefixed is whether line begins with a workflow role's `<role>: ` prefix.
-func rolePrefixed(line string) bool {
-	return slices.ContainsFunc(claim.Roles, func(role claim.Role) bool { return strings.HasPrefix(line, string(role)+": ") })
+// rolePrefixed is whether line begins with the `<role>: ` prefix of a role of roles.
+func rolePrefixed(line string, roles []claim.Role) bool {
+	return slices.ContainsFunc(roles, func(role claim.Role) bool { return strings.HasPrefix(line, string(role)+": ") })
 }
 
 // events are the pod's events, "<type> <reason>: <message>" joined by " | ", or why they could

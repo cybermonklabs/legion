@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -125,13 +126,14 @@ func (st *settlement) savedNothing(versioning bool) bool {
 // builds serve one database - in the tree, or in the version a human approved, without which the
 // version write cannot tell whether his approval carries (carryApproval). The settlement writes no
 // version and records no failure, and the document stays unsettled for a later settlement - a
-// repair's, or one on a build that reads the element, which the log names.
-func skipUnreadableSettlement(room string, err error) bool {
+// repair's, or one on a build that reads the element, which the log names. The line goes to
+// logger, the settling service's (logTo).
+func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool {
 	switch {
 	case errors.Is(err, ErrDocNewerContent):
-		slog.Warn("dispatch: settle document holding an element this build cannot read; no version written; a build that reads the element writes it", "room", room, "error", err)
+		logTo(logger).Warn("dispatch: settle document holding an element this build cannot read; no version written; a build that reads the element writes it", "room", room, "error", err)
 	case errors.Is(err, ErrDocSchema):
-		slog.Error("dispatch: settle document outside Proof schema", "room", room, "error", err)
+		logTo(logger).Error("dispatch: settle document outside Proof schema", "room", room, "error", err)
 	default:
 		return false
 	}
@@ -452,7 +454,7 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
 	s.refuseClosedIssueAppend(st.room, s.instanceOf(st.doc))
-	slog.Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
+	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
 		"room", st.room)
 	return settleOutcome{}
 }
@@ -507,7 +509,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		})
 		st.keep(slot, update)
 		if err != nil {
-			if len(st.slots) == 0 && skipUnreadableSettlement(room, err) {
+			if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 				return settleDone, settleOutcome{}
 			}
 			return settleDone, st.abandon(err)
@@ -601,10 +603,14 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 // version's authors.
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s := st.service
-	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit, st.markdown, st.issueClosed)
+	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit, st.issueClosed)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
+	// What settlement writes of the answers it keeps in step while another build serves is weighed
+	// against the document as settlement read it, before any other repair is planned on it.
+	// kept for one release: roll-window-attributes
+	reconciliation.withholdAnswersWithoutRoom(s.logger, st.room, st.reconciled, st.markdown)
 	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
 		return settleDone, st.abandon(err)
 	}
@@ -771,7 +777,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
 	}
 	if err != nil {
-		if len(st.slots) == 0 && skipUnreadableSettlement(room, err) {
+		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.abandon(err)
@@ -865,6 +871,8 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	// Use the same author and time for the copy relations and the asks' readability.
+	at := time.Now().UTC()
 	if versioning {
 		var keptEditor *model.Actor
 		if st.credit.kept {
@@ -881,7 +889,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if writeErr != nil {
 			// The version a human approved holds an element this build does not know: the version
 			// is left, unwritten, to a build that reads it, as a tree holding one is.
-			if len(st.slots) == 0 && errors.Is(writeErr, ErrDocNewerContent) && skipUnreadableSettlement(room, writeErr) {
+			if len(st.slots) == 0 && errors.Is(writeErr, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, writeErr) {
 				return settleDone, settleOutcome{}
 			}
 			return settleDone, st.abandon(writeErr)
@@ -917,15 +925,25 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if err := st.appendEvents(ctx, []model.Event{versionEvent}, map[int][]*graphstore.Uncaused{0: {&result.blocks}}); err != nil {
 			return settleDone, st.abandon(err)
 		}
+		if err := st.stateCopiesAndReadability(ctx, at, graphstore.LatestEvent); err != nil {
+			return settleDone, st.abandon(err)
+		}
 	}
-	// The nodes and the follows of the asks this settlement opened wait for those asks' ask.opened
-	// events, each stated right after its own (followsByEvent).
-	follows, err := st.reconciliation.followsByEvent(st.reconciliation.events)
+	// The nodes and the follows of the asks this settlement opened, and what each answer state it
+	// wrote states on its ask's node, wait for the events that record them, each stated right
+	// after its own (causedByEvent).
+	caused, err := st.reconciliation.causedByEvent(st.reconciliation.events)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.appendEvents(ctx, st.reconciliation.events, follows); err != nil {
+	if err := st.appendEvents(ctx, st.reconciliation.events, caused); err != nil {
 		return settleDone, st.abandon(err)
+	}
+	// A settlement that writes no version states the copy relations and readability under no event.
+	if !versioning {
+		if err := st.stateCopiesAndReadability(ctx, at, graphstore.NoEvent); err != nil {
+			return settleDone, st.abandon(err)
+		}
 	}
 	// The write phase: every statement this settlement decided on, in the order it made them.
 	if err := ledger.runQueue(ctx, nil); err != nil {
@@ -963,7 +981,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
-	st.reconciliation.logCopiedBlocks(room)
+	st.reconciliation.logCopiedBlocks(s.logger, room)
 	// A copy of an ask this settlement retracted opens its own ask at its next settlement, which
 	// its pending row (reconcileAskBlocks, owedCopiesOf) also leaves to the resumption should this
 	// process stop first.

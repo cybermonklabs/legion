@@ -45,7 +45,7 @@ import {
   prosePluginsCtx,
 } from '@milkdown/core';
 import { ParserState } from '@milkdown/transformer';
-import { commonmark } from '@milkdown/preset-commonmark';
+import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
 import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
 import { collab, collabServiceCtx, type CollabService } from '@milkdown/plugin-collab';
@@ -159,6 +159,14 @@ export type {
   TypedBlockMenuItem,
 } from './typed-block-commands';
 
+/** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
+ *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the
+ *  page paints under it (a diagram drawing above the target, a block the browser had skipped
+ *  painting at its own height instead of its estimate — `features/doc/refocus-when-settled.ts`
+ *  in Dispatch). Over a document of 400,000 characters an animated scroll was still being cut
+ *  short and restarted when the reader gave up: the link never landed. */
+const FOCUS_SCROLL: ScrollIntoViewOptions = { behavior: 'auto', block: 'center' };
+
 export interface ProofEditorUser {
   name: string;
   color: string;
@@ -201,7 +209,9 @@ export interface CreateProofEditorOptions {
   renderBlock?: HostBlockRenderer;
   /** The open document's unversioned Dispatch reference (`dispatch://<ISSUE>/spec`, or
    *  `dispatch://<ISSUE or PROJECT>/artifact/<slug>`), so the typed-block commands refuse a
-   *  `block[]` pointer to one of its own blocks whose type the attribute does not allow. */
+   *  `block[]` pointer to one of its own blocks whose type the attribute does not allow, and the
+   *  commands and a paste refuse a typed block naming something of another issue than its own
+   *  (`otherIssueRefusal`). */
   documentRef?: string;
   /** The host's Mermaid renderer, which draws each mermaid code block's diagram. Without one a
    *  document's mermaid blocks show their source. */
@@ -280,7 +290,6 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   focusBlock(blockId: string): void;
   /** Highlights the marks a host has selected without changing the document. */
   setActiveMarks(markIds: readonly string[]): void;
-  /** Highlights the blocks a host has selected without changing the document. */
   setActiveBlocks(blockIds: readonly string[]): void;
   /** Draws a host's marks on blocks by their stable `blockId` - a class each, and a title where
    *  it names one - without changing the document. Replaces what the last call drew; an empty
@@ -338,7 +347,6 @@ function installCollabCursorsWhenReady(
       const mapping = ystate?.binding?.mapping;
       if (mapping && typeof mapping.size === 'number' && mapping.size > 0) mappingReady = true;
     } catch {
-      // ignore and retry
     }
 
     if (!mappingReady) {
@@ -440,6 +448,14 @@ export async function createProofEditor(
       configureDispatchLinks(ctx);
     })
     .config(nord)
+    // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests
+    // a text's marks in the order the schema ranks them, so with `link` first a link whose words
+    // hold emphasis, strong, code or strikethrough is drawn as one anchor holding them, rather than
+    // an anchor for each run. Milkdown keeps a plugin used twice at its first place, so the preset's
+    // own `linkSchema` registers nothing new and `link` keeps rank 0. Go's markdown writer ranks
+    // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
+    // ProseMirror's own basic schema defines `link` first.
+    .use(linkSchema)
     .use(commonmark)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
@@ -455,7 +471,7 @@ export async function createProofEditor(
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
     .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
-    .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock) as unknown as MilkdownPlugin[]) : [])
+    .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef) as unknown as MilkdownPlugin[]) : [])
     .use(blockIdPlugins)
     .use(history)
     .use(listener)
@@ -465,7 +481,6 @@ export async function createProofEditor(
     // Register proof mark schemas, plus this library's own dispatchAsk mark
     .use(proofMarkPlugins as unknown as MilkdownPlugin[])
     .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])
-    // Register remark plugins for proof marks and dispatchAsk parsing
     .use(remarkProofMarksPlugin)
     .use(remarkDispatchMarksPlugin)
     // After the mark plugins, whose own block-level span is a pair of HTML blocks until they have
@@ -480,10 +495,8 @@ export async function createProofEditor(
     .use(libraryRemarkNestedLinksPlugin)
     // After the mark plugins, so a block-level mark span is a mark node when the fit check reads it.
     .use(opts.blockSchema ? liveTypedBlocksRemarkPlugin(opts.blockSchema) : [])
-    // Register contexts
     .use(heatmapCtx)
     .use(agentCursorCtx)
-    // Register plugins
     .use(proofMarks ? authoredTrackerPlugin : [])
     .use(heatmapPlugin)
     .use(agentCursorPlugin)
@@ -557,8 +570,8 @@ export async function createProofEditor(
   // mapping is populated.
   editor.action((ctx) => {
     const collabService = ctx.get(collabServiceCtx);
-    // Before the shared document renders: an ask two collaborators left off its content rule
-    // must not be deleted from it (see ./ask-content.ts).
+    // Before the shared document renders: an ask or a decision two collaborators left off its
+    // content rule must not be deleted from it (see ./ask-content.ts).
     relaxAskContentCheck(ctx.get(schemaCtx));
     collabService.bindDoc(opts.ydoc);
     collabService.mergeOptions({
@@ -684,14 +697,22 @@ export async function createProofEditor(
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
       if (elements.length === 0) return;
-      elements[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+      // The editor's own focus scroll, which does move the box carrying the document: it is the
+      // Proof editor placing its own selection inside its own DOM, and a host that keeps a
+      // reader's place records it as the page's own doing rather than as the reader taking that
+      // box over - Dispatch arms its landing correction around this call and, once the correction
+      // has run, records the box it moved as the page's own (`focusInEditor` in
+      // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
+      // `features/doc/refocus-when-settled.ts`).
+      elements[0].scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, 'mark', markId);
     },
     focusBlock(blockId: string): void {
       const escaped = cssEscapeAttrValue(blockId);
       const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
       if (element === null) return;
-      element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      // The editor's own focus scroll again, for a block.
+      element.scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, 'block', blockId);
     },
     setActiveMarks(markIds: readonly string[]): void {

@@ -116,7 +116,7 @@ func (h *harness) machineUnder(ctx context.Context, c Claim) *Machine {
 func (h *harness) postTo(m *Machine, ev Event) error {
 	h.t.Helper()
 	err := m.Handle(h.ctx, ev)
-	m.Wait()
+	h.settle(m)
 	return err
 }
 

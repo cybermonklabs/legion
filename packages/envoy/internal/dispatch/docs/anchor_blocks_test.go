@@ -3,12 +3,14 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
@@ -60,18 +62,13 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 // reads each open row's anchor and writes it back, so a write of the whole column erases whatever
 // another writer put in that anchor after the refresh read it - here the block id the one-time
 // BackfillAnchorBlocks repair pins. The advisory lock holds the settlement in its update of the
-// asks, after it read the rows and before it updates the comments, which is the window a loaded
-// CI runner hit on its own.
+// asks, after it read the rows and before it updates the comments.
 //
-// The shape of the test changed with INFRA-636's ruling that the backfill takes the owner lock of
-// each row it writes. Before it, the backfill wrote on the pool, so it could pin the comment
-// inside that window and the test ran it there, under the name it had then
-// ("...KeepsABlockIDPinnedAfterItReadTheRow"); now both writers take the row's owner lock - the
-// settlement through its version write (lockArtifactOwner), the backfill through
-// refs.LockItemOwner - so the interleaving cannot happen at all and the backfill parks on that
-// lock until the settlement commits. What the test proves is that they serialise on the owner and
-// that both writes stand: the refresh clears the orphan flag, the backfill pins the block, and
-// the row carries both at the end.
+// Both writers take the row's owner lock - the settlement through its version write
+// (lockArtifactOwner), the backfill through refs.LockItemOwner - so the interleaving cannot happen
+// and the backfill parks on that lock until the settlement commits. What the test proves is that
+// they serialise on the owner and that both writes stand: the refresh clears the orphan flag, the
+// backfill pins the block, and the row carries both at the end.
 func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	t.Parallel()
 	const holdKey = int64(4815162342)
@@ -120,15 +117,14 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		t.Fatalf("create anchor refresh hold trigger: %v", err)
 	}
 	testcleanup.Add(t, func() {
-		_, _ = service.store.Pool.Exec(context.Background(), `drop trigger if exists dispatch_test_hold_anchor_refresh on events`)
+		_, _ = service.store.Pool.Exec(context.Background(), `drop trigger if exists dispatch_test_hold_anchor_refresh on asks`)
 		_, _ = service.store.Pool.Exec(context.Background(), `drop function if exists dispatch_test_hold_anchor_refresh()`)
 	})
 
 	// A content change is what makes the settlement write a version, and a version write is what
 	// refreshes the anchors.
 	editLiveTree(t, service, artifactID, replaceRun("Introduction.", "Intro."))
-	settleCtx, cancelSettle := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelSettle()
+	settleCtx := testwait.Context(t)
 	if err := service.waitForPendingUpdates(settleCtx, artifactID); err != nil {
 		t.Fatalf("wait for live updates to reach persistence: %v", err)
 	}
@@ -154,38 +150,29 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		defer close(settled)
 		service.settleRoom(artifactID, generation)
 	}()
-	waitForHeldAnchorRefresh(t, service, holdKey)
+	waitForHeldAnchorRefresh(t, service, holdKey, settled)
 
-	// The backfill runs beside the held settlement, in a goroutine, because it no longer runs
-	// past it: it takes the comment's owner lock, which the settlement's version write holds
-	// (lockArtifactOwner, refs.LockItemOwner), so it parks there until the settlement commits.
-	// Its own wait is the proof, read off pg_locks rather than off a clock.
-	type backfillResult struct {
-		report AnchorBlockBackfill
-		err    error
-	}
+	// The backfill runs beside the held settlement, in a goroutine: it takes the comment's owner
+	// lock, which the settlement's version write holds (lockArtifactOwner, refs.LockItemOwner), so
+	// it parks there until the settlement commits. Its own wait is the proof, read off pg_locks
+	// rather than off a clock.
 	backfilled := make(chan backfillResult, 1)
 	go func() {
 		report, err := service.BackfillAnchorBlocks(context.Background())
 		backfilled <- backfillResult{report: report, err: err}
 	}()
-	waitForHeldOwnerLock(t, service, store.IssueOwner("DOC-1"))
+	waitForHeldOwnerLock(t, service, store.IssueOwner("DOC-1"), backfilled)
 
 	if err := hold.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the anchor refresh: %v", err)
 	}
-	<-settled
+	testwait.Receive(t, "settleRoom to return once the anchor refresh's hold rolled back", settled)
 
-	var backfill AnchorBlockBackfill
-	select {
-	case result := <-backfilled:
-		if result.err != nil {
-			t.Fatalf("backfill anchor blocks after the settlement: %v", result.err)
-		}
-		backfill = result.report
-	case <-time.After(30 * time.Second):
-		t.Fatal("the backfill never finished after the settlement released the comment's owner lock")
+	result := testwait.Receive(t, "the backfill to finish once the settlement released the comment's owner lock", backfilled)
+	if result.err != nil {
+		t.Fatalf("backfill anchor blocks after the settlement: %v", result.err)
 	}
+	backfill := result.report
 	if backfill.Asks != 0 || backfill.Comments != 1 {
 		t.Fatalf("backfill after the settlement = %#v, want the comment alone", backfill)
 	}
@@ -208,11 +195,17 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 
 // waitForHeldAnchorRefresh returns once the settlement is inside its anchor refresh, waiting on
 // the advisory lock the test holds. The lock's own wait queue is the settlement's observable
-// position; nothing here assumes how long a step takes.
-func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64) {
+// position; nothing here assumes how long a step takes. A closed settled means settleRoom
+// returned, which it cannot do while the test's lock holds it in the refresh, so the test fails
+// at once.
+func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64, settled <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, fmt.Sprintf("the settlement to reach its anchor refresh: a transaction waiting on the test's advisory lock %d", key), func() (int, bool) {
+		select {
+		case <-settled:
+			t.Fatalf("settleRoom returned before it reached its anchor refresh and waited on the test's advisory lock %d", key)
+		default:
+		}
 		var waiting int
 		if err := service.store.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_locks
@@ -222,23 +215,30 @@ func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64) {
 		`, key).Scan(&waiting); err != nil {
 			t.Fatalf("read the anchor refresh hold: %v", err)
 		}
-		if waiting > 0 {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("the settlement never reached its anchor refresh")
+		return waiting, waiting > 0
+	})
+}
+
+// backfillResult is what a BackfillAnchorBlocks run on a goroutine of its own returned.
+type backfillResult struct {
+	report AnchorBlockBackfill
+	err    error
 }
 
 // waitForHeldOwnerLock returns once a transaction is waiting on owner's lock, which is where a
 // writer that takes it parks while another transaction holds it (store.LockOwner). The lock's own
 // wait queue is that writer's observable position, read as waitForHeldAnchorRefresh reads the
-// test's own key, so nothing here waits a fixed length for a step to happen; the deadline bounds
-// the wait and the failure names the lock it waited for.
-func waitForHeldOwnerLock(t *testing.T, service *Service, owner store.Owner) {
+// test's own key, so nothing here waits a fixed length for a step to happen. A result on
+// returned means the backfill returned before it waited on the lock, so the test fails at once
+// with that result.
+func waitForHeldOwnerLock(t *testing.T, service *Service, owner store.Owner, returned <-chan backfillResult) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, fmt.Sprintf("a transaction to wait on %s %s's owner lock", owner.Kind, owner.Key), func() (int, bool) {
+		select {
+		case result := <-returned:
+			t.Fatalf("the backfill returned (report %+v, error %v) before it waited on %s %s's owner lock", result.report, result.err, owner.Kind, owner.Key)
+		default:
+		}
 		var waiting int
 		if err := service.store.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_locks
@@ -249,12 +249,8 @@ func waitForHeldOwnerLock(t *testing.T, service *Service, owner store.Owner) {
 		`, owner.LockKey(), int64(store.OwnerLockNamespace)).Scan(&waiting); err != nil {
 			t.Fatalf("read the waiters on %s %s's owner lock: %v", owner.Kind, owner.Key, err)
 		}
-		if waiting > 0 {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("no transaction waited on %s %s's owner lock", owner.Kind, owner.Key)
+		return waiting, waiting > 0
+	})
 }
 
 func TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned(t *testing.T) {

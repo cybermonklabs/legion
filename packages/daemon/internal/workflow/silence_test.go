@@ -514,9 +514,9 @@ func TestAStalledBackgroundWorkerIsToldToItsArchitectAndSentNothing(t *testing.T
 	if got := silenceSuperviseRows(t, pool); len(got) != 0 {
 		t.Fatalf("the supervise rows of %s = %+v, want none: this worker is told of and never prompted", silenceIssue, got)
 	}
-	notices := noticesOfKind(t, pool, silenceIssue, workerBackgroundNotice)
+	notices := noticesOfKind(t, pool, silenceIssue, record.WorkerBackgroundStalledNotice)
 	if len(notices) != 1 {
-		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", workerBackgroundNotice, silenceIssue, len(notices))
+		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", record.WorkerBackgroundStalledNotice, silenceIssue, len(notices))
 	}
 	if notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing {
 		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)

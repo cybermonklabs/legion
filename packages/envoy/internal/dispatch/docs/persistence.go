@@ -92,6 +92,10 @@ type PgVersioned struct {
 	// NewPgVersioned sets it to the package's closeMargin; New sets Deps.CloseMargin where a test
 	// gave one.
 	closeMargin time.Duration
+	// logger is where this store writes its lines, its builder's to give: New sets Deps.Logger on
+	// the store it builds, and a test that reads a store's lines sets its own as it builds one.
+	// Nil, as NewPgVersioned leaves it, is the default as it is when each line is written (log).
+	logger *slog.Logger
 	// noteStored is the note of the Service that took this store last (New), which each append
 	// gives the version it committed and each load the head it read (noteStoredUpdates), so the
 	// Service's compaction queue checks the room. Nil for a store no Service took.
@@ -102,6 +106,11 @@ type PgVersioned struct {
 // (noteStored), through the store that wraps it where a test wraps one.
 func (p *PgVersioned) pgVersioned() *PgVersioned {
 	return p
+}
+
+// log is the logger a line of this store is written to (logTo of its logger).
+func (p *PgVersioned) log() *slog.Logger {
+	return logTo(p.logger)
 }
 
 // noted gives the Service that took p the head of the room's rows an append committed or a load
@@ -138,7 +147,7 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	var update []byte
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {
-		update, err = stateThrough(room, head, updates, p.maxPendingItems)
+		update, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems)
 		return err
 	})
 	if err != nil {
@@ -553,7 +562,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if version > head {
 		version = head
 	}
-	update, err := stateThrough(room, version, storedUpdates(ctx, tx, room, version), p.maxPendingItems)
+	update, err := stateThrough(p.logger, room, version, storedUpdates(ctx, tx, room, version), p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
@@ -677,14 +686,16 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 }
 
 // RebuildTx replaces a room's durable history with one fresh update at the next version, inside
-// tx, which holds the room's lock until it ends. Its caller has already proved that ygo cannot load
-// the old merged history, as it stood at loaded; this method never makes that destructive
-// decision itself, and refuses with ErrDocumentLive, writing nothing, when the head it reads
-// under the lock is no longer loaded. Another rebuild committed since (on this process or
-// another, which loaded the same history and was let through the owner's lock first), or an
-// append landed: either way the history the caller judged is not the one it would replace. What
-// the rebuild removes is counted under the lock, before its deletes, which go through write with
-// the seed's insert, so a joined transaction runs them in its write phase.
+// tx, which holds the room's lock until it ends. Its caller has already decided that the history,
+// as it stood at loaded, may be replaced: a person's rebuild (RebuildDocument) of a history ygo
+// cannot load, or an upload's (rebuildUpload) whose live state would pass the decode cap, with a
+// seed that holds the upload's whole result. This method never makes that destructive decision
+// itself, and refuses with ErrDocumentLive, writing nothing, when the head it reads under the lock
+// is no longer loaded. Another rebuild committed since (on this process or another, which loaded the
+// same history and was let through the owner's lock first), or an append landed: either way the
+// history the caller judged is not the one it would replace. What the rebuild removes is counted
+// under the lock, before its deletes, which go through write with the seed's insert, so a joined
+// transaction runs them in its write phase.
 func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
 	if err := validateUpdate(seed, p.maxPendingItems); err != nil {
 		return RebuildReport{}, wrapUnlessTooLarge(itemCapError(seed, p.maxPendingItems, err), "validate rebuilt document seed")
@@ -945,7 +956,7 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	// fn may send nothing on this connection (passRoomLock), so nothing else bounds the wait on a
 	// half-open connection, and this room's writers queue on lock until it ends: freeRoomLock
 	// bounds it and reads its answer.
-	defer freeRoomLock(conn, room)
+	defer freeRoomLock(p.logger, conn, room)
 	return fn(conn)
 }
 
@@ -957,10 +968,10 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 // returned to its pool, where the next writer could take a lock the session already holds and
 // unlock it twice over. A connection a cancelled statement already closed cannot run an unlock:
 // Postgres drops its locks when the session ends, which is why ErrSessionClosed says nothing here
-// - that statement's caller has its error.
-func freeRoomLock(conn *pgxpool.Conn, room string) {
+// - that statement's caller has its error. A failure goes to logger, the store's (logTo).
+func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
 	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
-		slog.Error("dispatch: free the document room lock", "room", room, "error", err)
+		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}
 }
 
@@ -1070,7 +1081,9 @@ var _ persistence.VersionedPersistence = (*PgVersioned)(nil)
 // 131,000 items. Repeated versions can take a live state to it, so every joined write (applyLive
 // and applyMargin, through recordLiveOperation) decodes its state before appending once its clocks
 // pass this cap (refuseUndecodable, growth.go) - not settlement's own repairs, which write outside
-// both and never reach it (growth.go's own doc comment names the three).
+// both and never reach it (growth.go's own doc comment names the three). An upload's state past
+// the cap, which only the items its versions deleted take there, rebuilds the document's history
+// from the upload instead (rebuildUpload).
 //
 // It is also the pending queue every decode of document bytes takes, whether the service builds
 // the decoder (newDocumentCopy, and newCappedDocumentCopy at the cap of the instance the decode

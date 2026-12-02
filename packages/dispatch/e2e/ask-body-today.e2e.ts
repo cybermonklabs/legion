@@ -4,14 +4,15 @@
 
 // DOM contract (INFRA-5702): data-ask-body and data-decision-card mark the shared roots.
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
-// data-ask-answer. Only real options carry data-ask-option. The body's question, type, author
-// and time share the first line, except that the document frame draws the question and type;
-// in a body narrower than 32rem the type, author and time stand under the question.
+// data-ask-answer. Only real options carry data-ask-option. The body's type, author and time
+// stand on a first line of their own above the question, except that the document frame draws
+// the question and type.
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import {
+  answerAsk,
   createAsk,
   createIssue,
   createProject,
@@ -34,6 +35,7 @@ import {
 } from "./dashboard-seed";
 import { literal } from "./dashboard-support";
 import { documentEditor } from "./editor";
+import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
@@ -127,9 +129,6 @@ interface Surface {
   readonly block?: boolean;
   readonly changing?: boolean;
   readonly multiple?: boolean;
-  /** The body is narrower than 32rem here, so its kind, asker and time stand under the question
-   *  rather than beside it (`firstLineEnd` in `AskBody.tsx`). */
-  readonly stacked?: boolean;
   readonly question: string;
   open(page: Page, seed: AskTodaySeed): Promise<Locator>;
 }
@@ -158,7 +157,16 @@ const SURFACES: readonly Surface[] = [
       await expect(row).toBeVisible();
       await expect(ask(row, seed.asks.byOption.id)).toHaveCount(0);
       await expect(row.locator(BODY)).toHaveCount(0);
-      await selectRow(page, seed.asks.byOption.id);
+      // The row's age, as `selectRow` clicks it. The view then draws in place of the list, under
+      // the pointer the click left, and a reference link it draws there - its head's owner link,
+      // or a reference in the card's words - starts its hover card, whose prefetch is a read the
+      // row's own script caused, not the view. So the pointer moves off right after the click,
+      // here rather than in `selectRow`, which rows that read no traffic share. Below 1280 px,
+      // (0, 0) is in the left padding of the top bar, which draws no reference link (`app.tsx`)
+      // and stays at the top of the window: the open view fills the window and scrolls in a box
+      // of its own (`useInboxFillsViewport`), so no scroll puts a link there.
+      await row.locator("time").first().click();
+      await page.mouse.move(0, 0);
       return ask(readingView(page), seed.asks.byOption.id);
     },
   },
@@ -166,7 +174,6 @@ const SURFACES: readonly Surface[] = [
     id: (seed) => seed.asks.byOption.id,
     name: "Inbox drawer",
     question: ASK_TODAY.optionQuestion,
-    stacked: true,
     async open(page, seed) {
       await wide(page);
       await page.goto("/agents");
@@ -232,7 +239,6 @@ const SURFACES: readonly Surface[] = [
     id: (seed) => seed.records.anchored,
     name: "comments margin",
     question: "How should the reader order these items?",
-    stacked: true,
     async open(page, seed) {
       await wide(page);
       await page.goto(spec(seed));
@@ -277,55 +283,50 @@ async function readFirstLine(
   }, nodes);
 }
 
-/** An open ask's first line: the kind, the asker and the time, in that order, after the words. A
- *  wide body draws them beside the words' first line; a narrow one (`Surface.stacked`) under the
- *  words, from the words' left edge, with the asker and the time on one line. */
-async function expectRow(
-  body: Locator,
-  question: string,
-  authorName: string,
-  stacked = false
-): Promise<void> {
+/** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
+ *  own above the words, from the words' left edge, at every width of the body, with the asker
+ *  and the time on one line, and the words under it across the row's whole width. */
+async function expectRow(body: Locator, question: string, authorName: string): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
   const author = body.getByText(authorName, { exact: true }).first();
   const time = body.locator("time").first();
+  // The words' own column, and the row it shares with the line (`CardAskHeader`).
+  const column = body.locator("[data-ask-card-words]").first();
+  const row = body.locator("[data-ask-card-row]").first();
   for (const part of [words, kind, author, time]) await expect(part).toBeVisible();
   // One read of one layout: the visibility waits above say each part is drawn, not that the rows
   // above the ask will not move before a later read.
-  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, author, time]);
-  if (!stacked) {
-    let right = first.right;
-    for (const box of boxes) {
-      expect(box.y, "first-line metadata sits under the words").toBeLessThan(first.bottom);
-      expect(box.y + box.height, "first-line metadata sits above the words").toBeGreaterThan(
-        first.top
-      );
-      expect(
-        box.x,
-        "first-line metadata sits left of the words or out of order"
-      ).toBeGreaterThanOrEqual(right - 1);
-      right = box.x + box.width;
-    }
-    return;
+  const {
+    first,
+    parts,
+    words: wordsBox,
+  } = await readFirstLine(words, [kind, author, time, column, row]);
+  const [kindBox, authorBox, timeBox, columnBox, rowBox] = parts;
+  const boxes = [kindBox, authorBox, timeBox];
+  expect(
+    Math.abs(columnBox.width - rowBox.width),
+    "the words under the first line take the whole row"
+  ).toBeLessThanOrEqual(1);
+  // Each part ends at or above the top of the words' first line.
+  for (const box of boxes) {
+    expect(
+      box.y + box.height,
+      "a part of the first line stands beside or under the words"
+    ).toBeLessThanOrEqual(first.top + 1);
   }
-  // The words' box comes from the same layout as the parts' boxes.
-  const [kindBox, authorBox, timeBox] = boxes;
   expect(
     Math.abs(kindBox.x - wordsBox.x),
-    "narrow-body metadata does not start at the words' left edge"
+    "the first line does not start at the words' left edge"
   ).toBeLessThanOrEqual(1);
   for (const [index, box] of boxes.entries()) {
-    expect(box.y, "narrow-body metadata sits beside the words").toBeGreaterThanOrEqual(
-      wordsBox.y + wordsBox.height - 1
-    );
     const previous = boxes[index - 1];
     if (previous === undefined) continue;
     const sameLine = box.y < previous.y + previous.height && previous.y < box.y + box.height;
     const inOrder = sameLine
       ? box.x >= previous.x + previous.width - 1
       : box.y >= previous.y + previous.height - 1;
-    expect(inOrder, "narrow-body metadata runs out of order").toBe(true);
+    expect(inOrder, "the first line runs out of order").toBe(true);
   }
   expect(
     timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
@@ -372,7 +373,7 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
           block(documentEditor(page)).getByRole("img", { name: ASK_TODAY.picture })
         ).toBeVisible();
       } else {
-        await expectRow(body, surface.question, data.plannerName, surface.stacked);
+        await expectRow(body, surface.question, data.plannerName);
       }
 
       const role = surface.multiple ? "checkbox" : "radio";
@@ -455,9 +456,9 @@ const WHOLE_WORDS_AGENT = {
   as: "agent",
 } as const;
 
-// The comments margin is a column about 384 px wide at a desktop width, where the first line's
-// end (the kind, an agent's name control and the time) stands beside the words. The words must
-// keep room to wrap at their spaces there, as they do on a phone, and never break inside a word.
+// The comments margin is a column about 384 px wide at a desktop width, where the first line (the
+// kind, an agent's name control and the time) stands above the words. The words must keep room to
+// wrap at their spaces there, as they do on a phone, and never break inside a word.
 test("in today's comments margin an agent's ask keeps each word of its question whole", async ({
   page,
 }) => {
@@ -720,6 +721,31 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   ).toBe(true);
 });
 
+// SLOW(>=2s): Write a real answer, then load its record in Conversation before opening the form.
+test("Change answer on a recorded answer puts the focus on the answer form", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Recorded answer" });
+  const record = await createAsk(
+    issue.key,
+    { question: "When should we ship?" },
+    WHOLE_WORDS_AGENT
+  );
+  await answerAsk(record.id, { expected_edited_at: null, selected: [], text: "After review." });
+
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const card = turn(page, record.id);
+  await expect(card).toContainText(`Answered by ${READER}`);
+  await expect(card).toContainText("After review.");
+  const change = button(card, "Change answer");
+  await change.focus();
+  await expect(change).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const first = card.locator(ANSWER);
+  await expect(first).toHaveValue("After review.");
+  await expect.poll(() => focusLabel(first, "answer field")).toBe("answer field");
+});
+
 function decisionRoots(page: Page, entry: AskTodayDecision, inMargin: boolean): Locator {
   // Name the record by its words in main's region. These wrappers are also used by the
   // inventory, so the selector must not require the new card marker.
@@ -962,6 +988,14 @@ test("each surface sends main's reads and no other", async ({ context }) => {
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       expect(reads).not.toContain(text);
       await button(card, "Change").click();
+      // The click leaves the pointer on Change. `fill` then focuses the box by script, and the
+      // browser scrolls the page under the pointer to show the box. A reference link that comes to
+      // rest under the pointer starts its hover card, and the card's prefetch reads the issue's
+      // summary: the row's own script causes that read, not the surface. A person reaches the box
+      // with a wheel, a key or the pointer, so the row moves the pointer off the card first. In
+      // this wide window, (0, 0) is in the padding of the navigation column, which sticks to the
+      // top of the window (the `sticky top-0` column in `app.tsx`), so no scroll puts a link there.
+      await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
       await expectLoadSettled(traffic);
       expect(getPaths(traffic)).toEqual(reads);
@@ -1466,18 +1500,20 @@ test("the first line's shape holds when the Conversation marks the issue read be
   const data = await seed();
   const surface = SURFACES.find((one) => one.name === "Conversation tab");
   if (surface === undefined) throw new Error("SURFACES has no Conversation tab");
-  // The Conversation marks the issue read a dwell after it draws, and its "New" labels go, which
-  // moves every turn below them up the page (CI run 45954137251 at f8ad9368, shard (3): 281 px).
-  // The row-shape check must read the words and the first line's parts from one layout. This row
-  // holds the read mark back, and a trap draws the read mark's result in the middle of the check:
-  // it fires on the page's first `document.createRange()` call after the row arms it, hides what
-  // the read mark unmounts (a label's wrapper where the label is the wrapper's only child, as on
-  // an ask or a thread turn, and else the label alone, as in a message's header line) and records
-  // how many labels it hid and how far the ask body moved. So `readFirstLine` must make its range
-  // before it reads any box: a check that reads a box before it makes its range reads that box
-  // from one layout and the rest from another. The row does not catch a check that makes its
-  // range first and reads a box in a later call, since the trap has fired by then. The held
-  // write goes on after 10 s, so a check that waits for the read mark sees it land.
+  // The Conversation marks the issue read a dwell after it draws, and its "New" labels go. Those
+  // labels move nothing: each hangs over its card's corner or is as tall as the line it sits in.
+  // Any other write that lands between two reads still can move the page, so the row-shape check
+  // must read the words and the first line's parts from one layout. This row holds the read mark
+  // back, and a trap draws a landing in the middle of the check: it fires on the page's first
+  // `document.createRange()` call after the row arms it, hides what the read mark unmounts (a
+  // label's wrapper where the label is the wrapper's only child, as on an ask or a thread turn,
+  // and else the label alone, as in a message's header line), puts a spacer two lines tall above
+  // the list's first turn, so the landing moves the page, and records how many labels it hid and
+  // how far the ask body moved. So `readFirstLine` must make its range before it reads any box: a
+  // check that reads a box before it makes its range reads that box from one layout and the rest
+  // from another. The row does not catch a check that makes its range first and reads a box in a
+  // later call, since the trap has fired by then. The held write goes on after 10 s, so a check
+  // that waits for the read mark sees it land.
   await page.route("**/api/v1/me/issues/*/state", async (route) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, 10_000);
@@ -1505,8 +1541,15 @@ test("the first line's shape holds when the Conversation marks the issue read be
           target.style.display = "none";
           hidden += 1;
         }
+        // Taller than two of the words' lines, above every turn, so the ask moves whatever the
+        // labels do.
+        const spacer = this.createElement("li");
+        spacer.setAttribute("aria-hidden", "true");
+        spacer.style.height = "3rem";
+        list?.prepend(spacer);
         root.dataset.readMarkHidden = String(hidden);
-        root.dataset.readMarkMoved = String(before - offset());
+        // How far the ask body moved, either way: the spacer moves it down the list.
+        root.dataset.readMarkMoved = String(Math.abs(before - offset()));
       }
       return create.call(this);
     };
@@ -1526,7 +1569,7 @@ test("the first line's shape holds when the Conversation marks the issue read be
   await page.evaluate(() => {
     document.documentElement.dataset.readMarkLands = "armed";
   });
-  await expectRow(body, surface.question, data.plannerName, surface.stacked);
+  await expectRow(body, surface.question, data.plannerName);
   // The trap fired and moved the ask: else the row proves nothing about when the check reads.
   const trap = await page.evaluate(() => ({
     hidden: Number(document.documentElement.dataset.readMarkHidden ?? "0"),

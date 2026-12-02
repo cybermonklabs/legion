@@ -75,6 +75,12 @@
 # but a success is a success there, so ci-ok.sh's verdict is failure, which is right: a selected
 # job that did not succeed fails ci-ok, and the group this run tests cannot merge.
 #
+# The read takes 30 jobs to a page and follows every page (`--paginate`). A run of ci.yaml can have
+# more than 100 jobs: run 46179591750, a pull request labelled full-ci, had 122. Read on 2026-11-28,
+# this route at 100 to a page answered HTTP 502 after 11 s on both tries, and at 30 to a page each
+# of its five pages answered in 0.9 to 4.9 s (dispatch-browser-run-reads.sh's head gives the same
+# run's attempt route at each size).
+#
 # A jobs read GitHub refuses at every attempt records every job as `unread`, which is no success
 # either, and the verdict goes up all the same: it is failing whatever those jobs go on to do, and
 # waiting for a read this job cannot make would leave the group with no ci-ok at all until
@@ -82,8 +88,8 @@
 # the post, is retried on gh-read.sh's one ladder, whose GH_RETRY_SECONDS is the tests' knob for
 # the delay (that file says when it stops sooner); a post refused at every attempt fails the step
 # with nothing posted, and the run's other jobs run on — the ci-ok job then posts the verdict at
-# the end of the run, unless .github/workflows/dequeued.yaml force-cancels the run first, which
-# leaves every `if: always()` step skipped.
+# the end of the run, unless .github/workflows/merge-group-removed.yaml force-cancels the run first,
+# when the queue deletes the group's branch, which leaves every `if: always()` step skipped.
 #
 # The verdict is ci-ok.sh's, over the NEEDS this script builds: `changes`' result and outputs as
 # `toJSON(needs.changes)` gave them to the reporting job, and every other job's result as above.
@@ -105,9 +111,9 @@
 #                      needs both, and every other run reads neither.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, as Actions sets them.
 #   CI_OK_WORKFLOW     optional: the router's file, .github/workflows/ci.yaml beside this script
-#                      by default (the copy of the commit the run checked out). CI_OK_SELECTED_BY,
-#                      CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN are read from it and handed
-#                      to ci-ok.sh, which judges a job by the class its name is in.
+#                      by default (the copy of the commit the run checked out). ci-ok-classes.sh
+#                      reads each job's class off its `if:` there, and the classes are handed to
+#                      ci-ok.sh, which judges a job by the class its name is in.
 #
 # Run from anywhere: JOB=... JOB_STATUS=... CHANGES=... EVENT=... HEAD_SHA=... \
 #   BASE_SHA=... BASE_REF=... .github/scripts/ci-ok-report.sh
@@ -220,15 +226,14 @@ if [ -z "$decided_by" ]; then
   exit 0
 fi
 
-selected_by=$(yq -r '.env.CI_OK_SELECTED_BY // ""' "$workflow")
-pull_request_only=$(yq -r '.env.CI_OK_PULL_REQUEST_ONLY // ""' "$workflow")
-always_run=$(yq -r '.env.CI_OK_ALWAYS_RUN // ""' "$workflow")
-if ! jq -e 'type == "object"' <<<"$selected_by" >/dev/null 2>&1 \
-  || ! jq -e 'type == "array"' <<<"$pull_request_only" >/dev/null 2>&1 \
-  || ! jq -e 'type == "array"' <<<"$always_run" >/dev/null 2>&1; then
-  echo "::error::$workflow's env holds no JSON CI_OK_SELECTED_BY object and CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN arrays"
+# ci-ok-classes.sh writes its own reason on stderr, which reaches the log above this line.
+if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
+  echo "::error::ci-ok-report.sh could not read ci-ok's classes off $workflow"
   exit 1
 fi
+selected_by=$(jq -c .selected_by <<<"$classes")
+pull_request_only=$(jq -c .pull_request_only <<<"$classes")
+always_run=$(jq -c .always_run <<<"$classes")
 
 read -r -d '' program <<'JQ' || true
 def mine($job): [$jobs[] | select(.name == $job or (.name | startswith($job + " / ")))];
@@ -247,7 +252,7 @@ def live($job): [mine($job)[] | select(.status != "completed") | .status] | firs
 + ([$map | keys_unsorted[] | {key: ., value: {result: (ended(.) // live(.))}}] | from_entries)
 JQ
 if jobs=$(gh_read gh api --paginate \
-  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" \
   --jq '.jobs[] | {name, status, conclusion}'); then
   needs=$(jq -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
     --argjson map "$selected_by" --argjson always "$always_run" "$program")

@@ -1,5 +1,5 @@
 import type { CheckBlock, CheckResult } from "../../../api/types";
-import { checkFacts, resultFacts } from "../check-facts";
+import { checkFacts, resultFacts } from "../check-node-facts";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
 import { type PresetView, presetView } from "../presets";

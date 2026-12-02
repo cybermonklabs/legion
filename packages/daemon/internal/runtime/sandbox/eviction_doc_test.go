@@ -4,15 +4,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
-// What an operator does when an issue pod goes away is decided by two facts this release changed,
-// and docs/kubernetes.md is where that operator reads them: which pods carry the extended-run-time
-// annotation, and which pod ends are continued uncharged. A document that still states the
-// annotation as unconditional sends the operator to look for a node of its own that no longer
-// exists, and one that does not say which ends are charged leaves the operator to guess why a
-// claim failed.
+// What an operator does when an issue pod goes away is decided by what docs/kubernetes.md says,
+// and that is where the operator reads it: which pods carry the extended-run-time annotation, what
+// ended a pod and the line the daemon writes for that end, and which pod ends are continued
+// uncharged. A document that still states the annotation as unconditional sends the operator to
+// look for a node of its own that no longer exists, one that does not name the line leaves the
+// operator to search the logs for words they do not know, and one that does not say which ends
+// are charged leaves the operator to guess why a claim failed.
 //
 // These checks do not read the guide. They read eviction_doc_extract.txt, this package's own copy
 // of the regions in the guide's bytes, which internal/textcheck's
@@ -32,16 +34,17 @@ import (
 // thousands of lines; a search of the whole guide for "no death charged" would pass here the same
 // way, with the annotation bullet saying the opposite of what it says now.
 //
-// Where a region is a list, it is read as a list: the two readings that earn an uncharged
-// continue are two bullets, each held to the facts of its own bullet. A fact proved from the
-// region's flat text alone would let the deletion-timestamp reading borrow the cluster's three
-// reasons.
+// Where a region is a list, it is read as a list: the two readings of an end from outside the pod,
+// which earn an uncharged continue, are two bullets, each held to the facts of its own bullet. A
+// fact proved from the region's flat text alone would let the deletion-timestamp reading borrow
+// the cluster's three reasons.
 //
-// The annotation keys, the three cluster reasons and the reason that needs the condition come
-// from the code they document (safeToEvictAnnotation, doNotDisruptAnnotation, podShapeAnnotation,
-// clusterEndedReasons, evictedReason), never from a list written beside the check: a reason added
-// to the set is then a reason the document must name, and nobody has to remember to edit this
-// file.
+// The annotation keys, the line, the two readings, the three cluster reasons and the reason that
+// needs the condition come from the code they document (safeToEvictAnnotation,
+// doNotDisruptAnnotation, podShapeAnnotation, endReadingLine, runtime.PodEndNotOurs,
+// runtime.PodEndOurs, clusterEndedReasons, evictedReason), never from a list written beside the
+// check: a reason added to the set is then a reason the document must name, and nobody has to
+// remember to edit this file.
 //
 // What these checks cannot do: they read what the document says, never whether it is true. A
 // reader is still the only check on that.
@@ -60,7 +63,7 @@ const (
 	burstAnnotationEnd   = "rather than into a node of its own."
 
 	endReadingsStart = "The daemon reads what ended each watched pod where"
-	endReadingsEnd   = "would be relaunched for ever."
+	endReadingsEnd   = "tells a death for memory or for the pod's own disk in plain words from the cause"
 
 	karpenterStart = "`" + doNotDisruptAnnotation + "` is the AWS scheduler's annotation"
 	karpenterEnd   = "and no repacking of its pods."
@@ -152,6 +155,78 @@ func TestKubernetesDocStatesTheSafeToEvictRuleWhereverElseItNamesIt(t *testing.T
 	}
 }
 
+// The line one pod end writes and the readings it carries; the ends read neither way — the
+// kubelet's eviction for a limit of the pod's own, the pod's own memory or ephemeral-storage use
+// over its request under node pressure though it carries the condition, and a reason outside the
+// cluster's three — with disk use in the pod's emptyDir volumes, which names no container; and the
+// cause read with a death of the pod's own use. What the supervisor does with each reading is
+// TestKubernetesDocStatesWhichPodEndsAreContinuedUnchargedAndWhichIsCharged's.
+func TestKubernetesDocStatesWhatEndedAPod(t *testing.T) {
+	t.Parallel()
+	const what = `docs/kubernetes.md's "What ended the pod." section of "The disk dies with its pod"`
+	lines, region := testdoc.Region(t, evictionDocExtract, what, endReadingsStart, endReadingsEnd)
+	testdoc.RequireDocFacts(t, what, region, []testdoc.Fact{
+		{Fact: "the line one pod end writes", Phrase: endReadingLine},
+		{Fact: "that the line is at warning level for an end from outside the pod and at info level for the daemon's own",
+			Phrase: "The line is at warning level for an end from outside the pod and at info level for the daemon's own end."},
+		{Fact: "that an end read at a boot writes its line once the reconciliation has adopted the pod's claims, and only once",
+			Phrase: "writes that line once the reconciliation has adopted them (`tellEndReadings`), and only once"},
+		{Fact: "the reading of an end from outside the pod", Phrase: string(runtime.PodEndNotOurs)},
+		{Fact: "the reading of an end the daemon itself started", Phrase: string(runtime.PodEndOurs)},
+		{Fact: "that an end the daemon itself started stays its own", Phrase: "An end the daemon itself started reads"},
+		{Fact: "that the kubelet's eviction with no condition is read neither way",
+			Phrase: "`" + evictedReason + "` with no `DisruptionTarget` condition is such an end"},
+		{Fact: "the three limits that eviction is for",
+			Phrase: "its own ephemeral-storage limit, a container's ephemeral-storage limit or an `emptyDir`'s `sizeLimit`"},
+		{Fact: "a reason outside the three, which is read neither way", Phrase: "UnexpectedAdmissionError"},
+		{Fact: "that an eviction naming a container of the pod over its memory request is read neither way",
+			Phrase: "An eviction for node memory pressure whose kubelet message names a container of the pod using more memory than it requested is such an end too"},
+		{Fact: "the sentence of the kubelet's message that names such a container", Phrase: "has larger consumption of memory."},
+		{Fact: "that a message naming no container of the pod is a neighbour's",
+			Phrase: "names no container of the pod's own spec is a neighbour's"},
+		{Fact: "that an eviction naming a container of the pod over its ephemeral-storage request is read neither way",
+			Phrase: "An eviction for node disk pressure whose kubelet message names a container of the pod using more ephemeral storage than it requested is such an end too"},
+		{Fact: "the sentence of the kubelet's message that names a container over its ephemeral-storage request",
+			Phrase: "has larger consumption of ephemeral-storage."},
+		{Fact: "that disk use in the pod's emptyDir volumes names no container", Phrase: "names no container in that message"},
+		{Fact: "that a pod whose ephemeral-storage request equals its limit is evicted by that limit first",
+			Phrase: "A pod whose ephemeral-storage request equals its limit is evicted by that limit first"},
+		{Fact: "the memory limit read as the cause when a roles container ended OOMKilled",
+			Phrase: "the memory limit of a `roles` container that ended `OOMKilled`"},
+		{Fact: "that the cause is carried also when the pod has left the store before the claim is checked",
+			Phrase: "a role's end carries it also when the pod has left the store before the claim is checked"},
+	})
+
+	bullets := testdoc.RegionBullets(lines)
+	if len(bullets) != 2 {
+		t.Fatalf("%s lists %d readings of an end from outside the pod, want 2: %q", what, len(bullets), bullets)
+	}
+	if deletion, ok := testdoc.BulletNaming(t, what, bullets, "deletion timestamp"); ok {
+		testdoc.RequireDocFacts(t, what+", its deletion-timestamp bullet", deletion, []testdoc.Fact{
+			{Fact: "that no act of the daemon's own accounts for the deletion", Phrase: "no act of the daemon's own accounts for"},
+		})
+	}
+	cluster, ok := testdoc.BulletNaming(t, what, bullets, "DisruptionTarget")
+	if !ok {
+		return
+	}
+	// The reasons come from the code this bullet documents, so a reason added to the set is a
+	// reason the document must name from that moment, with nobody reminded to edit either file.
+	for _, reason := range clusterEndedReasons {
+		if !strings.Contains(cluster, "`"+reason+"`") {
+			t.Errorf("%s's bullet for what the cluster says ended a pod does not name the reason %q, which is one of the "+
+				"reasons read as an end from outside the pod (clusterEndedReasons): an operator reading that reason in a "+
+				"pod's status is left to guess how the daemon read it. The bullet is: %q", what, reason, cluster)
+		}
+	}
+	testdoc.RequireDocFacts(t, what+", its DisruptionTarget bullet", cluster, []testdoc.Fact{
+		{Fact: "that the kubelet's eviction reason is an end from outside the pod only with the condition",
+			Phrase: "`" + evictedReason + "` is such an end only with the condition"},
+		{Fact: "that the pod's own memory or ephemeral-storage use over its request is no end from outside the pod, though it carries the condition",
+			Phrase: "using more memory, or more ephemeral storage, than it requested is not such an end, though it carries the condition"},
+	})
+}
+
 // The two readings that earn an uncharged continue, the end reasons the second covers, the reason
 // that needs the condition, that no count of such ends is kept however often they come, and the
 // ends that are still counted as any stop of a role's process is — the pod's own memory or
@@ -160,7 +235,7 @@ func TestKubernetesDocStatesTheSafeToEvictRuleWhereverElseItNamesIt(t *testing.T
 // and the daemon's own end whatever the kubelet wrote.
 func TestKubernetesDocStatesWhichPodEndsAreContinuedUnchargedAndWhichIsCharged(t *testing.T) {
 	t.Parallel()
-	const what = `docs/kubernetes.md's "An end from outside the pod" paragraph`
+	const what = `docs/kubernetes.md's "What ended the pod." section of "The disk dies with its pod"`
 	lines, region := testdoc.Region(t, evictionDocExtract, what, endReadingsStart, endReadingsEnd)
 	testdoc.RequireDocFacts(t, what, region, []testdoc.Fact{
 		{Fact: "the line one pod end writes", Phrase: endReadingLine},
@@ -191,7 +266,7 @@ func TestKubernetesDocStatesWhichPodEndsAreContinuedUnchargedAndWhichIsCharged(t
 			Phrase: "has larger consumption of ephemeral-storage."},
 		{Fact: "that disk use in the pod's emptyDir volumes names no container", Phrase: "names no container in that message"},
 		{Fact: "that a node disk-pressure eviction of that use is continued however often it comes",
-			Phrase: "a node disk-pressure eviction of such use is read as a neighbour's and continued with no limit"},
+			Phrase: "a node disk-pressure eviction of such use is read as a neighbour's, an end from outside the pod. Such an eviction is continued with no limit"},
 		{Fact: "that a pod whose ephemeral-storage request equals its limit is evicted by that limit first, which is charged",
 			Phrase: "A pod whose ephemeral-storage request equals its limit is evicted by that limit first"},
 		{Fact: "that an end the daemon itself started stays its own", Phrase: "An end the daemon itself started is its own whatever the pod's status says"},

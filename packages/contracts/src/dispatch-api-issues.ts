@@ -3,7 +3,7 @@ import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
-import { LEGION_ROLES } from "./legion-roles";
+import { legionStepRole } from "./legion-claim-recovery";
 
 /**
  * The issue: the row, what resolves on each read of it, and the payloads of every `issue.*` and
@@ -56,22 +56,6 @@ export const IssueClaimSchema = z
   .readonly();
 
 /**
- * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
- * session past the listener's live window but inside its gone horizon has missed heartbeats, not
- * ended, and under box load that is ordinary. Dispatch refuses another agent's claim or release
- * while the holder was last seen no longer ago than this, so a stalled session keeps the issue
- * it is working and two sessions never write the same branch; a person still forces the claim
- * (`force`), which is the escape this grace leaves open.
- *
- * Twenty minutes is four times the listener's live window (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
- * well inside its gone horizon (`ENVOY_SESSION_GONE_HORIZON`, 1h), so a session that is merely
- * slow keeps its work while a box that really lost one frees it long before the horizon.
- * `scripts/gen-go.ts` emits it as `contracts.IssueClaimUnresponsiveGrace`, so the refusal the
- * server writes and the wait a client predicts are one number.
- */
-export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
-
-/**
  * The state of the session holding an issue's claim, as an issue read reports it beside the
  * claim: `live`, `unresponsive` (past the live window, inside the gone horizon - stalled, not
  * gone, and still the holder), `gone` (past the horizon, or no registration at all), or
@@ -109,7 +93,6 @@ export const issueFields = {
   number: z.number().int(),
   title: z.string(),
   status: z.string(),
-  /** The issue's own priority, null where it sets none. */
   priority: IssuePrioritySchema.nullable(),
   /** The priority the issue works at: its own `priority`, else that of the nearest issue above it
    *  on its parent chain that has one, in any project and within 32 links, else null. Dispatch
@@ -139,7 +122,6 @@ export const issueFields = {
   advances_revision: z.number().int().optional(),
   /** Lowercase email of the person who answers this issue's asks; null when unassigned. */
   assignee: z.string().nullable(),
-  /** The session or human working this issue, or null when nobody has claimed it. */
   claim: IssueClaimSchema.nullable(),
   components: IssueComponentsSchema,
   external_links: z.array(ExternalLinkSchema),
@@ -151,6 +133,9 @@ export const issueFields = {
    *  own project, else the project's default repository (`Project.default_repo`), else null.
    *  Legion records it when it first records the issue. */
   resolved_repo: z.string().nullable(),
+  /** The day the issue is due, `YYYY-MM-DD`; null when none is set. Absent from a Dispatch older
+   *  than due dates. */
+  due_date: z.string().nullable().optional(),
   /** Null for issues created before Dispatch recorded their creator. */
   created_by: ActorSchema.nullable(),
   created_at: z.string(),
@@ -219,13 +204,13 @@ export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
-   *  `labels`, `route`, `repo`, `components`, `advances`, `blocked_by` and `external_links`; for
-   *  `issue.created`, every field the new issue holds a value in. `resolved_priority` and
-   *  `priority_from` move with the priority the issue takes and the issue it takes it from, which
-   *  a write of its own priority or of its parent can move, together or either alone. A write that
-   *  moves them on the issues under the written one, in any project, also appends one
-   *  `issue.updated` on each of those issues whose `changed` names only those of the two that
-   *  moved; such an event is quiet, and wakes no session. */
+   *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `blocked_by` and
+   *  `external_links`; for `issue.created`, every field the new issue holds a value in.
+   *  `resolved_priority` and `priority_from` move with the priority the issue takes and the issue
+   *  it takes it from, which a write of its own priority or of its parent can move, together or
+   *  either alone. A write that moves them on the issues under the written one, in any project,
+   *  also appends one `issue.updated` on each of those issues whose `changed` names only those of
+   *  the two that moved; such an event is quiet, and wakes no session. */
   changed: z.array(z.string()).optional(),
   /** The issue's parent chain after the write, parent first up to the root; `[]` for a root. */
   ancestors: z.array(z.string()).optional(),
@@ -242,6 +227,8 @@ export const issueEventChangesFields = {
     .strictObject({ past: z.array(z.string()) })
     .readonly()
     .optional(),
+  /** Present when the write used the registered controller's authority to make work P0. */
+  p0_role: z.literal("controller").optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -257,7 +244,7 @@ export const WrittenIssueEventPayloadSchema = z
 export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
 
 /**
- * What a reader of the bus makes of an `issue.*` payload: the twelve fields Dispatch clients read
+ * What a reader of the bus makes of an `issue.*` payload: the fields Dispatch clients read
  * today, each optional because an event retained from before a field existed carries none, and
  * everything else dropped. A frame is untrusted, so a malformed display field must not discard a
  * valid event header, and `forced` is read loosely for the same reason.
@@ -274,6 +261,7 @@ export const IssueEventPayloadSchema = z.object({
   changed: issueEventChangesFields.changed,
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
+  p0_role: issueEventChangesFields.p0_role,
   forced: z.object({ past: z.array(z.string()) }).optional(),
 });
 
@@ -286,7 +274,6 @@ export const IssueEventPayloadSchema = z.object({
 export const issueClaimEventPayloadFields = {
   key: z.string(),
   status: z.string(),
-  /** The issue's `repo` and `resolved_repo`, as on every issue event. */
   repo: z.string().nullable(),
   resolved_repo: z.string().nullable(),
   claim: IssueClaimSchema.nullable(),
@@ -310,10 +297,11 @@ export const IssueReleasedEventPayloadSchema = z
 export type IssueReleasedEventPayload = z.output<typeof IssueReleasedEventPayloadSchema>;
 
 /** One pair of an issue's role holders as Dispatch stores it (`IssueRoleHolderRecord` of the
- *  route table, which `dispatch-api-owned.ts` holds this schema to): a Legion role, the session
- *  that holds it, and the time Dispatch first stored the pair. */
+ *  route table, which `dispatch-api-owned.ts` holds this schema to): a role of an issue's claim,
+ *  one of Legion's six or a role the deployment defines (`legionStepRole`), the session that holds
+ *  it, and the time Dispatch first stored the pair. */
 export const IssueRoleHolderRecordSchema = z
-  .strictObject({ role: z.enum(LEGION_ROLES), session: z.string(), recorded_at: z.iso.datetime() })
+  .strictObject({ role: legionStepRole, session: z.string(), recorded_at: z.iso.datetime() })
   .readonly();
 
 export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>;
@@ -321,7 +309,8 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
 /**
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
  * (`PUT /api/v1/issues/{key}/role-holders`) changed the set. `holders` is the set it stored and
- * `previous_holders` the set it replaced, each in workflow order; the event's actor is the
+ * `previous_holders` the set it replaced, each in the route's order (Legion's six in workflow
+ * order, then each role the deployment defines by name); the event's actor is the
  * daemon's session and its `created_at` the time of the write, so the issue's log says which
  * session held each role at a past time. A publication that stores the set already stored appends
  * none, and the log holds no change made before the release that writes the event. Quiet: it

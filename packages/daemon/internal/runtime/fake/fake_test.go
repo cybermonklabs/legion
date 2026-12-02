@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func spec(token claim.Token) runtime.SpawnSpec {
@@ -319,7 +320,7 @@ func TestPodDriftAnswersTheScriptAndReplacePodEndsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	reasons := []string{"image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}
+	reasons := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}}
 	fake.ScriptPodDrift(drifted.Claim, reasons...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, reasons) {
@@ -411,7 +412,7 @@ func TestARoundsReplacementLeavesEveryClaimOfThePodDriftedFromNothing(t *testing
 			through := inPod("legion-omp-LEGION-208-implementer", "pod-uid")
 			beside := inPod("legion-omp-LEGION-208-tester", "pod-uid")
 			elsewhere := inPod("legion-omp-LEGION-209-tester", "other-pod-uid")
-			reasons := []string{"[breaks the pod] image legion-worker:v1, now legion-worker:v2"}
+			reasons := []runtime.DriftReason{{Kind: runtime.DriftAccount, Text: "account default, now legion-worker"}}
 			for _, l := range []runtime.Locator{through, beside, elsewhere} {
 				fake.ScriptPodDrift(l.Claim, reasons...)
 			}
@@ -441,7 +442,8 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	fake.ScriptPodDrift(drifted.Claim, "image")
+	image := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image"}}
+	fake.ScriptPodDrift(drifted.Claim, image...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	asked := 0
 	due := func(context.Context) error { asked++; return nil }
@@ -459,7 +461,7 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if calls := fake.CallsOf("ReplacePodNoPod"); len(calls) != 1 || calls[0].Pod.Claim != drifted.Claim {
 		t.Fatalf("ReplacePodNoPod recorded %+v, want the one call of the claim", calls)
 	}
-	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, []string{"image"}) {
+	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, image) {
 		t.Fatalf("the claim's drift after no replacement = %q, %v; want it as scripted", got, err)
 	}
 
@@ -603,3 +605,56 @@ func TestReleaseResumeAndTheSweepRefuseALocatorOfAnotherClaim(t *testing.T) {
 // replacement is due, so the runtime goes on. The parameter is required, since a replacement is
 // the one call that deletes an issue's disk and every caller states what makes it still due.
 func stillDue(context.Context) error { return nil }
+
+// Conn.StartAtBranch holds the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): a malformed start — an empty merged head or one that is no
+// commit id — is a bug the fake names rather than a start it records.
+func TestStartAtBranchValidatesLikeTheWire(t *testing.T) {
+	conn := NewConn()
+	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
+	conn.SetStartAtBranch(answer)
+
+	good := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
+	if started, err := conn.StartAtBranch(context.Background(), good, runtime.StartAtBranchTimeout); err != nil || started != answer {
+		t.Fatalf("StartAtBranch with a merged head = %+v, %v; want the scripted %+v", started, err, answer)
+	}
+
+	for _, bad := range []runtime.StartAt{
+		{Bookmark: "legion/ACME-1", Base: "main"},
+		{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"},
+	} {
+		if _, err := conn.StartAtBranch(context.Background(), bad, runtime.StartAtBranchTimeout); !errors.Is(err, shimwire.ErrMalformedFrame) {
+			t.Fatalf("StartAtBranch with a malformed start %+v = %v, want shimwire.ErrMalformedFrame", bad, err)
+		}
+	}
+	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != good {
+		t.Fatalf("starts recorded %+v, want only the valid one", asked)
+	}
+}
+
+// Runtime.StartAtBranch holds the start to the same rule (shimwire.StartAtBranch.Validate): a
+// malformed start — an empty merged head or one that is no commit id — answers ErrMalformedFrame and
+// is not recorded, as the wire would answer it.
+func TestRuntimeStartAtBranchValidatesLikeTheWire(t *testing.T) {
+	rt := NewRuntime()
+	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
+	rt.ScriptStartAtBranch(answer)
+	loc := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: "legion-omp-LEGION-208-tester", Incarnation: "pod/1"}
+
+	good := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
+	if started, err := rt.StartAtBranch(context.Background(), loc, good); err != nil || started != answer {
+		t.Fatalf("StartAtBranch with a merged head = %+v, %v; want the scripted %+v", started, err, answer)
+	}
+
+	for _, bad := range []runtime.StartAt{
+		{Bookmark: "legion/ACME-1", Base: "main"},
+		{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"},
+	} {
+		if _, err := rt.StartAtBranch(context.Background(), loc, bad); !errors.Is(err, shimwire.ErrMalformedFrame) {
+			t.Fatalf("StartAtBranch with a malformed start %+v = %v, want shimwire.ErrMalformedFrame", bad, err)
+		}
+	}
+	if methods := rt.Methods(); !slices.Equal(methods, []string{"StartAtBranch"}) {
+		t.Fatalf("methods recorded %v, want only the valid start", methods)
+	}
+}

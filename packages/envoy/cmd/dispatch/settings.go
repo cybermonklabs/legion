@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // setting is one row of envoy-dispatch's settings table: a Dispatch setting, an environment
@@ -42,7 +43,7 @@ type setting struct {
 // listener, projects, the issues the search bar files and the rule between a parent's status and
 // its children's, the GitHub App, cookies, service-account tokens, the secrets broker and the
 // Legion status scope it grants, meaning search's model service, the model the server generates
-// text with, the dashboard, and local and test runs.
+// text with, the dashboard, the end of /api/v1, and local and test runs.
 var settings = []setting{
 	{Name: "DATABASE_URL", Required: "yes",
 		Description: "Postgres connection string. The server migrates the database before serving; `census`, `versions`, `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-files`, `rebuild-refs` and `stored-order` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written."},
@@ -106,6 +107,8 @@ var settings = []setting{
 		Description: "Byte limit of the `ENVOY_NOTIFICATIONS` stream, a positive whole number of bytes: once the stream holds that much it refuses every new publish, and the sender gets an error it can retry (`stream ENVOY_NOTIFICATIONS is full`: the outbox retries the event with its backoff, and the listener answers a GitHub webhook 503), while a stored message leaves only by age, after 72 hours. Size it above what the stream takes in 72 hours at its busiest. Set, Dispatch raises a smaller limit, or none, to it at start and again every 30 seconds, and never lowers a deployed limit, so an operator's raise of a full stream stands. Unset, Dispatch creates the stream with no byte limit and keeps the one a deployed stream has. Programs with different values do not fight: the largest stands, so a clustered deployment sets the same value in every envoy-listener and in Dispatch. A concurrent start can put back a smaller limit it read until a program with the larger one raises it back. Lowering or removing the limit needs every program's value lowered or removed first. Any other value refuses startup; a limit the NATS server cannot reserve does not, since Dispatch connects in the background and reconciles the stream on its first connection, retrying until that reconcile succeeds, and is logged with `ENVOY_STREAM_MAX_BYTES=<n>` as the warning `envoy nats reconnect hook failed; it is retried` while that reconcile has been due for less than a minute, and as the error `envoy nats reconnect hooks have not succeeded` from a minute on; the minute runs from Dispatch's first connection to NATS, not from the first retry, and `stall_ms` on both lines is how long the reconcile has been due."},
 	{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 		Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
+	{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
+		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
 	{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
 		Description: "Base URL of the Envoy listener Dispatch delivers mentions and messages through and reads live sessions from: an absolute http(s) URL. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "ENVOY_TOKEN", Required: "no",
@@ -160,6 +163,8 @@ var settings = []setting{
 		Description: "Comma-separated origins Dispatch is reached at beside `DISPATCH_SERVER_URL`, such as the in-cluster address pods and daemons call: a secrets-broker access token's DPoP proof may name any of them, or `DISPATCH_SERVER_URL`'s origin, in its `htu`, and is spent once whichever it names. Each entry is an absolute http(s) URL with no path, query, fragment or user; any other entry refuses startup, naming it, and an entry equal to `DISPATCH_SERVER_URL`'s origin or to another entry is taken once."},
 	{Name: "DISPATCH_SEARCH_FILL", Default: "`on`", Required: "no",
 		Description: "`on` starts the keyword fill, which writes `search_text_versions`, the keyword table of each past version of the searchable text, from the event log while the server serves; `off` defers it: the process starts no fill, takes no hold and writes no row of that table or its cursor, and logs `dispatch: the keyword fill is deferred` once at boot, with whether that table and its cursor each hold a row (`none`, `some`, or `unknown` with the read's error, which never stops the boot). No route reads the table yet, so search answers alike either way. Read once at boot; any other value refuses startup."},
+	{Name: "DISPATCH_SEARCH_HEDGE_AFTER", Default: "no hedge: a meaning statement that runs out its `15s` bound is followed by one keyword read of `1s`", Required: "no",
+		Description: "How long a search of the present lets its meaning statement run alone before it starts its keyword statement beside it, a Go duration below `15s`, such as `9s`: the keyword statement runs on a second database connection, under what is left of the `15s` bound on a search statement. The search answers with the meaning answer whenever it comes within the bound, and cancels the keyword read if it still runs; otherwise it answers with the keyword hits, marked `degraded: \"meaning_timeout\"`, or `503 SEARCH_TIMEOUT` where the keyword read failed or found nothing. A search whose meaning statement answers sooner runs no second statement, and a search at a past time (`as_of`) keeps its own split of the bound. Read once at boot; a value that is not a positive Go duration below `15s` refuses startup."},
 	{Name: "DISPATCH_LEGION_STATUS_SCOPE", Default: "`off`", Required: "no",
 		Description: "Set to `on` to refuse three writes of a Legion issue to a credential that holds neither the `person` scope nor `legion-status`. The three writes are a write of the issue's status, the removal of its `legion` label, and a move that leaves it under no labelled issue. Dispatch answers each of them `403 LEGION_STATUS_SCOPE_REQUIRED`. A Legion issue carries the `legion` label, in any letter case, or is under an issue of its own project that carries it. Unset or `off`, Dispatch refuses none of these writes, and any other value refuses startup. With it on, Dispatch lets the architect of an issue above a Legion issue, of that issue's own project, write that issue's status `done`, `backlog`, `icebox` or `triage` when the architect's broker token proves its session and the daemon's own token published that session as the architect of an issue above, and it takes a publication of role holders (`PUT /api/v1/issues/{key}/role-holders`) only from the daemon's own token. Before an operator turns it on, deploy the secrets broker release that grants `legion-status` and wait one broker access-token lifetime (`BROKER_ACCESS_TOKEN_SECONDS`, 15 minutes by default), then deploy this Dispatch release. Turn it on only once all four of these hold. (1) Each deployment's Legion daemon runs with `dispatch_token_broker` on and `exchange_audience` set, its own token from a broker account entry whose fixed session is `legion-daemon:<PROJECT>` of its own project, and its count of live launches whose Secret carries a Dispatch token, in `legion state --json`, is zero, with `dispatch_token_transition_file` removed, so no role writes with the shared token. (2) Each project's daemon runs the release that takes the architect's status write by Dispatch's rule, and has booted since this Dispatch release began to mark each stored pair of role holders (`issue_role_holders.daemon_proven`), so its boot published the role holders of its issues at work with that mark. (3) The deployment's instructions have each Legion controller admit an issue through the daemon's `set_status` and write no `todo` itself. (4) Each project's daemon, and then its controller, has started since those instructions were applied. After a controller adds the `legion` label, Dispatch refuses a status write that the controller sends itself. Nothing refuses another order: Dispatch turns the refusal on whichever conditions hold."},
 	{Name: "DISPATCH_EMBEDDER", Default: "`bedrock`", Required: "no",
@@ -198,6 +203,8 @@ var settings = []setting{
 		Description: "The model each request names."},
 	{Name: "DISPATCH_WEB_DIST", Default: "the `packages/dispatch/web/dist` directory found from the binary's location", Required: "no",
 		Description: "Directory of the built dashboard the server serves."},
+	{Name: "DISPATCH_API_V1_END", Default: "`/api/v1` has no end", Required: "no",
+		Description: "The instant `/api/v1` ends, an RFC 3339 time with its offset such as `2027-01-01T00:00:00Z`, which the `gcp:Dispatch` component's `apiV1End` input sets: while it is ahead an `/api/v1` answer carries a `Sunset` header naming it, and once it has passed a path under `/api/v1` answers `410 API_V1_ENDED`, pointing to `GET /api/v2`. The clock is read on each request, so the end needs no restart. A value that is not an RFC 3339 time refuses startup; empty is unset."},
 	{Name: "DISPATCH_DEV_SIGNIN", Required: "no",
 		Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting, `DISPATCH_SIGNIN_DOMAIN` included."},
 	{Name: "DISPATCH_DEV_SIGNIN_SHARED_KEY", Default: "a key generated for each process", Required: "no",
@@ -230,6 +237,9 @@ var settings = []setting{
 		Description: "Set to `1` so a test process creates each element its manifest stages for the next version. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_RECONCILE_AT_START", Required: "no",
 		Description: "Set to `1` so a test process runs the delivery reconcile's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
+	// kept for one release: decisions-step
+	{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Required: "no",
+		Description: "Set to `1` so a test process runs no phase of the decisions step - the backfill of the asks and ask followers the release before wrote, and the catch-up of what a process of another build writes - at boot or on its tick, so a test driver's own command (`envoy-dispatch backfill-graph-store`) makes the first move. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
 		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
@@ -393,4 +403,31 @@ func writeSettings(w io.Writer) error {
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(map[string]any{"settings": entries})
+}
+
+// mergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS as the boot takes it: each `owner/name`
+// lowercased, once, in the order given, and none when the value is empty. A name
+// refs.SplitGitHubRepo refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
+// the window's facts come through NATS.
+func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
+	if raw == "" {
+		return nil, nil
+	}
+	if natsDisabled {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
+	}
+	var repos []string
+	seen := map[string]bool{}
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if _, _, err := refs.SplitGitHubRepo(value); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: %w", err)
+		}
+		if !seen[value] {
+			repos = append(repos, value)
+			seen[value] = true
+		}
+	}
+	return repos, nil
 }

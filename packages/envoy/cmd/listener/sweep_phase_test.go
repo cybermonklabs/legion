@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Each shared listener's sweep passed once as it started and every interval after, so two listeners
@@ -38,7 +40,7 @@ func TestTwoListenersStartedTogetherSweepOutOfPhase(t *testing.T) {
 		passed := make(chan struct{}, 2)
 		var loops []<-chan struct{}
 		for i, phase := range phases {
-			loops = append(loops, startSweep(ctx, interval, phase, func(context.Context) {
+			loops = append(loops, startSweep(ctx, clock.Real(), interval, phase, func(context.Context) {
 				mu.Lock()
 				defer mu.Unlock()
 				if first[i].IsZero() {

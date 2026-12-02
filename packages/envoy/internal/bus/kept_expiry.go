@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
@@ -13,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+// KeptRoleWindow bounds forwarding a kept role copy and retries of a refused role-marked send.
+const KeptRoleWindow = time.Hour
 
 // KeptExpiredSubjectPrefix begins the expiry notice of every role (KeptExpiredSubject): what
 // Dispatch's outbox reads all of them by, from the stream sequence it last read
@@ -23,12 +27,9 @@ import (
 // (natsgrant.listenerGrant).
 const KeptExpiredSubjectPrefix = KeptTopicPrefix + "expired."
 
-// KeptExpiredSubject is the subject of role's expiry notices: one for each copy on role's kept
-// lane (KeptRoleSubject) that Dispatch answers for (KeptCopyOutbox, KeptCopyDispatchDelivery),
-// whose hour ended with no session taking it, which the listener's walk stores as it drops that
-// copy (cmd/listener/role_keep.go), and whose notice also ends a copy of Dispatch's delivery of a
-// post when the role's live holder does not take its delivery mode. The role name is written into
-// the subject as KeptRoleSubject writes it.
+// KeptExpiredSubject is the subject of notices for copies on a role's kept lane that Dispatch
+// answers for. The listener writes a notice when the copy expires, meets a terminal key
+// conflict, or the holder cannot take its delivery mode.
 func KeptExpiredSubject(role string) string {
 	return KeptExpiredSubjectPrefix + role
 }
@@ -51,9 +52,11 @@ const (
 	// walk sends the copy's dead letter.
 	KeptCopySession KeptCopyKind = iota
 	// KeptCopyUnanswered is a copy the listener kept whose publish named no source session: no
-	// one hears of its end. The publish route keeps no such send for a role with no live holder
-	// (cmd/listener, roleSend.keepTellsNobody); a message published straight onto the role's
-	// subject, and a send Dispatch marked with a role that moved, can still leave one.
+	// one hears of its end, and the walk's line for that end is an ERROR. The publish route keeps no
+	// such send for a role with no live holder (cmd/listener, roleSend.keepTellsNobody), nor does
+	// the send route for a send Dispatch marked with its role (handOffOrKeepRoleSend); a message
+	// published straight onto the role's subject, and a marked send kept for a session that holds
+	// the role live, can still leave one.
 	KeptCopyUnanswered
 	// KeptCopyOutbox is a copy Dispatch's outbox kept for a role-routed event, under a key of its
 	// own and the event's decimal id as its source event id. The walk ends it with an expiry
@@ -221,9 +224,8 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 
 // KeptCopyExpiry is the body of an expiry notice (KeptExpiredSubject): a copy on Role's kept lane
 // that Dispatch answers for ended with no session taking it, and a listener's walk dropped it -
-// a copy Dispatch's outbox kept, at the end of its hour, or a copy of Dispatch's delivery of a
-// post the publish route kept, at the end of its hour or when the role's live holder does not
-// take its delivery mode. It names the copy's envelope by its EventID and SourceEventID - for an
+// because its hour ended, because it met a terminal key conflict, or because the holder could
+// not take its delivery mode. It names the copy's envelope by EventID and SourceEventID. For an
 // outbox copy the outbox's own event id, which Dispatch reopens the event's delivery to the role
 // by, and for a delivery's copy the post it delivers (DispatchPostEventID), whose attempts that
 // copy carried Dispatch settles undelivered - the Attempt it was kept for (KeptCopyAttempt), its

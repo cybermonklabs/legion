@@ -69,15 +69,14 @@ const (
 // answer for one prompt; Oh My Pi's result of the prompt of the task the claim is in a turn of,
 // that turn having run nothing to its end, a provider error's or one not invoked (promptResult),
 // at any step where the claim records the ended launch working in a turn of its pending task,
-// confirmed, where its process can still be running (promptResult says why), after a restart
-// too; the steps of a process a running verdict found running (live): the end of its turn with an
-// activity report that says nothing runs, the turn start of the task sent again, a suspension held
-// for that turn, and an end of the process; and, once in a walk, an operator's suspension, held
-// for the turn where the claim is in one over a process the daemon does not hold gone
-// (holdSuspension), and landing where it arrives otherwise. An event the machine answers with an
-// error is allowed. The walk closes with the faults cleared, the replay still owed, one report
-// read neither way, the relaunch's turn, the operator's resume where the claim is suspended, and
-// the relaunch's ready.
+// confirmed, its pod read as ended or not (promptResult says why), after a restart too; the steps
+// of a process a running verdict found running (live): the end of its turn with an activity
+// report that says nothing runs, the turn start of the task sent again, a suspension held for that
+// turn, and an end of the process; and, once in a walk, an operator's suspension, held for the
+// turn where the claim is in one over a process the daemon does not hold gone (holdSuspension),
+// and landing where it arrives otherwise. An event the machine answers with an error is allowed.
+// The walk closes with the faults cleared, the replay still owed, one report read neither way, the
+// relaunch's turn, the operator's resume where the claim is suspended, and the relaunch's ready.
 //
 // After every step, with the seed and the steps walked in each failure:
 //
@@ -633,15 +632,14 @@ func (w *outsideWalk) observe(name string, observation runtime.Observation) {
 // waits, and, one time in three, a late acknowledgement of the prompt of the task the claim stood
 // owing (lateAck); from results, one time in two, Oh My Pi's result of the prompt of the task
 // the claim is in a turn of, which ran no turn to its end (promptResult), where the claim records
-// the ended launch working in a turn of its pending task, confirmed and not answered so yet, and
-// its process can be running: a running verdict found it so, or the sweep could, in a walk whose
-// first report was read neither way before any report read the pod ended (promptResult says why
-// no other place); the steps of a process a running verdict found running (live); and from
-// kinds, one time in two an idle turn end where such a verdict found the process running and the
-// claim is in a turn (idleTurnEnd), and one time in eight an operator's suspension, once in a
-// walk (suspend). A running verdict ends a death died judged once in a walk at most
-// (outlivedDeaths): a second would let a third death be judged, which fails the claim at the
-// deaths limit (chargeDeath) rather than relaunching it, and the walk closes on the relaunch.
+// the ended launch working in a turn of its pending task, confirmed and not answered so yet, at
+// any point, its pod read as ended or not (promptResult says why); the steps of a process a
+// running verdict found running (live); and from kinds, one time in two an idle turn end where
+// such a verdict found the process running and the claim is in a turn (idleTurnEnd), and one time
+// in eight an operator's suspension, once in a walk (suspend). A running verdict ends a death died
+// judged once in a walk at most (outlivedDeaths): a second would let a third death be judged,
+// which fails the claim at the deaths limit (chargeDeath) rather than relaunching it, and the walk
+// closes on the relaunch.
 func (w *outsideWalk) beside() {
 	c := w.h.claim()
 	ours := c.Generation == w.generation && c.Locator != nil
@@ -658,7 +656,7 @@ func (w *outsideWalk) beside() {
 		w.extra.IntN(3) == 0 {
 		w.lateAck()
 	}
-	if c = w.h.claim(); c.Generation == w.generation && c.Locator != nil && (w.alive || w.diedFirst && !w.podEnded) &&
+	if c = w.h.claim(); c.Generation == w.generation && c.Locator != nil &&
 		c.State == StateWorking && c.Pending != nil && !c.Pending.ConfirmedAt.IsZero() && c.Pending.ID != w.answered &&
 		w.results.IntN(2) == 0 {
 		w.promptResult()
@@ -733,19 +731,18 @@ func (w *outsideWalk) turnStart() {
 // the task it names is none a death took back (takenBack), and a task sent again keeps that mark
 // under its new id (EndedWork.SentAgain), which the walk follows.
 //
-// It is drawn only where the process can be running (beside). A result can reach the machine
+// It is drawn at any point (beside), its pod read as ended or not. A result can reach the machine
 // after its pod's end is judged as well: the stream queues a prompt_result frame it has read with
 // no generation and no incarnation (stream's Conn.read, conn.go), and the connection's Closed only
 // behind it (Listener.serve, listener.go); the runtime's reading of the end reaches the same inbox
 // from another goroutine; and the fence reads nothing of a result but its delivery id
 // (Machine.fence). Where the end's take-back left the task its id, such a result takes the task
 // back and loses nothing: the relaunch sends it. Drawn after the pod is read as ended, the step
-// meets, under the walk's store faults and restarts, the take-back's durability limit instead:
-// takeBackPending clears the task's confirmation in memory before its write lands (delivery.go),
-// so a write the store refuses or loses, followed by a restart before any write of the delivery
-// lands, leaves the store's confirmation, which settle reads as a turn run to its end and retires
-// the task as served. That holds over a live process too; dispatch://INFRA-6467 fixes it, and
-// once it has, the step is drawn at any point.
+// meets the walk's store faults and restarts as well: takeBackPending clears the task's
+// confirmation in memory before its write lands (delivery.go), and where the store does not take
+// that write, every later claim write carries the delivery with it until a write of both lands
+// (carryTakeBack), so no claim write lands alone beside the confirmation the store still holds,
+// which settle after a restart would read as a turn run to its end and retire as served.
 func (w *outsideWalk) promptResult() {
 	h := w.h
 	id, invoked := h.claim().Pending.ID, w.results.IntN(2) == 0

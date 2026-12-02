@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -156,6 +155,8 @@ type relationProbe struct {
 	shadowsFirst *regexp.Regexp
 	mu           sync.Mutex
 	statements   []*probedStatement
+	// taken is how many of statements take has given.
+	taken int
 	// probing holds each connection whose search_path starts with asof_probe.
 	probing sync.Map
 }
@@ -213,11 +214,26 @@ func (p *relationProbe) ended(statement *probedStatement, err error) {
 func (p *relationProbe) recorded() []probedStatement {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	statements := make([]probedStatement, len(p.statements))
-	for index, statement := range p.statements {
-		statements[index] = *statement
-	}
+	return probedCopies(p.statements)
+}
+
+// take is a copy of each statement that the probe recorded since the last take, in the order
+// they started.
+func (p *relationProbe) take() []probedStatement {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	statements := probedCopies(p.statements[p.taken:])
+	p.taken = len(p.statements)
 	return statements
+}
+
+// probedCopies is a copy of each of statements, in their order.
+func probedCopies(statements []*probedStatement) []probedStatement {
+	copies := make([]probedStatement, len(statements))
+	for index, statement := range statements {
+		copies[index] = *statement
+	}
+	return copies
 }
 
 func (p *relationProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -339,7 +355,15 @@ const asOfStatementLength = 600
 // passes because it stopped before its statements ran. A document removed after the cut answers
 // 404 at the cut. And each row must send at least one statement that the store bound under the
 // cut, so that no row passes with nothing to hold.
+//
+// The world, the cut, the fill and what a statement may scan outside the shadows are the
+// parent's. Each row's reads then run as a subtest of its own, named by the row's route, one row
+// after another. A row's subtest sends its reads, waits for their detached work
+// (awaitBackgroundWrites), and holds each statement that the probe recorded from its first read
+// on (relationProbe.take): its reads' own, and any that a read at the cut sent on a context of
+// its own. The parent holds a statement that the probe recorded outside every row's reads.
 func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	createAsOfProbe(t, database)
 	probe := newRelationProbe()
@@ -347,35 +371,15 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		config.ConnConfig.Tracer = probe
 		config.PrepareConn = probe.prepare
 	}))
-	world := seedAsOfWorld(t, rig.handler)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	rig.settle(t)
 	cut := rig.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
 	cutCaller := rig.cutCaller(t, cut)
-
-	for _, row := range asOfEqualityRows {
-		for _, read := range row.reads(world) {
-			for _, caller := range append(slices.Clone(callers), cutCaller) {
-				target := read.target
-				if caller.token != cutCaller.token {
-					target = withAsOf(t, target, cut)
-				}
-				sent := asOfProbeRead{route: row.route, caller: caller.name, target: target}
-				answer := probeRead(t, rig, caller, target, sent)
-				served := read
-				served.missing = read.missing || read.removed
-				if problem := servedAtTheCut(row.route, served, caller, answer); problem != "" {
-					t.Errorf("%s: %s", sent, problem)
-				}
-			}
-		}
-	}
-	// The reads' detached work ends here, so the probe holds its statements too.
-	awaitBackgroundWrites(t, rig.served)
 
 	shadowed := map[string]bool{}
 	// materialize makes each shadow of a bound statement materialized, and collapse writes each
@@ -417,66 +421,99 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		outside["public."+name] = true
 	}
 
-	// failures is each failure, with each read whose statement failed so.
-	failures := map[string][]string{}
-	fail := func(failure string, read asOfProbeRead) {
-		if reads := failures[failure]; !slices.Contains(reads, read.String()) {
-			failures[failure] = append(reads, read.String())
-		}
-	}
+	// plans is the plan of each statement that the store bound under the cut, by its materialized
+	// SQL and its arguments, kept across the rows. recorded, bound and scannedOutside count the
+	// statements of the whole test, for its log.
 	plans := map[string]map[string]bool{}
-	boundByRoute := map[string]int{}
 	scannedOutside := map[string]int{}
-	statements := probe.recorded()
-	bound := 0
-	for _, statement := range statements {
-		var postgres *pgconn.PgError
-		if errors.As(statement.err, &postgres) && strings.HasPrefix(postgres.Message, asOfProbeRaise) {
-			fail(postgres.Message+": "+describe(statement.sql), statement.read)
-			continue
+	recorded, bound := 0, 0
+	// hold holds statements to the two rules and fails t once for each failure, with each read
+	// whose statement failed so. It answers how many statements of each route the store bound
+	// under the cut.
+	hold := func(t *testing.T, statements []probedStatement) map[string]int {
+		t.Helper()
+		failures := map[string][]string{}
+		fail := func(failure string, read asOfProbeRead) {
+			if reads := failures[failure]; !slices.Contains(reads, read.String()) {
+				failures[failure] = append(reads, read.String())
+			}
 		}
-		if !statement.atCut && !probe.shadowsFirst.MatchString(statement.sql) || !planned(statement.sql) {
-			continue
-		}
-		bound++
-		boundByRoute[statement.read.route]++
-		if statement.err != nil {
-			fail(fmt.Sprintf("a statement that the store bound under the cut ended with %v, so the test cannot plan it: %s",
-				statement.err, describe(statement.sql)), statement.read)
-			continue
-		}
-		variant := materialized.Replace(statement.sql)
-		key := variant + "\x00" + fmt.Sprint(statement.args...)
-		scans, done := plans[key]
-		if !done {
-			var err error
-			if scans, err = explainScans(t.Context(), database, variant, statement.args, shadowed); err != nil {
-				fail(fmt.Sprintf("EXPLAIN of a statement that the store bound under the cut fails: %v: %s", err, describe(statement.sql)), statement.read)
+		boundByRoute := map[string]int{}
+		recorded += len(statements)
+		for _, statement := range statements {
+			var postgres *pgconn.PgError
+			if errors.As(statement.err, &postgres) && strings.HasPrefix(postgres.Message, asOfProbeRaise) {
+				fail(postgres.Message+": "+describe(statement.sql), statement.read)
 				continue
 			}
-			plans[key] = scans
-		}
-		for relation := range scans {
-			scannedOutside[relation]++
-			if !outside[relation] {
-				fail(fmt.Sprintf("a statement that the store bound under the cut scans %s outside the shadows, which no shadow reads "+
-					"and neither asof.MachineryTables nor asof.CutReadTables lists: %s", relation, describe(statement.sql)), statement.read)
+			if !statement.atCut && !probe.shadowsFirst.MatchString(statement.sql) || !planned(statement.sql) {
+				continue
+			}
+			bound++
+			boundByRoute[statement.read.route]++
+			if statement.err != nil {
+				fail(fmt.Sprintf("a statement that the store bound under the cut ended with %v, so the test cannot plan it: %s",
+					statement.err, describe(statement.sql)), statement.read)
+				continue
+			}
+			variant := materialized.Replace(statement.sql)
+			key := variant + "\x00" + fmt.Sprint(statement.args...)
+			scans, done := plans[key]
+			if !done {
+				var err error
+				if scans, err = explainScans(t.Context(), database, variant, statement.args, shadowed); err != nil {
+					fail(fmt.Sprintf("EXPLAIN of a statement that the store bound under the cut fails: %v: %s", err, describe(statement.sql)), statement.read)
+					continue
+				}
+				plans[key] = scans
+			}
+			for relation := range scans {
+				scannedOutside[relation]++
+				if !outside[relation] {
+					fail(fmt.Sprintf("a statement that the store bound under the cut scans %s outside the shadows, which no shadow reads "+
+						"and neither asof.MachineryTables nor asof.CutReadTables lists: %s", relation, describe(statement.sql)), statement.read)
+				}
 			}
 		}
-	}
-	for _, row := range asOfEqualityRows {
-		if boundByRoute[row.route] == 0 {
-			t.Errorf("%s: its reads at the cut sent no statement that the store bound under the cut, so the test holds nothing of it", row.route)
+		for _, failure := range slices.Sorted(maps.Keys(failures)) {
+			t.Errorf("%s\n    in: %s", failure, strings.Join(failures[failure], "\n        "))
 		}
+		return boundByRoute
 	}
+
+	// A statement that the probe recorded before the first row's reads is held here.
+	hold(t, probe.take())
+	for _, row := range asOfEqualityRows {
+		t.Run(row.route, func(t *testing.T) {
+			for _, read := range row.reads(world) {
+				for _, caller := range append(slices.Clone(callers), cutCaller) {
+					target := read.target
+					if caller.token != cutCaller.token {
+						target = withAsOf(t, target, cut)
+					}
+					sent := asOfProbeRead{route: row.route, caller: caller.name, target: target}
+					answer := probeRead(t, rig, caller, target, sent)
+					served := read
+					served.missing = read.missing || read.removed
+					if problem := servedAtTheCut(row.route, served, caller, answer); problem != "" {
+						t.Errorf("%s: %s", sent, problem)
+					}
+				}
+			}
+			// The reads' detached work ends here, so the probe holds its statements too.
+			awaitBackgroundWrites(t, rig.served)
+			if hold(t, probe.take())[row.route] == 0 {
+				t.Errorf("%s: its reads at the cut sent no statement that the store bound under the cut, so the test holds nothing of it", row.route)
+			}
+		})
+	}
+	// So is one that it recorded after the last row's.
+	hold(t, probe.take())
 
 	seen := make([]string, 0, len(scannedOutside))
 	for _, relation := range slices.Sorted(maps.Keys(scannedOutside)) {
 		seen = append(seen, fmt.Sprintf("%s (%d)", relation, scannedOutside[relation]))
 	}
 	t.Logf("the cut is %s; %d statements recorded, %d bound under the cut, %d distinct plans; scanned outside the shadows: %s",
-		cut, len(statements), bound, len(plans), strings.Join(seen, ", "))
-	for _, failure := range slices.Sorted(maps.Keys(failures)) {
-		t.Errorf("%s\n    in: %s", failure, strings.Join(failures[failure], "\n        "))
-	}
+		cut, recorded, bound, len(plans), strings.Join(seen, ", "))
 }

@@ -51,7 +51,7 @@ leftover_owner() {
 # process's, or one whose process ended during the walk, is no complaint (proc_walk_complaint).
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err complaint status=0
+  local err listing complaint status=0 _unused
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
@@ -88,12 +88,22 @@ refuse_leftovers() {
       fail "refuse_leftovers: no file to keep find's complaints in, so the working directories under $proc were not read"
       return 2
     }
+    listing=$(mktemp "${TMPDIR:-/tmp}/refuse-leftovers-cwd.XXXXXX") || {
+      rm -f -- "$err"
+      fail "refuse_leftovers: no file to keep find's answer in, so the working directories under $proc were not read"
+      return 2
+    }
     # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-    # `|| exit` keeps find's status for the wait below, and keeps a caller's ERR trap (`set -E`) from
-    # firing inside the substitution for the unreadable entries every walk meets.
-    mapfile -d '' -t cwd_links < <(printf '%s\0' "${undecided[@]}" |
-      LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' 2>"$err" || exit)
-    wait "$!" || status=$?
+    # Bash prints no job notice when a signal ends find inside a command substitution.
+    # Keep find's NUL-separated pairs in the file, since the substitution cannot carry NUL bytes.
+    # Both `||` guards keep the caller's ERR trap from running. `exit "$?"` preserves find's status
+    # even inside an EXIT trap, where a bare `exit` uses the status from before the trap.
+    _unused=$(
+      printf '%s\0' "${undecided[@]}" |
+        LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err" || exit "$?"
+    ) || status=$?
+    mapfile -d '' -t cwd_links <"$listing"
+    rm -f -- "$listing"
     complaint=
     [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
     # GNU find exits 0 or 1 of its own accord; any other status is a find that a signal or the shell

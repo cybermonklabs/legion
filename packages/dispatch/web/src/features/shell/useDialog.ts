@@ -1,10 +1,16 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
+import { firstFocusableIn, focusableIn } from "../../components/focus-place";
 import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
 
-/** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. */
-export const COMPACT_VIEWPORT_QUERY = "(max-width: 1279px)";
+/** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. The exact inverse of the
+ *  `xl:` classes, which is how Tailwind writes `max-xl:`, and in `rem` for `MD_VIEWPORT_QUERY`'s
+ *  reason: this query chooses whether the shell renders the compact bar with its Menu or the
+ *  sidebar, and the `xl:` classes whether either is shown, so a pixel query here would leave a
+ *  reader whose default font is not 16 px a band of widths in which neither is drawn - from
+ *  1280 px to 1599 px at a 20 px default, and from 960 px to 1279 px at a 12 px one. */
+export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 /** Below Tailwind's `md`: a phone, where a margin thread opens full-screen. */
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 /** styles.css's `narrow-or-short` variant, as a query: a phone, or any screen shorter than 500 px
@@ -23,24 +29,6 @@ export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
  *  for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:` classes, which Tailwind declares at
  *  `80rem`, so only a `rem` query switches with them at any default font size. */
 export const READING_PANE_QUERY = "(min-width: 80rem)";
-
-const focusableSelector = [
-  "a[href]",
-  "button:not(:disabled)",
-  "textarea:not(:disabled)",
-  "input:not(:disabled)",
-  "select:not(:disabled)",
-  '[tabindex]:not([tabindex="-1"])',
-].join(", ");
-
-/** The controls focus can reach inside `container`, in order. One under a `hidden` ancestor - a
- *  composer kept mounted, out of sight, for a send it has out - takes no focus, so it is neither
- *  where the trap starts nor where it wraps. */
-function focusableIn(container: HTMLElement): HTMLElement[] {
-  return [...container.querySelectorAll<HTMLElement>(focusableSelector)].filter(
-    (element) => element.closest("[hidden]") === null
-  );
-}
 
 // Depth-counted so a picker opening inside an already-locked sheet does not unlock scroll
 // when the picker (not the sheet) closes first; only the outermost acquire/release touches
@@ -161,7 +149,7 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
   const inner = [...focusRecords.keys()].filter(
     (other) => other !== container && container.contains(other)
   );
-  return focusableIn(container).find((control) => !inner.some((other) => other.contains(control)));
+  return firstFocusableIn(container, (control) => !inner.some((other) => other.contains(control)));
 }
 
 /** Frame phase, by a dialog whose frame found the focus inside its element and not on it, which
@@ -241,6 +229,8 @@ export function useDialog<T extends HTMLElement>({
     open
       ? [
           {
+            // The focus goes back to whatever opened the dialog.
+            effect: "moves the reader",
             id: "dialog.close",
             inEditable: true,
             keys: "Escape",

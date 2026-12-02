@@ -200,7 +200,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 		// The unlock counts as a trip whether or not freeRoomLock sends it.
 		trips++
-		freeRoomLock(conn, room)
+		freeRoomLock(p.logger, conn, room)
 		if flush != nil {
 			flush.service.appendFigures.roundTrips.Add(uint64(trips))
 		}
@@ -258,7 +258,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	head, admitted := read.latest, len(updates)
 	if gated {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, conn, room, heldThrough, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, heldThrough, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, err
 		}
@@ -426,10 +426,6 @@ func (s *Service) warmRoomAppends() {
 // queued before its caller's.
 var roomAppendBatchSizes = [...]int{1, 2, 4, 8, 16, 32, 64, 128, 256}
 
-// roomAppendFigures counts the rooms' flushes (AppendRoomFlush) for the room figures: batches and
-// updates, the committed batches and the updates they stored; sizes, how many committed batches
-// stored how many updates (committed, one count per bucket of roomAppendBatchSizes); and
-// roundTrips, the round trips appendRoomTx's finish adds for a flush, committed or not.
 type roomAppendFigures struct {
 	batches    atomic.Uint64
 	updates    atomic.Uint64
@@ -437,7 +433,6 @@ type roomAppendFigures struct {
 	sizes      [len(roomAppendBatchSizes)]atomic.Uint64
 }
 
-// committed counts one committed batch of size updates.
 func (f *roomAppendFigures) committed(size int) {
 	f.batches.Add(1)
 	f.updates.Add(uint64(size))

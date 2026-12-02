@@ -31,8 +31,11 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // loginBroker is the token, enrollment and session endpoints `agent-secrets login` and the
@@ -249,7 +252,7 @@ func forceMetadataMachine(t *testing.T) {
 	t.Helper()
 	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
 	t.Setenv(cipherclient.MachineAudienceVar, "agent-secrets-vm")
-	startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 }
 
 // TestLoginTradesUnderThePersonsOwnSessionName: login's first trade is the one the broker binds
@@ -257,7 +260,7 @@ func forceMetadataMachine(t *testing.T) {
 // AGENT_SECRETS_SESSION — which is unset on most boxes, and on the rest is the name this machine
 // trades its own identity under.
 func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at login_test.go:269); it signals the test process or changes its signal handling (main.login, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.login, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	const person = "ada@example.com"
 	for _, machineSession := range []string{"", "machine-of-this-box"} {
 		name := "with AGENT_SECRETS_SESSION unset"
@@ -302,7 +305,7 @@ func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
 // on that person's own list. The box registers the session again under the same box key
 // instead, once, and writes the fresh id into the record it already has.
 func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at login_test.go:308); it signals the test process or changes its signal handling (main.login, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.login, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -314,13 +317,11 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 	forceMetadataMachine(t)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
 
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	store := cipherclient.SignIns(os.Getenv)
 	first, err := store.Choose("")
 	if err != nil {
-		t.Fatalf("the sign-in login kept: %v", err)
+		t.Fatalf("the sign-in setup kept: %v", err)
 	}
 	broker.lapse()
 
@@ -354,6 +355,7 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 // stderr as it did for the first: two lines here, one for each enrollment, since the renewal
 // directory's place is taken by a file.
 func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -364,9 +366,7 @@ func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	store := cipherclient.SignIns(os.Getenv)
 	if err := os.WriteFile(store.RenewalDir(person), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -393,6 +393,7 @@ func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 // person's own session name, answered the credential's expiry. A machine told of no sign-in
 // client trades nothing and answers errSignInUnrenewable, which the renewer stops trading on.
 func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -401,9 +402,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	record, err := cipherclient.SignIns(os.Getenv).Choose("")
 	if err != nil {
 		t.Fatal(err)
@@ -419,7 +418,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 	}
 	want := cipherclient.SessionFor(record)
 	if traded := broker.tradedSessions(); len(traded) != 2 || traded[1] != want {
-		t.Fatalf("the broker was traded under %q; want login's trade and the renewer's, both under %q", traded, want)
+		t.Fatalf("the broker was traded under %q; want the registration's trade and the renewer's, with the latter under %q", traded, want)
 	}
 
 	t.Setenv(cipherclient.SignInClientIDVar, "")
@@ -438,6 +437,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 // reads the file the command read and goes through, as the command's own did. Kept as it came,
 // the path names a file under / that is not there, and every trade of the renewer fails.
 func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
+	// Not parallel: it changes the working directory and environment of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -446,9 +446,7 @@ func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	record, err := cipherclient.SignIns(os.Getenv).Choose("")
 	if err != nil {
 		t.Fatal(err)
@@ -493,6 +491,78 @@ func loginIssuer(t *testing.T, person string) *oidctest.Issuer {
 	return issuer
 }
 
+// signInForTest sets up a sign-in without waiting the device-code poll's minimum interval.
+// Tests of the login itself must call login instead.
+func signInForTest(t *testing.T, issuer *oidctest.Issuer) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	flow, err := cipherclient.SignInFlow(clientGetenv)
+	if err != nil {
+		t.Fatalf("read the sign-in client: %v", err)
+	}
+	if flow == nil || flow.Issuer != issuer.URL() {
+		t.Fatal("the sign-in client must be configured for the test issuer")
+	}
+	authorization, err := flow.Start(ctx)
+	if err != nil {
+		t.Fatalf("start the device sign-in: %v", err)
+	}
+	if err := issuer.ApproveDeviceCode(authorization.UserCode); err != nil {
+		t.Fatalf("approve the device sign-in: %v", err)
+	}
+
+	form := url.Values{
+		"grant_type":    {"urn:ietf:params:oauth:grant-type:device_code"},
+		"device_code":   {authorization.DeviceCode},
+		"client_id":     {flow.ClientID},
+		"client_secret": {flow.ClientSecret},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer.URL()+"/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatalf("make the device token request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := flow.HTTP.Do(req)
+	if err != nil {
+		t.Fatalf("redeem the approved device code: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("redeem the approved device code: HTTP %d, want 200", resp.StatusCode)
+	}
+	var token struct {
+		IDToken      string `json:"id_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
+		t.Fatalf("read the device token answer: %v", err)
+	}
+	if token.IDToken == "" || token.RefreshToken == "" {
+		t.Fatal("the device token answer must carry both an ID token and a refresh token")
+	}
+	person, err := cipherclient.PersonOf(token.IDToken)
+	if err != nil {
+		t.Fatalf("read the person from the ID token: %v", err)
+	}
+
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatalf("make the sign-in box key: %v", err)
+	}
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("read the sign-in box key's thumbprint: %v", err)
+	}
+	record := cipherclient.SignInRecord{
+		Person: person, Issuer: flow.Issuer, ClientID: flow.ClientID,
+		RefreshToken: token.RefreshToken, BoxKey: string(keyPEM(key)), Thumbprint: thumbprint,
+		SignedInAt: time.Now().UTC(),
+	}
+	if _, err := registerSignInSession(ctx, record, key); err != nil {
+		t.Fatalf("register the sign-in session: %v", err)
+	}
+}
+
 // writeLoginFile writes content into a file of the test's own directory and answers its path.
 func writeLoginFile(t *testing.T, name, content string) string {
 	t.Helper()
@@ -528,7 +598,7 @@ func TestLoginsSessionNameIsTheOneEveryLaterTradeAsks(t *testing.T) {
 // a new sign-in on the box makes a second box key and changes nothing; and a broker that answers
 // 503 names none either, since the next trade may be served.
 func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at login_test.go:423); it signals the test process or changes its signal handling (main.login, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.login, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	const held = "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again"
 	for _, tc := range []struct {
 		name   string
@@ -539,7 +609,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 		// The broker's words for a revoked sign-in (internal/cipher/oauth, Provider.personSignIn).
 		{"a sign-in the broker revoked", http.StatusBadRequest, map[string]any{"error": "invalid_grant",
 			"error_description": "ada@example.com revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."}, 1},
-		// The broker's words for a machine no entry lists (internal/cipher/exchange, Set.Person),
+		// The broker's words for a machine no entry lists (internal/cipher/identity/google),
 		// as the token endpoint answers them.
 		{"a machine the deployment does not list", http.StatusBadRequest, map[string]any{"error": "invalid_request",
 			"error_description": "The subject token was refused: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."}, 0},
@@ -557,9 +627,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 			t.Setenv(cipherclient.SessionVar, "")
 			forceMetadataMachine(t)
 			t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-			if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-				t.Fatalf("login: %v", err)
-			}
+			signInForTest(t, issuer)
 			broker.lapse()
 			broker.refuseTrades(tc.status, tc.body)
 
@@ -589,7 +657,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 // carries the metadata server's identity token as its actor. A broker that names no exchange
 // audience is refused naming that, since a sign-in has no machine to act on.
 func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at login_test.go:476); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (clientConfig set at login_test.go:482).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext); it sets a package variable the package's other tests read (clientConfig set in cleanup).
 	for _, row := range []struct {
 		name     string
 		audience string
@@ -602,7 +670,7 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 			broker := newLoginBroker(t)
 			broker.settings = storeSettings("gcp", row.audience)
 			issuer := loginIssuer(t, "ada@example.com")
-			metadata := startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+			metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv(cipherclient.SignInDirVar, filepath.Join(t.TempDir(), "signins"))
@@ -625,7 +693,7 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 				if !strings.Contains(stderr.buf.String(), "names no exchange audience") || len(forms) != 0 {
 					t.Fatalf("stderr %q, %d trades; want the refusal naming the broker's missing exchange audience, and no trade", stderr.buf.String(), len(forms))
 				}
-				if n := metadata.totalRequests(); n != 0 {
+				if n := metadata.TotalRequests(); n != 0 {
 					t.Fatalf("the metadata server saw %d requests; a broker naming no audience asks it nothing", n)
 				}
 				return

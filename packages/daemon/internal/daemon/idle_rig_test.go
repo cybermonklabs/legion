@@ -64,6 +64,10 @@ const (
 // while leaving each pass as far apart as the work it does.
 const idleRigTick = 250 * time.Millisecond
 
+// idleRigLinger is the rig's `linger_hours`: the 72 hours a deployment defaults to, long enough
+// that a tree a test closes lingers until the test brings its end forward (endLinger).
+const idleRigLinger = 72 * time.Hour
+
 // idleRigStopGrace is the rig's worker_stop_timeout_seconds: how long a release's role stop lets a
 // role process take to exit after its SIGTERM before the launcher kills it (the runtime's
 // LauncherStop names it as its grace). It is longer than the daemon's default of 10 seconds, so a
@@ -136,22 +140,43 @@ type idleWakeRig struct {
 	done   chan error
 }
 
-// idleRigIssue is one issue of the rig: its key, the pod its claims run in, and the role that pod
-// runs.
+// idleRigIssue is one issue of the rig: its key, the key of its tree's root (its own key, but for a
+// child of another rig issue's tree, idleRigChildOf), the pod its claims run in, and the role that
+// pod runs.
 type idleRigIssue struct {
 	// name is what the test calls the issue; key is the issue key its project gives it.
 	name string
 	key  string
+	tree string
 	pod  string
 	role claim.Role
 }
 
+// idleRigChildOf names, by the name a test calls it, each issue of the rig that is a child in the
+// tree of another rig issue, the root, rather than a root of its own, and that root's name: INFRA-
+// 5602's s27, whose linger's end closes the root while the child's retro after its close is open.
+// A root is seeded before its child, which holds no admission slot and no lifecycle of its own, and
+// whose implementer's claim is bound to the root's tree.
+var idleRigChildOf = map[string]string{idleRigPastLingerChild: idleRigPastLinger}
+
+// idleRigIsParent is whether the rig issue called name is the root of a child of the rig
+// (idleRigChildOf): a parent whose child is open starts no phase (awaiting_children), so the boot
+// gives its role no start task.
+func idleRigIsParent(name string) bool {
+	for _, root := range idleRigChildOf {
+		if root == name {
+			return true
+		}
+	}
+	return false
+}
+
 // newIdleWakeRig readies every part, boots the daemon, and waits until every seeded issue's pod
-// runs its role, in order, with one issue per name given. Each issue is its own tree root, in the
-// workflow at `implementing` with its implementer's claim suspended by the daemon, a source the
-// boot's resume by rule acts on (supervise.SuspendSource.ByRule): the boot itself resumes each
-// claim, and that launch is what makes the pod, its launcher and its role process, which can all
-// start before the boot returns.
+// runs its role, in order, with one issue per name given. Each issue is its own tree root, or a
+// child in the tree of the root idleRigChildOf names, in the workflow at `implementing` with its
+// implementer's claim suspended by the daemon, a source the boot's resume by rule acts on
+// (supervise.SuspendSource.ByRule): the boot itself resumes each claim, and that launch is what
+// makes the pod, its launcher and its role process, which can all start before the boot returns.
 //
 // plans is what the role process of each issue it names does, by the name the test calls the
 // issue; an issue it does not name, and every issue when plans is nil, runs the default plan. They
@@ -186,6 +211,11 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
 	// daemon has not admitted is one its boot lingers closed.
 	cfg.AdmissionCap = len(issues) + 4
+	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
+	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
+	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
+	// s27 each wait on what the close leaves before the linger ends.
+	cfg.Linger = idleRigLinger
 	cfg.WorkerStopTimeout = idleRigStopGrace
 	// Every launcher of the rig reaches that database through its generation's proxy, which
 	// carries the launcher's own startup packet to it unchanged, so the password the rig's DSN
@@ -228,7 +258,11 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.kube.run(t)
 
 	for i, name := range issues {
-		rig.issues = append(rig.issues, rig.seed(name, cfg.Project+"-"+strconv.Itoa(i+1), i))
+		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
+		if root, child := idleRigChildOf[name]; child {
+			tree = rig.issue(root).key
+		}
+		rig.issues = append(rig.issues, rig.seed(name, key, i, tree))
 	}
 	for name, plan := range plans {
 		issue := rig.issue(name)
@@ -363,6 +397,10 @@ func (r *idleWakeRig) address() string {
 
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim, and records
 // where each launcher writes its generations so the role process can be handed its boot token.
+// Every issue of the rig has its implementer's claim; the root architect has a claim only where a
+// subtest starts it (the wakes of a closed tree's root architect, INFRA-5602's s16 and s21, whose
+// woken process must get the message sent to its role topic), so its launcher is started too.
+// The seeded issues hold no architect claim, so no other subtest's pod runs a second launcher.
 func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	key := pod
 	for _, issue := range r.issues {
@@ -372,7 +410,7 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	}
 	wanted := map[string]string{}
 	for role, token := range roles {
-		if role == string(claim.RoleImplementer) {
+		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) {
 			wanted[role] = token
 		}
 	}
@@ -381,11 +419,18 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 
 // seed records one issue, its tree's lifecycle and its implementer's suspended claim, as
 // check_wake_test.go's rig seeds a claim the daemon will resume. The issue is its own tree root,
-// in the workflow at `implementing`, so the idle rule reads a live tree and the backstop has a
-// phase worker to arm for (workflow.BackstopRole).
-func (r *idleWakeRig) seed(name, key string, index int) idleRigIssue {
+// or, where parent names the root it is a child of (idleRigChildOf), a child in that root's tree,
+// which holds no slot and opens no lifecycle of its own: its claim binds the root's. Either is in
+// the workflow at `implementing`, so the idle rule reads a live tree and the backstop has a phase
+// worker to arm for (workflow.BackstopRole).
+func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIssue {
 	r.t.Helper()
-	r.board.show(key, "in_progress")
+	tree, root := key, parent == ""
+	var above *string
+	if !root {
+		tree, above = parent, &parent
+	}
+	r.board.place(key, "in_progress", parent, root)
 	token, err := claim.NewToken(r.project, key, claim.RoleImplementer)
 	if err != nil {
 		r.t.Fatal(err)
@@ -399,10 +444,13 @@ func (r *idleWakeRig) seed(name, key string, index int) idleRigIssue {
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
-			Tree: key, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: true, Rank: "U",
+			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+			HandedOver: root, Rank: "U",
 		}); err != nil {
 			return err
+		}
+		if !root {
+			return nil
 		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
 			return err
@@ -417,17 +465,19 @@ func (r *idleWakeRig) seed(name, key string, index int) idleRigIssue {
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", key, err)
 	}
-	if _, err := st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
-		r.t.Fatalf("open the lifecycle of %s: %v", key, err)
+	if root {
+		if _, err := st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
+			r.t.Fatalf("open the lifecycle of %s: %v", key, err)
+		}
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{
-		Token: token, Project: r.project, Tree: key, Issue: key, Role: claim.RoleImplementer, Generation: 1,
+		Token: token, Project: r.project, Tree: tree, Issue: key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
 	}); err != nil {
 		r.t.Fatalf("record the suspended implementer of %s: %v", key, err)
 	}
 	writePrompt(r.t, r.cfg, token)
-	return idleRigIssue{name: name, key: key, pod: sandbox.SandboxName(token), role: claim.RoleImplementer}
+	return idleRigIssue{name: name, key: key, tree: tree, pod: sandbox.SandboxName(token), role: claim.RoleImplementer}
 }
 
 // idleRigPullNumber is the pull request number of an issue, derived from its key so each issue has
@@ -476,7 +526,10 @@ func (r *idleWakeRig) boot() {
 	awaitHealthz(r.t, r.cfg, done)
 	transport := &http.Transport{}
 	r.t.Cleanup(transport.CloseIdleConnections)
-	r.api = &daemon{t: r.t, cfg: r.cfg, transport: transport, client: &http.Client{Transport: transport, Timeout: 150 * time.Second},
+	// Every request the rig makes of the daemon carries idleRigRequestContext and no timeout of the
+	// client's own, as every request it makes of the listener does: an answer a loaded machine makes
+	// slow is waited for, and a wait that asks the daemon as it gives up still has its answer.
+	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: idleRigRequestContext(r.t), transport: transport, client: &http.Client{Transport: transport},
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
 }
@@ -561,7 +614,9 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 	return text, at, nil
 }
 
-// stopDaemon stops the running daemon, if one runs, and waits for it.
+// stopDaemon stops the running daemon, if one runs, and waits for its run to return. The wait sets
+// no span of its own (testwait.Receive): a stop a loaded machine makes slow is waited for, and a
+// run that never returns fails by name 30 s before the test binary's deadline.
 func (r *idleWakeRig) stopDaemon() {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
@@ -571,13 +626,8 @@ func (r *idleWakeRig) stopDaemon() {
 		return
 	}
 	stop()
-	select {
-	case err := <-done:
-		if err != nil {
-			r.t.Errorf("run: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		r.t.Error("the daemon did not stop")
+	if err := testwait.Receive(r.t, "the daemon's run to return after its stop", done); err != nil {
+		r.t.Errorf("run: %v", err)
 	}
 }
 
@@ -609,11 +659,15 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	tools := r.toolsDir()
 	opts.Conns, opts.StreamURL, opts.Store = listener, address, st
 	opts.Tokens = idleRigTokens{}
-	opts.GitHubCredential = func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		rendered := ghconfig.Render("ghs_idle_rig", string(appauth.AppRoleFor(role)), time.Now().Add(time.Hour))
+	opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := appauth.AppRoleFor(role, nil)
+		if err != nil {
+			return ghconfig.Bundle{}, err
+		}
+		rendered := ghconfig.Render("ghs_idle_rig", string(app), time.Now().Add(time.Hour))
 		owner := strings.ToLower(repo.Owner())
 		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
-	}
+	})
 	// The controller's own bundle, which its launch and its refresh both ask for by owner
 	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
 	// liveRepo's owner, the rig's one.
@@ -825,71 +879,59 @@ func (r *idleWakeRig) quietIssues(issues ...idleRigIssue) {
 	}
 }
 
-// idleRigGateAgeing is how often the gate is shut again while a test keeps it shut: a tenth of
-// the rig's tick, so the daemon reads a report this test has aged on every pass it makes.
-const idleRigGateAgeing = idleRigTick / 10
-
 // keepListenerGateShut ages the project's `listener_reports` row past the window the daemon
 // reads it in, which shuts the one gate the idle release passes before it takes a pod
-// (workflowRuntime.listenerLive, listenerReadyWindow), and goes on ageing it until the test
-// ends. The release of a pod no claim owns runs outside that gate, so a pass made with the gate
-// shut is the one case that tells the two rules apart: it releases a pod no role can use and
-// holds every idle one.
+// (workflowRuntime.listenerLive, listenerReadyWindow), and keeps every report written after it
+// aged until the test ends. The release of a pod no claim owns runs outside that gate, so a pass
+// made with the gate shut is the one case that tells the two rules apart: it releases a pod no
+// role can use and holds every idle one.
 //
-// The ageing runs on a goroutine of its own, and that is what makes it sound. The rig runs a
-// real Envoy listener and cannot leave it out — the listener owns the notification stream the
-// daemon binds its consumer on — and that listener publishes a ready report every five minutes
-// into this very row, while the daemon decides every pod on a ticker of its own (idleRigTick).
-// Ageing the row on the test's own poll turns would leave the gate open from the moment a
-// report lands until the next turn, which is long enough for one idle pass to take the pods a
-// test has just waited to make idle-release candidates. Every idleRigGateAgeing the gate is
-// shut again instead, which no tick of the daemon fits inside. The ageing is the one quiet
-// makes of the claim rows: the daemon reads this row against its own clock and nothing else.
+// The gate is kept shut by a trigger in the rig's database, and that is what makes it sound. The
+// rig runs a real Envoy listener and cannot leave it out — the listener owns the notification
+// stream the daemon binds its consumer on — and that listener publishes a ready report every five
+// minutes, which the daemon writes into this very row while it decides every pod on a ticker of
+// its own (idleRigTick). The trigger back-dates each row as it is inserted or updated, in the
+// statement that writes it, so no write of a report leaves the row fresh for any read of the
+// daemon's, however its ticks fall against the listener's reports. The trigger names no project,
+// because the database is the rig's alone: isolatedOutboxPool clones one for each test, so
+// nothing outside this rig writes the table or reads it. The trigger is made before the row is
+// aged, so a report written between the two statements is aged as well. The ageing is the one
+// quiet makes of the claim rows: the daemon reads this row against its own clock and nothing
+// else.
+//
+// It returns only once a pass of the daemon's idle tick has read the gate shut, which the
+// daemon's line idleRigGateTooOld says: a pass reads the gate once, at its start
+// (workflowRuntime.releaseIdlePods), and then decides each pod in turn, which takes seconds on a
+// loaded machine, so a pass that read the gate open just before the ageing goes on releasing pods
+// after it. The line is logged only by a pass that read the gate shut, and the passes run one at a
+// time (workflowRuntime.tickIdle), so once the count of that line has grown past the count taken
+// before the trigger, every pass that could have read the gate open has ended.
 func (r *idleWakeRig) keepListenerGateShut() {
 	r.t.Helper()
-	aged, err := r.ageListenerReport()
-	if err != nil {
-		r.t.Fatalf("age the Envoy listener's report of %s: %v", r.project, err)
+	gated := r.logged(idleRigGateTooOld, nil)
+	if _, err := r.pool.Exec(context.Background(), `
+		create function idle_rig_age_listener_report() returns trigger language plpgsql as $$
+		begin
+			new.ready_at := now() - interval '30 minutes';
+			return new;
+		end
+		$$;
+		create trigger idle_rig_listener_gate_shut before insert or update on listener_reports
+			for each row execute function idle_rig_age_listener_report();`); err != nil {
+		r.t.Fatalf("make every listener report of the rig's database aged as it is written: %v", err)
 	}
-	if aged == 0 {
-		r.t.Fatalf("there is no listener report of %s to age: the daemon has read none, so a pass made now is held by a gate this test did not shut",
-			r.project)
-	}
-	stop, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		ageing := time.NewTicker(idleRigGateAgeing)
-		defer ageing.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ageing.C:
-				if _, err := r.ageListenerReport(); err != nil {
-					r.t.Errorf("age the Envoy listener's report of %s: %v", r.project, err)
-					return
-				}
-			}
-		}
-	}()
-	// The pool is closed by a cleanup the rig's own boot registered, which runs after this one.
-	r.t.Cleanup(func() {
-		close(stop)
-		<-stopped
-	})
-}
-
-// ageListenerReport back-dates the project's listener report and answers how many rows it moved,
-// which is zero while the daemon has read no report at all. It is the one statement behind the
-// gate, run from the test's own goroutine and from the one that keeps the gate shut, so it
-// fails nothing itself: a `Fatalf` off the test's goroutine would stop the wrong one.
-func (r *idleWakeRig) ageListenerReport() (int64, error) {
 	aged, err := r.pool.Exec(context.Background(),
 		`update listener_reports set ready_at = now() - interval '30 minutes' where project = $1`, r.project)
 	if err != nil {
-		return 0, err
+		r.t.Fatalf("age the Envoy listener's report of %s: %v", r.project, err)
 	}
-	return aged.RowsAffected(), nil
+	if aged.RowsAffected() == 0 {
+		r.t.Fatalf("there is no listener report of %s to age: the daemon has read none, so a pass made now is held by a gate this test did not shut",
+			r.project)
+	}
+	idleRigEventually(r.t, "a pass of the daemon's idle tick reading the listener gate shut (its line \""+idleRigGateTooOld+"\")", func() bool {
+		return r.logged(idleRigGateTooOld, nil) > gated
+	})
 }
 
 // awaitReleased waits for every issue's claim to be suspended with the source `released` and its
@@ -994,9 +1036,9 @@ func (r *idleWakeRig) claimLines(issue idleRigIssue) []string {
 //
 // The claim rows are back-dated every couple of seconds, for the reason awaitReleased
 // back-dates them: they are the clock the daemon reads the quiet period against. The listener's
-// report is the other clock, and the test's own goroutine keeps it aged for as long as the test
-// runs (keepListenerGateShut), so this wait does nothing about it. A failure names where the
-// pod stood when the wait last read it, beside the launchers' log and the daemon's.
+// report is the other clock, which keepListenerGateShut keeps aged for the whole test, so this
+// wait does nothing about it. A failure names where the pod stood when the wait last read it,
+// beside the launchers' log and the daemon's.
 func (r *idleWakeRig) awaitUnownedReleased(issue idleRigIssue) {
 	r.t.Helper()
 	before := r.claimLines(issue)
@@ -1161,8 +1203,9 @@ const idleRigPoll = idleRigTick
 // less testwait's margin (testwait.Remaining), so the work behind a wait, which a loaded runner
 // with every pod of the rig and a launcher for each, a nats-server, a Postgres and an Envoy
 // listener on it makes slow, is waited for, and a fault (a release that never happens) fails the
-// wait by name before Go's alarm. A condition that asks the listener is answered as the wait gives
-// up, because the rig's requests to it end only after every wait has (idleRigListenerContext).
+// wait by name before Go's alarm. A condition that asks the listener or the daemon is answered as
+// the wait gives up, because the rig's requests to them end only after every wait has
+// (idleRigRequestContext).
 // The cost is testwait's own (its package comment): a fault holds the test binary until that
 // moment, and every later wait in the binary begins with the moment passed, asks its question
 // once and fails, where a span of its own once failed one row and left the rest of the binary its

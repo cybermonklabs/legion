@@ -17,6 +17,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -295,7 +296,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: `runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to "ftp://dispatch.example.org", which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckPod(tc.pod, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
+			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
@@ -303,6 +304,56 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 				t.Fatalf("CheckPod = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// CheckPod prints no provider_keys variable that holds a token's run, in any case: providerVarName
+// takes capitals, so an upper-case token pasted where the variable goes, such as an access key's id,
+// passes the loader. Each refusal that names a variable runs three times: with two such ids, one
+// whose base32 suffix holds no digit, which it names as a variable that holds a token's run, and
+// with an ordinary variable, which it names as written. The refusal is compared whole, so a
+// refusal that held the id would fail it.
+func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
+	t.Parallel()
+	// Made up, and joined so that no scanner of this file reads an access key id in them.
+	const pasted, pasted32 = "AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"
+	const ordinary = "OPENAI_API_KEY"
+	for _, tc := range []struct {
+		name string
+		// env is the operator's pod env for the variable, nil for none.
+		env func(variable string) map[string]string
+		// key is the key of the providers Secret the variable reads.
+		key string
+		// want is the refusal, where {variable} is the variable as named and {pointer} its pointer.
+		want string
+	}{
+		{"the pod's env sets it", func(v string) map[string]string { return map[string]string{v: "x"} }, "openai",
+			"provider_keys names {variable}, which runtime.kubernetes.pod.env sets: a provider key must name a variable nothing else in the pod sets"},
+		{"the pod's env sets its pointer", func(v string) map[string]string { return map[string]string{v + "_FILE": "/var/run/operator/key"} }, "openai",
+			"provider_keys names {variable}, whose pointer {pointer} runtime.kubernetes.pod.env sets: the shim skips a key whose pointer the pod sets"},
+		{"it reads a providers secret's key", nil, "NATS_NKEY_SEED",
+			"provider_keys names {variable} from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as {variable}"},
+		{"it reads the session database's URL", nil, "SESSION_DSN",
+			"provider_keys names {variable} from the providers Secret's key SESSION_DSN, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as {variable}"},
+	} {
+		for _, run := range []struct{ label, variable, shown, pointer string }{
+			{"a token", pasted, "a variable that holds a token's run", "(its name and _FILE)"},
+			{"a base32 token with no digit", pasted32, "a variable that holds a token's run", "(its name and _FILE)"},
+			{"an ordinary name", ordinary, ordinary, ordinary + "_FILE"},
+		} {
+			t.Run(tc.name+" as "+run.label, func(t *testing.T) {
+				var pod Pod
+				if tc.env != nil {
+					pod.Env = tc.env(run.variable)
+				}
+				want := strings.NewReplacer("{variable}", run.shown, "{pointer}", run.pointer).Replace(tc.want)
+				err := CheckPod(pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
+					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+				if err == nil || err.Error() != want {
+					t.Fatalf("CheckPod = %v, want %q", err, want)
+				}
+			})
+		}
 	}
 }
 
@@ -322,7 +373,7 @@ func TestCheckPodHoldsDispatchPublicURLToTheAgentsRule(t *testing.T) {
 		t.Fatalf("parse the public-URL fixture: %v", err)
 	}
 	check := func(value string) error {
-		return CheckPod(Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, nil, testOptions().Tools,
+		return CheckPod(Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
 			[]string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
 	}
 	for _, value := range fixture.Valid {

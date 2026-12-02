@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -107,6 +108,12 @@ type Config struct {
 	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
 	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
+	// Clock is what the sign-in spaces two failed reads of the provider's discovery document on
+	// (oidc.CodeFlow.SpaceFailuresOn), and what the page bounds its read of whether the signed-in
+	// person may decide secret requests on (projectaccess.RelayedReadBound, in mayShowRecords and
+	// restrictedDecider); nil is the wall clock, as cmd/cipherd leaves it. A test hands it a
+	// clocktest.Fake it moves past that wait, or to that bound rather than waiting the bound out.
+	Clock clock.Clock
 }
 
 // Page is the approval page and its sign-in, whose methods are the broker's routes for them.
@@ -136,10 +143,24 @@ func New(cfg Config) (*Page, error) {
 	if cfg.Store == nil || cfg.Machine == nil {
 		return nil, errors.New("approval: the page needs the store and the request machine")
 	}
+	signIn := oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain)
+	if cfg.Clock != nil {
+		signIn.SpaceFailuresOn(cfg.Clock)
+	}
 	return &Page{
 		cfg: cfg, origin: originOf(u), redirectURL: strings.TrimRight(cfg.PublicURL, "/") + "/signin/callback",
-		signIn: oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain),
+		signIn: signIn,
 	}, nil
+}
+
+// pageClock is Config.Clock, or the wall clock when it is nil: what the page bounds its
+// member-kind read on (mayShowRecords, restrictedDecider). The sign-in takes Config.Clock in New,
+// and keeps the wall clock of its own when it is nil.
+func (p *Page) pageClock() clock.Clock {
+	if p.cfg.Clock == nil {
+		return clock.Real()
+	}
+	return p.cfg.Clock
 }
 
 // originOf is u's origin as a browser serializes it: lowercase scheme and host, and the port only

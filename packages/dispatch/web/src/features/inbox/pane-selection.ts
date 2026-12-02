@@ -1,8 +1,10 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
-import { buildInboxPath, type InboxRoute } from "../refs/routes";
+import { placeInView } from "../doc/readers-place";
+import { buildInboxPath, type InboxRoute } from "../refs/page-routes";
 import { answerDraft } from "./answer-drafts";
+import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 import { answerOutstanding } from "./outstanding-answers";
@@ -22,28 +24,6 @@ export interface PlacedRow {
 interface Neighbours {
   above: string | undefined;
   below: string | undefined;
-}
-
-/** What an Inbox address's history entry says about how its `?item=` got there. Kept in the
- *  entry itself, so Back, a reload and a remount read it exactly as the entry was written, and
- *  a `replace` that does not carry a mark drops it. */
-export interface InboxEntryState {
-  /** The column chose the row by itself - the first one the reader could see - rather than the
-   *  reader picking it. Below the column's width such a row is not open: the list shows. */
-  inboxDefaultPick?: true;
-  /** The entry was pushed over the list's own by a row the reader opened below the column's
-   *  width, so the way back to the list goes back through it. */
-  inboxOverList?: true;
-}
-
-/** The Inbox's marks on a history entry's state, whatever else the entry holds. */
-export function inboxEntryState(state: unknown): InboxEntryState {
-  if (typeof state !== "object" || state === null) return {};
-  const { inboxDefaultPick, inboxOverList } = state as Record<string, unknown>;
-  return {
-    ...(inboxDefaultPick === true ? { inboxDefaultPick: true } : {}),
-    ...(inboxOverList === true ? { inboxOverList: true } : {}),
-  };
 }
 
 type SelectMode = "column-default" | "push" | "replace";
@@ -113,6 +93,9 @@ export interface PaneSelection {
    *  own card holds the `onAnswered` of the render its write began in, and by the time the
    *  server records that answer the row has left the list and the selection has moved on. */
   selectedNow: RefObject<string | undefined>;
+  /** The row `step(delta)` would select, by its `rowId`, or undefined where it would select none:
+   *  what a phone's reading view enables its previous and next controls by. */
+  neighbour: (delta: 1 | -1) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
   /** Selects the row `delta` from the selected one, in the order the reader sees: what `j`, `k`
@@ -248,13 +231,12 @@ export function usePaneSelection({
     }
   };
 
-  const step = (delta: 1 | -1): void => {
+  const neighbour = (delta: 1 | -1): string | undefined => {
     const visible = presented.current;
     const at = visible.findIndex((placed) => rowId(placed.row) === selectedId);
     if (at !== -1) {
       const next = visible[at + delta];
-      if (next !== undefined) select(rowId(next.row));
-      return;
+      return next === undefined ? undefined : rowId(next.row);
     }
     // The column is holding a question past its row (their unsent answer, or one the server has
     // not decided yet), so there is no row to step from: the place that row held is read off
@@ -269,7 +251,12 @@ export function usePaneSelection({
       stood === -1
         ? visible[delta === 1 ? 0 : visible.length - 1]
         : visible[delta === 1 ? stood : stood - 1];
-    if (next !== undefined) select(rowId(next.row));
+    return next === undefined ? undefined : rowId(next.row);
+  };
+
+  const step = (delta: 1 | -1): void => {
+    const next = neighbour(delta);
+    if (next !== undefined) select(next);
   };
 
   /** A listed row's own element, or null where the list does not draw it. */
@@ -486,12 +473,20 @@ export function usePaneSelection({
 
   // The selected row is kept on screen as the reader walks the list: the column beside it shows
   // the row they cannot see otherwise. Below the column's width the reading view stands in the
-  // list's place, so there is no list to keep it in.
+  // list's place, so there is no list to keep it in. The move is the page placing what it draws,
+  // so it goes through the one call that records it (`placeInView`,
+  // `features/doc/readers-place.ts`), which measures what the browser's own
+  // `scrollIntoView({ block: "nearest" })` would do and writes it through `moveTheBox`: the
+  // browser's own call tells nobody, and a landing correction watching the same box would read
+  // it as the reader taking the list over (`refocus-when-settled.ts`).
   useEffect(() => {
     if (!columns || selectedId === undefined) {
       return;
     }
-    selectedRow()?.scrollIntoView?.({ block: "nearest" });
+    const row = selectedRow();
+    if (row !== null) {
+      placeInView(row, { block: "nearest" });
+    }
   }, [columns, selectedId, selectedRow]);
 
   // Below the column's width, the commit that closes a row's reading view brings the list back
@@ -499,7 +494,8 @@ export function usePaneSelection({
   // of the screen. A layout effect, so the row is placed in the commit that shows the list
   // again rather than one frame after the list painted at its top. Only a row a reading view was
   // drawn for is remembered: the column's own row, dropped as the window narrows, never had
-  // one, so the focus stays where the reader has it - in the search box, say.
+  // one, so the focus stays where the reader has it - in the search box, say. The scroll is the
+  // page placing what it draws, so it goes through `placeInView` as the walk's does above.
   const lastSelected = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const left = lastSelected.current;
@@ -510,13 +506,17 @@ export function usePaneSelection({
     const back = returnTo.current;
     returnTo.current = undefined;
     const row = rowElement(left) ?? (back === undefined ? null : rowElement(back));
-    row?.focus({ preventScroll: true });
-    row?.scrollIntoView?.({ block: "center" });
+    if (row === null) {
+      return;
+    }
+    row.focus({ preventScroll: true });
+    placeInView(row, { block: "center" });
   });
 
   return {
     close: leaveView,
     id: openId,
+    neighbour,
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     // Below the column's width, nothing selected is the way back to the list.

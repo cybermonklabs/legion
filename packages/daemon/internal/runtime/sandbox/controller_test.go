@@ -272,7 +272,7 @@ func TestAControllerLaunchMintsNoProvisioningToken(t *testing.T) {
 // A controller launch mints the review App's GitHub credential as a workflow role's does
 // (writeLauncherSecrets), from the controller's own function (Options.ControllerCredential): a
 // credential source that refuses every mint fails the launch naming the controller role, exactly
-// as a refusing GitHubCredential would an issue pod's role.
+// as a refusing bundle source (Options.GitHubBundles) would an issue pod's role.
 func TestAControllerLaunchFailsWhenItsCredentialMintRefuses(t *testing.T) {
 	t.Parallel()
 	credential := func(context.Context, string) (ghconfig.Bundle, error) {
@@ -333,8 +333,8 @@ func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 		t.Fatalf("the store holds Sandbox %v (%v)", s, err)
 	}
 	kept := launch{roles: []claim.Role{claim.RoleController}}
-	if bound, err := g.r.launcherBound(g.ctx, s, pod, &kept); err != nil || !bound || kept.gitHubDefault != "" {
-		t.Errorf("launcherBound = %t, %v, default %q; want the kept pod bound with no default", bound, err, kept.gitHubDefault)
+	if unbound, err := g.r.launcherBound(g.ctx, s, pod, &kept); err != nil || unbound != "" || kept.gitHubDefault != "" {
+		t.Errorf("launcherBound = %q, %v, default %q; want the kept pod bound with no default", unbound, err, kept.gitHubDefault)
 	}
 	g.clearActions()
 	before := len(logs.String())

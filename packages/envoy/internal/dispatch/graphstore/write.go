@@ -615,7 +615,7 @@ func queueAppend(b *store.WriteBatch, write appending) {
 		nodes = nil
 	}
 	own := statedAttributes(write.tuples, write.tuple)
-	for _, segment := range appendSegments(len(order), before, len(nodes), appendRows) {
+	for _, segment := range appendSegments(len(order), before, len(nodes), appendCut) {
 		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
 	}
@@ -623,8 +623,15 @@ func queueAppend(b *store.WriteBatch, write appending) {
 
 // appendRows is the most tuples and nodes one statement of an append binds together: a write
 // of a few thousand rows, which is every write a request makes, is one statement, and a version
-// of 150,001 blocks is 37 of about 2 MB of arguments each.
+// of 150,001 blocks is 37 of about 2 MB of arguments each. queueAppend reads it through appendCut.
 const appendRows = 8192
+
+// appendCut is the cut queueAppend makes, appendRows, and nothing in the product writes it. Only
+// the test of the order (TestAnAppendPastOneStatementLandsInTheOrderOfOne) writes it, through its
+// helper cutAppendsAt, which puts the old value back when the test ends. Every append of this
+// package reads it, so a test that writes it must not run in parallel with any test of the package
+// that writes the store; no test of graphstore calls t.Parallel.
+var appendCut = appendRows
 
 // appendOrder is the indexes of the caller's tuples in the order the append writes them, with
 // each one's place (its major): the relations first and then the attributes, each in the order the
@@ -845,6 +852,11 @@ func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct
 		if cause != nil {
 			causes[index] = *cause
 		}
+		// An attribute's skip bit is its place in baseAttributes, and the append clears that bit
+		// from the mark's (markVisibility, markState, markProject, markParties), so baseAttributes
+		// lists the four in mark order: visibility, state, project, parties.
+		// TestBaseAttributesStandInMarkOrder holds the two lists in step: a reorder of either would
+		// have a write skip an attribute the writer does not state itself and state again one it does.
 		for bit, attribute := range baseAttributes {
 			if _, held := own[baseAttribute{node.Kind, node.ID, attribute}]; held {
 				skips[index] |= 1 << bit

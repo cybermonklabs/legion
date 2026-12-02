@@ -134,16 +134,16 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 }
 
 // Within the role's own phase the answer reads the entry the claim serves against the entry its
-// row stands on, as the completion route's entry fence reads the two (claimServes, entryFence), so
-// it never tells a claim it owes a completion that fence refuses (dispatch://INFRA-2746 R1). A
-// reviewer level with its row whose row records its completion owes nothing: its round waits for
-// a review, and the daemon sends a level claim no entry's work. The same row raised to an entry
-// the claim does not serve leaves the claim behind it, and it owes nothing there either, though
-// the row still records the completion: the route refuses a behind claim's completion
-// HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself (workflow.OwedEntry, which
-// admission, the entry sweep, a ready and the silence repair send it on). It still owes nothing
-// once that entry's task is queued to it and no turn has confirmed it, since the claim serves the
-// entry before it until a turn of the new task begins.
+// row stands on, as the completion route's entry fence reads the two (claimServes,
+// intake.EntryFence), so it never tells a claim it owes a completion that fence refuses
+// (dispatch://INFRA-2746 R1). A reviewer level with its row whose row records its completion owes
+// nothing: its round waits for a review, and the daemon sends a level claim no entry's work. The
+// same row raised to an entry the claim does not serve leaves the claim behind it, and it owes
+// nothing there either, though the row still records the completion: the route refuses a behind
+// claim's completion HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself
+// (workflow.OwedEntry, which admission, the entry sweep, a ready and the silence repair send it
+// on). It still owes nothing once that entry's task is queued to it and no turn has confirmed it,
+// since the claim serves the entry before it until a turn of the new task begins.
 func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	ctx := context.Background()
@@ -184,10 +184,9 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 // and the merge forward it asks, a retro's completion that moves the issue into merging, the
 // synchronize that lands that merge, a hold, a move out of the workflow and a close — then asks
 // claims/owed, then posts that claim's completion and holds the route's answer to it: taken, or
-// the named refusal. Four shapes are an ask this release's workflow does not write, which the
-// record is given directly (recordMergeForward): one a daemon before cybermonklabs/legion#4979
-// wrote with no asked role, one of a head the pull request no longer stands at, one made in
-// implementing that stands unwithdrawn in testing, and one made in testing and withdrawn there.
+// the named refusal. Some cases seed an earlier merge request directly: an older record with
+// no asked role, a request at another head, a request carried from another phase, or a
+// withdrawn request.
 // An answer of nothing owed does not say the route refuses: the route also records a completion of
 // a phase the daemon moved the issue out of (workflow's leftItsPhase), and that phase is not
 // reminded (R8). An answer of work owed does say the route takes the completion at the head the
@@ -214,25 +213,24 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// The hold told the tester to stop and wait for the merge to land, so the tester owes
-	// nothing while the ask stands. The hold is the daemon's word to the role and no fence: a
-	// completion at the head the pull request stands at is taken all the same.
+	// A hold recorded by the older workflow leaves the tester with no work owed while the ask
+	// stands. The hold is not a completion fence at the current head.
 	t.Run("merge forward asked", func(t *testing.T) {
-		h, engine, _ := newEntryHarness(t)
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		tester.owes(t, "the testing phase of LEGION-208")
-		mergeForwardAsked(t, h, engine, phase.Testing)
+		legacyMergeForwardAsked(t, h, phase.Testing)
 		tester.owesNothing(t)
 		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Reviewing)
 	})
 
 	t.Run("implementer asked to merge forward", func(t *testing.T) {
-		h, engine, _ := newEntryHarness(t)
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		implementer, _ := implemented(t, h)
-		mergeForwardAsked(t, h, engine, phase.Testing)
+		legacyMergeForwardAsked(t, h, phase.Testing)
 		implementer.owesNothing(t)
 		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	})
@@ -252,9 +250,8 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// The record holds the implementer's ask made in implementing, of the head the pull request
 	// stands at and not landed, while the issue stands in testing: that ask covers implementing
 	// alone (record.MergeForwardOwedAt) and holds no later phase, so the tester owes testing and
-	// its completion at that head is taken. The workflow's move into testing asks again in testing
-	// at a head in a confirmed conflict, or marks the ask withdrawn (workflow's
-	// mergeForwardOnEntry), so the record is given this ask directly.
+	// its completion at that head is taken. Entry to testing now withdraws the ask, so this
+	// case seeds the unwithdrawn record directly.
 	t.Run("merge forward asked in implementing, issue now in testing", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
@@ -273,7 +270,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
-		mergeForwardAsked(t, h, engine, phase.Testing)
+		legacyMergeForwardAsked(t, h, phase.Testing)
 		mergeForwardLands(t, h, engine)
 		tester.owes(t, "the testing phase of LEGION-208")
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_HEAD_MERGED_FORWARD")
@@ -282,40 +279,33 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		assertIssuePhase(t, h, phase.Reviewing)
 	})
 
-	// The tester's completion at the asked head moves the issue to reviewing, and no move from
-	// testing to reviewing asks again, so the record still holds the ask made in testing, not
-	// landed. That ask stays the implementer's into reviewing, and the move holds the reviewer it
-	// starts rather than leaving it to work the head (workflow's holdStartedWorker,
-	// record.MergeForwardHolds), so the reviewer owes nothing while that merge is outstanding. The
-	// hold is the daemon's word to the reviewer and no fence: its completion at the head the pull
-	// request stands at is taken all the same.
-	t.Run("merge forward asked in testing, issue now in reviewing", func(t *testing.T) {
-		h, engine, _ := newEntryHarness(t)
+	// The tester can finish with an older ask still on record. Entry to reviewing withdraws it,
+	// so the reviewer owes a review at this head without any merge hold.
+	t.Run("entry to reviewing withdraws the testing ask", func(t *testing.T) {
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
-		mergeForwardAsked(t, h, engine, phase.Testing)
+		legacyMergeForwardAsked(t, h, phase.Testing)
 		reviewer := tested(t, h, tester)
-		if asked := recordedMergeForward(t, h); asked == nil || asked.Head != headSHA || asked.Phase != phase.Testing || asked.Landed != "" {
-			t.Fatalf("the record's merge forward = %+v, want the ask of %s made in testing, not landed: the case's own premise", asked, headSHA)
+		if asked := recordedMergeForward(t, h); asked == nil || asked.Head != headSHA || asked.Phase != phase.Testing || !asked.Withdrawn {
+			t.Fatalf("merge forward = %+v, want the testing ask marked withdrawn", asked)
 		}
-		if !queuedMergeForward(t, h, claim.RoleReviewer, record.MergeForwardHold) {
-			t.Error("the move into reviewing did not hold the reviewer: the implementer's ask made in testing keeps the merge")
+		if queuedMergeForward(t, h, claim.RoleReviewer, record.MergeForwardHold) ||
+			!queuedMergeForward(t, h, claim.RoleImplementer, record.MergeForwardWithdrawn) {
+			t.Error("entry to reviewing must notify the implementer of the withdrawal and not hold the reviewer")
 		}
-		reviewer.owesNothing(t)
+		reviewer.owes(t, "the reviewing phase of LEGION-208")
 		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 	})
 
-	// The implementer was asked in reviewing (record.MergeForwardAsker), and that ask held the
-	// reviewer; its merge has not landed when the retro's completion moves the issue into merging,
-	// so the move holds the merger rather than asking it (workflow's holdStartedWorker), and the merger
-	// owes nothing while that merge is outstanding (cybermonklabs/legion#4979). The hold is the
-	// daemon's word to the merger and no fence: its completion at the head the pull request stands
-	// at is taken all the same.
+	// The record holds the implementer's ask from an earlier review. The merger starts
+	// while that ask is still owed, so it is held rather than asked to perform the same merge.
+	// The hold does not fence a completion at the head the pull request stands at.
 	t.Run("merger held in merging by another role's earlier ask", func(t *testing.T) {
-		h, engine, _ := newEntryHarness(t)
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
-		mergeForwardAsked(t, h, engine, phase.Reviewing)
+		legacyMergeForwardAsked(t, h, phase.Reviewing)
 		merger := retroIntoMerging(t, h)
 		if asked := recordedMergeForward(t, h); asked == nil || asked.Head != headSHA || asked.Asked() != claim.RoleImplementer ||
 			asked.Phase != phase.Reviewing || asked.Landed != "" {
@@ -361,7 +351,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
-		mergeForwardAsked(t, h, engine, phase.Reviewing)
+		legacyMergeForwardAsked(t, h, phase.Reviewing)
 		merger := retroIntoMerging(t, h)
 		merger.owesNothing(t)
 		mergeForwardLands(t, h, engine)
@@ -495,7 +485,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// The reviewer's own move back to testing raises the tester's row to a second entry, marked
 	// as raised by a move back, while the tester's claim still serves the first: the work is to be
 	// done again at the same head, so the route refuses the first entry's completion whatever its
-	// commit reads (behindEntryClause), and the daemon sends the second entry's task itself.
+	// commit reads (intake.BehindEntryClause), and the daemon sends the second entry's task itself.
 	t.Run("behind the entry", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
@@ -510,7 +500,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
 		}
 		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, staleEntryCode)
+		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, intake.StaleEntryCode)
 	})
 
 	t.Run("an open entry with no completion", func(t *testing.T) {
@@ -643,6 +633,13 @@ func recordMergeForward(t *testing.T, h *harness, asked record.MergeForward) {
 	}); err != nil {
 		t.Fatalf("record the merge forward %+v: %v", asked, err)
 	}
+}
+
+// legacyMergeForwardAsked seeds a request from a workflow that asked during testing or review.
+func legacyMergeForwardAsked(t *testing.T, h *harness, in phase.Phase) {
+	t.Helper()
+	recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer,
+		Phase: in, Why: record.ConflictRulesUnread, AskedAt: time.Now()})
 }
 
 // completionOf is c's completion of the phase whose handoff word is word, at commit, naming
@@ -891,8 +888,8 @@ func TestClaimOwedIsTheProductionCheckLookItsTesterHolds(t *testing.T) {
 // an open look, and a report reaches the check route only when it names its check
 // (checkOpenedAt). A merged close spares the tester's
 // claim and opens a look behind its running testing turn: the record holds the look open for the
-// tester, while the tester still serves its testing task. A report from that turn is refused as no
-// report on production (CHECK_LOOK_NOT_SERVED), so the turn owes nothing — not the look, and not
+// tester, while the tester still serves its testing task. That turn has not read the look's task,
+// which alone gives the look id a report needs, so the turn owes nothing — not the look, and not
 // the testing phase of an issue that is done. Once the look's own task starts a turn, it owes the
 // look.
 func TestClaimOwedIsNoLookItsTesterHasNotTaken(t *testing.T) {

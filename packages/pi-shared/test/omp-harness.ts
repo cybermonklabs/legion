@@ -11,11 +11,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  deliverSubject,
-  RelayHeader,
-  type RelayReply,
-} from "@legion/envoy-client/consumer-delivery";
+import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -725,6 +722,14 @@ function ompEnv(options: { readonly home: string; readonly bin?: string }): Reco
   };
 }
 
+/** `file`, for a `--preload` word a case writes into a child's `BUN_OPTIONS`, in whichever form
+ *  the case writes it. Bun splits `BUN_OPTIONS` on whitespace, so a path that holds any is refused,
+ *  naming it, rather than handed to the child as two words. */
+export function bunOptionsPath(file: string): string {
+  if (/\s/.test(file)) throw new Error(`BUN_OPTIONS cannot carry the preload's path ${file}`);
+  return file;
+}
+
 /** The transcript files under `sessions`, oldest first: one per life of a session, each named
  *  `<timestamp>_<sessionId>.jsonl`, which sorts chronologically. */
 async function transcripts(sessions: string): Promise<string[]> {
@@ -914,7 +919,7 @@ export interface Refusal {
 /**
  * The Anthropic Messages stream of one refused turn: a `message_delta` whose `stop_reason` is
  * `refusal` and whose `stop_details` names the category
- * (`packages/ai/src/providers/anthropic.ts:3240-3248` at the pinned tag). The host reads it as an
+ * (`packages/ai/src/providers/anthropic.ts:3304-3312` at the pinned tag). The host reads it as an
  * assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
  * `errorMessage` of `Refusal (<category>): <explanation>`, which is what
  * `classifyProviderTurn` (`@legion/pi-shared/provider-refusal`) calls a content filter. It
@@ -1224,6 +1229,9 @@ export interface LegionPaneOptions {
   readonly dispatch?: boolean;
   /** Static extras spread into the pane's environment, last. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
+   *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
+  readonly extensions?: readonly string[];
   /** Lines appended to the profile's config.yml (`writeStandinProfile`), which is where a case
    * puts the settings its pane runs under — a fallback chain, say. */
   readonly config?: readonly string[];
@@ -1244,13 +1252,6 @@ export interface LegionPaneOptions {
     readonly bin: string;
     readonly state: string;
   }) => Promise<void>;
-  /**
-   * Settle when the gateway has answered nothing for this long, instead of at the host's
-   * terminal `agent_end`. A `triggerTurn` steer sent from `agent_end` starts its continuation
-   * after that frame, so the terminal frame is not the end of the run's provider traffic. A case
-   * that names `settledWhen` settles on that instead.
-   */
-  readonly quietMs?: number;
   /**
    * Settle on the fact that ends the case's run instead of at the host's first terminal
    * `agent_end`: a turn the pane's own timer or the end of a background job starts, and a
@@ -1405,15 +1406,7 @@ export async function runLegionPane(
   let answered = 0;
   let selfChecks = 0;
   let grants = 0;
-  /** Every Messages request the stand-in took, whoever answered it: a case that answers the
-   * gateway itself still has to settle on the gateway falling silent (`quietMs`). */
-  let served = 0;
-  let lastAnsweredAt = 0;
   const { requests, base } = serveStandin(cleanup, (url, body) => {
-    if (url.pathname === "/anthropic/v1/messages") {
-      served += 1;
-      lastAnsweredAt = Date.now();
-    }
     const own = options.answer?.(url, body);
     if (own !== undefined) return own;
     if (url.pathname === "/anthropic/v1/messages") {
@@ -1508,8 +1501,7 @@ export async function runLegionPane(
    * agent_end: a continuation the host scheduled (the follow-up) starts its turn before that,
    * under the same run. A steer the extension sends from `agent_end`, and a turn the pane's own
    * timer or a background job's end starts, come after that frame instead, so a case whose run
-   * goes on past it names the fact its run ends on (`settledWhen`), or `quietMs` waits for the
-   * gateway to fall silent.
+   * goes on past it names the fact its run ends on (`settledWhen`).
    */
   const live = async (
     prompts: readonly (string | PaneStep)[],
@@ -1523,6 +1515,7 @@ export async function runLegionPane(
       binary,
       {
         extensions: [
+          ...(options.extensions ?? []),
           // The Envoy entry is the sibling plugin's: a Legion pane loads both, and the Legion
           // entry refuses to run without it.
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
@@ -1570,8 +1563,6 @@ export async function runLegionPane(
       // otherwise settle this prompt before its first turn.
       runEnded = Promise.withResolvers<void>();
       endedAtTurns = -1;
-      lastAnsweredAt = Date.now();
-      const started = served;
       if (typeof prompt === "string") rpc.send({ type: "prompt", message: prompt });
       else await Promise.race([prompt(requests), rpc.closed]);
       const settle = options.settledWhen;
@@ -1584,22 +1575,6 @@ export async function runLegionPane(
           rpc.closed,
         ]);
         if (settle.quiet !== undefined) await span(settle.quiet.ms, settle.quiet.why);
-      } else if (options.quietMs !== undefined) {
-        const quietMs = options.quietMs;
-        const deadline = Date.now() + 90_000;
-        await Promise.race([
-          (async () => {
-            // A real clock, deliberately: the proposition is that the real host started no
-            // further turn, and a host that does nothing emits no signal to await. The whole
-            // point is to see the absence, and only elapsed time shows it.
-            while (Date.now() < deadline) {
-              await Bun.sleep(200);
-              if (served > started && Date.now() - lastAnsweredAt >= quietMs) return;
-            }
-            throw new Error(`the stand-in gateway never went quiet for ${quietMs} ms`);
-          })(),
-          rpc.closed,
-        ]);
       } else {
         await settled(
           "the run the prompt started to settle",

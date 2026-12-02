@@ -188,9 +188,6 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
 	}},
-	{row: "The idle rule", compares: []comparisonSite{
-		comparedIn("internal/workflow/idle.go", "IdleRelease", "c.PluginContract != contract"),
-	}},
 }
 
 // Every comparison of a contract number in the daemon's code has a row of the Design's table

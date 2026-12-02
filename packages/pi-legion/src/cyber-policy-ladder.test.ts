@@ -148,6 +148,20 @@ function rig(options: { weaker?: HostModel; compact?: "ok" | "fails" | "absent" 
     beforeCompact,
     stop: (message: unknown, stopSignal: AbortSignal = signal) =>
       ladder.settle({ last_assistant_message: message, signal: stopSignal }, ctx),
+    /** The first request of the continuation the host took for a rung: the host starts that turn
+     * with its hidden continuation, the rung's text, as the newest input. */
+    continues: (text: string = CYBER_POLICY_CONTINUE) =>
+      ladder.request(
+        [
+          {
+            role: "custom",
+            customType: "session-stop-continuation",
+            content: text,
+            display: false,
+          },
+        ],
+        ctx
+      ),
     failCompaction: (error: Error) => failCompaction?.(error),
     finishCompaction: () => finishCompaction?.(),
   };
@@ -210,21 +224,25 @@ describe("one pass of the ladder", () => {
       continue: true,
       additionalContext: CYBER_POLICY_CONTINUE,
     });
+    await pane.continues();
     expect(await pane.stop(refused())).toEqual({
       continue: true,
       additionalContext: DEFAULT_CYBER_POLICY_MESSAGE,
     });
+    await pane.continues(DEFAULT_CYBER_POLICY_MESSAGE);
     expect(await pane.stop(refused())).toEqual({
       continue: true,
       additionalContext: CYBER_POLICY_CONTINUE,
     });
-    // The compacted rung's request starts the compaction, from outside the session.
-    await pane.ladder.request([], pane.ctx);
+    // The compacted rung's request ends the hold and starts the compaction, from outside the
+    // session.
+    await pane.continues();
     pane.finishCompaction();
     expect(await pane.stop(refused())).toEqual({
       continue: true,
       additionalContext: CYBER_POLICY_CONTINUE,
     });
+    await pane.continues();
     // The last rung refused too: the turn settles and the refusal goes to the daemon.
     expect(await pane.stop(refused())).toBeUndefined();
 
@@ -237,6 +255,175 @@ describe("one pass of the ladder", () => {
       "step openai/gpt-5.4-mini",
       "outside false",
     ]);
+  });
+
+  test("a refusal with a trailing tool call ends the pass without climbing", async () => {
+    const pane = rig({ weaker: WEAKER, compact: "absent" });
+    const plain = refused();
+
+    // Only the weaker-model rung is left. The host cannot continue a trailing-tool-call stop.
+    await pane.stop(plain);
+    await pane.stop(plain);
+    pane.waits.length = 0;
+    pane.calls.length = 0;
+
+    const result = await pane.stop({ ...plain, content: [{ type: "toolCall" }] });
+    expect({ result, waits: pane.waits, calls: pane.calls }).toEqual({
+      result: undefined,
+      waits: [],
+      calls: [],
+    });
+
+    // A refusal with no tool call can start a fresh pass at the first rung.
+    expect(await pane.stop(plain)).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    await pane.continues();
+    expect(pane.waits).toEqual([15_000]);
+    expect(pane.calls).toEqual(["outside false"]);
+  });
+
+  test.each([
+    { willContinue: undefined, notTaken: true, nextContext: CYBER_POLICY_CONTINUE },
+    { willContinue: true, notTaken: false, nextContext: DEFAULT_CYBER_POLICY_MESSAGE },
+  ])("ends the pass only if the host takes no rung ($willContinue)", async (row) => {
+    const pane = rig();
+    const reply = refused();
+    expect(await pane.stop(reply)).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+
+    const end =
+      row.willContinue === undefined
+        ? { messages: [reply] }
+        : { messages: [reply], willContinue: row.willContinue };
+    const notTaken = pane.ladder.runEnded(end);
+
+    expect({
+      notTaken,
+      next: await pane.stop(refused()),
+    }).toEqual({
+      notTaken: row.notTaken ? reply : undefined,
+      next: { continue: true, additionalContext: row.nextContext },
+    });
+    if (row.notTaken) expect(notTaken).toBe(reply);
+  });
+
+  // On a route that refuses a continuation the host runs the handler and then takes no rung. The
+  // hold must stay on: no request of that rung comes, and a later run on the same route would
+  // otherwise send its request to OpenAI.
+  test("a rung the host does not take ends no hold", async () => {
+    const pane = rig();
+    const reply = refused();
+    expect(await pane.stop(reply)).toMatchObject({ continue: true });
+    expect(pane.ladder.runEnded({ messages: [reply] })).toBe(reply);
+    await pane.continues();
+    expect(pane.calls).toEqual([]);
+  });
+
+  test("a republished taken rung settles the refusal without ending the hold", async () => {
+    const advanced = rig();
+    const reply = refused();
+    const messages = [reply];
+    await advanced.stop(reply);
+    expect(advanced.ladder.runEnded({ messages, willContinue: true })).toBeUndefined();
+    expect(
+      advanced.ladder.runEnded({ messages: [...messages, { role: "custom" }] })
+    ).toBeUndefined();
+    expect(advanced.ladder.runEnded({ messages })).toBeUndefined();
+
+    const pane = rig();
+    expect(await pane.stop(reply)).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    expect(pane.ladder.runEnded({ messages, willContinue: true })).toBeUndefined();
+    const dropped = pane.ladder.runEnded({ messages: [...messages] });
+    await pane.continues();
+    expect(pane.calls).toEqual([]);
+    expect(await pane.stop(refused())).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    expect(dropped).toBe(reply);
+  });
+
+  test("only the request of the rung's continuation ends the hold and starts the compaction", async () => {
+    const pane = rig();
+    const user = { role: "user", content: [{ type: "text", text: "Do the task." }] };
+    const continuation = {
+      role: "custom",
+      customType: "session-stop-continuation",
+      content: CYBER_POLICY_CONTINUE,
+    };
+    await pane.stop(refused());
+    await pane.continues();
+    await pane.stop(refused());
+    await pane.continues(DEFAULT_CYBER_POLICY_MESSAGE);
+    await pane.stop(refused());
+    expect(pane.calls).toEqual(["outside false", "outside false"]);
+    // A request with no continuation, one whose continuation an assistant reply already answered,
+    // and one that carries another rung's text are not the compacted rung's request.
+    await pane.ladder.request([user], pane.ctx);
+    await pane.ladder.request([continuation, { role: "assistant", stopReason: "stop" }], pane.ctx);
+    await pane.continues(DEFAULT_CYBER_POLICY_MESSAGE);
+    expect(pane.calls).toEqual(["outside false", "outside false"]);
+    await pane.continues();
+    expect(pane.calls).toEqual([
+      "outside false",
+      "outside false",
+      "outside false",
+      "compact outside soft",
+    ]);
+    // The hold is ended once for the rung.
+    await pane.continues();
+    expect(pane.calls).toHaveLength(4);
+  });
+
+  // The pinned host publishes an end that waits on a background job as yielded, its refusal in the
+  // prompt's result, and runs the turn's `session_stop` pass only once the wait ends with no wake.
+  test("a deferred stop after a yielded run ends the pass without climbing", async () => {
+    const pane = rig({ weaker: WEAKER, compact: "absent" });
+    const plain = refused();
+
+    // Only the weaker-model rung is left when the host publishes the yielded end.
+    await pane.stop(plain);
+    await pane.stop(plain);
+    pane.waits.length = 0;
+    pane.calls.length = 0;
+    const yielded = refused();
+    pane.ladder.runEnded({ willContinue: true, awaitingAsyncWork: true, messages: [yielded] });
+
+    const result = await pane.stop(yielded);
+    expect({ result, waits: pane.waits, calls: pane.calls }).toEqual({
+      result: undefined,
+      waits: [],
+      calls: [],
+    });
+
+    expect(await pane.stop(plain)).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    await pane.continues();
+    expect(pane.waits).toEqual([15_000]);
+    expect(pane.calls).toEqual(["outside false"]);
+  });
+
+  // A job's result starts a run with a new reply. Identical refusal text does not make its
+  // stop pass the deferred pass of the yielded run.
+  test("a new reply after a yielded refusal can climb even with identical text", async () => {
+    const pane = rig();
+    const yielded = refused();
+    pane.ladder.runEnded({ willContinue: true, awaitingAsyncWork: true, messages: [yielded] });
+
+    expect(await pane.stop({ ...yielded })).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    expect(pane.waits).toEqual([15_000]);
   });
 
   test("a call the hold held keeps the pass climbing, but never starts one", async () => {
@@ -254,7 +441,7 @@ describe("one pass of the ladder", () => {
   test("a spent pass leaves every later refusal to settle until the provider answers", async () => {
     const pane = rig();
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     pane.finishCompaction();
     // No weaker model of the family: the pass is spent at its last rung.
     expect(await pane.stop(refused())).toBeUndefined();
@@ -278,7 +465,7 @@ describe("one pass of the ladder", () => {
     const pane = rig();
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
     // Oh My Pi disconnects before its compaction aborts the turn: no `turn_end` reaches the plugin.
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     pane.finishCompaction();
     await settle();
     // The resumed turn's refusal climbs the next rung, and with none left the pass is spent.
@@ -297,7 +484,7 @@ describe("one pass of the ladder", () => {
   test("an abort after the compacted rung's compaction ends the pass too", async () => {
     const pane = rig({ weaker: WEAKER });
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     pane.finishCompaction();
     await settle();
     // A person or the daemon interrupts the resumed turn.
@@ -332,7 +519,9 @@ describe("one pass of the ladder", () => {
     const pane = rig({ weaker: WEAKER, compact: "absent" });
     pane.hooks.onStep = () => interrupt.abort();
     await pane.stop(refused(), interrupt.signal);
+    await pane.continues();
     await pane.stop(refused(), interrupt.signal);
+    await pane.continues(DEFAULT_CYBER_POLICY_MESSAGE);
     // The weaker model's rung: the switch had begun when the pass was aborted, and nothing is sent.
     expect(await pane.stop(refused(), interrupt.signal)).toBeUndefined();
     expect(pane.calls).toEqual(["outside false", "outside false", "step openai/gpt-5.4-mini"]);
@@ -341,7 +530,9 @@ describe("one pass of the ladder", () => {
   test("a rung whose 28 s budget, counted from the handler's start, runs out moves no model and ends no hold", async () => {
     const pane = rig({ weaker: WEAKER, compact: "absent" });
     await pane.stop(refused());
+    await pane.continues();
     await pane.stop(refused());
+    await pane.continues(DEFAULT_CYBER_POLICY_MESSAGE);
     // The weaker model's rung: its budget runs out while the refusal is classed, before the wait.
     pane.hooks.onRefusalCheck = () => pane.budgets.at(-1)?.controller.abort();
     expect(await pane.stop(refused())).toBeUndefined();
@@ -373,7 +564,7 @@ describe("one pass of the ladder", () => {
     pane.ladder.reset();
     // The new session climbs to its compacted rung.
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     gate.resolve();
     expect(await oldTurn).toBeUndefined();
     // The new session's compaction is still its pass's: its failure starts the ladder's turn.
@@ -425,7 +616,7 @@ describe("a compaction that fails", () => {
   test("counts as refused: a turn from inside the session is held, and its settle climbs the weaker model", async () => {
     const pane = rig({ weaker: WEAKER });
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     pane.failCompaction(new Error("cyber_policy: the summary was refused"));
     await settle();
 
@@ -436,6 +627,7 @@ describe("a compaction that fails", () => {
       additionalContext: CYBER_POLICY_CONTINUE,
     });
     expect(pane.waits.at(-1)).toBe(25_000);
+    await pane.continues();
     expect(pane.calls.slice(-2)).toEqual(["step openai/gpt-5.4-mini", "outside false"]);
     // That rung's own refusal spends the pass.
     expect(await pane.stop(refused())).toBeUndefined();
@@ -444,7 +636,7 @@ describe("a compaction that fails", () => {
   test("with no rung left starts a turn the hold refuses, so the refusal reaches the daemon", async () => {
     const pane = rig();
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     pane.failCompaction(new Error("cyber_policy: the summary was refused"));
     await settle();
 
@@ -456,7 +648,7 @@ describe("a compaction that fails", () => {
   test("after the pane moved to another session answers nothing of the new one's", async () => {
     const pane = rig({ weaker: WEAKER });
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     pane.ladder.reset();
     pane.failCompaction(new Error("cyber_policy: the summary was refused"));
     await settle();
@@ -471,7 +663,7 @@ describe("a compaction that fails", () => {
   test("with nothing to compact starts no turn: the turn Oh My Pi resumes is the rung's request", async () => {
     const pane = rig({ weaker: WEAKER });
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     pane.failCompaction(
       named("ManualCompactionNoOpError", "Nothing to compact (session too small)")
     );
@@ -480,6 +672,7 @@ describe("a compaction that fails", () => {
     expect(pane.calls.at(-1)).toBe("compact outside soft");
     // The resumed turn is refused: the pass goes on to its last rung, and only once.
     expect(await pane.stop(refused())).toMatchObject({ additionalContext: CYBER_POLICY_CONTINUE });
+    await pane.continues();
     expect(pane.calls.slice(-2)).toEqual(["step openai/gpt-5.4-mini", "outside false"]);
     expect(await pane.stop(refused())).toBeUndefined();
     expect(pane.calls.filter((call) => call.startsWith("inside"))).toEqual([]);
@@ -488,7 +681,7 @@ describe("a compaction that fails", () => {
   test("that someone stopped ends the pass and starts no turn", async () => {
     const pane = rig({ weaker: WEAKER });
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     pane.failCompaction(named("CompactionCancelledError", "Compaction cancelled"));
     await settle();
 
@@ -562,20 +755,20 @@ describe("the ladder's compaction", () => {
     // Until the ladder compacts, no handler is registered: Oh My Pi's background compaction runs.
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
     expect(pane.beforeCompact).toHaveLength(0);
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     expect(pane.beforeCompact).toHaveLength(1);
 
     pane.failCompaction(named("CompactionCancelledError", "Compaction cancelled"));
     await settle();
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     expect(pane.beforeCompact).toHaveLength(1);
   });
 
   test("widens only a compaction the ladder started", async () => {
     const pane = rig();
     for (let rung = 0; rung < 3; rung += 1) await pane.stop(refused());
-    await pane.ladder.request([], pane.ctx);
+    await pane.continues();
     const widen = (event: SessionBeforeCompactEvent) => {
       for (const handler of pane.beforeCompact) handler(event);
     };

@@ -50,8 +50,13 @@ var sessionIDRule = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // takes DISPATCH_SESSION_ID. Host claude takes ENVOY_SESSION_ID, else CLAUDE_CODE_SESSION_ID. Any
 // other host, or no host, gives no line.
 //
-// Legion-Role holds LEGION_ROLE when it is one of the roles a claim can be on, or the
-// controller's role.
+// Legion-Role holds LEGION_ROLE when it is one of the roles a claim can be on (claim.IsRole: any
+// name of the role grammar but the controller's, the sub-owner's and the names an issue pod uses
+// for itself, claim.PodNames, so a role a deployment defines too) or the controller's role. The jj
+// overlay's line (packages/pi-shared/src/jj-attribution.ts, isTrailerRole, through isStepRole in
+// packages/contracts/src/legion-roles.ts) refuses the same pod names (POD_NAMES) and takes
+// sub-owner, which claim.IsRole refuses, so of the two writers of the trailer only the overlay
+// names the sub-owner.
 func gitTrailers(env map[string]string) []gitTrailer {
 	var lines []gitTrailer
 	host := env["DISPATCH_HOST"]

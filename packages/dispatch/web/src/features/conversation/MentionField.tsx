@@ -16,17 +16,32 @@ import {
   useState,
 } from "react";
 
-import { inputClasses, textPrimaryOnSurface, textSecondaryOnSurface } from "../../theme/classes";
+import { useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import {
+  focusBorder,
+  pageHairBorder,
+  pagePaperBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  inputClasses,
+  pageInkText,
+  pageMutedText,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
-import {
-  applyInsertion,
-  isCompositionKey,
-  type RefPickerInsertion,
-  type RefPickerWords,
-} from "../refs/ref-picker";
+import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+
+/** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
+const ON_PAGE = {
+  field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
+  label: pageMutedText,
+  mentions: `${pageHairBorder} ${pageInkText}`,
+} as const;
 
 /** The parties a pick can name - the sessions the registry lists and the roles they hold - are
  *  `features/refs/party-options.ts`, not this file: the picker builds its agent and role rows
@@ -63,12 +78,10 @@ export interface MentionFieldHandle {
 }
 
 /**
- * The body field of a draft and the reference picker in it: one textarea, the mentions accepted
- * in it, and the rows that `[[`, `@` and `#` open (`useRefPicker`). The host holds the draft -
- * the text and the accepted mentions reach it through `onChange`, and come back as props -
- * because the host is what sends it; the field holds only where the caret is and what the
- * picker is showing. Every box a person writes prose in mounts it, so each one has the same
- * picker with the same rules (`DISPATCH_WRITING_BOXES`).
+ * One textarea and the reference picker that `[[`, `@` and `#` open (`useRefPicker`).
+ * The host owns the draft text and sends it. A pick writes a reference into that text,
+ * which the field returns through `onChange`. The field holds only the caret and the picker.
+ * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`).
  *
  * While the picker is open it owns the arrow keys, Enter, Tab and Escape, on a listener of the
  * field's own, and none of them reaches anything around the field: the Inbox binds the arrows
@@ -85,6 +98,7 @@ export function MentionField({
   disabled = false,
   fieldClassName,
   fieldRef,
+  held = false,
   inline = false,
   issueKey,
   label,
@@ -131,10 +145,14 @@ export function MentionField({
   /** How the host reaches this field (`MentionFieldHandle`): a ref it holds, or, for a host
    *  with a field per row, a callback that files the handle under its row. */
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
+  /** Held while a write that holds the form this box is part of is out: `aria-disabled` and
+   *  read-only (`heldField`), never disabled, so the box the reader submitted from keeps the
+   *  focus. The picker is shut with it. */
+  readonly held?: boolean;
   /** A one-line field that grows with what is typed, as a reply's does. */
   readonly inline?: boolean;
-  /** The issue this box writes on, where it has one: the picker offers that issue's people. A
-   *  box with none offers everyone who has signed in (`DISPATCH_WRITING_BOXES`'s `issueRows`). */
+  /** The issue provides collaborators and the project for bare issue numbers.
+   *  Every box can find a person who has signed in. */
   readonly issueKey?: string;
   /** The field's accessible name, shown above it unless `labelHidden`. */
   readonly label: string;
@@ -171,7 +189,8 @@ export function MentionField({
    *  above while the list is showing. */
   readonly onPickerOpenChange?: (open: boolean) => void;
   /** The words the picker draws in this box (`RefPickerWords`), where the host has its own: the
-   *  issue page's box. With none, the picker's own. */
+   *  issue page's box, and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). With
+   *  none, the picker's own. */
   readonly pickerWords?: RefPickerWords;
   /** What the empty box says it takes, where the host has words for it (an ask's answer box
    *  names what the picked option asks of the reader). */
@@ -197,6 +216,10 @@ export function MentionField({
    *  in it is told (`delivers`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
+  const tooltips = useTooltips();
+  const fieldLook =
+    fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
+  const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
   const element = useRef<HTMLTextAreaElement | null>(null);
   /** Where the caret is, which is what the picker reads the open door from. It follows the
    *  box's own selection rather than the end of the text: a trigger typed in the middle of a
@@ -218,7 +241,7 @@ export function MentionField({
   const picker = useRefPicker({
     caret,
     delivers: delivered,
-    enabled: !disabled && !readOnly && focused,
+    enabled: !disabled && !readOnly && !held && focused,
     issueKey,
     project,
     text: body,
@@ -241,20 +264,30 @@ export function MentionField({
   useEffect(() => {
     onPickerOpenChange?.(open);
   }, [onPickerOpenChange, open]);
+  const pendingPick = useRef<{ readonly text: string; readonly caret: number } | undefined>(
+    undefined
+  );
+  // Restore the caret after React writes the new value, before the reader can type again.
+  useLayoutEffect(() => {
+    const after = pendingPick.current;
+    const node = element.current;
+    if (after === undefined || node === null || body !== after.text) return;
+    pendingPick.current = undefined;
+    node.focus();
+    node.setSelectionRange(after.caret, after.caret);
+  }, [body]);
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
    *  the field writes it. A party's pick writes the link that names it, which is what the body
    *  is read for; nothing is recorded beside the words. */
   const takePick = (insertion: RefPickerInsertion) => {
     const current = element.current?.value ?? body;
     const after = applyInsertion(current, insertion);
+    pendingPick.current = after;
     setCaret(after.caret);
     onChange({ body: after.text });
-    requestAnimationFrame(() => {
-      element.current?.focus();
-      element.current?.setSelectionRange(after.caret, after.caret);
-    });
   };
   const changed = (value: string, selectionStart: number | null) => {
+    pendingPick.current = undefined;
     const pending = pendingTextEdit.current;
     pendingTextEdit.current = undefined;
     onChange({ body: value, inputType: pending?.inputType, range: pending?.range });
@@ -269,7 +302,7 @@ export function MentionField({
   const pickerKey = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   pickerKey.current = (event) => {
     // A composition's keys are the input method's: it confirms, cancels or moves in its word.
-    if (isCompositionKey(event)) return;
+    if (inputMethodKey(event)) return;
     if (!pickerNow.current.open) return;
     // A modified Enter is not the picker's: Ctrl/Cmd+Enter is the host's submit and Shift+Enter
     // the reader's newline, picker or no picker.
@@ -340,7 +373,7 @@ export function MentionField({
       <label
         className={
           labelClassName ??
-          (look === undefined ? `block text-sm font-medium ${textSecondaryOnSurface}` : "contents")
+          (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents")
         }
       >
         {labelHidden ? null : label}
@@ -352,10 +385,11 @@ export function MentionField({
               " "
             ) || undefined
           }
+          aria-disabled={held || undefined}
           aria-label={label}
           className={
             look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldClassName ?? `${inputClasses(true)} ${textPrimaryOnSurface}`} ${className ?? ""}`
+              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
           disabled={disabled}
@@ -390,7 +424,7 @@ export function MentionField({
             setCaret(event.currentTarget.selectionStart)
           }
           placeholder={placeholder}
-          readOnly={readOnly}
+          readOnly={readOnly || held}
           ref={bodyFieldRef}
           rows={rows}
           value={body}
@@ -401,11 +435,16 @@ export function MentionField({
         <ul
           aria-label={targets?.label ?? "Mention targets"}
           className={
-            look === undefined ? `flex flex-wrap gap-2 text-xs ${textPrimaryOnSurface}` : "sr-only"
+            look === undefined
+              ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
+              : "sr-only"
           }
         >
           {parties.map((target) => (
-            <li className="rounded-full border px-2 py-1" key={target}>
+            <li
+              className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
+              key={target}
+            >
               {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}
             </li>
           ))}

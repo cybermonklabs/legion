@@ -1,11 +1,11 @@
 package sandbox
 
-// What the runtime reads of the cause of a death the daemon tells in plain words
-// (runtime.Observation.Cause, dispatch://INFRA-1117 R9): the memory limit of a `roles` container
-// the kubelet ended OOMKilled, the container, use and request a node-pressure eviction's message
-// names over its memory or its ephemeral-storage request, and the disk limit of an eviction for
-// the pod's own disk. Each number is read where the end is, so the claims of the pod carry it
-// whether or not the pod is still in the store when they are checked.
+// What the runtime reads of the cause of a death of the pod's own memory or disk use
+// (runtime.Observation.Cause): the memory limit of a `roles` container the kubelet ended
+// OOMKilled, the container, use and request a node-pressure eviction's message names over its
+// memory or its ephemeral-storage request, and the disk limit of an eviction for the pod's own
+// disk. Each number is read where the end is, so the claims of the pod carry it whether or not the
+// pod is still in the store when they are checked.
 
 import (
 	"testing"
@@ -61,20 +61,20 @@ func (g *rig) leaveTheStore() {
 // since the message leaves with the pod. A message naming a container of this pod over its memory
 // or its ephemeral-storage request (upstream's containerMessageFmt, which the kubelet writes only
 // for node memory or disk pressure) carries that container, its use and its request, as the same
-// eviction carrying the condition does: R9 asks for the use and the request there, and the pod's
-// own use over its request is what the kubelet evicted first. Otherwise a message naming the limit
-// the pod passed — the pod's own ephemeral-storage limit, a container's or an emptyDir's sizeLimit
-// (upstream's podEphemeralStorageMessageFmt, containerEphemeralStorageMessageFmt and
-// emptyDirMessageFmt) — carries that limit, and one of those sentences whose limit does not parse
-// falls back to the limit the pod's spec holds it to. Any other message carries no cause: a node
-// disk-pressure sentence with no container of this pod over its request, which names
-// ephemeral-storage and no limit the pod passed and must not be told as the spec's limit; a
-// message naming over its request only a container this pod's spec does not hold; and a node's
-// refusal at admission, which carries the same reason and no condition and passed no limit. The
-// end's record holds it in the words of the cause it carries, though no line names an end read
-// neither way: a container over its request as the same eviction carrying the condition is read,
-// never as a limit of the pod's own it did not pass, and any other end in words naming no
-// container of the pod over its request.
+// eviction carrying the condition does, since the pod's own use over its request is what the
+// kubelet evicted first. Otherwise a message naming the limit the pod passed — the pod's own
+// ephemeral-storage limit, a container's or an emptyDir's sizeLimit (upstream's
+// podEphemeralStorageMessageFmt, containerEphemeralStorageMessageFmt and emptyDirMessageFmt) —
+// carries that limit, and one of those sentences whose limit does not parse falls back to the
+// limit the pod's spec holds it to.
+// Any other message carries no cause: a node disk-pressure sentence with no container of this pod
+// over its request, which names ephemeral-storage and no limit the pod passed and must not be
+// carried as the spec's limit; a message naming over its request only a container this pod's spec
+// does not hold; and a node's refusal at admission, which carries the same reason and no condition
+// and passed no limit. The end's record holds it in the words of the cause it carries, though no
+// line names an end read neither way: a container over its request as the same eviction carrying
+// the condition is read, never as a limit of the pod's own it did not pass, and any other end in
+// words naming no container of the pod over its request.
 func TestPlainCauseAnEvictionWithNoDisruptionTargetIsMarkedWithTheCauseItsMessageNames(t *testing.T) {
 	t.Parallel()
 	checkSelfEvictions(t, []selfEviction{
@@ -265,10 +265,10 @@ const (
 // pod's own use: it is read neither way, so it is charged, and the death carries that container,
 // its use and its request as the message gives them, the pod gone from the store or not. One whose
 // message names no container of this pod — a name the pod's spec does not hold, or none at all — is
-// a neighbour's, read as an end from outside the pod and continued with no cause, and so is one
-// whose pod filled an emptyDir volume, whose use the message names no container for. An end the
-// daemon itself started is its own whatever the kubelet then wrote, so a pod the daemon is ending
-// that the kubelet evicts continues no role and carries no cause.
+// a neighbour's, read as an end from outside the pod with no cause, and so is one whose pod filled
+// an emptyDir volume, whose use the message names no container for. An end the daemon itself
+// started is its own whatever the kubelet then wrote, so a pod the daemon is ending that the
+// kubelet evicts is read as the daemon's own end and carries no cause.
 func TestPlainCauseANodePressureEvictionNamingThisPodsContainerIsItsOwnUse(t *testing.T) {
 	t.Parallel()
 	const act = "the daemon suspended the pod's sandbox to close or release its issue"

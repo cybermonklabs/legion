@@ -175,20 +175,32 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			links := blockers.Holds(rows, issue)
 			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
 		default:
-			// Neither the line nor `blocked` names it, so this arm reads out the two kinds
-			// that are working now before it names the rest unlisted: an issue holding one of
-			// the cap's slots, which `admission.active` names, and an issue whose work is
-			// running in accepting, retro or merging, which holds no slot and so stands in
-			// `admission.held` rather than in a list this pass reads (atWorkInSlotlessPhase). Each
-			// carries no answer, because `why` answers for an issue that is not working now and
-			// both of these are.
+			// Neither the line nor `blocked` names it, so this arm reads out the kinds that
+			// are working now before it names the rest, and reads the close of a merged issue
+			// in verifying. The two working kinds carry no answer, because `why` answers for an
+			// issue that is not working now: an issue holding one of the cap's slots, which
+			// `admission.active` names, and an issue whose work is running in accepting, retro or
+			// merging, which holds no slot and so stands in `admission.held` rather than in a
+			// list this pass reads (atWorkInSlotlessPhase).
 			if _, placed := active[issue.Key]; placed {
 				continue
 			}
 			if atWorkInSlotlessPhase(issue, running) {
 				continue
 			}
-			reason, _ := heldReason(api.WhyUnlisted, causes[issue.Key], facts.Gates)
+			cause := causes[issue.Key]
+			// A merged issue in verifying, which no role works and which holds no slot, stands in
+			// none of the three lists: it waits for its close, and the sentence names the first
+			// thing the close waits for (closeWaitReason, over the view's closeWait). It reads
+			// this where its tree still runs. A parked or closed tree's word wins over it
+			// (treeStopped), the way an open link or child wins in the blocked arm above, so a
+			// reader of an issue whose tree will move nothing reads that word, which says so,
+			// rather than what the close waits for that nothing will reach.
+			if issue.Phase == phase.Verifying && !treeStopped(cause.Reason) {
+				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
+				break
+			}
+			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)
 			why = &api.WhyView{State: api.WhyUnlisted, Reason: reason}
 		}
 		// An issue whose sentence renders nothing is served no `why` at all, rather than a state
@@ -200,6 +212,14 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		view.Why = why
 		state.Issues[issue.Key] = view
 	}
+}
+
+// treeStopped is a held word that says the issue's whole tree will move nothing: its root stands
+// parked in backlog or icebox, or its tree is closed (record.HeldTreeParked, record.HeldTreeClosed).
+// `why` reads such a word in place of a verifying issue's close, since the close waits on what the
+// tree will not reach and the word is what says so.
+func treeStopped(reason record.HeldReason) bool {
+	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
 }
 
 // claimStoppedReason is the sentence of an issue a stranded claim names (api.WhyClaimStopped):
@@ -478,8 +498,11 @@ func basisGateReason(root string, gate record.TreeGate) string {
 		case !registered:
 			words = append(words, fmt.Sprintf("No document of %s is registered for its %s step.", root, step))
 		case row.OnBasis():
-			words = append(words, fmt.Sprintf("The %s step of %s stands open on an ancestor's approval: a person approved version %d of the %s of %s.",
-				step, root, row.Basis.Version, step.Document(), row.Basis.Issue))
+			// The basis version is the ancestor's latest version Dispatch reported the person's
+			// approval standing for, which can be above the version the person approved
+			// (record.GateBasis.Version), so the sentence names it as that.
+			words = append(words, fmt.Sprintf("The %s step of %s stands open on an ancestor's approval: a person's approval of the %s of %s stands for its version %d.",
+				step, root, step.Document(), row.Basis.Issue, row.Basis.Version))
 		case row.PendingOnBasis():
 			words = append(words, fmt.Sprintf("The %s step of %s waits on the ancestor's approval request %s, which asks a person to approve version %d of the %s of %s.",
 				step, root, row.Basis.Pending.Ask, row.Basis.Version, step.Document(), row.Basis.Issue))

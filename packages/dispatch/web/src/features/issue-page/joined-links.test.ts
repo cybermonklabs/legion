@@ -9,9 +9,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { joinSplitLinks } from "./joined-links";
 
 /**
- * A link whose words carry a mark draws as one anchor on the new page (decision 407). The display
- * schema ranks `link` innermost, so the serializer closes the anchor around a marked run and opens
- * it again after: three anchors for one link, three stops of the `f` key, three links read aloud.
+ * A link whose words carry a mark draws as one anchor on the new page. Proof's
+ * schema ranks `link` first, so the painter draws such a link as one anchor and the join finds
+ * nothing to join for it. The join stays as a guard for anchors drawn side by side with the same
+ * attributes, which would be several stops of the `f` key and several links read aloud for one:
  * `joinSplitLinks` joins them after each paint, as the row's painter does (`RowText.tsx`).
  */
 
@@ -66,8 +67,8 @@ test("a link whose words carry a mark is one anchor", async () => {
 });
 
 // A mark that holds more than one run of the link's words, such as bold words around a code span,
-// draws anchors inside the mark and anchors around it: the anchors inside the mark join into one,
-// and that one joins the anchors around the mark, so the link is still one stop and one link.
+// is drawn inside the one anchor, as every mark of its words is, so the link is still one stop and
+// one link.
 test("a link whose marked words hold a second mark is one anchor", async () => {
   const { body, unmount } = await painted("[s **t `u`** v](https://example.com/v)");
   try {
@@ -87,8 +88,8 @@ test("a link whose marked words hold a second mark is one anchor", async () => {
   }
 });
 
-// A link that opens with such a mark has no anchor before the mark: once the anchors inside the
-// mark join, the mark holds one anchor, which a later pass joins to the anchors after it.
+// A link that opens with such a mark is drawn the same way: the one anchor holds the mark and the
+// words after it.
 test("a link that opens with marked words holding a second mark is one anchor", async () => {
   const { body, unmount } = await painted("[**p `q`** r](https://example.com/w)");
   try {

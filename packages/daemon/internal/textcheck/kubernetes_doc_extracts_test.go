@@ -14,24 +14,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
-// Two doc tests hold regions of docs/kubernetes.md to the code those regions document.
-// internal/runtime/sandbox's eviction_doc_test.go holds the extended-run-time annotation's bullet
-// and the guide's three other statements of that rule, the AWS paragraph and the paragraphs on an
-// end from outside the pod to the runtime's annotations and pod-end reasons; and
-// internal/launcher's testpg_disk_doc_test.go holds the line a reset of the test database writes,
-// and the command that shows it, to the program's name. That comparison is in two halves, because
-// a test that reads the guide puts the guide in its job's filter — a declared read applies to every
-// compiled source file of a run — and a documentation-only edit would then start the whole daemon
-// Go lane. The product halves read a copy of their regions committed beside each of the two
-// packages (eviction_doc_extract.txt in internal/runtime/sandbox, and testpg_disk_doc_extract.txt
-// in internal/launcher) through internal/testdoc; this half holds each region of every copy to the
-// guide itself. Neither half alone is the guarantee: together they hold each region to the guide
-// and to the code.
+// Two doc tests hold regions of docs/kubernetes.md to the code those regions document:
+// internal/runtime/sandbox's eviction_doc_test.go holds the extended-run-time annotation's bullet,
+// the guide's three other statements of that rule and the AWS paragraph to the runtime's
+// annotations, and the guide's section on what ended a pod, the paragraphs under **What ended the
+// pod.** in "The disk dies with its pod", to the runtime's reading of a pod's end — its log line,
+// its two readings, the cluster's reasons and the reason that needs the condition — and to which
+// ends are continued uncharged; and internal/launcher's testpg_disk_doc_test.go holds the line a
+// reset of the test database writes, and the command that shows it, to the program's name. That
+// comparison is in two halves, because a test that reads the guide puts the guide in its job's
+// filter — a declared read applies to every compiled source file of a run — and a
+// documentation-only edit would then start the whole daemon Go lane. The product halves read a
+// copy of their regions committed beside each of the two packages (eviction_doc_extract.txt in
+// internal/runtime/sandbox, and testpg_disk_doc_extract.txt in internal/launcher) through
+// internal/testdoc; this half holds each region of every copy to the guide itself. Neither half
+// alone is the guarantee: together they hold each region to the guide and to the code.
 //
 // What it proves: each region of any copy is the run of the guide's lines, byte for byte, that the
 // region's own two markers bound, and those are the markers its product test reads it by, since
 // internal/testdoc fails a test whose markers name no region of its copy. What it does not: that a
-// region states a fact or a constant, which is the product halves', and anything of a region no
+// region states a fact or a constant, which is the product half's, and anything of a region no
 // copy carries.
 const (
 	// The committed copies, each read from the package whose test reads it, and the guide, read

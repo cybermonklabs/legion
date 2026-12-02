@@ -1,0 +1,23 @@
+# sqruff's configuration for the quality report (tools/quality): SQLFluff's rules, in Rust. Each
+# change from a default says why.
+[sqruff]
+dialect = postgres
+# Every rule, so that the ambiguity and reference rules (AM09, RF02, ...) run; the default is the
+# core group alone.
+rules = all
+# 0 turns the size skip off: a skipped file is a file the report could not read. With the default
+# limit, sqruff leaves a file of more than 20,000 bytes out of its output and exits 0.
+large_file_skip_byte_limit = 0
+# layout: the formatter's rules (indentation, spacing, line breaks, line length). They flag the
+#   hand layout every migration here is written in, which a formatter run, not a reviewer of
+#   each change, should settle.
+# AL03: an expression column of INSERT ... SELECT takes its name from the target column list.
+# AM05: `join` and `inner join` are one join in PostgreSQL, and this repository writes `join`.
+# RF04: applied migrations fix column names such as `key` and `status`; a new statement that
+#   reads them cannot rename them.
+# ST09: the order of the two sides of a join condition changes no result.
+exclude_rules = layout,AL03,AM05,RF04,ST09
+
+[sqruff:rules:aliasing.table]
+# This repository aliases a table without AS (`from issues i`).
+aliasing = implicit

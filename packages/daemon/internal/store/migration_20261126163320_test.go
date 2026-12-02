@@ -59,9 +59,7 @@ func TestTheOutboxTakesTheStateKindsAndTheirSequenceWith20261126163320(t *testin
 		t.Fatalf("queueing a state_change row before the migration = %v, want the kind constraint to refuse it: it is a row the migration exists for", err)
 	}
 	t.Logf("before the migration the state change is refused: %v", err)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the state events: %v", err)
-	}
+	migrateThrough(t, store, stateEventsVersion)
 	// Each kind queued before the migration is kept through it: the constraint's validation of the
 	// rows it finds would have failed the migration on one whose kind it left out.
 	for _, kind := range kept {
