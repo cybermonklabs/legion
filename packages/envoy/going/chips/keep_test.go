@@ -112,3 +112,25 @@ func TestALinksWordsThatSayMoreThanItsChipStandBesideIt(t *testing.T) {
 		})
 	}
 }
+
+// TestAPostsTitleLeavesOutTheHTMLCommentItsPageDoesNotDraw: a comment's and a message's body read
+// for display in DisplayBody (texttrees.ModeOfKind), which draws an HTML comment as nothing, so the
+// title the bar gives a link to a short comment that ends in a session's footer is the comment's
+// words alone, as its page shows it, and a link whose words are those words stays as written.
+func TestAPostsTitleLeavesOutTheHTMLCommentItsPageDoesNotDraw(t *testing.T) {
+	const href = "dispatch://OPS-4/comment/3d2b8c1e-7a4f-4e6d-9b05-6c1f2e8a9d47"
+	items := held{texts: map[[3]string]string{
+		{"comment", "OPS-4", "3d2b8c1e-7a4f-4e6d-9b05-6c1f2e8a9d47"}: "Pushed the rotation script.\n\n<!-- legion: {\"session\":\"01a1cea7\",\"phase\":\"review\"} -->",
+	}}
+	target, ok := ParseTarget(href)
+	if !ok {
+		t.Fatalf("ParseTarget(%q) read no target", href)
+	}
+	if got := target.Words(items); got != "Pushed the rotation script." {
+		t.Errorf("the comment's link is titled %q, want its words alone, %q", got, "Pushed the rotation script.")
+	}
+	answer := "[Pushed the rotation script.](" + href + ")"
+	if got := KeepLinkWords(answer, items); got != answer {
+		t.Errorf("KeepLinkWords(%q) = %q, want the link whose words are the comment's title as written", answer, got)
+	}
+}

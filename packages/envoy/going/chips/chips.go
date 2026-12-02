@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // Items is what the bar reads of Dispatch to draw a link to an item: an issue's status and title
@@ -130,7 +131,7 @@ func (t Target) drawn(items Items) (string, string, string) {
 		}
 	case ref.Kind == "ask" || ref.Kind == "comment" || ref.Kind == "message":
 		if written, found := items.ItemText(ref.Kind, ref.IssueKey, ref.ID); found {
-			return itemHeadline(written), "", ""
+			return itemHeadline(ref.Kind, written), "", ""
 		}
 	}
 	return t.Reference(), "", ""
@@ -246,13 +247,14 @@ func statusText(status string) string {
 const titleHeadlineMax = 60
 
 // itemHeadline is the title the bar gives a link to an ask, a comment or a message, from its text
-// (the web's useMarkdownHeadline): the words of the text as Dispatch reads it for display, on one
-// line, a reference outside code written as its short form, cut to titleHeadlineMax characters
-// at the last space in their second half (the web's textHead), or at the limit where none is
-// there, with an ellipsis after a cut.
-func itemHeadline(markdown string) string {
+// (the web's useMarkdownHeadline): the words of the text as Dispatch reads it for display in the
+// mode of its kind (texttrees.ModeOfKind: a comment's and a message's body draw an HTML comment,
+// such as a session's footer, as nothing), on one line, a reference outside code written as its
+// short form, cut to titleHeadlineMax characters at the last space in their second half (the
+// web's textHead), or at the limit where none is there, with an ellipsis after a cut.
+func itemHeadline(kind, markdown string) string {
 	var words strings.Builder
-	plainWords(&words, pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), false)
+	plainWords(&words, pmdoc.ReadForDisplay(markdown, texttrees.ModeOfKind(kind)), false)
 	line := strings.Join(strings.Fields(words.String()), " ")
 	runes := []rune(line)
 	if len(runes) <= titleHeadlineMax {
