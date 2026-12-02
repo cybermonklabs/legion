@@ -159,8 +159,8 @@ jobs:
       # prints each one's log. A
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
-      # go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh,
-      # check-go-work-sum.test.sh and red-at-base.test.sh after setup-go.
+      # ci-router-carry.test.sh, go-cache-working-set.test.sh, testcontainers_links.test.sh,
+      # go-legs.test.sh, check-go-work-sum.test.sh and red-at-base.test.sh after setup-go.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
@@ -519,6 +519,14 @@ jobs:
         env:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ci-filters.test.sh .github/scripts/check-ci-filters.test.sh
+
+      # After setup-go: two jobs added to a copy of the router beside two different jobs merge with
+      # no conflict, and ci-router-carry carries a branch made over the old layout (its header says
+      # how); its last case runs check-ci-filters.sh over a copy of the whole tree, which runs go
+      # list.
+      - name: Test that two jobs added to the router merge cleanly, and the carry
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_router_carry_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-carry.test.sh .github/scripts/ci-router-carry.test.sh
 
       # After setup-go: its first cases build a scratch module with the real go, the one that
       # marks the cache entries a build uses, which the script under test reads. A pooled harness
