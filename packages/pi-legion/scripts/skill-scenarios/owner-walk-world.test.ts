@@ -6,10 +6,9 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The owner-walk world (worlds/owner-walk/fixtures.json, which rig.sh copies to each run's
-// fixtures.json) against the gh stand-in that gh-standin.ts is since #6530: a call no route
-// matches is a rig error, so each read an owner makes of the world's repository needs a route of
-// the world. These are the reads the owners of the walk at #5996's f4730ce4 made, each the first
-// unrouted call of a stored run that the stand-in made a rig error (25 of 25 runs).
+// fixtures.json) against gh-standin.ts: a call no route matches is a rig error, so each read an
+// owner makes of the world's repository needs a route of the world. These are reads an owner makes
+// of the world's repository.
 
 setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "gh-standin.ts" }));
 
