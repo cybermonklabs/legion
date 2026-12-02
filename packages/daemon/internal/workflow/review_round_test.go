@@ -463,8 +463,8 @@ func TestAReviewOfTheEntryTheBootsResumeNamesRecordsItsHead(t *testing.T) {
 const aKindStillToCome = pods.WakeDelivery
 
 // wakeKinds is each kind of wake that brings a released role back (wake.go): the CI settlement,
-// the role message, the agent message, the backstop, and any other.
-var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, aKindStillToCome}
+// the role message, the agent message, the followed-topic message, the backstop, and any other.
+var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, aKindStillToCome}
 
 // releasesTheReviewer leaves LEGION-208's reviewer claim as an idle release leaves a pod's claims
 // (seedReleasedClaim): suspended with the source `released`, serving the issue's generation, under
@@ -482,8 +482,8 @@ func releasesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 
 // wakes brings LEGION-208's released role back by a wake of kind and answers the task that wake
 // gives it (WakeTask): a CI settlement of the pull request at head, a message published to the
-// role's topic, a message sent to session, the backstop running out, and any other kind through
-// the one act every wake performs (wakeReleased).
+// role's topic, a message sent to session, a message on a topic session follows, the backstop
+// running out, and any other kind through the one act every wake performs (wakeReleased).
 func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, session, head, kind string) string {
 	t.Helper()
 	apply, token := applyFacts(t, pool, engine), string(wakeToken(t, role))
@@ -498,6 +498,10 @@ func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, se
 	case pods.WakeAgentMessage:
 		apply("wake-agent-message", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: session, At: reviewTestedAt, Report: "report-agent"})
 		return WakeTask(kind, session, StoppedByRelease)
+	case pods.WakeFollowedTopic:
+		const topic = "notifications.team.review"
+		apply("wake-followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: session, Topic: topic, At: reviewTestedAt, Report: "report-followed"})
+		return WakeTask(kind, topic, StoppedByRelease)
 	case pods.WakeBackstop:
 		id := armBackstop(t, pool, role, reviewTestedAt)
 		apply("wake-backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: role})

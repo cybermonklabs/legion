@@ -337,7 +337,13 @@ set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
 # function called as a condition (if, &&, ||), so a read there is checked by hand.
-shopt -s inherit_errexit
+# A listing is read through a pipeline whose last part, the loop that reads it,
+# runs in this shell (lastpipe), and pipefail gives the status of every part, so
+# a read that failed is refused rather than taken for an empty one. A process
+# substitution's status read with `wait "$!"` is not reliable: bash 5.2 answers
+# it with a status that is not the command's (-1) about once in 2,000 reads of
+# a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
+shopt -s inherit_errexit lastpipe
 
 command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
@@ -416,13 +422,12 @@ leak_engine=''
 # file is absent, the rule file does not parse, an asset cannot be listed - says
 # it is one, names what it met, and refuses the write just the same.
 #
-# The engine is fetched once per run, by the first write that needs it, into a
-# directory of its own that the EXIT trap removes. $RELEASE_PUSH_LEAK_ENGINE
-# names a gitleaks binary to run instead of fetching one: that seam is what
-# release-push.test.sh fills with stand-ins of its own, so no case of it reaches
-# the network. Every real run leaves it unset and fetches the pin above.
+# Each invocation verifies the pinned archive and extracts a private copy of the
+# scanner. In GitHub Actions the first successful fetch keeps the verified archive
+# in that job's runner temp directory, so later writes do not need the network.
+# Tests can name a stand-in with $RELEASE_PUSH_LEAK_ENGINE instead.
 leak_guard() {
-  local write=$1 assets=() texts=() asset listed material='' dir status=0 index=0
+  local write=$1 assets=() texts=() asset listed material='' dir archive cached='' reused=false status=0 index=0
   local setup="the leak guard could not run, so $write is refused and nothing was written:"
   shift
   while [ $# -gt 0 ]; do
@@ -438,15 +443,31 @@ leak_guard() {
     if [ -n "${RELEASE_PUSH_LEAK_ENGINE:-}" ]; then
       leak_engine=$RELEASE_PUSH_LEAK_ENGINE
     else
-      dir=$(mktemp -d)
+      if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${RUNNER_TEMP:-}" ]; then
+        dir=$(mktemp -d "$RUNNER_TEMP/release-push.XXXXXXXX")
+        cached="$RUNNER_TEMP/release-push-gitleaks-$leak_engine_sha256.tar.gz"
+      else
+        dir=$(mktemp -d)
+      fi
       on_exit_remove "$dir"
-      curl --fail --silent --show-error --location --retry 3 --max-time 120 \
-        --output "$dir/gitleaks.tar.gz" "$leak_engine_url" ||
-        fail_error "$setup $leak_engine_url could not be fetched"
-      printf '%s  %s\n' "$leak_engine_sha256" "$dir/gitleaks.tar.gz" > "$dir/SHA256SUMS"
+      archive=$dir/gitleaks.tar.gz
+      if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
+        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
+          fail_error "$setup the job's scanner archive could not be read"
+        reused=true
+      else
+        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
+          --output "$archive" "$leak_engine_url" ||
+          fail_error "$setup $leak_engine_url could not be fetched"
+      fi
+      printf '%s  %s\n' "$leak_engine_sha256" "$archive" > "$dir/SHA256SUMS"
       sha256sum --check --strict "$dir/SHA256SUMS" > /dev/null ||
-        fail_error "$setup the fetched archive is not the pinned bytes, sha256 $leak_engine_sha256"
-      tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks ||
+        fail_error "$setup the scanner archive is not the pinned bytes, sha256 $leak_engine_sha256"
+      if [ -n "$cached" ] && ! "$reused"; then
+        ln -T -- "$archive" "$cached" ||
+          fail_error "$setup the verified scanner archive could not be saved for the job"
+      fi
+      tar -xzf "$archive" -C "$dir" gitleaks ||
         fail_error "$setup the fetched archive holds no gitleaks binary"
       leak_engine=$dir/gitleaks
     fi
@@ -693,18 +714,20 @@ check_hand_over() {
     fi
   done
   # Everything under <dir>, at any depth, sorted so a refusal names it the same
-  # way every time. Read through a process substitution, not a temporary file,
-  # so nothing is left to remove and no EXIT trap is needed; wait gives the
-  # status of find and sort (pipefail holds in the substitution too).
-  while IFS= read -r -d '' entry; do
-    entry=${entry#"$dir"/}
-    listed=false
-    for file in "$@"; do
-      [ "$file" != "$entry" ] || listed=true
-    done
-    "$listed" || unlisted+=("$entry")
-  done < <(find "$dir" -mindepth 1 -print0 | sort -z)
-  wait "$!" || fail_error "listing $(quote_all "$dir") failed"
+  # way every time. Read through a pipeline, not a temporary file, so nothing is
+  # left to remove and no EXIT trap is needed; pipefail gives the status of find
+  # and sort.
+  if ! find "$dir" -mindepth 1 -print0 | sort -z |
+    while IFS= read -r -d '' entry; do
+      entry=${entry#"$dir"/}
+      listed=false
+      for file in "$@"; do
+        [ "$file" != "$entry" ] || listed=true
+      done
+      "$listed" || unlisted+=("$entry")
+    done; then
+    fail_error "listing $(quote_all "$dir") failed"
+  fi
 
   if [ ${#missing[@]} -gt 0 ]; then
     echo "::error::release-push.sh $command: $(quote_all "$dir") lacks $(quote_all "${missing[@]}")" >&2
@@ -738,16 +761,18 @@ first_added() {
     commit=$(git --literal-pathspecs log -1 --diff-filter=A --format=%H "$rev" -- "$path") ||
       fail_error "reading the commit that added $(quote_all "$path") failed"
     renamed=''
-    while IFS= read -r -d '' status; do
-      if [[ $status == R* ]]; then
-        IFS= read -r -d '' from && IFS= read -r -d '' to
-        [[ $to != "$path" ]] || renamed=$from
-      else
-        IFS= read -r -d '' to
-      fi
-    done < <(git diff-tree -r -z -M --root --no-commit-id --name-status "$commit")
-    # wait gives git's status: a commit git could not read names no rename.
-    wait "$!" || fail_error "reading what commit $commit changed failed"
+    # pipefail gives git's status: a commit git could not read names no rename.
+    if ! git diff-tree -r -z -M --root --no-commit-id --name-status "$commit" |
+      while IFS= read -r -d '' status; do
+        if [[ $status == R* ]]; then
+          IFS= read -r -d '' from && IFS= read -r -d '' to
+          [[ $to != "$path" ]] || renamed=$from
+        else
+          IFS= read -r -d '' to
+        fi
+      done; then
+      fail_error "reading what commit $commit changed failed"
+    fi
     [ -n "$renamed" ] || break
     path=$renamed rev=$commit^
   done
@@ -804,10 +829,9 @@ group_commits() {
     version_gt "$version" "$tag_version" || continue
     lower+=("$candidate")
   done
-  while IFS= read -r commit; do
-    in_group[$commit]=1
-  done < <(git rev-list HEAD --not "${lower[@]}")
-  wait "$!" || fail_error "listing the commits HEAD holds that no lower $prefix tag holds failed"
+  if ! git rev-list HEAD --not "${lower[@]}" | while IFS= read -r commit; do in_group[$commit]=1; done; then
+    fail_error "listing the commits HEAD holds that no lower $prefix tag holds failed"
+  fi
 }
 
 # changie_config_at_head <package-dir>: true when HEAD's tree holds
@@ -833,22 +857,24 @@ fragments_of() {
   local -a unexpected=()
   fragments=()
   # No -r, so a subdirectory is one tree entry, refused below with the rest.
-  while IFS= read -r -d '' entry; do
-    meta=${entry%%$'\t'*} path=${entry#*$'\t'}
-    if ! [[ $meta == 100644\ blob\ * || $meta == 100755\ blob\ * ]] || [[ $path != *.yaml ]]; then
-      unexpected+=("$path")
-      continue
-    fi
-    [[ $path != *[$'\t\n']* ]] || fail_error "fragment $(quote_all "$path") has a tab or a newline in its name; rename it"
-    fragments+=("$path")
-  done < <(git ls-tree -z HEAD -- "$dir/.changes/unreleased/")
-  # wait gives git's status. A listing git could not make, as in a copy of the
-  # tree with no repository, read no fragment: it is refused, never taken for a
-  # package with none.
-  wait "$!" || fail_error "listing the fragments of $dir at HEAD failed, so none of them was read"
+  # pipefail gives git's status. A listing git could not make, as in a copy of
+  # the tree with no repository, read no fragment: it is refused, never taken
+  # for a package with none.
+  if ! git ls-tree -z HEAD -- "$dir/.changes/unreleased/" |
+    while IFS= read -r -d '' entry; do
+      meta=${entry%%$'\t'*} path=${entry#*$'\t'}
+      if ! [[ $meta == 100644\ blob\ * || $meta == 100755\ blob\ * ]] || [[ $path != *.yaml ]]; then
+        unexpected+=("$path")
+        continue
+      fi
+      [[ $path != *[$'\t\n']* ]] || fail_error "fragment $(quote_all "$path") has a tab or a newline in its name; rename it"
+      fragments+=("$path")
+    done; then
+    fail_error "listing the fragments of $dir at HEAD failed, so none of them was read"
+  fi
   if [ ${#unexpected[@]} -gt 0 ]; then
-    mapfile -d '' -t unexpected < <(printf '%s\0' "${unexpected[@]}" | LC_ALL=C sort -z)
-    wait "$!" || fail_error "sorting the entries of $dir/.changes/unreleased/ failed"
+    printf '%s\0' "${unexpected[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unexpected ||
+      fail_error "sorting the entries of $dir/.changes/unreleased/ failed"
     fail_error "$(quote_all "${unexpected[@]}") at HEAD: each entry in a package's .changes/unreleased/ must be a regular file whose name ends in .yaml, a changie fragment, or no release renders it; move it, rename it or remove it. Move or rename a fragment in one commit, with git mv: a fragment removed in one commit and added again in another is a new entry, which the release after it ships"
   fi
 }
@@ -865,16 +891,18 @@ unlisted_files() {
   for dir in "$@"; do
     listed+="$dir "
   done
-  while IFS= read -r -d '' path; do
-    [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
-    [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
-  done < <(git ls-tree -r -z --name-only HEAD -- packages/)
-  # wait gives git's status: a listing git could not make read no file, and is
-  # refused rather than taken for a tree holding none.
-  wait "$!" || fail_error "listing the files HEAD holds under packages/ failed, so none of them was read"
+  # pipefail gives git's status: a listing git could not make read no file, and
+  # is refused rather than taken for a tree holding none.
+  if ! git ls-tree -r -z --name-only HEAD -- packages/ |
+    while IFS= read -r -d '' path; do
+      [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
+      [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
+    done; then
+    fail_error "listing the files HEAD holds under packages/ failed, so none of them was read"
+  fi
   if [ ${#unlisted[@]} -gt 0 ]; then
-    mapfile -d '' -t unlisted < <(printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z)
-    wait "$!" || fail_error "sorting the files under packages/ failed"
+    printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unlisted ||
+      fail_error "sorting the files under packages/ failed"
   fi
 }
 

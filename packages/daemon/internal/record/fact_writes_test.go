@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -189,6 +190,25 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		}, marks: true},
 		{name: "control: the claim left of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.RecordClaimLeft(ctx, tx, "LEGION-999", &ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: at}))
+		}},
+		{name: "the start at its branch marked", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
+		}, marks: true},
+		{name: "control: a branch start marked at a generation the mark already stands at", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
+		}},
+		{name: "a withdrawal cleared from the stored wait", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			encoded, err := json.Marshal(StoredWait{Entered: at, Withdrawn: []WaitWithdrawal{{ID: 1, Text: "a defect", Reason: "the architect withdrew it", At: at}}})
+			must(t, err)
+			_, err = tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", key, encoded)
+			must(t, err)
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearWaitWithdrawals(ctx, tx, key, []WaitWithdrawal{{ID: 1, At: at}}))
+		}, marks: true},
+		{name: "control: the wait cleared of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearWaitWithdrawals(ctx, tx, "LEGION-999", []WaitWithdrawal{{ID: 1, At: at}}))
 		}},
 		{name: "control: the repository backfill, outside any fact",
 			seed: sql(`update issues set github_repo = '' where key = 'LEGION-310'`),
