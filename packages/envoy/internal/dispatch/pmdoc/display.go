@@ -166,12 +166,6 @@ func displayDocument(markdown string) (doc *Node) {
 	return &Node{Type: "doc", Children: children}
 }
 
-// displayRoot is goldmark's tree of body under the display reader, read on budget, with the
-// parser context the parse kept, or the refusal that leaves the display read no tree to draw:
-// inline marks nested past maxInlineNesting, whose tree no walk may enter, and markdown whose
-// elements pass MaxDocumentElements, whose parse stopped part-way through the document. A block
-// nested past maxNesting or maxTypedNesting is no refusal here (nestingRefusal reads the reader's
-// display flag): the guard declined the opener, which the paragraph around it keeps as text.
 func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (ast.Node, parser.Context, error) {
 	root, count, context, err := displayReader.read(body, unclosedFrontmatter, budget, 0)
 	if err != nil {
@@ -293,8 +287,6 @@ func literalDocument(markdown string) *Node {
 	return doc
 }
 
-// displayParts is text cut at its blank lines, the lines holding nothing but spaces and tabs,
-// with every part that holds no text left out.
 func displayParts(text string) []string {
 	var parts []string
 	for rest := text; rest != ""; {
@@ -347,8 +339,6 @@ func displayLiteral(text string) []*Node {
 	return children
 }
 
-// kindDisplayText is the node drawDisplayBlocks leaves where a block the display read shows as
-// its own text stood.
 var kindDisplayText = ast.NewNodeKind("DisplayText")
 
 // displayText is a block the display read shows as the markdown it is written as: one paragraph
@@ -368,7 +358,6 @@ func (n *displayText) Kind() ast.NodeKind {
 	return kindDisplayText
 }
 
-// kindDisplayHTML is the node drawDisplayBlocks leaves where a block of HTML stood.
 var kindDisplayHTML = ast.NewNodeKind("DisplayHTML")
 
 // displayHTML is a block of HTML the display read shows as the browser's engine draws it: one
@@ -438,10 +427,6 @@ func entersDisplayBlocks(node ast.Node) bool {
 	return false
 }
 
-// drawDisplayDirective decides one container directive: it keeps the typed block the schema takes
-// and whose blocks fit its content rule, writing the attribute values conversion reads
-// (typedDirective.values), and otherwise puts the directive back as its fence lines around the
-// blocks it held, which stay where they were written.
 func drawDisplayDirective(parent ast.Node, directive *typedDirective, source []byte) {
 	if values, known := displayTypedValues(directive); known {
 		if fill, fits := displayContentFit(directive.Name, displayChildTypes(directive)); fits {
@@ -498,7 +483,6 @@ func displayClosingFence(directive *typedDirective, source []byte) string {
 	return strings.Repeat(":", colons)
 }
 
-// displayTextOf is block shown as the markdown it is written as.
 func displayTextOf(block ast.Node, source []byte) *displayText {
 	node := &displayText{text: strings.TrimRight(segmentsText(block.Lines(), source), "\n")}
 	node.SetPos(max(sourceStart(block), 0))
@@ -556,9 +540,6 @@ func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 	return values, true
 }
 
-// displayChildTypes is the Proof node type each of the directive's blocks is read as, the
-// decision already made for the directives among them: a drawn directive left paragraphs of its
-// fence lines, and a kept one is a block of its own type.
 func displayChildTypes(directive *typedDirective) []string {
 	types := make([]string, 0, directive.ChildCount())
 	for child := directive.FirstChild(); child != nil; child = child.NextSibling() {
@@ -567,7 +548,6 @@ func displayChildTypes(directive *typedDirective) []string {
 	return types
 }
 
-// displayNodeType is the Proof node type block converts to, or "" for one no node holds.
 func displayNodeType(block ast.Node) string {
 	switch current := block.(type) {
 	case *ast.Paragraph, *ast.TextBlock, *displayText, *displayHTML:

@@ -33,9 +33,6 @@ var displayTreeVersionNow = func() *atomic.Int64 {
 	return version
 }()
 
-// DisplayTreeVersionNow is the version every store of a tree, and every lookup of one, keys by:
-// DisplayTreeVersion, unless a test is standing this process at another
-// (SetDisplayTreeVersionForTest).
 func DisplayTreeVersionNow() int { return int(displayTreeVersionNow.Load()) }
 
 // SetDisplayTreeVersionForTest stands this process at version, the way a deploy of a build with a

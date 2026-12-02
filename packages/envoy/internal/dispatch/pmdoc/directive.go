@@ -33,8 +33,6 @@ type typedDirective struct {
 	// block's lines, as off a fenced code block's, so a typed block nested inside it, and every
 	// other block, is read from there.
 	indent int
-	// values is the typed block's attributes, defaults included, as the schema reads them, once
-	// the block passes its refusals (typedDirectiveRefusal).
 	values Attrs
 }
 
@@ -169,8 +167,6 @@ func closingColons(n *Node, column int) int {
 	return longest
 }
 
-// textColumn is the column a line's text starts at when the line is written from column, a tab
-// advancing to the next multiple of four.
 func textColumn(line string, column int) int {
 	for _, char := range line {
 		switch char {
@@ -199,7 +195,6 @@ func colonLine(line string) int {
 	return len(line)
 }
 
-// colonRun is the number of colons line begins with.
 func colonRun(line []byte) int {
 	count := 0
 	for count < len(line) && line[count] == ':' {

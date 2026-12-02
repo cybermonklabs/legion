@@ -38,10 +38,6 @@ func DisplayExact(sum [32]byte, markdown string) bool {
 	return verdict[0] == displayExactYes[0]
 }
 
-// HeldDisplayExact is the verdict of DisplayExact this process already holds of the text whose
-// SHA-256 is sum, and whether it holds one at all, read without the text and without a parse. A
-// caller asks this before it spends a worker on a text, as it asks HeldDisplayTree before it
-// reads a tree, and it marks the verdict used, as DisplayExact's own lookup does.
 func HeldDisplayExact(sum [32]byte) (exact, held bool) {
 	verdict, held := displayExactCache.Get(sum)
 	return held && verdict[0] == displayExactYes[0], held

@@ -21,15 +21,8 @@ import (
 // server can carry beside its pools, not a target to fill.
 const DisplayCacheBytes = 64 << 20
 
-// DisplayTreeLongestKept is the longest tree the display cache keeps at all: a tree whose array
-// is this long is charged the whole of DisplayCacheBytes (displayCacheEntrySize), and a longer
-// one is never kept.
 const DisplayTreeLongestKept = DisplayCacheBytes - int(unsafe.Sizeof(displayCacheKey{})) - displayCacheEntryBytes
 
-// TextSum names one stored text: its SHA-256, which is what the display cache keys a reading of
-// that text by (displayCacheKey) and what the stored trees are keyed by too (texttrees). A
-// caller that holds the sum asks this package for a reading without the text and without hashing
-// it a second time (DisplayJSONOf, HeldDisplayTree, PutStoredDisplayTree).
 func TextSum(text string) [32]byte { return sha256.Sum256([]byte(text)) }
 
 // DisplayJSON is the ProseMirror tree markdown is shown as (ReadForDisplay), encoded as the JSON
@@ -144,7 +137,6 @@ func PutStoredDisplayTree(sum [32]byte, mode DisplayMode, tree json.RawMessage) 
 	keepDisplayTree(displayCacheKey{sum: sum, mode: mode}, tree)
 }
 
-// displayTreeBuilds counts what DisplayTreeBuilds answers.
 var displayTreeBuilds atomic.Uint64
 
 // DisplayTreeBuilds is how many display trees of a stored text this process has read since it
@@ -301,7 +293,6 @@ func marksWithoutSentinels(marks []Mark, start, stop string) []Mark {
 	return cleaned
 }
 
-// holdsSentinel answers whether value holds start or stop.
 func holdsSentinel(value, start, stop string) bool {
 	return strings.Contains(value, start) || strings.Contains(value, stop)
 }
@@ -387,9 +378,6 @@ var displayCache = bytelru.New[displayCacheKey, json.RawMessage](DisplayCacheByt
 // is 360 bytes, 73 above the worst of those.
 const displayCacheEntryBytes = 320
 
-// keepDisplayTree puts tree into the display cache under key, charged what keeping it costs
-// (displayCacheEntrySize). Both ways a tree enters the cache, a tree this process read
-// (DisplayJSONOf) and a tree it read back from the table (PutStoredDisplayTree), go through this.
 func keepDisplayTree(key displayCacheKey, tree json.RawMessage) {
 	displayCache.PutSize(key, tree, displayCacheEntrySize(tree))
 }
