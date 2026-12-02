@@ -504,7 +504,8 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 // answers "stream name already in use" is answered so, with no read or update of that stream
 // after it, whatever the server reports for the stream, so the run sends no STREAM.UPDATE on any
 // server version. announce is called before each create. When the lookup finds the bucket or the
-// create finds the stream already there (bus.ErrBucketExists), the run reads the stream again.
+// create finds the stream already there (bus.ErrBucketExists), the run reads the stream again,
+// until the member answering holds it (judgeMadeBucket).
 // A cluster's answer without did_create shows the stream was already there. Another client made
 // it unless this run lost an earlier create answer (bus.ErrStreamCreateSent). In that case, this
 // run's own create may have made it. The run says the bucket is present when it matches, or stops
@@ -608,7 +609,7 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 		if errors.Is(err, bus.ErrStreamCreateSent) {
 			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
 		}
-		missing, differences, readErr := judgeBucket(ctx, stderr, deadline, js, version, bucket, replicas)
+		missing, differences, readErr := judgeMadeBucket(ctx, stderr, deadline, js, version, bucket, replicas)
 		switch {
 		case ctx.Err() != nil:
 			return stopped(ctx, stderr)
@@ -704,6 +705,30 @@ func judgeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, js n
 		return false, nil, fmt.Errorf("read %s: no copied bucket's stream", bucket)
 	}
 	return false, bucketDifferences(bucket, info.Config, want), nil
+}
+
+// appliedRetry is how often judgeMadeBucket reads a bucket again while the member answering
+// reports it missing.
+const appliedRetry = 100 * time.Millisecond
+
+// judgeMadeBucket is judgeBucket for a bucket the create found already there (bus.ErrBucketExists).
+// A cluster answers a create from its metadata group, and the member that answers a read of the
+// stream reports it missing until it has applied the stream (nats-server 2.15.1's
+// jsStreamInfoRequest, where a new group's preferred member answers from the streams it holds), so
+// a read that reports the bucket missing is sent again every appliedRetry until deadline, the
+// run's bound on a refused read, or until ctx ends. A bucket still missing then is reported missing.
+func judgeMadeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, js nats.JetStreamContext, version, bucket string, replicas int) (missing bool, differences []string, err error) {
+	for {
+		missing, differences, err = judgeBucket(ctx, stderr, deadline, js, version, bucket, replicas)
+		if err != nil || !missing || !time.Now().Add(appliedRetry).Before(deadline) {
+			return missing, differences, err
+		}
+		select {
+		case <-ctx.Done():
+			return missing, differences, err
+		case <-time.After(appliedRetry):
+		}
+	}
 }
 
 // bucketDifferences names each way have, the stream of bucket the server holds, differs from want,
