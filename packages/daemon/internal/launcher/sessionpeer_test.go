@@ -613,7 +613,7 @@ func TestTheMetadataEndpointExchangesItsOwnTokenAndNeverTheWriterToken(t *testin
 	}
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	stopped, address := serveMetadata(ctx, cfg, func(format string, args ...any) { _, _ = fmt.Fprintf(log, format+"\n", args...) })
+	stopped, address := serveMetadata(ctx, cfg, nil, func(format string, args ...any) { _, _ = fmt.Fprintf(log, format+"\n", args...) })
 	if address == "" {
 		cancel()
 		t.Fatalf("the endpoint did not listen: %s", log.String())
@@ -849,7 +849,7 @@ func startPeerGeneration(t *testing.T) *peerGeneration {
 	}
 	if got := g.m.start(context.Background(), shimwire.LauncherStart{
 		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: []string{peerPlanEnv + "=" + string(plan)}, AgentExecutable: exe,
-	}); !got.OK {
+	}, startMark{}); !got.OK {
 		t.Fatalf("start = %#v; the launcher's log: %s", got, g.log.String())
 	}
 	g.said(peerAgentSaw)

@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/store_rig_test.go
-//
-// The per-store rig the secret forms' tests run on every store the registry holds (onEachStore):
-// each store as these tests set it up and read it back (typeStore), the settings a broker on it
-// answers, and how that broker answers a reread. The memory store's own rig is memory_rig_test.go.
 package main
 
 import (
@@ -29,35 +24,21 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// typeStore is a store the secret forms write, as these tests set it up and read it back: Secrets
-// Manager (a awstest.Local behind awstest.Use), Secret Manager (a gcptest.FakeSecretManager) or
-// the memory store (a memory secrets file, memoryTypeStore).
 type typeStore interface {
-	// put holds the secret name with tags and value, as a writer other than this client stores it.
 	put(t *testing.T, name string, tags map[string]string, value string)
-	// has, value and tags read the secret name back: whether the store holds it, its current
-	// value, and its tags.
 	has(t *testing.T, name string) bool
 	value(t *testing.T, name string) string
 	tags(t *testing.T, name string) map[string]string
-	// refuseValueReads refuses every value read from now on: as access denied when denied, and as
-	// another failure of the read otherwise. valueReads counts the value reads, refused or not.
 	refuseValueReads(denied bool)
 	valueReads() int
-	// readPermissions are the permissions the client names for this store's value read.
 	readPermissions() []string
-	// calls is how many calls the client has made of the store so far, refused ones included;
-	// tagWrites is how many of them were tag writes (loseTagWriteAnswer names what one is).
 	calls() int
 	tagWrites() int
 	// refuseTagReads refuses every read of a secret's tags from now on, as access denied: IAM
 	// grants the writes and not the read. Its refusal never writes the permission the client
 	// must name, so a client that names none fails tagReadPermission's test.
 	refuseTagReads()
-	// tagReadPermission is the permission the client names for this store's tag read.
 	tagReadPermission() string
-	// storeName is the store as the secret forms' lines name it (source.storeName) for the
-	// settings the rig's broker answers.
 	storeName() string
 	// madeBeforeValue is whether a create on the store makes the secret before it reads the value
 	// (secretstore.Create.MadeBeforeValue): GCP's makes it empty, says by when the value must come,
@@ -69,9 +50,6 @@ type typeStore interface {
 	// or an UntagResource on AWS, an UpdateSecret on GCP, and a tag write of the memory store's.
 	loseTagWriteAnswer(n int)
 	refuseTagWrite(n int)
-	// retag is another writer's tag write of the secret name: it sets set and removes remove,
-	// keeping every other tag, as a second retag of the same secret does; setValue is another
-	// writer's new value of it, keeping its tags.
 	retag(t *testing.T, name string, set map[string]string, remove ...string)
 	setValue(t *testing.T, name, value string)
 	// afterEachWrite runs f each time a value or tag write of the client's has landed, before the
@@ -90,31 +68,23 @@ func ownerTier(owner, tier string) map[string]string {
 	return map[string]string{policy.TagOwner: owner, policy.TagTier: tier}
 }
 
-// putSecret holds s, a policytest fixture under policytest.Prefix, in store, as a writer other
-// than this client stores it.
 func putSecret(t *testing.T, store typeStore, s memory.Secret) {
 	t.Helper()
 	store.put(t, policy.DisplayName(policytest.Prefix, s.Name), s.Tags, s.Value)
 }
 
-// answerAs makes the broker answer each signed reread from now on with answer, in place of what
-// its store holds.
 func (b *secretBroker) answerAs(answer func(name string) Reread) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.answer = answer
 }
 
-// storeRig is one store the secret forms write, set up for a test: the store (typeStore), the
-// settings a broker on it answers, and how that broker answers a reread from what the store holds.
 type storeRig struct {
 	store    typeStore
 	settings Settings
 	answer   func(name string) Reread
 }
 
-// storeRigs sets up each store's rig for the rest of t, signed in as ada@example.com where the
-// store signs anyone in, by its registry ID.
 var storeRigs = map[string]func(t *testing.T) storeRig{
 	"aws": func(t *testing.T) storeRig {
 		reads := &valueReads{Local: awstest.NewLocal()}
@@ -148,8 +118,6 @@ func onEachStoreRig(t *testing.T, test func(t *testing.T, rig storeRig)) {
 	}
 }
 
-// onEachStore runs test on each store the registry holds (onEachStoreRig), with the fake broker
-// answering GET /v1/settings as a broker on that store, and each reread from what it holds.
 func onEachStore(t *testing.T, test func(t *testing.T, store typeStore, broker *secretBroker)) {
 	onEachStoreRig(t, func(t *testing.T, rig storeRig) {
 		test(t, rig.store, startSecretBrokerWith(t, rig.settings, rig.answer))
@@ -173,7 +141,6 @@ type valueReads struct {
 	all        atomic.Int32
 }
 
-// landed runs afterWrite, where one is set, after a write that err says landed.
 func (v *valueReads) landed(err error) {
 	if err == nil && v.afterWrite != nil {
 		v.afterWrite()
@@ -216,7 +183,6 @@ func (v *valueReads) PutSecretValue(ctx context.Context, in *secretsmanager.PutS
 	return out, err
 }
 
-// tagWrite counts one tag write and makes it as loseTagAt and refuseTagAt say: write applies it.
 func (v *valueReads) tagWrite(write func() error) error {
 	v.tagWrites++
 	if v.tagWrites == v.refuseTagAt {
@@ -268,7 +234,6 @@ func (v *valueReads) RestoreSecret(ctx context.Context, in *secretsmanager.Resto
 	return v.Local.RestoreSecret(ctx, in, o...)
 }
 
-// awsTypeStore is Secrets Manager as typeStore: a awstest.Local behind valueReads.
 type awsTypeStore struct {
 	sm *valueReads
 	st *testStores
@@ -351,7 +316,6 @@ func (s awsTypeStore) loseTagWriteAnswer(n int) { s.sm.loseTagAt = s.sm.tagWrite
 
 func (s awsTypeStore) refuseTagWrite(n int) { s.sm.refuseTagAt = s.sm.tagWrites + n }
 
-// gcpTypeStore is Secret Manager as typeStore: a fakeSecretManager.
 type gcpTypeStore struct {
 	fake *gcptest.FakeSecretManager
 	st   *testStores
@@ -359,7 +323,6 @@ type gcpTypeStore struct {
 
 func (s gcpTypeStore) stores() *testStores { return s.st }
 
-// id is the resource name of the secret a session asks for as name.
 func (s gcpTypeStore) id(t *testing.T, name string) string {
 	t.Helper()
 	slug, err := policy.NameToSlug(name)
