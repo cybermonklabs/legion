@@ -129,8 +129,7 @@ It holds:
 The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's own git repository, the two pinned trees, the listener, the driver and the driver's own `TMPDIR`, and is removed on any exit.
 Nothing of the run writes to the checkout's git: a pinned commit the checkout's git holds is fetched from it by its path, a fetch that only reads it, and any other from the public repository with no credential.
 
-A proof whose script is a row of `.github/e2e-scripts.json`'s `hosted` list also runs on a GitHub-hosted runner (`gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=<script>`).
-That runner takes no secret, so the run there names no key: a `standin` or `either` proof runs on the stand-in, and a `gateway` proof is refused at `prerequisites`.
+On a GitHub-hosted runner, which takes no secret, the run names no key: a `standin` or `either` proof runs on the stand-in, and a `gateway` proof is refused at `prerequisites`.
 Its checkout is one commit deep, so `pinned-listener` fetches both pinned commits from the public repository, and `listener.txt` says so.
 
 ## Starting the rig in Go
@@ -190,7 +189,7 @@ The reads that give them, which `pinned.go` names beside each:
 A proof on the rig makes these reads again before its checks run, and moves `pinned.go` in a pull request of its own where production moved.
 Nothing else names a pin: `lib/live-rig.sh` reads each from its line of `pinned.go` (`live_rig_pin`) and refuses a revision that is not a full commit.
 `rigSessionAge`, 5 minutes, is `session.BucketMaxAge` at `PinnedRevision`, which the deployment repository sets nothing over, and the smoke's first step holds the listener to it.
-The smoke prints both pins, in `listener.txt` and in its first step's note, and reads no file of the deployment repository, since a hosted row holds no credential for that private repository.
+The smoke prints both pins, in `listener.txt` and in its first step's note, and reads no file of the deployment repository, since a GitHub-hosted runner holds no credential for that private repository.
 
 ## The seams the rig carries
 
