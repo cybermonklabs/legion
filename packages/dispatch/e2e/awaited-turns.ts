@@ -23,7 +23,7 @@
  * (`soloRuns`). This module holds no row.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -178,14 +178,20 @@ function turnsIn(directory: string, side: TurnSide): Turns {
 }
 
 /** Writes `message` to the directory's `abort`, unless a side wrote it first: the first failure
- *  stays, since a later one is what the first caused. */
+ *  stays, since a later one is what the first caused. The message is written to a file of this
+ *  side's own and then linked to `abort`, which fails where `abort` is there already, so a side
+ *  that sees `abort` reads it whole. */
 function writeAbort(directory: string, message: string): void {
   const abortPath = join(directory, "abort");
+  const written = join(directory, `abort.${process.pid}.tmp`);
   try {
-    writeFileSync(abortPath, `${message}\n`, { flag: "wx" });
+    writeFileSync(written, `${message}\n`);
+    linkSync(written, abortPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
     throw new Error(`cannot write ${abortPath} (${messageOf(error)}) for: ${message}`);
+  } finally {
+    if (existsSync(written)) unlinkSync(written);
   }
 }
 
