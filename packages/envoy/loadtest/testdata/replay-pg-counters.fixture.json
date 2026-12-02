@@ -1,0 +1,6 @@
+[
+  ["embeddings", 4, 5, 6, 12, 9, 8192, 32768, 24576, 73728, null],
+  ["search_upkeep_marks", 0, 7, 13, 0, 0, 8192, 8192, 32768, 57344, null],
+  ["search_upkeep_window_ages", 8, 1, 9, 0, 0, 8192, 0, 32768, 49152, 16384],
+  ["search_upkeep_window_slots", 65536, 9, 0, 10, 8, 2949120, 0, 1474560, 4456448, null]
+]

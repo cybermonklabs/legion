@@ -313,6 +313,7 @@ type replayAction struct {
 	Kind    string
 	Write   bool
 	EventID int64
+	Index   int // position among this event's planned actions (reads, then write)
 	// Doc is the logged document the action's write lands on (an anchored root, a reply or
 	// resolve in an anchored thread, an edit, upload or create, an anchored ask, a typed ask's
 	// answer or resolve); "" when none. The run sends a document's writes in plan order.
@@ -630,6 +631,7 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			for _, r := range reads {
 				pl.add(r)
 			}
+			act.Index = len(reads)
 			pl.add(act)
 			issuesWithWrites[act.Issue] = true
 			if act.Kind == rkIssueCreate {
@@ -1401,7 +1403,9 @@ func (pl *replayPlanner) planReads(key string, eventID int64, offset time.Durati
 	for j := range n {
 		u := replayUnit(pl.o.rngSeed, "read-kind", eid, strconv.Itoa(j))
 		at := max(pl.o.from, offset-time.Duration(n-j)*replayReadSpacing)
-		reads = append(reads, pl.readAction(key, pl.o.mix.pick(u), eid, j, at))
+		read := pl.readAction(key, pl.o.mix.pick(u), eid, j, at)
+		read.EventID, read.Index = eventID, j
+		reads = append(reads, read)
 	}
 	return reads
 }

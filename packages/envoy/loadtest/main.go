@@ -49,6 +49,9 @@ commands:
   pg-statements    reset pg_stat_statements at a step's start, sample the lock waits of pg_locks
                    over it, and write the step's pg-statements.json when the step ends (SIGTERM)
   pg-size          the database's size into the step's pg-size.json: -phase start, then -phase end
+  pg-counters      replay table counters, relation sizes and vectors stored: -phase start|end
+  enqueue-lag      owed replay writes, missed receipts and enqueue commit lag after the drain
+  replay-drain     wait for the local replay stack's embedding work and exact coverage
   curves           CURVES.md, curves.csv, KNEES.md, refine.txt and TREND.md from cluster step directories
   step-check       one step directory judged against acceptance A3 of dispatch://INFRA-988: every
                    offered rate of R5 and the unit sessions within 5% of the step's own targets,
@@ -126,6 +129,12 @@ func main() {
 		err = runPGStatements(os.Args[2:])
 	case "pg-size":
 		err = runPGSize(os.Args[2:])
+	case "pg-counters":
+		err = runReplayPGCounters(os.Args[2:])
+	case "enqueue-lag":
+		err = runReplayEnqueueLag(os.Args[2:])
+	case "replay-drain":
+		err = runReplayDrain(os.Args[2:])
 	case "curves":
 		err = runCurves(os.Args[2:])
 	case "step-check":

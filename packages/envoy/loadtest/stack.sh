@@ -28,6 +28,9 @@
 #                           the same from this build's prepared replay template (replay-prepare;
 #                           refused without one), and before Dispatch starts, `loadgen replay-checksum
 #                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
+#   stack.sh drain STEP_DIR BOUND_SECONDS
+#                           wait for replay embeddings, this build's upkeep and exact coverage;
+#                           record how the wait ended in STEP_DIR/drain.json.
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same environment, its log appended), wait for /healthz, record the new pid.
@@ -122,7 +125,7 @@
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
 #
 # setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
-# replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
+# replay-get, replay-prepare and drain take the root's run lock (common.sh) for their run, and are refused
 # while another run holds it; run-step.sh's and run-series.sh's own calls pass, and so does
 # loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and gets its
 # token). status, build-info, loadgen and replay-manifest take no lock.
@@ -514,7 +517,7 @@ start_postgres() {
   check_port postgres postgres
   local log=$LOGS/postgres.out
   # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
-  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)"
+  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" -c track_commit_timestamp=on
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
@@ -1137,7 +1140,7 @@ cmd_status() {
 }
 
 case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare | drain) lock_root "$ROOT" ;;
 esac
 case ${1:-} in
   stop | status | build-info | '') ;;
@@ -1166,6 +1169,7 @@ case ${1:-} in
   replay-manifest) cmd_replay_manifest "${@:2}" ;;
   replay-get) cmd_replay_get "${@:2}" ;;
   replay-prepare) cmd_replay_prepare "${@:2}" ;;
+  drain) cmd_drain "${@:2}" ;;
   status) cmd_status ;;
   build-info) cmd_build_info ;;
   loadgen) loadgen "${@:2}" ;;

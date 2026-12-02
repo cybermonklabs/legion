@@ -42,6 +42,8 @@
 # it itself, before it starts its step; on the faked stack, (q) a step beside
 # LOADTEST_SERVER_CPUS under a CPU quota whose generator list is unset, and one whose list is auto,
 # run loadgen run on the list auto gives, while with no quota an unset list stays unset.
+# (r) a replay drains after the load and before stopping Dispatch, skips a failed load,
+# and keeps its counters and drain record when the drain reached its bound.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -300,6 +302,17 @@ case "$1" in
     fi
     ;;
   build-info) echo "abc123 false" ;;
+  drain)
+    printf '%s\n' "drain $3" >>"$LOADTEST_ROOT/comparison-calls"
+    if [ "${LOADTEST_TEST_DRAIN:-}" = bound ]; then
+      printf '{"reason":"bound","seconds":%s}\n' "$3" >"$2/drain.json"
+      exit 1
+    fi
+    printf '{"reason":"drained"}\n' >"$2/drain.json"
+    ;;
+  stop)
+    printf '%s\n' stop >>"$LOADTEST_ROOT/comparison-calls"
+    ;;
   loadgen)
     case "$2" in
       box-busy)
@@ -307,7 +320,16 @@ case "$1" in
         reading=$(sed -n "$(wc -l <"${LOADTEST_ROOT}/box-busy-calls")p" "${LOADTEST_TEST_BUSY:-/dev/null}")
         echo "${reading:-0}"
         ;;
+      pg-counters)
+        printf '%s\n' "pg-counters $4" >>"$LOADTEST_ROOT/comparison-calls"
+        printf '{}\n' >"$6/pg-counters-$4.json"
+        ;;
+      enqueue-lag)
+        printf '%s\n' enqueue-lag >>"$LOADTEST_ROOT/comparison-calls"
+        printf '{}\n' >"$4/enqueue-lag.json"
+        ;;
       run)
+        printf '%s\n' run >>"$LOADTEST_ROOT/comparison-calls"
         shift 2
         printf '%s\n' "$@" >"${LOADTEST_ROOT}/loadgen-run-args"
         printf '%s\n' "${LOADTEST_GENERATOR_CPUS-unset}" >"${LOADTEST_ROOT}/loadgen-run-generator-cpus"
@@ -321,6 +343,10 @@ case "$1" in
           early)
             echo "loadgen run: the dashboard probe failed: no stream answered" >&2
             exit 1
+            ;;
+          comparison)
+            printf '{"window_start":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$2/meta.json"
+            printf '{}\n' >"$2/summary.json"
             ;;
           window)
             printf '%s\n' '{"window_start":"0001-01-01T00:00:00Z"}' >"$2/meta.json"
@@ -339,7 +365,7 @@ case "$1" in
 esac
 EOF
 chmod +x "${relay_dir}/stack.sh"
-: >"${relay_root}/replay/last-reset.json"
+printf '{"prepared":{"comparison":true}}\n' >"${relay_root}/replay/last-reset.json"
 : >"${relay_root}/logs/listener.out"
 : >"${relay_root}/logs/nats.out"
 rc=0
@@ -568,3 +594,35 @@ generator_step gen-no-quota "$no_cgroup"
 ((rc == 0)) && [[ $gen == unset ]] ||
   generator_fail "a step beside LOADTEST_SERVER_CPUS=0 with no CPU quota pinned its generator"
 printf 'PASS: beside the server list under a CPU quota, an unset or auto generator list is the list auto gives, and loadgen run gets it; with no quota an unset list stays unset\n'
+
+comparison_step() {
+  local step=$1 load=$2 drain=$3
+  shift 3
+  : >"$relay_root/comparison-calls"
+  rc=0
+  "${relay_env[@]}" LOADTEST_TEST_LOADGEN="$load" LOADTEST_TEST_DRAIN="$drain" \
+    bash "$relay_dir/run-step.sh" "$step" --replay "$@" >"$temporary_dir/comparison-output" 2>&1 || rc=$?
+}
+comparison_step comparison-ok comparison drained
+if ((rc != 0)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nrun\ndrain 1800\nstop\npg-counters end\nenqueue-lag' ]] ||
+  ! jq -e '.reason == "drained"' "$relay_root/runs/comparison-ok/drain.json" >/dev/null; then
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  exit 1
+fi
+printf 'PASS: a replay drains after the load and before the stop, with counters on either side\n'
+
+comparison_step comparison-failed early drained
+if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nrun\nstop' ]] ||
+  [[ -e "$relay_root/runs/comparison-failed/drain.json" ]]; then
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  exit 1
+fi
+printf 'PASS: a failed replay skips the drain\n'
+
+comparison_step comparison-bound comparison bound --drain-bound 3
+if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nrun\ndrain 3\nstop\npg-counters end\nenqueue-lag' ]] ||
+  ! jq -e '.reason == "bound" and .seconds == 3' "$relay_root/runs/comparison-bound/drain.json" >/dev/null; then
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  exit 1
+fi
+printf 'PASS: a replay that reaches its drain bound fails and keeps its measurements\n'

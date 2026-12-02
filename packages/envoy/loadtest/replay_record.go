@@ -5,6 +5,7 @@ package main
 // too: never rename them.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -119,7 +120,8 @@ type replayRecord struct {
 	BaseDocs *replayBaseDocs `json:"base_docs"`
 	// EndState digests the documents the run wrote, read after the drain; null when that read
 	// failed (no Postgres reachable).
-	EndState *replayEndState `json:"end_state"`
+	EndState  *replayEndState  `json:"end_state"`
+	Succeeded *replaySucceeded `json:"succeeded,omitempty"`
 }
 
 // replayCgroupQuota is the CPU quota the cgroup sets on this process, from whichever hierarchy
@@ -372,6 +374,7 @@ func (rr *replayRun) record(ss []sample, windowS float64) *replayRecord {
 		RosterSkipped: rr.setup.rosterSkipped,
 		DocOrderWaits: len(rr.docWaits), DocOrderWaitS: mkStat(rr.docWaits), BaseDocs: rr.baseDocs, EndState: rr.endState,
 	}
+	rec.Succeeded = readReplaySucceeded(rr.succeeded)
 	for k, w := range rr.writes {
 		rec.Writes[k] = *w
 	}
@@ -400,6 +403,30 @@ func (rr *replayRun) record(ss []sample, windowS float64) *replayRecord {
 	rec.SaturationCores, rec.SaturationCoresFrom = saturationCores(rec.Inputs.GOMAXPROCS, runtime.NumCPU(), rr.meta.CgroupCPUQuota)
 	rec.Saturated, rec.SaturatedReasons = replaySaturation(dispatchCoreSamples(ss), rec.SaturationCores, rec.Timeouts, rec.InflightAtEnd)
 	return rec
+}
+
+type replayActionID struct {
+	EventID int64 `json:"event_id"`
+	Index   int   `json:"index"`
+}
+
+type replaySucceeded struct {
+	IDs    []replayActionID `json:"ids"`
+	SHA256 string           `json:"sha256"`
+}
+
+// readReplaySucceeded sorts the completed actions in place, after all senders have exited.
+func readReplaySucceeded(ids []replayActionID) *replaySucceeded {
+	if ids == nil {
+		ids = []replayActionID{}
+	}
+	slices.SortFunc(ids, func(a, b replayActionID) int {
+		return cmp.Or(cmp.Compare(a.EventID, b.EventID), cmp.Compare(a.Index, b.Index))
+	})
+	// Hash the compact JSON array of ids, not the whitespace in summary.json.
+	b, _ := json.Marshal(ids) // an array of fixed structs with only integers
+	digest := sha256.Sum256(b)
+	return &replaySucceeded{IDs: ids, SHA256: hex.EncodeToString(digest[:])}
 }
 
 // replayEndState is summary.json's replay.end_state: the documents the run wrote and the sha256

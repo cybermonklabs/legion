@@ -1,0 +1,111 @@
+# Render only the named inputs (see ../README.md). Submit to the build manager.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: dispatch-replay-compare-
+  namespace: ${BUILD_NAMESPACE}
+  labels:
+    owner: &session "${COMPARE_SESSION}"
+    ${LABEL_DOMAIN}/omp-session: *session
+  annotations:
+    ${LABEL_DOMAIN}/omp-session-title: &title "Dispatch search upkeep replay comparison"
+spec:
+  backoffLimit: 1
+  podReplacementPolicy: Failed
+  podFailurePolicy:
+    rules:
+    # A second saturation needs a new comparison at a lower rate, not another pod.
+    - action: FailJob
+      onExitCodes:
+        containerName: compare
+        operator: In
+        values: [64]
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 43200
+  template:
+    metadata:
+      labels:
+        ${LABEL_DOMAIN}/kind: dispatch-replay-compare
+        ${LABEL_DOMAIN}/omp-session: *session
+        ${LABEL_DOMAIN}/cpu-qos: "guaranteed"
+      annotations:
+        ${LABEL_DOMAIN}/omp-session-title: *title
+        ${LABEL_DOMAIN}/cluster: "${BUILD_WORKER}"
+        size.${LABEL_DOMAIN}/source: placeholder
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      activeDeadlineSeconds: 43200
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        cloud.google.com/compute-class: default
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: compare
+        image: "${COMPARE_IMAGE}"
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        env:
+        - name: COMPARE_IMAGE
+          value: "${COMPARE_IMAGE}"
+        - name: BUILD_BUCKET
+          value: "${BUILD_BUCKET}"
+        - name: LABEL_DOMAIN
+          value: "${LABEL_DOMAIN}"
+        - name: COMPARE_RUN
+          value: "${COMPARE_RUN}"
+        - name: BASE_COMMIT
+          value: "${BASE_COMMIT}"
+        - name: HEAD_COMMIT
+          value: "${HEAD_COMMIT}"
+        - name: REPLAY_RATE
+          value: "${REPLAY_RATE}"
+        - name: REPLAY_RNG_SEED
+          value: "${REPLAY_RNG_SEED}"
+        - name: REPLAY_GOMAXPROCS
+          value: "${REPLAY_GOMAXPROCS}"
+        - name: COMPARE_POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          : "${LABEL_DOMAIN:?}" "${BUILD_BUCKET:?}" "${COMPARE_RUN:?}" "${COMPARE_POD_UID:?}" \
+            "${BASE_COMMIT:?}" "${HEAD_COMMIT:?}" "${REPLAY_RATE:?}" \
+            "${REPLAY_RNG_SEED:?}" "${REPLAY_GOMAXPROCS:?}"
+          [[ $COMPARE_IMAGE =~ @sha256:[0-9a-f]{64}$ ]] || { echo 'COMPARE_IMAGE must be digest-pinned' >&2; exit 2; }
+          [[ $BASE_COMMIT =~ ^[0-9a-f]{40}$ && $HEAD_COMMIT =~ ^[0-9a-f]{40}$ && $BASE_COMMIT != "$HEAD_COMMIT" ]] ||
+            { echo 'BASE_COMMIT and HEAD_COMMIT must be distinct full commit hashes' >&2; exit 2; }
+          export PATH="/usr/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+          export COMPARE_SCRATCH
+          COMPARE_SCRATCH=$(mktemp -d /scratch/replay.XXXXXX)
+          git clone --depth 1 --filter=blob:none --no-checkout https://github.com/cybermonklabs/legion.git "$COMPARE_SCRATCH/src"
+          git -C "$COMPARE_SCRATCH/src" fetch --depth 1 --no-tags origin "$BASE_COMMIT" "$HEAD_COMMIT"
+          git -C "$COMPARE_SCRATCH/src" checkout --detach "$HEAD_COMMIT"
+          exec bash "$COMPARE_SCRATCH/src/packages/envoy/loadtest/jobs/compare-replay.sh"
+        resources:
+          # Same CPU limit and request: admission must not reduce the request for a timing run.
+          requests: {cpu: "8", memory: 16Gi, ephemeral-storage: 2Gi}
+          limits: {cpu: "8", memory: 16Gi, ephemeral-storage: 2Gi}
+        volumeMounts:
+        - name: scratch
+          mountPath: /scratch
+      volumes:
+      - name: scratch
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: [ReadWriteOnce]
+              storageClassName: build-scratch
+              resources:
+                requests: {storage: 40Gi}

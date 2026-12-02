@@ -16,6 +16,7 @@
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
+#     [--from-dir DIR] [--drain-bound 1800]
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -48,6 +49,8 @@
 # Dispatch reaches Postgres directly (LOADTEST_PG_DIRECT=1) unless the environment sets
 # LOADTEST_PG_DIRECT; --gomaxprocs sets LOADTEST_GOMAXPROCS. The reset's replay/last-reset.json is
 # copied into the step directory.
+# Where the build serves comparison coverage, read Postgres counters around the replay and
+# wait for upkeep after a successful loadgen run, up to --drain-bound seconds, before the stop.
 #
 # Dispatch (and the listener's latency proxy) are stopped when the step ends, pass or fail, so the
 # box is idle between steps; Postgres, the proxy, NATS and the listener keep running (stack.sh stop
@@ -211,7 +214,7 @@ trap finish EXIT
 
 args=()
 have_events=false have_sessions=false have_requests=false
-manifest="" gomaxprocs="" dispatch_rev=""
+manifest="" gomaxprocs="" dispatch_rev="" from_dir="" drain_bound=1800
 while [ $# -gt 0 ]; do
   flag=$1
   if [ "$flag" = --replay ]; then
@@ -250,6 +253,16 @@ while [ $# -gt 0 ]; do
         ;;
       --dispatch-commit)
         dispatch_rev=$value
+        continue
+        ;;
+      --from-dir)
+        [ -d "$value" ] || die "--from-dir $value is not a directory"
+        from_dir=$(realpath -- "$value")
+        continue
+        ;;
+      --drain-bound)
+        [[ $value =~ ^[1-9][0-9]*$ ]] || die "--drain-bound '$value' is not a positive number of seconds"
+        drain_bound=$value
         continue
         ;;
       --manifest)
@@ -316,7 +329,8 @@ if $replay; then
   export LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1}
   [ -z "$dispatch_rev" ] || export LOADTEST_DISPATCH_COMMIT=$dispatch_commit
   get_args=()
-  [ -z "$manifest" ] || get_args=(--manifest "$manifest")
+  [ -z "$manifest" ] || get_args+=(--manifest "$manifest")
+  [ -z "$from_dir" ] || get_args+=(--from-dir "$from_dir")
   "$stack" setup
   "$stack" start
   "$stack" replay-get "${get_args[@]}"
@@ -348,17 +362,31 @@ mkdir -p -- "$out"
 box_busy=$(box_busy_reading)
 # finish stops Dispatch and the latency proxy on any exit from here to their stop below.
 not_run_dispatch_up=true
+comparison=false
 if $replay; then
   "$stack" reset --replay "$out/dispatch.log"
   cp -- "$ROOT/replay/last-reset.json" "$out/last-reset.json"
+  if jq -e '.prepared.comparison' "$out/last-reset.json" >/dev/null; then
+    comparison=true
+    "$stack" loadgen pg-counters -phase start -step "$out"
+  fi
   args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
 else
   "$stack" reset "$out/dispatch.log"
 fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
+drain_rc=0
+if $comparison && ((rc == 0)); then
+  "$stack" drain "$out" "$drain_bound" || drain_rc=$?
+fi
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
+if $comparison && ((rc == 0)); then
+  # Closing the Dispatch connections flushes their cumulative statistics to Postgres.
+  "$stack" loadgen pg-counters -phase end -step "$out"
+  "$stack" loadgen enqueue-lag -step "$out"
+fi
 cp -- "$ROOT/logs/listener.out" "$out/listener.log"
 cp -- "$ROOT/logs/nats.out" "$out/nats.log"
 [ -z "$LOADTEST_ENVOY_RTT" ] || cp -- "$ROOT/logs/envoy-proxy.out" "$out/envoy-proxy.log"
@@ -384,4 +412,5 @@ if ((rc != 0)); then
 fi
 "$stack" loadgen tables "$out"
 set_aside_note
+((drain_rc == 0)) || die "step $name did not drain; see $out/drain.json"
 note "step $name done in $((SECONDS - started)) s: $out"

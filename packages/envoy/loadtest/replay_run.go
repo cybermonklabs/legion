@@ -196,11 +196,12 @@ type replayRun struct {
 	// turns orders each document's writes (replayTurns); read-only once the run starts.
 	turns map[*replayAction]*replayTurn
 
-	mu      sync.Mutex
-	writes  map[string]*replayWriteCount
-	skipped map[string]int
-	subs    replaySubstitutes
-	edits   replayEdits
+	mu        sync.Mutex
+	writes    map[string]*replayWriteCount
+	skipped   map[string]int
+	succeeded []replayActionID
+	subs      replaySubstitutes
+	edits     replayEdits
 	// docWaits are the waits (s) of the writes that found the previous write on their document
 	// still running; wrote the logged documents written to; endState what readEndState read.
 	docWaits []float64
@@ -535,11 +536,13 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 		rr.timeouts.Add(1)
 		ok = false
 	}
-	if act.Write && !ok {
-		rr.mu.Lock()
+	rr.mu.Lock()
+	if ok {
+		rr.succeeded = append(rr.succeeded, replayActionID{EventID: act.EventID, Index: act.Index})
+	} else if act.Write {
 		rr.writes[act.Kind].Failed++
-		rr.mu.Unlock()
 	}
+	rr.mu.Unlock()
 	if !ok {
 		clear(produced)
 	}

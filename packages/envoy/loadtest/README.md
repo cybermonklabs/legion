@@ -372,6 +372,10 @@ Poisson from the RNG seed, so two runs of one step with one seed offer the same 
 7. It copies the listener and NATS logs, and the log of the listener's latency proxy under
    `--envoy-rtt`, into the step directory and runs `loadgen tables` there.
 
+For replay steps on builds with the comparison coverage schema, `run-step.sh` reads Postgres
+counters after reset and lets embedding and coverage work finish after a successful `loadgen run`
+before stopping Dispatch. See [Measuring a change](#measuring-a-change).
+
 A step of a series skips steps 1 to 3: `run-series.sh` did them once, before its first step (Run
 the series, below).
 
@@ -1669,7 +1673,7 @@ holds the restored replay seed (`stack.sh replay-seed`'s dump), whose
 `loadgen run` reads that table once, over the stack's Postgres URL, before the window.
 
 ```bash
-# One replay step (setup, start, replay-get, replay-prepare, reset --replay, loadgen run, tables).
+# One replay step (setup, start, replay-get, replay-prepare, reset, loadgen run, drain, tables).
 # LOADTEST_REPLAY_ISSUE names the issue the bundle's and the seed's parts are file artifacts of:
 LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05 --replay --rate 0.05
 # The same on Dispatch at production's commit of 2026-10-26, Dispatch on one core:
@@ -1780,21 +1784,24 @@ cmp "$TMPDIR/stock.dump" "$TMPDIR/patched.dump"
 **Running a replay step.** `LOADTEST_REPLAY_ISSUE=<issue> run-step.sh <name> --replay [--rate F]
 [--reads RHO] [--read-mix M] [--uploads U] [--rng-seed N] [--from D --to D] [--roster N]
 [--keys-file FILE] [--warmup D] [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE]
-[--out DIR]` runs, in order (`LOADTEST_REPLAY_ISSUE` names the issue the manifest's parts are file
-artifacts of; a `--replay` step without it is refused before anything starts):
+[--from-dir DIR] [--drain-bound SECONDS] [--out DIR]` runs, in order (`LOADTEST_REPLAY_ISSUE`
+names the issue the manifest's parts are file artifacts of; a `--replay` step without it is
+refused before anything starts):
 
 1. `stack.sh setup` (incremental). `--dispatch-commit REV` builds `envoy-dispatch` alone from REV
    (`LOADTEST_DISPATCH_COMMIT`); a REV that names no commit is refused before anything starts.
 2. `stack.sh start`. The synthetic seed (`dispatch_seed`) and its migration check are not used.
 3. `stack.sh replay-get --manifest FILE` (default `replay-2026-10-26.json`), which downloads the
    parts from `LOADTEST_REPLAY_ISSUE`; once done, it only checks the sha256 of the parts and the
-   bundle's files.
+   bundle's files. `--from-dir DIR` uses local parts instead of downloading them.
 4. `stack.sh replay-prepare`: this build's template, made once per build.
 5. `stack.sh reset --replay`, whose `last-reset.json` it copies into the step directory.
 6. `loadgen run -source replay -events 0 -requests 0 -replay-inputs $LOADTEST_ROOT/replay/bundle`,
    with `--rate`, `--reads`, `--read-mix`, `--uploads`, `--from`, `--to`, `--roster` and
    `--keys-file` as `-replay-rate`, `-replay-reads`, `-replay-read-mix`, `-replay-uploads`,
-   `-replay-from`, `-replay-to`, `-replay-roster` and `-replay-keys-file`, then `loadgen tables`.
+   `-replay-from`, `-replay-to`, `-replay-roster` and `-replay-keys-file`.
+7. For builds that support the comparison, `stack.sh drain` runs after a successful load, before
+   Dispatch stops. An unsuccessful `loadgen run` skips the drain. `loadgen tables` runs last.
 
 `--events`, `--sessions`, `--requests`, `--duration`, `--grace`, `--event-mix`, `--route-mix`,
 `--human` and `--live` are refused with `--replay`. A replay step opens 2 dashboard streams: the
@@ -1809,6 +1816,8 @@ their count. The flags `run-step.sh` keeps for itself:
 | `--gomaxprocs N` | the number of CPUs in `LOADTEST_SERVER_CPUS` when that is set, else nproc | `LOADTEST_GOMAXPROCS`, Dispatch's `GOMAXPROCS`. With the server list set, an N other than its CPU count is refused before anything starts (Environment, above). |
 | `--dispatch-commit REV` | the checkout | `LOADTEST_DISPATCH_COMMIT`: `envoy-dispatch` alone is built from REV; `loadgen`, the listener and the manifest's seed stay the same. Every step's `meta.json` records that build as `dispatch_commit`, `dispatch_binary_sha256` and `dispatch_build`, beside the checkout's `build_commit`. |
 | `--manifest FILE` | `replay-2026-10-26.json` | The manifest `replay-get` reads. |
+| `--from-dir DIR` | none | Read the manifest's parts from a local directory rather than fetching them from Dispatch. |
+| `--drain-bound SECONDS` | `1800` | Stop waiting for embedding and upkeep after this many seconds. The step fails if it reaches the bound. |
 | `--out DIR` | `$LOADTEST_ROOT/runs/<name>` | The step directory. |
 
 Dispatch reaches Postgres directly (`LOADTEST_PG_DIRECT=1`) unless the environment sets
@@ -1874,12 +1883,17 @@ first. A null seed restores nothing. The pilot's 11 MB dump restored in 3 s.
 `dispatch_binary_sha256`. It refuses, before anything starts, a build whose `newest_migration` is
 older than the seed's migration (naming both) and a seed whose check did not pass. A template
 recorded complete for the same seed dump is reused. Otherwise it creates `dispatch_replay_<key>`
-from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, starts that build's
+from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, then starts
 Dispatch on it directly (it migrates the copy forward; `/healthz` within 1,800 s), waits for the
 block-index backfill (`document_block_versions` with a null version and `block_grammar_owed`
-empty, when they exist; at most 3,600 s, logged every 30 s), then `wait_quiet` (no owed work, then
-below 0.05 cores over 30 s), stops Dispatch and runs `vacuum analyze`. It installs no commit-time
-trigger. `replay/prepared/<key>.json` records `key`, `dispatch_commit`, `dispatch_binary_sha256`,
+empty, when they exist; at most 3,600 s, logged every 30 s). For the comparison, it also waits
+for the embedding backlog when an embedder is configured via `LOADTEST_DISPATCH_ENV`. Then
+`wait_quiet` waits for no owed work and below 0.05 cores over 30 s, and Dispatch stops.
+The head (identified by `embedding_queue`) applies `internal/dispatch/store/kepttriggers/drop.sql`
+to the template only. Both comparison builds install the write and vector-store witnesses
+before `vacuum analyze`; historical builds that predate the comparison's coverage schema do
+not install the witnesses or drain. `replay/prepared/<key>.json` records `comparison`,
+`key`, `dispatch_commit`, `dispatch_binary_sha256`,
 `seed_dump_sha256`, `migration_before`, `migration_after`, `prepare_seconds`,
 `backfill_wait_seconds`, `quiet_wait_seconds`, `created_at` and `last_used_at`. The three most
 recently used templates are kept; older ones are dropped with their records. On the pilot seed
@@ -2069,6 +2083,7 @@ Dispatch binary (`$LOADTEST_ROOT/bin/envoy-dispatch` until the next `stack.sh se
 | `cores_full_rate_idle_corrected` | `(dispatch_cpu_s - idle_cores_before × window_s) / window_s / rate_factor`. |
 | `drain_cpu_s` | Dispatch's CPU from the window's end until every action returned (at most 300 s). |
 | `writes` | By kind: `planned`, `sent`, `failed`. |
+| `succeeded` | `ids` is every action that finished successfully, sorted by `event_id` and its zero-based `index` among the event's actions. `sha256` hashes the compact JSON array of these ids. A skipped action or one with a failed request is absent. |
 | `skipped_missing_dep` | Actions (reads too) not sent for a missing object, by kind. |
 | `substitutes` | `quote`: anchored roots sent with a substitute quote; `edit`: versions (edits and uploads) whose content is a substitute. |
 | `edits` | Edit requests by derivation: `diff`, `substitute`. |
@@ -2096,14 +2111,14 @@ set, and null when neither hierarchy's files are there. The Dispatch that ran th
 `dispatch_commit` and `dispatch_binary_sha256` beside it, written once for every step, replay or
 not (The step directory, below); `replay.inputs.dispatch_commit` names the same commit.
 
-**Measuring a change.** This README states no merge rule: the work that asks for a measurement
-states its own. It states how to run a comparison and what to compare.
+### Measuring a change
 
-A change to Dispatch's write path is measured with six runs of one bundle, one set of flags, one
-`--gomaxprocs` and one `--rng-seed`: three with `--dispatch-commit` at the commit before the change
-and three at its head. The plans are equal unless the two builds serve different markdown for a
-document the window writes, which `replay.base_docs.documents` names on each side, so the runs
-differ only in Dispatch.
+The work that asks for a measurement sets its merge rule.
+
+Run six steps with one bundle, one set of flags, one `--rate`, one `--gomaxprocs` and one
+`--rng-seed`: three with `--dispatch-commit` at the commit before the change and three at its
+head. The plans are equal unless the two builds serve different markdown for a document
+the window writes, which `replay.base_docs.documents` names on each side.
 
 Run the six on one box in one session, interleaved base, head, base, head, base, head, never three
 of one build then three of the other. The absolute cores figure is a property of the machine and
@@ -2123,14 +2138,42 @@ done
 B is the commit before the change and H is its head; the six steps are `base-1`, `head-1`,
 `base-2`, `head-2`, `base-3`, `head-3`, in that order.
 
+For the embedding and coverage comparison, start one [stub embedder](#the-embedding-gate-and-the-stub-embedder)
+and give both builds the same `LOADTEST_DISPATCH_ENV` file, including the same model budget.
+The replay Job does this for you. The base template keeps its triggers; the head template
+applies `kepttriggers/drop.sql` after migrating and preparing its seed. That lets the head measure
+the work after commit without running the old triggers in each measured write as well.
+
+The Job at `jobs/compare-replay.yaml` runs all six steps in one pod. Supply `BUILD_NAMESPACE`,
+`BUILD_WORKER`, `BUILD_BUCKET`, `LABEL_DOMAIN`, `COMPARE_SESSION`, `COMPARE_RUN`, `COMPARE_IMAGE`,
+`BASE_COMMIT`, `HEAD_COMMIT`, `REPLAY_RATE`, `REPLAY_RNG_SEED` and `REPLAY_GOMAXPROCS`. Use a digest-pinned image
+with the tools in [Requirements](#requirements) and a non-root user at UID/GID 1000. The two
+commits must be full hashes that the public repository serves. Render only those inputs so
+the shell expressions in the manifest remain intact:
+
+```bash
+export LABEL_DOMAIN="${LABEL_DOMAIN:?Set LABEL_DOMAIN to the deployment label domain}"
+envsubst '${BUILD_NAMESPACE} ${BUILD_WORKER} ${BUILD_BUCKET} ${LABEL_DOMAIN} ${COMPARE_SESSION} ${COMPARE_RUN} ${COMPARE_IMAGE} ${BASE_COMMIT} ${HEAD_COMMIT} ${REPLAY_RATE} ${REPLAY_RNG_SEED} ${REPLAY_GOMAXPROCS}' \
+  <packages/envoy/loadtest/jobs/compare-replay.yaml >"$TMPDIR/compare-replay.yaml"
+KUBECONFIG="$MANAGER_KUBECONFIG" kubectl -n "$BUILD_NAMESPACE" create --dry-run=server -f "$TMPDIR/compare-replay.yaml"
+```
+
+The Job reads the staged replay list from `in/INFRA-7301/replay-2026-10-26/staged.jsonl` and
+checks each part's generation and SHA-256. It uploads `<step>.tar.gz` as soon as that step ends
+to `out/INFRA-7301/<run>/<pod UID>/`. Keep the six compared steps from one pod UID; if
+Kubernetes restarts the pod on another machine, its results go under a different UID.
+
 What to compare, from each step's `summary.json` and `samples.json`:
 
 | Read | Where | What it says |
 | --- | --- | --- |
 | The CPU | `summary.json` `replay.dispatch_cpu_s` | Dispatch's CPU-seconds over the window: the figure the three base runs and the three head runs are compared on. The spread is the highest base run's value less the lowest. |
-| The same work | `summary.json` `replay.end_state.sha256` | Equal hashes show the runs did the same work. Within one build they are always equal; across the two builds they are equal when neither replanned (`base_docs.replanned` false on both) and the builds' answers are the same, and can differ when the builds' renderings differ (The client's text is the build's, above). |
+| The same work | `summary.json` `replay.succeeded.sha256` and `replay.end_state.sha256` | Equal success hashes show that the same action ids succeeded. Read the ids to explain a mismatch. Equal end-state hashes also show those writes left the same documents and anchors. `base_docs.replanned` says when a build's served text changed the plan. |
 | Not saturated | `summary.json` `replay.saturated` | False in every one of the six runs that are compared. A saturated run measures the box's limit, not the change (A saturated run, below). |
 | Memory | `samples.json` `rss_kib` key `dispatch`, over the samples with `in_window` true | Dispatch's resident size during the window. It is the memory figure of a replay: a replay is compared on Dispatch's CPU, so it is run without `-heap-samples` and reads no heap profile in the window (Resources, below). |
+| Drain time | `drain.json` | Compare `seconds` on runs with `reason: "drained"`. The wait starts after `loadgen run`, separate from the replay's action drain. It ends when no live embedding job (or, at the head, upkeep mark of this issue) waits and the coverage route's counts match a read-only source count. |
+| Enqueue lag | `enqueue-lag.json` | At the head, compare `owed`, `misses`, `p95_seconds` and `p99_seconds`. Each receipt must name the same write transaction, issue and changed text hash. Writes with unchanged text owe nothing; a write with no receipt by the drain's end is a miss. Percentiles use the matched writes only. The base reports `available: false`. |
+| Postgres writes and size | `pg-counters-start.json` and `pg-counters-end.json` | Subtract the start values of `n_tup_ins`, `n_tup_upd` and `vectors_stored` from the end values. Divide the sum of inserted and updated embedding rows by vectors stored (check that the delta is nonzero). At each phase divide heap, TOAST and index bytes by `n_live_tup` and report `n_dead_tup`. On the head, also read the slot table's HOT updates versus all updates, the age table's heap bytes per live row and model-index bytes, and the mark table's size and dead rows. |
 
 **A saturated run.** A run with `replay.saturated` true is discarded: it is not compared. Run it
 again in the same place of the interleave, under a new name and with the same flags: a saturated
@@ -2375,6 +2418,9 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `heap-start.pprof`, `heap-end.pprof` | Under `-source replay`: Dispatch's heap profile at the window's start and end (The replay, above). |
 | `end_state.json` | Under `-source replay`: the end state of every document the run wrote, read after the drain, and its sha256 (`replay.end_state`, The replay, above). |
 | `last-reset.json` | A `--replay` step's copy of `$LOADTEST_ROOT/replay/last-reset.json` (The replay, above). |
+| `drain.json` | On a comparison replay after a successful load: `start`, `end`, elapsed `seconds` and `reason` (`drained`, `bound`, or `error`). `detail` says what did not drain. |
+| `pg-counters-start.json`, `pg-counters-end.json` | Postgres table statistics and relation sizes after replay reset and after the drain. The end reading is after Dispatch stops, so its backends have flushed their statistics. The end value of `vectors_stored` counts the store witness's commits through the drain end. |
+| `enqueue-lag.json` | Owed and missed enqueues and p95/p99 commit lag on the head, through the drain end; `available: false` on the base. |
 | `heap.txt` | The same heap profile as text (`/debug/pprof/heap?debug=1`), with the runtime's memory statistics (`# runtime.MemStats`, which `loadgen codepaths` reads). `loadgen run` fetches it once, after the window, the CPU profile, the goroutine dump and `heap.pprof`, so its 500 MB render falls outside the window and outside the CPU profile; on the VM deployment nothing else reads Dispatch's profiling port either (The profiling tunnel, below). Its fetch has 10 minutes, since with a heap of tens of GiB the text is over 500 MB; a fetch cut short leaves no `# runtime.MemStats` block, and `loadgen codepaths` then shows `-` in each row from runtime.MemStats, with a note saying why. |
 | `goroutines.txt` | Dispatch's goroutine dump (`debug=2`) at the end of the window, after the CPU profile. |
 | `goroutines.summary.txt` | The goroutines that wait for a pool connection, the goroutines in `events.(*Broker).Append`, other request and document goroutines, and the top states. |
