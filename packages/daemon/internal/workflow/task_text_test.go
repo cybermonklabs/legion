@@ -693,7 +693,7 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	mustTake(t, "version 1", apply(planID(key, gen, 1),
 		ownersPlan(t, key, gen, 1, givenTask(t, one, "implementer", "tester", "reviewer"))))
 	mirrorChild(t, pool, cwChild, key, "done", 1)
-	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	start := lastStart(t, pool, key, claim.RoleImplementer)
 	if !strings.HasSuffix(start, "\n"+one+"\n```\n") {
 		t.Fatalf("the implementer's start = %q, want it to end with its owner's part holding %q", start, one)
