@@ -178,10 +178,11 @@ run_legacy_case() {
   GIT_CEILING_DIRECTORIES=$work git -C "$work/base" apply -- \
     "$root/scripts/e2e/testdata/hook-prompt-two-builds-legacy.patch" ||
     fail "could not apply the archived test fixture"
-  [ -s "$archived_tests/hook_listener_compat_test.go" ] &&
-    grep -Fxq $'\tprepareHookCompat(t, rig, issue, session)' "$scenario" &&
-    grep -Fxq $'\trequireHookCompatStatus(t, rig, issue)' "$scenario" ||
+  if [ ! -s "$archived_tests/hook_listener_compat_test.go" ] ||
+    ! grep -Fxq $'\tprepareHookCompat(t, rig, issue, session)' "$scenario" ||
+    ! grep -Fxq $'\trequireHookCompatStatus(t, rig, issue)' "$scenario"; then
     fail "the archived test fixture did not install both assertions"
+  fi
 
   local keep=1 want_result=PASS want_status=202 outcome=accepted
   if [ "$legacy_case" = refuse ]; then
@@ -208,8 +209,9 @@ run_legacy_case() {
 }
 
 begin prerequisites
-[ "$base_given" = true ] && [ -n "$base_commit" ] ||
+if [ "$base_given" != true ] || [ -z "$base_commit" ]; then
   refuse "--base-commit is required: it names the commit of the earlier daemon, such as legion-v23.21.0"
+fi
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is unset: it names the loopback PostgreSQL the test creates its databases on"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
@@ -254,6 +256,9 @@ if [ -n "$legacy_case" ]; then
   run_end
   exit 0
 fi
+
+# The original comparison checks the listener's default behavior.
+unset ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION
 
 begin base-alone
 result=$(run_subtest "$work/base" "$work/base" "$work/base-alone.log")
