@@ -354,13 +354,9 @@ for name in "${selected[@]}"; do
   SKILL_SCENARIOS_OWNER_WALK_CASE=$name bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$form")"
 done
 bash "$rig" rows "$scenario"
-<<<<<<< /legion/scratch/tmp/cutv3/.scratch-6111/ours
 # A run the rig failed keeps its logs in the pod alone, and the pod keeps nothing: the last lines of
 # each, so the Job's log says why.
 for row in "$SKILL_SCENARIOS_WORK/runs/$scenario"-*/row.json; do
-=======
-for row in "$SKILL_SCENARIOS_WORK/maps/runs/$scenario"-*/row.json; do
->>>>>>> /legion/scratch/tmp/cutv3/.scratch-6111/theirs
   [ -f "$row" ] && [ "$(jq -r .outcome "$row")" = rig-error ] || continue
   rig_error_logs "$(dirname -- "$row")"
 done
