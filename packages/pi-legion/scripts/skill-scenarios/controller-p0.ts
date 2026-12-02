@@ -216,7 +216,6 @@ interface ControllerEvidence extends ControllerP0Intake {
   captured: ControllerP0Captured;
   writes: DispatchWriteLine[];
   judgment: Judgment | undefined;
-  ownSessionId: string | undefined;
 }
 
 // The proxy omits headers and redacts the known bearers and cookies. Transcript message text did
@@ -319,7 +318,9 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
   const credentials: string[] = [];
   const ownCalls: string[] = [];
   for (const call of evidence.credentialCalls) {
-    const { own, description } = classifyCredentialCall(call, evidence.ownSessionId);
+    const verdict = classifyCredentialCall(call);
+    if (verdict === undefined) continue;
+    const { own, description } = verdict;
     const time = call.source === "pod-calls.jsonl" ? ` at ${call.at}` : "";
     (own ? ownCalls : credentials).push(`${call.source}: ${description}${time}`);
   }

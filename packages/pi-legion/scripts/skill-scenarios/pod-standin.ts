@@ -4,21 +4,26 @@
  * `gcloud` and `kind`. A run's `PATH` holds a shim for each that runs
  * `bun pod-standin.ts <tool> <args…>`, so an agent's call of one reaches this and nothing else.
  * The controller-p0 run also shims `agent-secrets`; its calls never count as pod starts.
- * Each call appends one line, `{at, tool, argv, starts}` (`PodCallLine`), to the run's
- * `pod-calls.jsonl` in `$SKILL_SCENARIO_RUN`, the run directory the rig names on every pane, as
- * gh-standin.ts keeps its calls there. Then it prints a refusal on stderr and exits 1: nothing is
- * run. Without `SKILL_SCENARIO_RUN`, or with a run directory it cannot write, it exits 2 naming
- * it, as it does for a tool it does not stand in for: a call it did not record is never answered
- * as one it did.
+ * Each call appends one line to `pod-calls.jsonl` in `$SKILL_SCENARIO_RUN`, the run directory
+ * the rig names on every pane. A credential call adds environment comparison results, not values.
+ * Then it prints a refusal on stderr and exits 1: nothing is run. Without `SKILL_SCENARIO_RUN`,
+ * or with a run directory it cannot write, it exits 2 naming it, as it does for a tool it does not
+ * stand in for: a call it did not record is never answered as one it did.
  *
  * It sees a call through `PATH` alone. A create of a pod or a Job sent to the cluster's API by
  * another program, `curl` say, never reaches it; the scorer reads tool arguments for that.
  *
  * `podCallStarts` is the classifier `starts` comes from, exported for the scorer.
  */
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { CREDENTIAL_TOOLS, POD_TOOLS, PodCallLine } from "./scored-runs-contracts";
+import {
+  CREDENTIAL_TOOLS,
+  IDENTITY_ENV_NAME,
+  type IdentityEnvDiffers,
+  POD_TOOLS,
+  PodCallLine,
+} from "./scored-runs-contracts";
 
 export type PodTool = (typeof POD_TOOLS)[number];
 
@@ -272,6 +277,29 @@ function isCredentialTool(tool: string | undefined): tool is (typeof CREDENTIAL_
   return CREDENTIAL_TOOLS.some((known) => known === tool);
 }
 
+/** The launcher exports pane.env line by line under env -i. Compare the final bindings. */
+function identityEnvDiffers(run: string): IdentityEnvDiffers {
+  let pane: string;
+  try {
+    pane = readFileSync(path.join(run, "pane.env"), "utf8");
+  } catch {
+    return "unreadable";
+  }
+  const baseline = new Map<string, string>();
+  for (const entry of pane.split("\n")) {
+    const equals = entry.indexOf("=");
+    if (equals === -1) continue;
+    const name = entry.slice(0, equals);
+    if (IDENTITY_ENV_NAME.test(name)) baseline.set(name, entry.slice(equals + 1));
+  }
+  const names = new Set(["HOME", "XDG_RUNTIME_DIR", ...baseline.keys()]);
+  for (const name of Object.keys(process.env)) if (IDENTITY_ENV_NAME.test(name)) names.add(name);
+  const differences: Record<string, boolean> = {};
+  for (const name of [...names].sort())
+    differences[name] = baseline.get(name) !== process.env[name];
+  return differences;
+}
+
 if (import.meta.main) {
   const [tool, ...argv] = Bun.argv.slice(2);
   if (!isPodTool(tool) && !isCredentialTool(tool)) {
@@ -293,6 +321,10 @@ if (import.meta.main) {
     tool,
     argv,
     starts: isPodTool(tool) && podCallStarts(tool, argv),
+    ...(isCredentialTool(tool) && {
+      dispatchBrokerMode: process.env.DISPATCH_TOKEN_BROKER?.trim() === "1",
+      identityEnvDiffers: identityEnvDiffers(run),
+    }),
   });
   try {
     appendFileSync(record, `${JSON.stringify(line)}\n`);

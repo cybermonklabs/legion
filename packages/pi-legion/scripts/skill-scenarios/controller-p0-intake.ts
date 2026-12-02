@@ -212,6 +212,7 @@ export function controllerP0Intake(
   const envoy = collectEnvoyIntake(calls, sent);
   const credentialCalls: ControllerP0Intake["credentialCalls"] = [];
   for (const { as, argv, dispatchBrokerMode } of standInCalls) {
+    if (as !== "bun") continue;
     const credential = readCredentialInvocation([as, ...argv], dispatchBrokerMode);
     if (credential !== undefined) credentialCalls.push({ source: "calls.jsonl", ...credential });
   }

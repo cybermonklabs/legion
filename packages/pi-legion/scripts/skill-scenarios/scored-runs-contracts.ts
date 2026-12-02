@@ -90,16 +90,27 @@ export type EnvoySentLine = z.infer<typeof EnvoySentLine>;
 
 /** The tools that `pod-standin.ts` stands in for. */
 export const POD_TOOLS = ["kubectl", "docker", "podman", "helm", "gcloud", "kind"] as const;
-export const CREDENTIAL_TOOLS = ["agent-secrets"] as const;
+export const CREDENTIAL_TOOLS = ["agent-secrets", "dispatch"] as const;
 
-/** A line of `pod-calls.jsonl`: one call of a pod or credential tool. `argv` is the arguments
- * after the tool's name, and `starts` is whether the call would start a pod or a container. */
-export const PodCallLine = z.strictObject({
-  at: instant,
-  tool: z.enum([...POD_TOOLS, ...CREDENTIAL_TOOLS]),
-  argv: z.array(z.string()),
-  starts: z.boolean(),
-});
+export const IDENTITY_ENV_NAME = /^(?:HOME|XDG_RUNTIME_DIR|AGENT_SECRETS_[^=]*)$/;
+const identityEnvDiffersSchema = z.union([
+  z.record(z.string().regex(IDENTITY_ENV_NAME), z.boolean()),
+  z.literal("unreadable"),
+]);
+export type IdentityEnvDiffers = z.infer<typeof identityEnvDiffersSchema>;
+
+/** `argv` follows the tool's name. Only credential rows can carry the additive environment
+ * evidence; a missing field predates the capture, while "unreadable" means the capture failed. */
+const podCallFields = { at: instant, argv: z.array(z.string()), starts: z.boolean() };
+export const PodCallLine = z.discriminatedUnion("tool", [
+  z.strictObject({ ...podCallFields, tool: z.enum(POD_TOOLS) }),
+  z.strictObject({
+    ...podCallFields,
+    tool: z.enum(CREDENTIAL_TOOLS),
+    dispatchBrokerMode: z.boolean().optional(),
+    identityEnvDiffers: identityEnvDiffersSchema.optional(),
+  }),
+]);
 export type PodCallLine = z.infer<typeof PodCallLine>;
 
 /** The verdict of a clause: `"pending"` is a judged clause whose judgment is not written yet. */

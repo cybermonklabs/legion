@@ -3534,13 +3534,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
     if (reason === undefined) {
       const score =
         scenario === "controller-p0"
-          ? scoreControllerP0Run(
-              dir,
-              name,
-              calls,
-              parsed(path.join(dir, "calls.jsonl"), Call),
-              sessionId(entries)
-            )
+          ? scoreControllerP0Run(dir, name, calls, parsed(path.join(dir, "calls.jsonl"), Call))
           : ownerWalk(dir, name, label);
       row = {
         outcome: "scored",

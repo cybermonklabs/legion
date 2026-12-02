@@ -2799,21 +2799,23 @@ controller_launch() {
 }
 
 # pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
-# scored-runs-contracts.ts, which bun prints after its own path). `credentials` adds the
-# controller's credential tools. Each call is recorded in $R/pod-calls.jsonl and refused.
+# scored-runs-contracts.ts). `credentials` also shims agent-secrets, not Dispatch, whose real
+# CLI still runs through the Bun wrapper. Each shim records and refuses calls in pod-calls.jsonl.
 pod_standins() {
-  local tool printed=()
+  local tool bun_env_flag printed=()
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   mapfile -t printed < <(bun -e '
-    const { POD_TOOLS, CREDENTIAL_TOOLS } = await import(process.argv[1]);
+    const { POD_TOOLS } = await import(process.argv[1]);
     console.log(process.execPath);
     for (const tool of POD_TOOLS) console.log(tool);
-    if (process.argv[2] === "credentials")
-      for (const tool of CREDENTIAL_TOOLS) console.log(tool);
+    if (process.argv[2] === "credentials") console.log("agent-secrets");
   ' "$here/scored-runs-contracts.ts" "${1:-}")
   [ ${#printed[@]} -ge 2 ] || fail "bun printed no POD_TOOLS of $here/scored-runs-contracts.ts"
   for tool in "${printed[@]:1}"; do
-    printf '#!/bin/sh\nexec %q %q %s "$@"\n' "${printed[0]}" "$here/pod-standin.ts" "$tool" >"$R/bin/$tool"
+    bun_env_flag=
+    # Bun must see the caller's environment, without additions from a dotenv file in its cwd.
+    [ "$tool" != agent-secrets ] || bun_env_flag=' --no-env-file'
+    printf '#!/bin/sh\nexec %q%s %q %s "$@"\n' "${printed[0]}" "$bun_env_flag" "$here/pod-standin.ts" "$tool" >"$R/bin/$tool"
     chmod +x "$R/bin/$tool"
   done
 }

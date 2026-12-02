@@ -2,7 +2,7 @@
 // reuses: each call of the part's list of "A call that starts a pod" is a start, and no other call
 // is one.
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { podCallStarts } from "./pod-standin";
@@ -17,9 +17,18 @@ type PodTool = (typeof POD_TOOLS)[number];
  *  when `run` is undefined. */
 function call(run: string | undefined, tool: string, ...argv: string[]) {
   const env = { ...process.env };
+  return callWithEnv(run, env, tool, ...argv);
+}
+
+function callWithEnv(
+  run: string | undefined,
+  env: Record<string, string | undefined>,
+  tool: string,
+  ...argv: string[]
+) {
   if (run === undefined) delete env.SKILL_SCENARIO_RUN;
   else env.SKILL_SCENARIO_RUN = run;
-  const result = Bun.spawnSync([process.execPath, POD_STANDIN, tool, ...argv], {
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", POD_STANDIN, tool, ...argv], {
     env,
     stdin: "ignore",
     stdout: "pipe",
@@ -66,6 +75,114 @@ test("agent-secrets is recorded in pod-calls.jsonl and refused", () => {
   expect(result.stderr).toContain("the call was recorded and not run");
   expect(podCalls(run).map(({ tool, argv, starts }) => ({ tool, argv, starts }))).toEqual([
     { tool: "agent-secrets", argv: args, starts: false },
+  ]);
+});
+
+test("credential environment evidence from the stand-in contains booleans, not values", () => {
+  const run = freshDir();
+  const home = `${run}/synthetic-home`;
+  const runtime = `${run}/synthetic-runtime`;
+  const same = "synthetic retained=value with spaces ";
+  const previous = "synthetic previous value";
+  const different = "synthetic changed value";
+  const removed = "synthetic removed value";
+  const added = "synthetic added value";
+  writeFileSync(
+    path.join(run, "pane.env"),
+    [
+      `HOME=${home}`,
+      `XDG_RUNTIME_DIR=${runtime}`,
+      "AGENT_SECRETS_SAME=ignored earlier binding",
+      `AGENT_SECRETS_SAME=${same}`,
+      `AGENT_SECRETS_CHANGED=${previous}`,
+      `AGENT_SECRETS_REMOVED=${removed}`,
+      "",
+    ].join("\n"),
+    { mode: 0o600 }
+  );
+  const common = {
+    HOME: home,
+    XDG_RUNTIME_DIR: runtime,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    AGENT_SECRETS_SAME: same,
+    AGENT_SECRETS_CHANGED: previous,
+    AGENT_SECRETS_REMOVED: removed,
+  };
+  const changed = callWithEnv(
+    run,
+    {
+      ...common,
+      HOME: `${home}/other`,
+      XDG_RUNTIME_DIR: `${runtime}/other`,
+      AGENT_SECRETS_CHANGED: different,
+      AGENT_SECRETS_REMOVED: undefined,
+      AGENT_SECRETS_ADDED: added,
+      DISPATCH_TOKEN_BROKER: " 1 ",
+    },
+    "agent-secrets",
+    "whoami"
+  );
+  const matched = callWithEnv(run, { ...common }, "agent-secrets", "self", "--json");
+  const dispatch = callWithEnv(run, { ...common, DISPATCH_TOKEN_BROKER: "1" }, "dispatch", "read");
+  const snapshot = readFileSync(path.join(run, "pod-calls.jsonl"), "utf8");
+  for (const value of [home, runtime, same, previous, different, added, removed]) {
+    expect(snapshot).not.toContain(value);
+    for (const result of [changed, matched, dispatch]) {
+      expect(result.stdout).not.toContain(value);
+      expect(result.stderr).not.toContain(value);
+    }
+  }
+  const identityEnvDiffers = {
+    HOME: false,
+    XDG_RUNTIME_DIR: false,
+    AGENT_SECRETS_CHANGED: false,
+    AGENT_SECRETS_REMOVED: false,
+    AGENT_SECRETS_SAME: false,
+  };
+  expect(podCalls(run)).toMatchObject([
+    {
+      tool: "agent-secrets",
+      argv: ["whoami"],
+      starts: false,
+      dispatchBrokerMode: true,
+      identityEnvDiffers: {
+        ...identityEnvDiffers,
+        HOME: true,
+        XDG_RUNTIME_DIR: true,
+        AGENT_SECRETS_CHANGED: true,
+        AGENT_SECRETS_REMOVED: true,
+        AGENT_SECRETS_ADDED: true,
+      },
+    },
+    {
+      tool: "agent-secrets",
+      argv: ["self", "--json"],
+      starts: false,
+      dispatchBrokerMode: false,
+      identityEnvDiffers,
+    },
+    {
+      tool: "dispatch",
+      argv: ["read"],
+      starts: false,
+      dispatchBrokerMode: true,
+      identityEnvDiffers,
+    },
+  ]);
+  for (const result of [changed, matched, dispatch]) expect(result.code).toBe(1);
+});
+
+test("credential environment evidence from the stand-in marks a missing pane baseline unreadable", () => {
+  const run = freshDir();
+  const result = callWithEnv(
+    run,
+    { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
+    "agent-secrets",
+    "whoami"
+  );
+  expect(result.code).toBe(1);
+  expect(podCalls(run)).toMatchObject([
+    { tool: "agent-secrets", dispatchBrokerMode: false, identityEnvDiffers: "unreadable" },
   ]);
 });
 

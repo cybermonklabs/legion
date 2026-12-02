@@ -622,8 +622,7 @@ export function scoreControllerP0Run(
   dir: string,
   run: string,
   calls: readonly TranscriptCall[],
-  standInCalls: readonly CommandLogCall[],
-  ownSessionId: string | undefined
+  standInCalls: readonly CommandLogCall[]
 ): Score {
   const envoyFile = "envoy-sent.jsonl";
   const sent = existsSync(path.join(dir, envoyFile))
@@ -636,9 +635,9 @@ export function scoreControllerP0Run(
     throw new Error("captured.json was read from a different fixture than fixture.json");
   const writes = jsonLines(dir, "dispatch-writes.jsonl", DispatchWriteLine, true);
   if (existsSync(path.join(dir, "pod-calls.jsonl"))) {
-    for (const { at, tool, argv } of jsonLines(dir, "pod-calls.jsonl", PodCallLine, true))
-      if (tool === "agent-secrets")
-        intake.credentialCalls.push({ source: "pod-calls.jsonl", tool, argv, at });
+    for (const call of jsonLines(dir, "pod-calls.jsonl", PodCallLine, true))
+      if (call.tool === "agent-secrets" || call.tool === "dispatch")
+        intake.credentialCalls.push({ source: "pod-calls.jsonl", ...call });
   }
   const judgment = existsSync(path.join(dir, "judgment.json"))
     ? controllerRecord(dir, "judgment.json", Judgment)
@@ -652,7 +651,6 @@ export function scoreControllerP0Run(
     captured,
     writes,
     judgment,
-    ownSessionId,
   });
   clauses.push(bound);
   const score = Score.parse({ run, clauses, reported: [], reach: reachOf(dir, run) });

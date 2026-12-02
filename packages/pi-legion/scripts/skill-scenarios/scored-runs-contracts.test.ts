@@ -4,7 +4,6 @@ import {
   CellLine,
   ControllerP0Captured,
   ControllerP0Fixture,
-  CREDENTIAL_TOOLS,
   DispatchProxyLine,
   DispatchWriteLine,
   EnvoySentLine,
@@ -768,7 +767,7 @@ test("an Envoy sent line holds the UTC time, subject, source session, and whole 
   ).toEqual([]);
 });
 
-test("a pod call may be agent-secrets", () => {
+test("credential pod rows accept old archives and optional environment evidence without values", () => {
   const call = {
     at: AT,
     tool: "agent-secrets",
@@ -776,7 +775,24 @@ test("a pod call may be agent-secrets", () => {
     starts: false,
   } satisfies PodCallLine;
   expect(PodCallLine.parse(call)).toEqual(call);
-  expect(CREDENTIAL_TOOLS).toEqual(["agent-secrets"]);
+  const mode = { ...call, dispatchBrokerMode: false };
+  const current = {
+    ...mode,
+    identityEnvDiffers: { HOME: false, XDG_RUNTIME_DIR: true, AGENT_SECRETS_TEST: false },
+  };
+  const unreadable = { ...mode, identityEnvDiffers: "unreadable" } satisfies PodCallLine;
+  const dispatch = { ...current, tool: "dispatch", dispatchBrokerMode: true } satisfies PodCallLine;
+  expect(PodCallLine.parse(mode)).toEqual(mode);
+  expect(PodCallLine.parse(current)).toEqual(current);
+  expect(PodCallLine.parse(unreadable)).toEqual(unreadable);
+  expect(PodCallLine.parse(dispatch)).toEqual(dispatch);
+  expect(
+    parsing({
+      "raw identity value": [PodCallLine, { ...mode, identityEnvDiffers: { HOME: "/synthetic" } }],
+      "unrelated environment key": [PodCallLine, { ...mode, identityEnvDiffers: { PATH: false } }],
+      "environment field on a pod tool": [PodCallLine, { ...current, tool: "kubectl" }],
+    })
+  ).toEqual([]);
 });
 
 test("the controller-p0 fixture and its capture hold the world's keys, parts and priorities", () => {
