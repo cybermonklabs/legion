@@ -1612,6 +1612,10 @@ test.each(["waits on the reader", "is answered"])(
       const stateActions = await screen.findByTestId("issue-state-actions");
       const status = within(stateActions).getByRole("combobox", { name: "Status" });
       const review = await screen.findByTestId("issue-review");
+      // The group draws its chip and its actions once the page's reads have gone quiet, or at
+      // the bound of the place it stands in (`IssueSidebarGroups`'s `useSettledAboveIt`), so
+      // the chip is awaited before it is read.
+      await waitFor(() => documentChip(review));
       const chip = documentChip(review);
       expect(headerReviewActions(review).length).toBe(request === "is answered" ? 0 : 2);
       act(() => status.focus());

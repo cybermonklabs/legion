@@ -97,22 +97,37 @@ function closedStoppedNote(
  *  in the quiet grey that darkens under the pointer. */
 const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
 
-/** How long the body above the Review group must hold its height to be read as settled, and how
- *  long the group waits for that at the outside (`useSettledAboveIt`). The sidebar names its own
- *  pair, as each surface that re-places itself names the bound its own drawing needs: the
- *  Inbox's column has `COLUMN_QUIET_MS` and `COLUMN_LIMIT_MS` (`inbox/column-limit.ts`), and a
- *  deep link's landing correction, which must outlive the slowest drawing on the page, has its
- *  own far longer one (`doc/refocus-when-settled.ts`).
+/** How long the page above the Review group must be quiet - no read in flight, no box changing
+ *  - to be read as landed, and how long the group waits for that at the outside
+ *  (`useSettledAboveIt`). The sidebar names its own, as each surface that re-places itself names
+ *  the bound its own drawing needs: the Inbox's column has `COLUMN_QUIET_MS` and
+ *  `COLUMN_LIMIT_MS` (`inbox/column-limit.ts`), and a deep link's landing correction, which must
+ *  outlive the slowest drawing on the page, has its own far longer one
+ *  (`doc/refocus-when-settled.ts`).
  *
- *  The limit is what a page whose reads never go quiet costs the reader: the group says it is
- *  loading until then (`REVIEW_LOADING`), and the request is answerable on the Dashboard's own
- *  list of what waits on them meanwhile (`dashboard/WaitingList.tsx`), so the limit is long
- *  enough for a Dashboard of real length to fill under a loaded machine. At `929e82fb` three
- *  seconds was not: on INFRA-481 at 390 px the column above the group grew from 844 to
- *  11,011 px as that list filled, and Approve, drawn at the first quiet moment of that filling,
- *  was carried from y 2,375 to 12,542 (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). */
+ *  There are two bounds, because what a late drawing costs the reader differs by where the
+ *  group stands (the design's 11.2):
+ *
+ *  - On the first screen, from 761 px up, the group is in front of the reader as the page
+ *    opens, so root R43 holds it to 2.5 s of the navigation whatever the page is still reading.
+ *    `FIRST_SCREEN_LIMIT_MS` is that 2.5 s less the frames it takes to draw the controls and
+ *    read them, and it is counted from the navigation rather than from the group's own mount,
+ *    which is where R43 counts from (Verification v58, the INFRA-6758 architect of 2026-12-02,
+ *    dispatch://INFRA-6758/comment/1a1d5aa3-3bdd-451d-a5fa-31383406cdc6).
+ *  - At 760 px and below the sidebar stands after the body, thousands of pixels below the first
+ *    screen on an issue of real length: nothing of the group is in front of the reader until
+ *    they scroll to it, so a late drawing costs them nothing, while a drawing the filling body
+ *    then carries away is the fault itself. There the group keeps the longer bound, which is
+ *    what a Dashboard of real length needs to fill under a loaded machine. At `929e82fb` three
+ *    seconds was not enough: on INFRA-481 at 390 px the column above the group grew from 844 to
+ *    11,011 px as that list filled, and Approve, drawn at the first quiet moment of that
+ *    filling, was carried from y 2,375 to 12,542
+ *    (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). The group says it is
+ *    loading until then (`REVIEW_LOADING`), and the request is answerable on the Dashboard's own
+ *    list of what waits on the reader meanwhile (`dashboard/WaitingList.tsx`). */
 const SETTLED_QUIET_MS = 200;
-const SETTLED_LIMIT_MS = 30_000;
+const FIRST_SCREEN_LIMIT_MS = 2_200;
+const AFTER_THE_BODY_LIMIT_MS = 30_000;
 
 /** The group's own `#`, so a reader jumps to it from anywhere on the page - Details' link to
  *  the review, an address that names it - and finds the group where it stands, as the Code
@@ -123,44 +138,50 @@ const REVIEW_GROUP_ID = "issue-sidebar-review";
  *  `useTypeLanded`): the group is loading, rather than an empty box under its heading. */
 const REVIEW_LOADING = "Loading…";
 
+/** How long a wait starting now may run under `limit`.
+ *
+ *  On the first screen the bound is root R43's, which counts from the navigation, so what is
+ *  left of it is what this wait may take; a group mounted later than the bound - a page the
+ *  reader moved to inside the app, long after this document loaded - has none of it left and
+ *  draws at once, which is right there: its place on that screen does not hang on the body
+ *  below it. After the body the bound is the group's own patience with a page that is still
+ *  filling, which starts when the group does: a reader who moves to another issue inside the
+ *  app meets the same filling body as one who loaded it. */
+function waitLeft(limit: number, ofTheNavigation: boolean): number {
+  return ofTheNavigation ? Math.max(0, limit - performance.now()) : limit;
+}
+
 /**
  * Whether what stands above the Review group has landed, so a control drawn in it now is drawn
  * in the place it will keep (row 26; the owner, 2026-12-02 04:44Z: "'Approve,' 'Approved V1,'
  * and 'Request changes' just appear on the page wherever they happen to flow after the page
  * reloads").
  *
- * It waits only where the page draws the sidebar after the body, at 760 px and below
- * (`HEADER_SCROLLS_QUERY`, the design's 11.2): there the whole body stands above the group, and
- * it grows as its document draws and its reads land, which carries everything under it down the
- * page. Beside the body and under the header the group stands in a box the body does not move,
- * so nothing waits and the controls are drawn at once.
- *
  * Two things must hold before it lets go, and a quiet page holds both within a frame of its
  * reads answering:
  *
- * - The page has no read out. What fills the body is the answers to those reads, one list item
- *   at a time - the Dashboard draws each item of what waits on the reader only once that item's
- *   own read has answered (`dashboard/WaitingList.tsx`) - so a page with a read still out is a
- *   page that can still grow above the group. A gap between two of those answers is what a
- *   quiet window alone reads as the end of the filling, and the fault row 26 holds is exactly
- *   that misreading. The count is read from the query client inside the window rather than
- *   watched (`useIsFetching`), so a read answering anywhere on the page draws nothing again.
+ * - Nothing has been read over the window. What fills the body is the answers to those reads,
+ *   one list item at a time - the Dashboard draws each item of what waits on the reader only
+ *   once that item's own read has answered (`dashboard/WaitingList.tsx`) - so a page still
+ *   reading is a page that can still grow above the group. A gap between two of those answers
+ *   is what a quiet window alone reads as the end of the filling, and the fault row 26 holds is
+ *   exactly that misreading. The window listens to the query cache rather than watching it
+ *   through a hook (`useIsFetching`), so a read answering anywhere on the page draws nothing
+ *   again.
  * - The page's own height has held for `SETTLED_QUIET_MS`, which covers what grows with no read
  *   of its own behind it: a picture decoding, the type swapping from its fallback, a document's
  *   Markdown drawing.
  *
- * Never later than `SETTLED_LIMIT_MS`, so a page whose reads never go quiet still leaves the
- * request answerable here.
+ * Never later than the bound of the place the group stands in (`limit`), so a page whose reads
+ * never go quiet still leaves the request answerable here.
  */
-function useSettledAboveIt(): boolean {
-  const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
+function useSettledAboveIt(limit: number, ofTheNavigation: boolean): boolean {
   const reads = useQueryClient();
   const [settled, setSettled] = useState(false);
   useEffect(() => {
-    if (!afterTheBody) return;
     let quiet: number | undefined;
-    // The end of the window: the page has been still for it, so the group lets go unless a read
-    // is out, which is a page that can still grow above the group - then the window runs again.
+    // The end of the window: nothing was read over it and no box changed, so the group lets go
+    // unless a read is out at this moment, which is a page that can still grow above it.
     const landed = () => {
       if (reads.isFetching() > 0) {
         quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
@@ -172,21 +193,27 @@ function useSettledAboveIt(): boolean {
       window.clearTimeout(quiet);
       quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
     };
-    // The observer reports the box as it starts watching, which starts the window on a page
-    // that is already still.
+    // A page with nothing out and nothing moving is landed now, with no window to wait out.
+    landed();
+    // The observer reports the box as it starts watching, which starts the window.
     const watching = new ResizeObserver(restart);
     watching.observe(document.body);
+    // Every read the page sends, as it is sent: one starting inside the window starts the
+    // window again, so a read that is sent again and again holds the group to its bound.
+    const listening = reads.getQueryCache().subscribe(() => {
+      if (reads.isFetching() > 0) restart();
+    });
     // A place read as landed is the place the group keeps: the controls are drawn there and a
-    // read that lands later moves nothing of theirs, so the answer never goes back. Never later
-    // than the limit, whatever the page is still doing.
-    const limit = window.setTimeout(() => setSettled(true), SETTLED_LIMIT_MS);
+    // read that lands later moves nothing of theirs, so the answer never goes back.
+    const bound = window.setTimeout(() => setSettled(true), waitLeft(limit, ofTheNavigation));
     return () => {
       window.clearTimeout(quiet);
-      window.clearTimeout(limit);
+      window.clearTimeout(bound);
       watching.disconnect();
+      listening();
     };
-  }, [afterTheBody, reads]);
-  return !afterTheBody || settled;
+  }, [limit, ofTheNavigation, reads]);
+  return settled;
 }
 
 /**
@@ -203,7 +230,11 @@ function useSettledAboveIt(): boolean {
  * once. A request the browser will not make lets the controls be drawn rather than holding
  * them back.
  */
-function useTypeLanded(box: RefObject<HTMLElement | null>): boolean {
+function useTypeLanded(
+  box: RefObject<HTMLElement | null>,
+  limit: number,
+  ofTheNavigation: boolean
+): boolean {
   const [landed, setLanded] = useState(false);
   useEffect(() => {
     const element = box.current;
@@ -226,9 +257,9 @@ function useTypeLanded(box: RefObject<HTMLElement | null>): boolean {
     const faces = ["400", "500", "600"].map(
       (weight) => `${weight} ${style.fontSize} ${style.fontFamily}`
     );
-    // Never longer than the hold above waits: a request that is never answered leaves the
-    // request answerable all the same.
-    const limit = window.setTimeout(letGo, SETTLED_LIMIT_MS);
+    // Never longer than the bound the place the group stands in holds every wait of it to: a
+    // request that is never answered leaves the request answerable all the same.
+    const letGoAnyway = window.setTimeout(letGo, waitLeft(limit, ofTheNavigation));
     try {
       // Let go on either end of it: a face that loaded, and a request the set refused.
       void Promise.all(faces.map((face) => fonts.load(face))).then(letGo, letGo);
@@ -237,9 +268,9 @@ function useTypeLanded(box: RefObject<HTMLElement | null>): boolean {
     }
     return () => {
       watching = false;
-      window.clearTimeout(limit);
+      window.clearTimeout(letGoAnyway);
     };
-  }, [box]);
+  }, [box, limit, ofTheNavigation]);
   return landed;
 }
 
@@ -421,11 +452,15 @@ export function IssueSidebarGroups({
   // read, so the group sends no read of its own for this.
   const approvalState = documentArtifact?.approval?.state;
   // Whether the Review group's three controls may be drawn: each stands in the place and at the
-  // width it keeps, so they wait for what stands above them to settle where the body can still
-  // move it, and for the page's own type to land wherever they are drawn (row 26).
+  // width it keeps, so they wait for what stands above them to land and for the page's own type
+  // to land wherever they are drawn (row 26). Both waits end at the bound of the place the
+  // group stands in: R43's 2.5 s of the navigation on the first screen, and the longer one at
+  // 760 px and below, where the sidebar stands after the body.
   const reviewBox = useRef<HTMLDivElement>(null);
-  const settledAboveIt = useSettledAboveIt();
-  const typeLanded = useTypeLanded(reviewBox);
+  const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const waitLimit = afterTheBody ? AFTER_THE_BODY_LIMIT_MS : FIRST_SCREEN_LIMIT_MS;
+  const settledAboveIt = useSettledAboveIt(waitLimit, !afterTheBody);
+  const typeLanded = useTypeLanded(reviewBox, waitLimit, !afterTheBody);
   const showApprovalActions = approvalState === "awaiting" || approvalState === "stale";
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];

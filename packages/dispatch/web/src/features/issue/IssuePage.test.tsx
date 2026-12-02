@@ -2618,9 +2618,11 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     const stateRow = screen.getByTestId("issue-state");
     expect(within(stateRow).getByRole("combobox", { name: "Status" })).not.toBeNull();
     expect(within(stateRow).getByRole("combobox", { name: "Priority of CORE-1" })).not.toBeNull();
-    // The approval stands in the sidebar's Review group (the design's Part 2, 11.2).
+    // The approval stands in the sidebar's Review group (the design's Part 2, 11.2). The group
+    // draws its three controls once the page's reads have gone quiet, or at the bound of the
+    // place it stands in (`IssueSidebarGroups`'s `useSettledAboveIt`), so they are awaited.
     const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
-    expect(within(review).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(await within(review).findByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(review).getByRole("button", { name: "Approve" })).not.toBeNull();
     // Close is the header's action, at the end of its first line.
     expect(

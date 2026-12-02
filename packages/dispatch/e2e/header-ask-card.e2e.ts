@@ -6612,6 +6612,13 @@ test(`${ROW_26} @phone`, async ({ page }) => {
           else await page.reload();
           await nextFrames(page);
           reads.set("pass");
+          // The body's own box at the frame it was first drawn in, where the margin's code is
+          // still held: the page is laid out in what is left of the window beside the margin's
+          // column, so a column that takes no room until its code lands leaves the body a
+          // column too wide and narrows it when it does (Verification v57). Read on today's
+          // page at 1440 px, the width the margin keeps a column at.
+          const bodyReads = surface.inTheMargin && width === 1440;
+          let bodyFirst: { readonly width: number; readonly x: number } | undefined;
           if (surface.inTheMargin) {
             // The page's own body, which the reads just released draw: the header it draws its
             // title in. Everything the page can draw without the margin stands before the
@@ -6621,6 +6628,9 @@ test(`${ROW_26} @phone`, async ({ page }) => {
               `${named}: the page's own body`
             ).toBeVisible({ timeout: INBOX_READ_WAIT });
             await nextFrames(page);
+            if (bodyReads) {
+              bodyFirst = await boxOf(page.getByTestId("main-content"), `${named}: the body`);
+            }
             const codeThisLoad = codeAsked.slice(codeAskedBefore);
             expect(
               codeThisLoad.filter((path) => MARGIN_CODE.test(path)).length,
@@ -6657,6 +6667,22 @@ test(`${ROW_26} @phone`, async ({ page }) => {
               `${named}: ${control} was first drawn at ${placeOf(track.first)} in ${track.firstRoom} px of room and stands at ${placeOf(track.last)} in ${track.lastRoom} px${before}${whatMovedIt(track, landed)}`
             ).toBeLessThanOrEqual(1);
           }
+          if (bodyFirst !== undefined) {
+            // The body stands where it was drawn: the margin's column keeps its room while its
+            // code loads, so nothing of the page is laid out in a window it does not keep
+            // (Verification v57). At `b959aba2` the body was 384 px wider until that code
+            // landed and then narrowed, which moved every line of it.
+            const bodyNow = await boxOf(page.getByTestId("main-content"), `${named}: the body`);
+            const edges = `the body was drawn from ${Math.round(bodyFirst.x)} to ${Math.round(bodyFirst.x + bodyFirst.width)} px and stands from ${Math.round(bodyNow.x)} to ${Math.round(bodyNow.x + bodyNow.width)} px`;
+            expect(
+              Math.abs(bodyNow.x - bodyFirst.x),
+              `${named}: the body's left edge held, where ${edges}`
+            ).toBeLessThanOrEqual(1);
+            expect(
+              Math.abs(bodyNow.x + bodyNow.width - (bodyFirst.x + bodyFirst.width)),
+              `${named}: the body's right edge held, where ${edges}`
+            ).toBeLessThanOrEqual(1);
+          }
           await expectApprovalPlaces(page, surface, seed, replies, named);
         }
       }
@@ -6681,6 +6707,21 @@ const NEW_ISSUE_PAGE = APPROVAL_SURFACES[2];
 function dashboardWidths(): readonly number[] {
   return test.info().project.name === "iphone" ? [390] : [1440, 390];
 }
+
+/** Root R43's bound for what stands on the first screen: 2.5 s of the navigation. Where the
+ *  Review group stands on that screen - from 761 px up, beside the body rather than after it -
+ *  its wait for a page with no read out ends there, whatever the page is still reading
+ *  (Verification v58; `IssueSidebarGroups.tsx`'s `FIRST_SCREEN_LIMIT_MS`). */
+const FIRST_SCREEN_MS = 2_500;
+
+/** How long the row waits for the group that bound holds: far longer than the bound, so a group
+ *  that is never drawn is read as one drawn past the bound rather than as a row that ran out of
+ *  patience. */
+const FIRST_SCREEN_WAIT = 15_000;
+
+/** How long the row gives the page to go quiet on the network before it takes its last
+ *  reading. */
+const SETTLE_WAIT = 15_000;
 
 // Row 26's third reading (Verification v55): the same three controls on an issue whose
 // Dashboard is of real length, on the new page. At 390 px the sidebar stands after the body
@@ -6719,6 +6760,29 @@ test(`${ROW_26}, an issue whose Dashboard is of real length @phone`, async ({ pa
         review.locator("[data-approval-loading]").or(review.getByRole("button")).first(),
         `${named}: the group holds its place while the Dashboard's list is still to come`
       ).toBeVisible({ timeout: INBOX_READ_WAIT });
+      if (width === 1440) {
+        // The group stands on the first screen at this width, so it is drawn within root R43's
+        // 2.5 s of the navigation whatever the page is still reading: the Dashboard's list is
+        // still held back here, and its wait for a page with no read out ends at that bound
+        // (Verification v58). The wait below is the row's own patience, far longer than the
+        // bound, so a group that is never drawn fails on the bound's words and not on a
+        // timeout of its own.
+        for (const name of APPROVAL_CONTROLS) {
+          await expect(
+            review.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first(),
+            `${named}: ${name} is drawn within root R43's ${FIRST_SCREEN_MS} ms of the navigation, with the Dashboard's list still to come`
+          ).toBeVisible({ timeout: FIRST_SCREEN_WAIT });
+        }
+        const drawn = await tracksOf(page);
+        for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
+          const track = drawn.tracks[control];
+          if (track === undefined) throw new Error(`${named}: ${control} was never drawn`);
+          expect(
+            track.firstPlace.at,
+            `${named}: ${control} was drawn ${track.firstPlace.at} ms after the navigation, with the Dashboard's list still to come`
+          ).toBeLessThanOrEqual(FIRST_SCREEN_MS);
+        }
+      }
       // The list now, which fills the column above the group in one go.
       waiting.set("pass");
       await expect(
@@ -6731,7 +6795,11 @@ test(`${ROW_26}, an issue whose Dashboard is of real length @phone`, async ({ pa
           `${named}: ${name} is drawn`
         ).toBeVisible({ timeout: INBOX_READ_WAIT });
       }
-      await page.waitForLoadState("networkidle");
+      // The page's own quiet, bounded: a page that never stops reading - one whose read is
+      // sent again every 300 ms, as the seventh control's is - never goes quiet on the
+      // network, and what the watcher holds is every frame since each control was first drawn,
+      // not this moment alone.
+      await page.waitForLoadState("networkidle", { timeout: SETTLE_WAIT }).catch(() => undefined);
       await nextFrames(page);
       const { landed, tracks } = await tracksOf(page);
       for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
