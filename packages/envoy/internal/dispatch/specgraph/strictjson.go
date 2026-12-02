@@ -83,9 +83,6 @@ func decodeJSON(data []byte, v any, form string) error {
 	return nil
 }
 
-// nullPlace is the JSON pointer of the first null of data, a JSON text that decodeJSON read whole,
-// and whether data holds one; err is a fault of the reader other than the end of data, since a text
-// that it could not read is no text with no null.
 func nullPlace(data []byte) (place string, null bool, err error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data))
 	for {
@@ -101,8 +98,6 @@ func nullPlace(data []byte) (place string, null bool, err error) {
 	}
 }
 
-// decodeJSONFrom reads r, at most fileBound bytes of it (readBounded), and decodes it with
-// decodeJSON.
 func decodeJSONFrom(r io.Reader, v any, form string) error {
 	data, err := readBounded(r, fileBound)
 	if err != nil {
@@ -118,8 +113,6 @@ func decodeJSONFrom(r io.Reader, v any, form string) error {
 // the bound of a spec file instead, notes.MaxFileSize (readScenarioFiles).
 const fileBound = 16 << 20
 
-// readBounded is all of r, or an error that names bound where r holds more than bound bytes, read
-// up to one byte past the bound.
 func readBounded(r io.Reader, bound int) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, int64(bound)+1))
 	if err != nil {
@@ -157,8 +150,6 @@ func Cut(s string) string {
 	return s[:start] + "…" + s[end:]
 }
 
-// quoted is Cut(s) as a Go string literal, so each control character in it is an escape, as %q
-// writes it.
 func quoted(s string) string {
 	return strconv.Quote(Cut(s))
 }
