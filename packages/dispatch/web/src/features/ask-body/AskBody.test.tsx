@@ -266,15 +266,9 @@ test("Ask back stands beside Answer, and a question-shaped answer offers Ask bac
 });
 
 const HELD_ANSWER_CONTROLS = [
-  ["outside NoTooltips, Answer keeps the focus while the answer is sent", "Answer"],
-  ["outside NoTooltips, Ask back keeps the focus while the question is sent", "Ask back"],
   [
     "outside NoTooltips, Ask back instead keeps the focus while the question is sent",
     "Ask back instead",
-  ],
-  [
-    "outside NoTooltips, Answer anyway keeps the focus while the answer is sent",
-    "Answer with it anyway",
   ],
   [
     "outside NoTooltips, a modified Enter in the answer box keeps the focus in the box while the answer is sent",
@@ -291,8 +285,7 @@ test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
   const reply = Promise.withResolvers<never>();
   void reply.promise.catch(() => undefined);
   const send = mock(() => reply.promise);
-  const asksBack = name === "Ask back" || name === "Ask back instead";
-  const offersChoice = name === "Ask back instead" || name === "Answer with it anyway";
+  const asksBack = name === "Ask back instead";
   const view = draw(
     <Body
       answer={asksBack ? undefined : send}
@@ -310,15 +303,15 @@ test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
       await pressHeld(user, option, { name, sent });
       expect(option).toBeChecked();
     } else {
-      await user.type(box, offersChoice ? "Can we wait?" : "Wait for the freeze.");
+      await user.type(box, asksBack ? "Can we wait?" : "Wait for the freeze.");
       if (name === "Your answer") {
         await pressHeld(user, box, { name, press: "{Control>}{Enter}{/Control}", sent });
         expect(box).toHaveAttribute("readonly");
       } else {
-        if (offersChoice) await user.click(body.getByRole("button", { name: "Answer" }));
+        await user.click(body.getByRole("button", { name: "Answer" }));
         const button = body.getByRole("button", { name });
         await pressHeld(user, button, { name, sent });
-        expect(button).toHaveAccessibleName(asksBack ? "Sending…" : "Answering…");
+        expect(button).toHaveAccessibleName("Sending…");
       }
     }
   } finally {

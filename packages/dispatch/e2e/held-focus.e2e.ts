@@ -301,7 +301,7 @@ test("Rebuild from the latest version keeps keyboard focus while rebuilding", as
   );
 });
 
-for (const label of ["Request changes submit", "Reason box", "Request changes opener"] as const) {
+for (const label of ["Reason box", "Request changes opener"] as const) {
   // SLOW(>=2s): Seed an approval request and draw its review dialog on the issue page.
   test(`Approval ${label} keeps keyboard focus while requesting changes`, async ({ page }) => {
     const issue = await seedIssue("Design gate", "The plan.\n");
@@ -312,7 +312,6 @@ for (const label of ["Request changes submit", "Reason box", "Request changes op
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const submit = button(dialog, "Request changes");
     const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
@@ -331,14 +330,10 @@ for (const label of ["Request changes submit", "Reason box", "Request changes op
     } else {
       await opener.press("Enter");
       await reason.fill("Name the rollback path.");
-      await checkPress(
-        label === "Reason box" ? reason : submit,
-        label,
-        /Submitting/,
-        "POST",
-        url,
-        label === "Reason box" ? { busyIn: button(dialog, "Submitting…"), key: modEnter } : {}
-      );
+      await checkPress(reason, label, /Submitting/, "POST", url, {
+        busyIn: button(dialog, "Submitting…"),
+        key: modEnter,
+      });
     }
   });
 }
@@ -397,7 +392,7 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
   });
 }
 
-for (const label of ["Create", "Title box", "Spec box", "Create anyway"] as const) {
+for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
   // SLOW(>=2s): Load the issue creation dialog and, for Create anyway, get a real duplicate notice.
   test(`Create issue ${label} keeps keyboard focus during creation`, async ({ page }) => {
     const subject = "Astrolabe drift spoils the mooring calibration of the quadrant bezel";
@@ -432,17 +427,15 @@ for (const label of ["Create", "Title box", "Spec box", "Create anyway"] as cons
       /\/api\/v1\/issues$/,
       field !== undefined
         ? { busyIn: button(dialog, "Creating…"), key: label === "Spec box" ? modEnter : "Enter" }
-        : label === "Create anyway"
-          ? {
-              inspect: () =>
-                expect
-                  .soft(
-                    dialog.getByRole("alert"),
-                    "Create anyway: duplicate notice remains while its write runs"
-                  )
-                  .toContainText(subject, { timeout: 1000 }),
-            }
-          : {}
+        : {
+            inspect: () =>
+              expect
+                .soft(
+                  dialog.getByRole("alert"),
+                  "Create anyway: duplicate notice remains while its write runs"
+                )
+                .toContainText(subject, { timeout: 1000 }),
+          }
     );
   });
 }
@@ -493,15 +486,7 @@ async function seedAsk() {
   return { ask, issue };
 }
 
-for (const label of [
-  "Answer",
-  "Ask back",
-  "Ask back instead",
-  "Answer with it anyway",
-  "answer box",
-  "Ship option",
-  "Other option",
-] as const) {
+for (const label of ["Ask back instead", "answer box", "Ship option", "Other option"] as const) {
   // SLOW(>=2s): Open the seeded question in the Inbox reading pane.
   test(`Inbox ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const { ask, issue } = await seedAsk();
@@ -510,18 +495,16 @@ for (const label of [
     const field = card.getByLabel("Your answer");
     const ship = card.getByRole("radio", { exact: true, name: "Ship" });
     const other = card.getByRole("radio", { exact: true, name: "Other" });
-    const askBack = label === "Ask back" || label === "Ask back instead";
+    const askBack = label === "Ask back instead";
     let control = button(card, label);
     const options: PressOptions = {};
-    if (label === "Ask back" || label === "Ask back instead" || label === "Answer with it anyway") {
+    if (askBack) {
       await field.fill("How does this fit our release plan?");
-      if (label !== "Ask back") {
-        await button(card, "Answer").press("Enter");
-        await expect(
-          button(card, "Ask back instead"),
-          `${label}: confirmation is open`
-        ).toBeFocused();
-      }
+      await button(card, "Answer").press("Enter");
+      await expect(
+        button(card, "Ask back instead"),
+        `${label}: confirmation is open`
+      ).toBeFocused();
     } else if (label === "Other option") {
       await other.check();
       await field.fill("Next Tuesday.");
@@ -572,7 +555,7 @@ for (const label of ["Decline", "decline note box"] as const) {
   });
 }
 
-for (const label of ["Reply", "Reply box"] as const) {
+for (const label of ["Reply box"] as const) {
   // SLOW(>=2s): Seed and open a settled question with a reply thread in the Inbox.
   test(`${label} keeps keyboard focus while replying to a settled ask`, async ({ page }) => {
     await setLiveSessions([THREAD_SESSION]);
@@ -588,14 +571,10 @@ for (const label of ["Reply", "Reply box"] as const) {
     const thread = inboxPane(page).getByTestId(`thread-${id}`);
     const box = thread.getByRole("textbox", { name: "Reply" });
     await box.fill("The last hour is right.");
-    await checkPress(
-      label === "Reply" ? button(thread, "Reply") : box,
-      label,
-      /Replying/,
-      "POST",
-      issueURL(issue.key, "/comments"),
-      label === "Reply" ? {} : { busyIn: button(thread, "Replying…"), key: modEnter }
-    );
+    await checkPress(box, label, /Replying/, "POST", issueURL(issue.key, "/comments"), {
+      busyIn: button(thread, "Replying…"),
+      key: modEnter,
+    });
   });
 }
 

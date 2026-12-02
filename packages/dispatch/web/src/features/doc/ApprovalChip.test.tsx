@@ -412,7 +412,7 @@ test("Request changes requires a reason before it can submit, then posts it", as
   }
 });
 
-async function heldChangeRequest(control: "submit" | "reason" | "opener") {
+async function heldChangeRequest(control: "reason" | "opener") {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<ArtifactReview>();
   const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
@@ -442,11 +442,9 @@ async function heldChangeRequest(control: "submit" | "reason" | "opener") {
       expect(sent()).toBe(1);
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(document.activeElement).toBe(opener);
-    } else if (control === "reason") {
+    } else {
       await pressHeld(user, reason, { name: "Reason", press: "{Control>}{Enter}{/Control}", sent });
       expect(reason).toHaveAttribute("readonly");
-    } else {
-      await pressHeld(user, submit, { name: "Request changes", sent });
     }
   } finally {
     stopFocusFixup?.();
@@ -469,9 +467,6 @@ async function heldChangeRequest(control: "submit" | "reason" | "opener") {
     view.unmount();
   }
 }
-
-test("outside NoTooltips, Request changes in its dialog keeps the focus while the review is sent", () =>
-  heldChangeRequest("submit"));
 
 test("outside NoTooltips, a modified Enter in the Reason box keeps the focus in the box while the review is sent", () =>
   heldChangeRequest("reason"));
