@@ -40,10 +40,13 @@
 #     git names are counted as any read is. packages/daemon/internal/textcheck's
 #     credential_argument_test.go declares `//ci:reads ** !docs/plans/** !docs/superpowers/**` and
 #     reads no file of docs/plans, but the git ls-files it runs stats those files.
-#   - a read by the go command of a `_test.go` file outside the package's own directory. go/build
-#     opens every .go file of each directory it loads, to read the file's build constraints and
-#     imports, and a build of non-test packages compiles none of them. The go command's other
-#     reads are counted: non-test .go files, module files, embedded files.
+#   - a read by the go command of a `_test.go` file, or of a `go.mod` of a module that is not the
+#     package's own. go/build opens every .go file of each directory it loads, to read the file's
+#     build constraints and imports, and reads the go.mod of each nested module it walks past to
+#     skip it: a build compiles none of the test files a tag leaves out, and reads no file of
+#     another module. The go command's other reads are counted: non-test .go files, the package's
+#     own module files, embedded files; and a file the compiler or the test binary read too is
+#     kept by that read, so a .go file the run's compile holds is counted.
 #   - a read of the file of an -exec program this script starts the binary through, such as
 #     GOFLAGS' go-cpu-exec.py, which go-test.sh puts behind this script: its execve reads the
 #     file, and then the interpreter its `#!` line names opens it. The programs are the tracked

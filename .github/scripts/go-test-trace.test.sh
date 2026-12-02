@@ -29,10 +29,10 @@
 #     the record and counted, each beside a copy of the engine without its rule that keeps them:
 #     git's reads, where a file git stat-ed and the test then read is the test's (and beside a
 #     copy that keeps each path's first read alone, which loses it); a fixture trace's go command
-#     reading another package's _test.go file, where its read of that package's non-test .go file
-#     and of the binary's own package's test file are the test's; and an -exec program of the
-#     repository the wrapper starts the binary through, whose own file is left out and whose read
-#     of the file it is handed is the test's;
+#     reading another package's _test.go file, the binary's own package's test file and a nested
+#     module's go.mod, where its read of the non-test .go file and of pkg/a's own module's go.mod
+#     are the test's; and an -exec program of the repository the wrapper starts the binary
+#     through, whose own file is left out and whose read of the file it is handed is the test's;
 #   - filters that fell open, no ci-filters artifact, no package map, an unfinished record and a
 #     package that ran tests with no record each fail the check by name.
 #
@@ -70,6 +70,9 @@ echo a >"$repo/pkg/a/a.go"
 echo a >"$repo/pkg/a/a_test.go"
 echo b >"$repo/pkg/b/b.go"
 echo b >"$repo/pkg/b/b_test.go"
+# A nested module below a directory the go command walks: go reads its go.mod to skip it, a read
+# of a module that is not pkg/a's own (trace_left_out).
+printf 'module example.com/fixture/pkg/a/sub\n\ngo 1.22\n' >"$repo/pkg/a/sub/go.mod"
 # An -exec program of the repository: it reads the file its first argument names, then runs the
 # rest of its command in its place, as GOFLAGS' go-cpu-exec.py runs the test binary; its `#!` line
 # has env run its interpreter, as go-cpu-exec.py's does.
@@ -340,17 +343,20 @@ trace_with "$without" git-first-read 'exit 0' "$work/status.test" -test.v=test2j
 check "a copy that keeps each path's first read alone leaves the stand-in's read of data/aftergit.txt out" \
   "$(is "$(record git-first-read '.reads | has("data/aftergit.txt")')" false)"
 
-echo "case: a _test.go file of another package read by go is not the test's, and go's other reads are"
+echo "case: a _test.go file or another module's go.mod read by go is not the test's, and go's other reads are"
 # go/build opens every .go file of each directory it loads, for its build constraints and imports,
-# and a build of non-test packages compiles none of the test files (trace_left_out). A fixture
-# trace of a go command the binary starts, which opens another package's test file and its
-# non-test file, and the test file of the binary's own package.
+# and reads the go.mod of each nested module it walks past to skip it; a build compiles none of
+# the test files a tag leaves out and reads no file of another module (trace_left_out). A fixture
+# trace of a go command the binary starts, which opens another package's test file, its non-test
+# file, the binary's own package's test file, a nested module's go.mod and pkg/a's own module's.
 sed "s|ROOT|$root|g" >"$work/go.trace" <<'TRACE'
 100 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7f0a) = 200
 200 execve("/usr/local/go/bin/go", ["go", "list", "./..."], 0x55d0 /* 12 vars */) = 0
 200 openat(AT_FDCWD<ROOT/pkg/a>, "../b/b_test.go", O_RDONLY|O_CLOEXEC) = 3<ROOT/pkg/b/b_test.go>
 200 openat(AT_FDCWD<ROOT/pkg/a>, "../b/b.go", O_RDONLY|O_CLOEXEC) = 3<ROOT/pkg/b/b.go>
 200 openat(AT_FDCWD<ROOT/pkg/a>, "a_test.go", O_RDONLY|O_CLOEXEC) = 3<ROOT/pkg/a/a_test.go>
+200 openat(AT_FDCWD<ROOT/pkg/a>, "sub/go.mod", O_RDONLY|O_CLOEXEC) = 3<ROOT/pkg/a/sub/go.mod>
+200 openat(AT_FDCWD<ROOT/pkg/a>, "../../go.mod", O_RDONLY|O_CLOEXEC) = 3<ROOT/go.mod>
 200 +++ exited with 0 +++
 100 +++ exited with 0 +++
 TRACE
@@ -358,18 +364,24 @@ parse_fixture "$engine" go "$work/go.trace"
 check "reads-parse exits 0" "$(is "$status" 0)"
 check "the record keeps no _test.go file of another package that go alone read" \
   "$(is "$(record go '.reads | has("pkg/b/b_test.go")')" false)"
-check "and counts it" "$(is "$(record go .left_out.go_test_files)" 1)"
+check "nor the binary's own package's test file, which go read for its build constraints" \
+  "$(is "$(record go '.reads | has("pkg/a/a_test.go")')" false)"
+check "nor the go.mod of a nested module go walked past" \
+  "$(is "$(record go '.reads | has("pkg/a/sub/go.mod")')" false)"
+check "and counts the three" "$(is "$(record go .left_out.go_build_files)" 3)"
 check "keeps go's read of that package's non-test .go file, named go" "$(is "$(record go '.reads["pkg/b/b.go"]')" go)"
-check "and go's read of the test file of the binary's own package" "$(is "$(record go '.reads["pkg/a/a_test.go"]')" go)"
+check "and go's read of pkg/a's own module's go.mod, named go" "$(is "$(record go '.reads["go.mod"]')" go)"
 events go example.com/fixture/pkg/a
-map go-reads '[["pkg/b/b.go", []]]'
+map go-reads '[["pkg/b/b.go", []], ["go.mod", []]]'
 check_reads go go-reads
 check "the check passes the record's reads" "$(is "$status" 0)"
 check "and prints what the records left out, by kind" \
-  "$(contains "$out" "left out of the records as no test's: 0 path(s) read by git alone, 1 other packages' _test.go file(s) read by the go command alone and 0 -exec program file(s)")"
-engine_without go 's/^    if program == "go" and /    if False and /' "that counts go's reads of other packages' test files"
+  "$(contains "$out" "left out of the records as no test's: 0 path(s) read by git alone, 3 _test.go file(s) and other modules' go.mod read by the go command alone and 0 -exec program file(s)")"
+engine_without go 's/^    if program == "go":$/    if False:/' "that counts go's reads of test files and other modules' go.mod"
 parse_fixture "$without_engine" go-counted "$work/go.trace"
 check "a copy that counts them keeps pkg/b/b_test.go, named go" "$(is "$(record go-counted '.reads["pkg/b/b_test.go"]')" go)"
+check "the binary's own package's test file, named go" "$(is "$(record go-counted '.reads["pkg/a/a_test.go"]')" go)"
+check "and the nested module's go.mod, named go" "$(is "$(record go-counted '.reads["pkg/a/sub/go.mod"]')" go)"
 
 echo "case: an -exec program's own file is not the test's, and a file it reads besides is"
 # The wrapper starts the binary through an -exec program of the repository, as go-test.sh has it

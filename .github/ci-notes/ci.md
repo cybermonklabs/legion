@@ -294,12 +294,13 @@ named by the program of that read.
   What the test uses is git's output, and the test's own reads of the files git names are counted.
   `packages/daemon/internal/textcheck/credential_argument_test.go` declares `//ci:reads ** !docs/plans/** !docs/superpowers/**`
   and reads no file of docs/plans, but the git ls-files it runs stats those files.
-- A read by the go command of a `_test.go` file outside the test's own package.
+- A read by the go command of a `_test.go` file, or of a `go.mod` of a module that is not the test's own.
   go/build opens every `.go` file of each directory it loads, to read the file's build constraints and imports,
-  and a build of non-test packages compiles none of those files.
-  The go command's other reads count: non-test `.go` files, module files and embedded files.
-  So does a compiler's read of a test file, where a test runs `go test` or `go vet` of another package
-  and the build cache does not hold that compile.
+  and reads the go.mod of each nested module it walks past to skip it:
+  a build compiles none of the test files a tag leaves out, and reads no file of another module.
+  The go command's other reads count: non-test `.go` files, the package's own module files and embedded files.
+  So does a compiler's or the test binary's read of a file the go command read too,
+  so a `.go` file the run's compile holds is counted even where the go command opened it first.
 - A read of the file of an -exec program the wrapper starts the binary through:
   the execve of go-cpu-exec.py reads it, and then python3, which its `#!` line has env run.
   The programs (the record's `through`) are the tracked files that the words of the wrapper's command before the test binary name

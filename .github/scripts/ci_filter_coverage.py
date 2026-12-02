@@ -5513,7 +5513,7 @@ def read_patterns(read: set, tree: Tree, expander: Expander, tests: list) -> lis
     return patterns
 
 
-def package_attribution(session: Session, data, files: list, expander: Expander) -> dict:
+def package_attribution(session: Session, data, files: list, expander: Expander, listed: dict) -> dict:
     """Per Go package a test run of a gate tests, what the filter computation attributes to that
     package's tests: the closure() of each such run, read in its two parts. A run's build_reads,
     which every package it names shares - its module files, the directories and embedded files of
@@ -5522,9 +5522,12 @@ def package_attribution(session: Session, data, files: list, expander: Expander)
     distinct read set, as read_patterns writes it, under `filters`. A package's tested_reads -
     its test files, their embedded files, its testdata and the //ci:reads, //ci:reads-set and
     //ci:builds lines of its test files, a //ci:builds line's closure with it - is written under
-    the package as each Read's glob and its `!` globs, as the line wrote them. A gate's own reads
-    (its file of .github/ci-gates) are in neither: a gate file that declares a path does not stand
-    in for the test file's own line, and neither does another package's test file. A package
+    the package as each Read's glob and its `!` globs, as the line wrote them. It is also held the
+    listed block of each filter a gate that tests it is on (`listed`): the files that gate's tsc
+    programs and bundles compile and load, which a test of the package that runs bun reads and no
+    //ci:reads line declares (`packages/envoy/cmd/dispatch/twobuild_cli_test.go`). A gate's own
+    reads (its file of .github/ci-gates) are in neither: a gate file that declares a path does not
+    stand in for the test file's own line, and neither does another package's test file. A package
     several runs test (another tag, -race, another job) is attributed what any of them attributes.
     This file's reads-check mode reads the map from the run's ci-filters artifact."""
     before = len(session.problems)
@@ -5555,6 +5558,8 @@ def package_attribution(session: Session, data, files: list, expander: Expander)
                 used[shared[r]] = True
                 for each in tested_reads(session, data.RULES, r, pkg, {r}):
                     own[(each.glob, each.but)] = True
+                for pattern in listed.get(g.filter, ()):
+                    own[(pattern, ())] = True
     # Every problem a walk here meets, gate_read_sets met first and reported.
     del session.problems[before:]
     return {"filters": filters,
@@ -5594,7 +5599,7 @@ TRACE_ESCAPES = {"n": b"\n", "t": b"\t", "r": b"\r", "v": b"\v", "f": b"\f", "a"
 TRACE_SAMPLES = 20
 # The kinds of read a trace sees that are not the test's, which a record leaves out and counts by
 # kind (trace_left_out says which a read is, and why each is not the test's).
-TRACE_LEFT_OUT = ("git", "go_test_files", "exec_programs")
+TRACE_LEFT_OUT = ("git", "go_build_files", "exec_programs")
 
 
 def trace_left_out(package: str, path: str, program: str, through: frozenset) -> str | None:
@@ -5603,11 +5608,15 @@ def trace_left_out(package: str, path: str, program: str, through: frozenset) ->
       git            a read by git. git reads its index and objects, and stats or hashes each
                      work-tree file to compare it with the index: what the test uses is git's
                      output, and the test's own reads of the files git names count as any read.
-      go_test_files  a `_test.go` file outside the package's directory, read by the go command:
-                     go/build opens every .go file of each directory it loads, for its build
-                     constraints and imports, and a build of non-test packages compiles none of
-                     them. The go command's other reads count: non-test .go files, module files,
-                     embedded files, and the package's own test files.
+      go_build_files a `_test.go` file, or a `go.mod` of a module that is not the package's own,
+                     read by the go command: go/build opens every .go file of each directory it
+                     loads, for its build constraints and imports, and reads the go.mod of each
+                     nested module it walks past, to skip it. A build compiles none of the test
+                     files a tag leaves out, and reads no file of another module. The go command's
+                     other reads count: non-test .go files, the package's own module files,
+                     embedded files. A file the go command and the compiler (compile) or the test
+                     binary both read is kept by the other read, so a .go file the run's compile
+                     holds counts.
       exec_programs  a read of the file of an -exec program the wrapper starts the binary through
                      (`through`, from Trace.result: a tracked file that a word of the wrapper's
                      command before the binary names and a process of the trace executed), such as
@@ -5617,8 +5626,13 @@ def trace_left_out(package: str, path: str, program: str, through: frozenset) ->
                      it is handed among them."""
     if program == "git":
         return "git"
-    if program == "go" and path.endswith(TEST_SUFFIX) and (posixpath.dirname(path) or ".") != package:
-        return "go_test_files"
+    if program == "go":
+        if path.endswith(TEST_SUFFIX):
+            return "go_build_files"
+        if posixpath.basename(path) == "go.mod":
+            module = posixpath.dirname(path)
+            if not (module == "" or package == module or package.startswith(module + "/")):
+                return "go_build_files"
     if path in through:
         return "exec_programs"
     return None
@@ -6236,8 +6250,8 @@ def reads_check(argv: list) -> int:
           f"read(s) of tracked files, {misses} attributed to no test of the package that made it; {lines} line(s), "
           f"{resolved} resolved and {unresolved} unresolved; {len(ran)} package(s) ran tests by the jsonfiles; "
           f"left out of the records as no test's: {left_out['git']} path(s) read by git alone, "
-          f"{left_out['go_test_files']} other packages' _test.go file(s) read by the go command alone and "
-          f"{left_out['exec_programs']} -exec program file(s) read by that program alone")
+          f"{left_out['go_build_files']} _test.go file(s) and other modules' go.mod read by the go "
+          f"command alone and {left_out['exec_programs']} -exec program file(s) read by that program alone")
     for message in errors:
         print(annotation_line(error(None, message)))
     if errors:
@@ -6653,7 +6667,7 @@ def check() -> int:
         out = os.environ.get("CI_FILTERS_OUT", "")
         started = time.monotonic()
         try:
-            packages = package_attribution(session, data, files, expander)
+            packages = package_attribution(session, data, files, expander, listed)
         except ValueError as exc:
             problems.append(error(None, f"cannot compute the package map: {exc}"))
             packages = {}
