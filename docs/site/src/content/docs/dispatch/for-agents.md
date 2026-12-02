@@ -60,7 +60,10 @@ A broker that predates sign-ins knows no such refusal, and the command prints it
 The command prints a code.
 The person opens Dispatch's **Machine login** page (`/credentials/machine`), types the code, reads what the session or tool asks for, and approves the scopes they tick.
 Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within its person's projects; `person` adds acting as the person.
-A session that must make work P0 asks for `p0` too (`--scope person,p0`): to set P0, to move work under a P0 issue, to clear the priority of work under one, or to file work under one whose architect it is not; the page shows **Set P0** unticked, and the sign-in holds `p0` only where the person ticks it.
+A session that needs the `p0` scope asks for it at sign-in (`--scope person,p0`).
+The sign-in holds `p0` only if the person selects **Set P0**, which starts clear.
+A registered Legion controller can [make work P0 in its own project](/legion/dispatch/issues-and-projects/#priority) with a broker credential that proves its session.
+It does not need the `p0` scope.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
 A sign-in never holds `approve`, enrolls no session at the secrets broker and reads no secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.

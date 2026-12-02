@@ -311,9 +311,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 
 		rows := phases[issue.Key]
-		// The reviewer's own row, the single row of its role (the phases table is keyed by issue
-		// and role): the round's decision is read from it, and so is what the round waits on from
-		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
+		// The reviewer's row now (record.PhaseRowOf), the role's one row while the phases table keys
+		// a row by issue and role: the round's decision is read from it, and so is what the round
+		// waits on from GitHub (mergeWaitView). The zero row is an issue whose reviewer has never
+		// had one.
 		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
@@ -666,10 +667,12 @@ type shownWorker struct {
 //   - an issue's own record decides its phase, its tree and its wait (record.ObservationOf);
 //   - an issue the record holds shows the slot it holds, and a slot of a key the record does not
 //     hold is shown nowhere;
-//   - a phases row whose claim token names a claim of claims shows that claim: the architect's row
-//     as the issue's `architect`, which is no worker of its `workers`, and every other role's row as
-//     that role's entry of `workers`. A row whose claim is not among claims shows nothing, so a
-//     worker's view, and the counts its row carries, exist only while its claim does;
+//   - each role's phases row now (record.PhaseRowOf), whose claim token names a claim of claims,
+//     shows that claim: the architect's row as the issue's `architect`, which is no worker of its
+//     `workers`, and every other role's row as that role's entry of `workers`. Rows that hold
+//     several of one role show the claim of its row now alone, the row the admission pass weighs
+//     it against. A row whose claim is not among claims shows nothing, so a worker's view, and the
+//     counts its row carries, exist only while its claim does;
 //   - then each claim, in claims' order, that no row showed: on its issue's `architect` where that
 //     is empty, and on its role's entry of `workers` where that is empty. The daemon's own
 //     controller (`controller: daemon`) holds a claim on no issue and is skipped: the state shows it
@@ -689,7 +692,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slot
 		for i := range rows {
 			row := &rows[i]
 			shown, live := byToken[row.Claim]
-			if !live {
+			if !live || record.PhaseRowIndex(rows, row.Role) != i {
 				continue
 			}
 			if row.Role == claim.RoleArchitect {
