@@ -214,13 +214,15 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // 20261120055717 among them, is one main's run applied. One rewrites claims_suspended_by_check,
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
-// state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240) and, last,
-// the removal of the merge holds (20261129041016), none of which main has
-// recorded either. The upgrade applies all six whatever main's newest version is: Store.apply asks
+// state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240),
+// the removal of merge holds (20261129041016), and controller publication (20261201022639 and 20261201022640).
+// The upgrade applies these regardless of main's newest version: Store.apply asks
 // each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true,
+	20261201022639:        true,
+	20261201022640:        true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each

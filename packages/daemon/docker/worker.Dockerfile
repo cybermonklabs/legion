@@ -38,8 +38,10 @@
 # binary-scan tests and farm-shipping script call, trixie's unzip, which model-gateway/apply_test.sh
 # of example-org/deployment calls, trixie's busybox, which that repository's broker tests run their
 # scripts under, trixie's tmux, which the skill-scenario rig's panes and the tmux runtime's tests
-# need, and WebKit's host libraries, the Debian 13 list Playwright names for its WebKit, so a role
-# runs the Dispatch browser suite's WebKit projects (the runtime-base stage says why for each);
+# need, trixie's patch, GNU patch, which packages/envoy/scripts/forced-order.sh and approve-check.sh
+# apply their patches with, and WebKit's host libraries, the Debian 13 list Playwright names for its
+# WebKit, so a role runs the Dispatch browser suite's WebKit projects (the runtime-base stage says
+# why for each);
 # what the capability check
 # (packages/daemon/internal/capabilities, which `legion probe-image` runs) requires of the image: the Go
 # toolchain at go.work's version (go and gofmt, /opt/go) with trixie's gcc and libc6-dev, the C
@@ -980,6 +982,12 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # unzip: model-gateway/apply_test.sh of example-org/deployment calls `unzip`, and no package
 # runner in the image reaches it. A role cannot install it in the pod either: its /usr/local/bin and
 # /opt are read-only, and apt-get cannot take dpkg's lock.
+# patch: GNU patch. packages/envoy/scripts/forced-order.sh applies its nats-server hooks with
+# `patch --batch --forward --fuzz=0 --no-backup-if-mismatch`, and approve-check.sh makes its two
+# control builds with `patch -s -p1`; each refuses to run when `command -v patch` finds nothing, and
+# the base carries none. No package runner in the image reaches GNU patch, and a role cannot install
+# it in the pod: its /usr/local/bin and /opt are read-only, and apt-get cannot take dpkg's lock. The
+# final step holds it to /usr/bin/patch and the first line of its --version to GNU's.
 # xz-utils, bzip2, pigz and zstd: a repository the workers work reads a tar member through
 # `bzip2 -dc`, `xz --format=xz -dc` or `xz --format=lzma -dc` in its binary-scan tests, and in an
 # issue pod without them 26 of those tests fail and 76 pass, while its CI passes them all. The same
@@ -1072,7 +1080,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libharfbuzz0b libhyphen0 libicu76 libjpeg62-turbo liblcms2-2 libmanette-0.2-0 libnotify4 libopengl0 \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 \
-      libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client pigz \
+      libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
       postgresql-18 postgresql-18-pgvector postgresql-client-18 python3 python3-yaml redis-tools socat sqlite3 \
       tmux unzip util-linux wget xz-utils zstd \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
@@ -1774,7 +1782,11 @@ ARG GH_STACK_TOOL
 # nc is pinned for the neighbouring reason: it is the one name here the alternatives system
 # supplies rather than its own package (netcat-openbsd ships /usr/bin/nc.openbsd), so the
 # alternatives link is what the name resolves through and a base that changed it would pass every
-# other gate. The Envoy plugin's `dispatch` shim runs its bundled CLI under
+# other gate. patch is held to /usr/bin/patch, the file trixie's patch package ships, and the first
+# line of its --version to `GNU patch `: forced-order.sh of packages/envoy/scripts calls `patch` by
+# name with GNU patch's own options (--batch, --forward, --fuzz=0, --no-backup-if-mismatch), and no
+# other gate looks for it, the toolchain step and the capability rows included, so this is where an
+# image without it fails. The Envoy plugin's `dispatch` shim runs its bundled CLI under
 # the image's bun and prints its help, so a pi-envoy packed without bin/ or dist/dispatch.js, or an
 # image without bun, fails here; that the extension puts bin/ first on an agent's PATH is pi-envoy's
 # own test. Then `legion probe-image`, with no LEGION_IMAGE_PROBE_RUN, runs the launch probes of
@@ -1885,6 +1897,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
+    patch="$(command -v patch)"; patch_version="$(patch --version | sed -n 1p)"; echo "patch: $patch $patch_version"; \
+    test "$patch" = /usr/bin/patch; case "$patch_version" in "GNU patch "*) ;; *) exit 1 ;; esac; \
     legion="$(command -v legion)"; echo "legion: $legion"; test "$legion" = /opt/legion/bin/legion; \
     probe="$(mktemp -d)"; git init -q "$probe"; \
     GIT_AUTHOR_NAME='Image probe' GIT_AUTHOR_EMAIL=image-probe@example.invalid \
