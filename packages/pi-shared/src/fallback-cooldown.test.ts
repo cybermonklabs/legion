@@ -287,8 +287,8 @@ describe("a record an older build wrote", () => {
   });
 });
 
-// A host that keeps each model's cooldown itself (LINUX-2309's Oh My Pi member) owns the clock.
-describe("an arming on a host that keeps each model's cooldown itself", () => {
+// A host that owns every fallback's cooldown and return (LINUX-2309's Oh My Pi member).
+describe("an arming on a host that owns every fallback's cooldown and return", () => {
   const hostArmed = (state: FallbackCooldownState, dueAt: number, now: number) =>
     stepFallbackCooldown(
       state,
@@ -306,7 +306,7 @@ describe("an arming on a host that keeps each model's cooldown itself", () => {
       DEFAULT_FALLBACK_COOLDOWN
     );
 
-  test("is due when the host's cooldown ends, as the model's deadline, and doubles nothing", () => {
+  test("is due when the host's cooldown ends, as the model's deadline, doubles nothing and reads back", () => {
     const state = hostArmed(EMPTY, 1_000 + 5 * 60_000, 1_000);
     expect(state).toEqual({
       arming: {
@@ -330,22 +330,6 @@ describe("an arming on a host that keeps each model's cooldown itself", () => {
       ])
     ).toEqual(state);
     expect(upgradeRecordedArming(state, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(state);
-  });
-
-  test("a hold moves the due time later, never sooner", () => {
-    const state = hostArmed(EMPTY, 2_000, 1_000);
-    const later = stepFallbackCooldown(
-      state,
-      { kind: "held", until: 9_000 },
-      DEFAULT_FALLBACK_COOLDOWN
-    );
-    expect(later.arming?.dueAt).toBe(9_000);
-    expect(
-      stepFallbackCooldown(later, { kind: "held", until: 3_000 }, DEFAULT_FALLBACK_COOLDOWN)
-    ).toBe(later);
-    expect(
-      stepFallbackCooldown(EMPTY, { kind: "held", until: 3_000 }, DEFAULT_FALLBACK_COOLDOWN)
-    ).toBe(EMPTY);
   });
 });
 

@@ -67,10 +67,13 @@ let entries = 0;
  * does too, so a test sees what a timer the runner asks for does on the real runtime. */
 const BUN_LONGEST_TIMER_MS = 2_147_483_647;
 
+/** The cooldown the host stub's `recordFallback` gives a model when it is given no time. */
+const HOST_COOLDOWN_MS = 5 * 60_000;
+
 function fixture(
   startOn = OPUS,
   limits = { baseMs: HOUR, maxMs: 8 * HOUR },
-  host: { readonly keepsCooldowns?: boolean } = {}
+  host: { readonly ownsReturns?: boolean } = {}
 ) {
   const branch: unknown[] = [];
   const setModelCalls: string[] = [];
@@ -81,8 +84,10 @@ function fixture(
    * one model below it. */
   const chain = new Map<string, string | readonly string[]>();
   /** The host's cooldown of each model (`provider/id`), which `ctx.models.cooldownUntil` reads on a
-   * pane whose host keeps each model's cooldown itself (`keepsCooldowns`). */
+   * pane whose host owns every fallback's cooldown and return (`ownsReturns`). */
   const hostCooldowns = new Map<string, number>();
+  /** Each `ctx.models.recordFallback` call such a host was given, in order. */
+  const recordedFallbacks: { from: string; untilMs?: number; reason?: string }[] = [];
   /** Selectors the host itself holds suppressed, which the return does not read. */
   const suppressed = new Set<string>();
   /** Selectors this session can use no model for. */
@@ -166,9 +171,20 @@ function fixture(
       list: () => [],
       current: () => resolved(live.current),
       resolve: (spec) => (unresolvable.has(spec) ? undefined : resolved(spec)),
-      // LINUX-2309's Oh My Pi member; the pinned host has no such method.
-      ...(host.keepsCooldowns === true
-        ? { cooldownUntil: (held: HostModel) => hostCooldowns.get(`${held.provider}/${held.id}`) }
+      // LINUX-2309's Oh My Pi member; the pinned host has neither method. Its `recordFallback`
+      // cools the model until the time it is given, or for its usual cooldown of five minutes.
+      ...(host.ownsReturns === true
+        ? {
+            cooldownUntil: (held: HostModel) => hostCooldowns.get(`${held.provider}/${held.id}`),
+            recordFallback: (
+              from: HostModel,
+              options?: { readonly untilMs?: number; readonly reason?: string }
+            ) => {
+              const key = `${from.provider}/${from.id}`;
+              recordedFallbacks.push({ from: key, ...options });
+              hostCooldowns.set(key, options?.untilMs ?? live.now + HOST_COOLDOWN_MS);
+            },
+          }
         : {}),
     },
     modelRegistry: {
@@ -248,6 +264,7 @@ function fixture(
     setThinkingLevelCalls,
     saved,
     hostCooldowns,
+    recordedFallbacks,
     warnings,
     chain,
     defaultLevels,
@@ -2133,15 +2150,16 @@ describe("one cooldown, whichever model fell back to whichever", () => {
 });
 
 // LINUX-2309: one owner of the cooldown (GPT-6.2 Astra's second review of #6849, the High finding
-// on #2). A host that keeps each model's cooldown itself (`ctx.models.cooldownUntil`, LINUX-2309's
-// Oh My Pi member) owns the clock and the return. Before, the runner kept a cooldown of its own
-// beside the host's, made its own return from the host's fallback, and doubled its own wait.
-describe("a host that keeps each model's cooldown itself", () => {
+// on #2, and the root architect's ruling that the host owns every cooldown and every return). A
+// host with `ctx.models.recordFallback` and `ctx.models.cooldownUntil` (LINUX-2309's Oh My Pi
+// member) owns the clock and the return. Before, the runner kept a cooldown of its own beside the
+// host's, made its own return from every fallback, and doubled its own wait.
+describe("a host that owns every fallback's cooldown and return", () => {
   const MINUTE = 60_000;
-  const keeping = () => fixture(OPUS, undefined, { keepsCooldowns: true });
+  const owning = () => fixture(OPUS, undefined, { ownsReturns: true });
 
   test("on chains that name each other, the runner takes no model the host cools, makes no return of its own and doubles nothing", async () => {
-    const pane = keeping();
+    const pane = owning();
     pane.chain.set(OPUS, GPT);
     pane.chain.set(GPT, OPUS);
     const start = pane.live.now;
@@ -2170,6 +2188,7 @@ describe("a host that keeps each model's cooldown itself", () => {
     pane.live.now = start + 2 * MINUTE;
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.setModelCalls).toEqual([]);
+    expect(pane.recordedFallbacks).toEqual([]);
     expect(pane.warnings).toEqual([
       "legion: a content filter refused this turn and every next model of the chain is in its cooldown",
     ]);
@@ -2198,40 +2217,54 @@ describe("a host that keeps each model's cooldown itself", () => {
     expect(pane.setModelCalls).toEqual([]);
   });
 
-  test("its own step passes over a model the host cools, waits the base wait and never a doubled one, and returns once the host no longer holds the model", async () => {
-    const pane = keeping();
+  // A refusal after text, which the host leaves where it is: the runner's own step.
+  test("a refusal after text is stepped down by the runner and cooled and returned by the host", async () => {
+    const pane = owning();
     pane.chain.set(OPUS, [GPT, SONNET]);
     const start = pane.live.now;
     pane.hostCooldowns.set(GPT, start + HOUR);
 
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
+    // The step passes over GPT, which the host cools, and tells the host which model failed.
     expect(pane.setModelCalls).toEqual([SONNET]);
-    expect(pane.last()?.arming).toMatchObject({ restoreTo: OPUS, dueAt: start + HOUR });
-    expect(pane.last()?.arming?.hostCooldown).toBeUndefined();
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 1 });
-    expect(pane.timers.map((timer) => timer.at)).toEqual([start + HOUR]);
+    expect(pane.recordedFallbacks).toEqual([
+      { from: OPUS, reason: "Refusal (reasoning_extraction): no" },
+    ]);
+    expect(pane.last()).toEqual({
+      arming: {
+        restoreTo: OPUS,
+        entryId: `entry-${entries}`,
+        armedAt: start,
+        dueAt: start + HOST_COOLDOWN_MS,
+        cause: "refusal",
+        thinkingLevel: "auto",
+        fallbackLevel: "auto",
+        hostCooldown: true,
+      },
+      levels: {},
+      cooldowns: { [OPUS]: start + HOST_COOLDOWN_MS },
+    });
+    expect(pane.timers).toEqual([]);
 
-    // At the due time the host holds Opus for a failure of its own: the return waits for it.
-    pane.hostCooldowns.set(OPUS, start + HOUR + 10 * MINUTE);
+    // The runner makes no return, at the host's time or an hour later: the host makes it.
     pane.live.now = start + HOUR;
-    await pane.fireTimers();
+    await pane.runner.maybeRestore(pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET]);
-    expect(pane.last()?.arming?.dueAt).toBe(start + HOUR + 10 * MINUTE);
-    pane.live.now = start + HOUR + 10 * MINUTE;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
+    pane.hostRestore(OPUS);
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.last()?.arming).toBeUndefined();
 
-    // Opus refuses again: the wait is the base wait again.
-    pane.chain.set(OPUS, SONNET);
+    // Opus refuses again: the host is told again, and nothing doubles.
     pane.runner.runStarted();
     await pane.runner.turnSettled(refusedAgain(), pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS, SONNET]);
-    expect(pane.last()?.arming?.dueAt).toBe(pane.live.now + HOUR);
+    expect(pane.setModelCalls).toEqual([SONNET, GPT]);
+    expect(pane.recordedFallbacks).toHaveLength(2);
+    expect(pane.last()?.levels).toEqual({});
   });
 
-  test("after a relaunch, the runner makes the return at the due time the record holds", async () => {
-    const pane = keeping();
+  test("a relaunched worker still on the fallback hands its record back to the host", async () => {
+    const pane = owning();
     const start = pane.live.now;
     pane.hostCooldowns.set(OPUS, start + 5 * MINUTE);
     pane.modelChange(OPUS);
@@ -2243,48 +2276,68 @@ describe("a host that keeps each model's cooldown itself", () => {
     pane.hostCooldowns.clear();
     pane.live.now = start + 2 * MINUTE;
     pane.runner.restore(record, pane.ctx);
-    expect(pane.timers.map((timer) => timer.at)).toEqual([start + 5 * MINUTE]);
+
+    expect(pane.recordedFallbacks).toEqual([{ from: OPUS, untilMs: start + 5 * MINUTE }]);
+    expect(pane.timers).toEqual([]);
     pane.live.now = start + 5 * MINUTE;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([OPUS]);
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
   });
 
-  test("a walk no record holds goes back one base wait after its first step, never a doubled one", () => {
-    const pane = keeping();
+  test("a relaunched worker its launch put back on its own model has that model cooled by the host until the record's time", async () => {
+    const pane = owning();
+    const start = pane.live.now;
+    pane.hostCooldowns.set(OPUS, start + 5 * MINUTE);
     pane.modelChange(OPUS);
     pane.hostFallback(GPT);
-    const walkedAt = pane.live.now;
+    pane.runner.armFromEvent(applied(OPUS, GPT, "default", BUSY_REASON), pane.ctx);
+    const record = pane.last();
+
+    // The relaunch: the host comes back holding no fallback and no cooldown, and the daemon's
+    // launch names the role's model and writes no model_change for it.
+    pane.hostCooldowns.clear();
+    pane.live.current = OPUS;
+    pane.live.now = start + 2 * MINUTE;
+    pane.runner.restore(record, pane.ctx);
+    expect(pane.recordedFallbacks).toEqual([{ from: OPUS, untilMs: start + 5 * MINUTE }]);
+    expect(pane.timers).toEqual([]);
+
+    // A relaunch after the record's time leaves the session where the launch put it.
+    pane.hostCooldowns.clear();
+    pane.recordedFallbacks.length = 0;
+    pane.live.now = start + 6 * MINUTE;
+    pane.runner.restore(record, pane.ctx);
+    expect(pane.recordedFallbacks).toEqual([]);
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+    expect(pane.last()?.arming).toBeUndefined();
+  });
+
+  test("a walk no record holds is handed to the host while the session is still on it", () => {
+    const pane = owning();
+    pane.modelChange(OPUS);
+    const entry = pane.hostFallback(GPT);
     pane.live.now += HOUR / 2;
 
     pane.runner.restore({ levels: { [OPUS]: 3 } }, pane.ctx);
 
-    expect(pane.last()?.arming).toMatchObject({ restoreTo: OPUS, dueAt: walkedAt + HOUR });
+    expect(pane.recordedFallbacks).toEqual([{ from: OPUS }]);
+    expect(pane.last()?.arming).toMatchObject({
+      restoreTo: OPUS,
+      entryId: entry,
+      dueAt: pane.live.now + HOST_COOLDOWN_MS,
+      hostCooldown: true,
+    });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
-  });
 
-  test("a host walk on from the runner's own step leaves the return to the session's own model to the runner", async () => {
-    const pane = keeping();
-    pane.chain.set(OPUS, SONNET);
-    const start = pane.live.now;
-    // A refusal after text: the runner's own step, Opus to Sonnet.
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET]);
-
-    // Sonnet overloads: the host cools it for five minutes and walks on to GPT. Its own record of
-    // the walk starts at Sonnet, so its restore goes back there.
-    pane.live.now = start + 10 * MINUTE;
-    pane.hostCooldowns.set(SONNET, pane.live.now + 5 * MINUTE);
-    pane.hostFallback(GPT);
-    pane.runner.armFromEvent(applied(SONNET, GPT, "default", BUSY_REASON), pane.ctx);
-    expect(pane.last()?.arming).toMatchObject({ restoreTo: OPUS, dueAt: start + HOUR });
-    pane.live.now = start + 15 * MINUTE;
-    pane.hostRestore(SONNET);
-
-    // Opus's hour ends: the runner makes the return.
-    pane.live.now = start + HOUR;
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
-    expect(pane.last()?.arming).toBeUndefined();
+    // A session the launch put back on its own model is on no fallback.
+    const launched = owning();
+    launched.modelChange(OPUS);
+    launched.hostFallback(GPT);
+    launched.live.current = OPUS;
+    launched.runner.restore(undefined, launched.ctx);
+    expect(launched.recordedFallbacks).toEqual([]);
+    expect(launched.saved).toEqual([]);
   });
 });
 

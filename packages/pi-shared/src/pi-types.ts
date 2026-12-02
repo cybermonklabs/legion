@@ -157,13 +157,23 @@ export interface SessionContext {
     /**
      * Epoch ms: when the host's own cooldown of `model` ends (its model registry's cooldown of
      * the model, or OpenAI's `cyber_policy` hold for an OpenAI model or one whose family it cannot
-     * tell), or undefined when the host holds none on it. A host that has it keeps every
-     * fallback's cooldown itself and makes the return to the session's own model once that
-     * model's cooldown is over (LINUX-2309's Oh My Pi member); the plugin's model fallback then
-     * starts no cooldown and doubles no wait of its own (`packages/pi-legion/src/model-fallback.ts`).
-     * Absent on the pinned host.
+     * tell), or undefined when the host holds none on it (LINUX-2309's Oh My Pi member). Absent on
+     * the pinned host.
      */
     readonly cooldownUntil?: (model: HostModel) => number | undefined;
+    /**
+     * Tells the host that the session left `from` because `from` failed, after `pi.setModel` moved
+     * it: the host cools `from` until `untilMs`, or for its usual cooldown for `reason` (the error
+     * text) without one, records `from` as the model to return to unless a fallback of its own is
+     * already active, and returns there at the first turn after that cooldown ends (LINUX-2309's Oh
+     * My Pi member). A host that has it owns every fallback's cooldown and return, and the plugin's
+     * model fallback keeps neither (`packages/pi-legion/src/model-fallback.ts`). Absent on the
+     * pinned host.
+     */
+    readonly recordFallback?: (
+      from: HostModel,
+      options?: { readonly untilMs?: number; readonly reason?: string }
+    ) => void;
   };
   /**
    * The host's `ctx.compact()`: compacts the session's history. A compaction aborts the turn in

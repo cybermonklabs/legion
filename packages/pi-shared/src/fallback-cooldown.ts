@@ -21,10 +21,10 @@ import { integerSetting, type StallLimitsLog } from "./stall-limits";
  * suppression of the model, which can end at the next request: LINUX-2216 went back to the model
  * that failed 32 times in one turn, each within 233 ms of its switch.
  *
- * On a host that keeps each model's cooldown itself (`ctx.models.cooldownUntil`, LINUX-2309's Oh
- * My Pi member), the host owns the clock and the return, and this machine doubles nothing: an
- * arming of a fallback that host applied (`host-cooldown`) records the due time that host's
- * cooldown gives, as the deadline of the model it goes back to, and raises no level
+ * On a host that owns every fallback's cooldown and return (`ctx.models.recordFallback` and
+ * `ctx.models.cooldownUntil`, LINUX-2309's Oh My Pi member), this machine doubles nothing: an
+ * arming made there (`host-cooldown`) records the end of that host's cooldown of the model it goes
+ * back to, which a relaunched worker hands back to the host, and raises no level
  * (`FallbackArming.hostCooldown`).
  */
 
@@ -57,11 +57,11 @@ export interface FallbackArming {
    * was made. A different level at the return was set since, and the return leaves it. Absent
    * when the branch named none. */
   readonly fallbackLevel?: string;
-  /** Set on the arming of a fallback a host that keeps each model's cooldown itself
-   * (`ctx.models.cooldownUntil`) applied: `dueAt` is the end of that host's cooldown of the model it
-   * goes back to, as the runner read it when the arming was made, or the deadline an earlier step
-   * of the same walk recorded where that is later (`packages/pi-legion/src/model-fallback.ts` says
-   * how), and no level of this machine's rose for it. Absent from every arming this machine's own
+  /** Set on an arming made on a host that owns every fallback's cooldown and return
+   * (`ctx.models.recordFallback`): `dueAt` is the end of that host's cooldown of the model it goes
+   * back to, as the runner read it when the arming was made, or the deadline an earlier step of the
+   * same walk recorded where that is later (`packages/pi-legion/src/model-fallback.ts` says how),
+   * and no level of this machine's rose for it. Absent from every arming this machine's own
    * cooldown decided, and from a record an older build wrote. */
   readonly hostCooldown?: true;
 }
@@ -98,10 +98,10 @@ export type FallbackCooldownInput =
       readonly cause: FallbackCause;
       readonly now: number;
     }
-  /** On a host that keeps each model's cooldown itself, a fallback that host applied: the session
-   * moved off its model, writing the `model_change` entry `entryId`, and goes back to `restoreTo`
-   * at `dueAt`, the end of that host's cooldown of `restoreModel` (its `provider/id`). That time is
-   * kept as `restoreModel`'s deadline; no level rises and no other cooldown starts. */
+  /** On a host that owns every fallback's cooldown and return: the session moved off its model,
+   * writing the `model_change` entry `entryId`, and the host returns it to `restoreTo` once its
+   * cooldown of `restoreModel` (that model's `provider/id`) ends at `dueAt`. That time is kept as
+   * `restoreModel`'s deadline; no level rises and no other cooldown starts. */
   | {
       readonly kind: "host-cooldown";
       readonly restoreTo: string;
@@ -113,9 +113,6 @@ export type FallbackCooldownInput =
       readonly cause: FallbackCause;
       readonly now: number;
     }
-  /** The host that keeps each model's cooldown itself still holds the model the arming goes back
-   * to, until `until`: the return waits for it. */
-  | { readonly kind: "held"; readonly until: number }
   /** The session is back on the arming's `restoreTo`. */
   | { readonly kind: "restored"; readonly now: number }
   /** A model change that is not this arming's: the operator's `/model`, the host's own restore,
@@ -194,9 +191,8 @@ function thinkingOf(
  * and that wait is recorded as the deadline of the model it goes back to, so every arming this
  * machine makes holds one (`upgradeRecordedArming`). The cause does not change the wait.
  *
- * An arming of a fallback a host that keeps each model's cooldown itself applied (`host-cooldown`)
- * takes the due time it is given, as the deadline of the model it goes back to, and changes no
- * level; `held` moves a due time later, never sooner.
+ * An arming on a host that owns every fallback's cooldown and return (`host-cooldown`) takes the
+ * due time it is given, as the deadline of the model it goes back to, and changes no level.
  */
 export function stepFallbackCooldown(
   state: FallbackCooldownState,
@@ -246,12 +242,6 @@ export function stepFallbackCooldown(
           [restoreModel]: dueAt,
         }),
       };
-    }
-    case "held": {
-      const arming = state.arming;
-      return arming === undefined || input.until <= arming.dueAt
-        ? state
-        : { ...state, arming: { ...arming, dueAt: input.until } };
     }
     case "restored":
     case "superseded":
