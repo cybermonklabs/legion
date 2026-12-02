@@ -169,7 +169,8 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 }
 
 // The start of a step of a role the deployment defines names that role's claim as its agent: the
-// checker's at step 2 of `implementer checker`, the role read with the issue (record.Issue.WorkerAt).
+// checker's at step 2 of `implementer checker`, the role read on the scope of the task that stands
+// there (standingScope, record.Issue.WorkerAt).
 func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -183,7 +184,11 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	}
 	var got claim.Token
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		got, err = engine.startAgent(ctx, tx, issue, phase.Step)
+		s, err := engine.standingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		got, err = engine.startAgent(ctx, tx, s, phase.Step)
 		return err
 	})
 	if got != want {
@@ -215,13 +220,14 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 }
 
 // This release walks one step of a role the deployment defines in a task: the table of a line
-// moves by phases, so two steps that both run as step would read as one place. The walk of a run
-// whose stored plan rows hold such a task (readWalk, which every reader of a run's walk reads) is
-// refused, naming both steps; a task with one such step beside Legion's own is walked, on its
-// stored line.
+// moves by phases, so two steps that both run as step would read as one place. The walks of a run
+// whose stored plan rows hold such a task (readWalks, whose walkOfTask every reader of a run's
+// walks reads) are refused, naming both steps; a task with one such step beside Legion's own is
+// walked, on its stored line.
 func TestATaskWithTwoStepsOfStepIsNoWalkOfThisRelease(t *testing.T) {
 	t.Parallel()
-	// walkOf is the walk of LEGION-208's run whose plan rows hold task a on the steps roles.
+	// walkOf is the walk of task a, the one task of LEGION-208's run whose plan rows hold it on the
+	// steps roles.
 	walkOf := func(t *testing.T, roles ...string) (Walk, error) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -232,7 +238,14 @@ func TestATaskWithTwoStepsOfStepIsNoWalkOfThisRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(t.Context())
-		return readWalk(t.Context(), record.NewStore(), tx, root)
+		_, walks, err := readWalks(t.Context(), record.NewStore(), tx, root)
+		if err != nil {
+			return Walk{}, err
+		}
+		if len(walks) != 1 {
+			t.Fatalf("the walks of `%s` = %+v, want the one of task a", strings.Join(roles, " "), walks)
+		}
+		return walks[0], nil
 	}
 	if _, err := walkOf(t, "implementer", "checker", "linter"); err == nil || !strings.Contains(err.Error(), "steps 2 (checker) and 3 (linter) of task a both run as step") {
 		t.Fatalf("the walk of `implementer checker linter`: %v, want it refused naming steps 2 and 3", err)

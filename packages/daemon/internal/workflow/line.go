@@ -98,28 +98,53 @@ func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 	return s.walk.Line, err
 }
 
+// readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over
+// record.Store.Plan at the issue's generation), with the plan they were read from: nil, with
+// today's walk alone, for a run with no plan rows. It is the one read of a run's walks that every
+// reader of them reads, as WriteIssue does, and a plan any one of whose tasks is no walk of this
+// release is refused (walkOfTask).
+func readWalks(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, []Walk, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, nil, err
+	}
+	walks, err := walksOf(issue.Key, stored)
+	return stored, walks, err
+}
+
 // walksOf is the walk of each task of stored, the plan of the run of the issue keyed key, in task
 // id order (record.StoredPlan.Tasks): today's walk alone for a run with no plan rows (todaysWalk).
-// It is what the phase of an issue of several tasks is derived from (issuePhaseOfTasks).
-func walksOf(key string, stored *record.StoredPlan) []Walk {
+// It is what the phase of an issue of several tasks is derived from (issuePhaseOfTasks). A plan
+// any one of whose tasks is no walk of this release is an error (walkOfTask).
+func walksOf(key string, stored *record.StoredPlan) ([]Walk, error) {
 	if stored == nil {
-		return []Walk{todaysWalk()}
+		return []Walk{todaysWalk()}, nil
 	}
 	merging, _ := stored.MergingTask()
 	walks := make([]Walk, len(stored.Tasks))
 	for at, task := range stored.Tasks {
-		walks[at] = walkOfTask(key, stored, task, merging)
+		w, err := walkOfTask(key, stored, task, merging)
+		if err != nil {
+			return nil, err
+		}
+		walks[at] = w
 	}
-	return walks
+	return walks, nil
 }
 
 // walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, whose task
-// that merges is merging (record.StoredPlan.MergingTask), "" for none.
-func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
+// that merges is merging (record.StoredPlan.MergingTask), "" for none. A task whose line holds two
+// steps that run as step is no walk of this release and is refused (oneStepOfStep): no plan this
+// release takes writes one (plan.Validate, plan.Supported).
+func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) (Walk, error) {
 	steps, merges := stored.Steps[task.Task], task.Task == merging
+	line := record.Line(steps, merges)
+	if err := oneStepOfStep(line, steps); err != nil {
+		return Walk{}, fmt.Errorf("walk %s at generation %d: %w", key, stored.Version.Generation, err)
+	}
 	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,
-		Line: record.Line(steps, merges), Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
-		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Version: stored.Version}
+		Line: line, Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
+		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Version: stored.Version}, nil
 }
 
 // oneStepOfStep refuses a line that holds the phase step at two places: two steps of roles the
@@ -191,17 +216,13 @@ func taskStanding(w Walk) (phase.Phase, *record.Hold) {
 	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason)
 }
 
-// placePhase is the phase w's task stands at by its place on w's line (record.PhaseAt), but for a
-// step whose role the line gives no phase, a role Legion's own roles (record.BuiltinDeployment) do
-// not hold, which runs as step (plan.RunsAs), as the issue's running steps read that step
-// (record.RunningOf). So a copy of an issue read for a task at such a step stands at step, the
-// phase its running step runs as, as issuePhaseOfTasks ranks it (orderRank).
+// placePhase is the phase w's task stands at by its place on w's line (record.PhaseAt): at a step,
+// the phase its role runs as (plan.RunsAs, which record.Line reads), step for a role Legion's own
+// roles do not hold, as the issue's running steps read that step (record.RunningOf). So a copy of
+// an issue read for a task at such a step stands at step, the phase its running step runs as, as
+// issuePhaseOfTasks ranks it (orderRank).
 func (w Walk) placePhase() phase.Phase {
-	at := record.PhaseAt(w.Line, w.Place, w.State)
-	if at == "" && w.Place.Kind == record.PlaceStep && w.Place.Position >= 1 && w.Place.Position <= len(w.Steps) {
-		return plan.RunsAs(w.Steps[w.Place.Position-1].Role)
-	}
-	return at
+	return record.PhaseAt(w.Line, w.Place, w.State)
 }
 
 // issuePhaseOfTasks is the one function that derives where an issue whose run has plan rows stands
@@ -340,7 +361,7 @@ func unheld(issue record.Issue) record.Issue {
 // hold of one task release that task alone, on its scope (releaseTask): the retry (retryPhase) and
 // the start of a retro held for children (StartHeldRetro). A move of the task (moveTask) needs
 // none, since a move of a held task ends its hold (record.Store.MoveTask). So a task held with its
-// issue, as store migration 20261201175018_task_held holds the running task of each issue held at
+// issue, as store migration 20261202200000_task_held holds the running task of each issue held at
 // the upgrade, does not stay held once the issue's hold has ended.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -378,12 +399,11 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // its phase itself is checked against the store and not against the caller's copy. A run with no
 // plan rows has only its phase, and is written as given.
 func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	stored, walks, err := readWalks(ctx, e.store, tx, issue)
 	if err != nil {
 		return err
 	}
 	if stored != nil {
-		walks := walksOf(issue.Key, stored)
 		at, hold := derivedStanding(issue, walks, heldBeforeOver(walks))
 		if issue.Phase != at || at == phase.Held && (issue.Hold == nil || hold == nil || issue.Hold.From != hold.From) {
 			return writeRefusal(issue, walks)

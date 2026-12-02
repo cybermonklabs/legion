@@ -14,7 +14,7 @@ import (
 // tester reviewer acceptance:owner`, then Legion's retro and merge, so step 1 runs as planning,
 // step 2 as implementing, step 3 as testing, step 4 as reviewing and step 5 as accepting.
 var issuePhaseLine = plan.Line([]plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"},
-	{Role: "acceptance", Key: "owner"}}, record.BuiltinDeployment, true)
+	{Role: "acceptance", Key: "owner"}}, true)
 
 // standsAt is a stored walk of task id on issuePhaseLine, in state at place, held for reason where
 // it is held.

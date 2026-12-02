@@ -93,25 +93,30 @@ func (s TaskScope) StepKey() (string, int) {
 }
 
 // scopeOn is the scope of task of stored, the plan of issue's run, which the caller read and which
-// is not nil, whatever its count of tasks (scopeOfRow). False where the plan holds no such task.
-func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool) {
+// is not nil, whatever its count of tasks (scopeOfRow). False where the plan holds no such task;
+// an error where the task's line is no walk of this release (walkOfTask).
+func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool, error) {
 	row, ok := stored.TaskOf(task)
 	if !ok {
-		return TaskScope{}, false
+		return TaskScope{}, false, nil
 	}
 	merging, _ := stored.MergingTask()
-	return scopeOfRow(issue, stored, row, merging), true
+	s, err := scopeOfRow(issue, stored, row, merging)
+	return s, err == nil, err
 }
 
 // scopeOfRow is the scope of row, a task of stored, the plan of issue's run, whose task that
 // merges is merging (record.StoredPlan.MergingTask), "" for none: the task's walk (walkOfTask), and
 // the copy of issue named for the task (record.Issue.ViewTask), standing where the task stands
-// (scopeStanding).
-func scopeOfRow(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merging string) TaskScope {
-	w := walkOfTask(issue.Key, stored, row, merging)
+// (scopeStanding). A task whose line is no walk of this release is an error (walkOfTask).
+func scopeOfRow(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merging string) (TaskScope, error) {
+	w, err := walkOfTask(issue.Key, stored, row, merging)
+	if err != nil {
+		return TaskScope{}, err
+	}
 	issue.Phase, issue.Hold = scopeStanding(issue, w, stored)
 	issue.ViewTask = row.Task
-	return TaskScope{issue: issue, walk: w, plan: stored}
+	return TaskScope{issue: issue, walk: w, plan: stored}, nil
 }
 
 // scopeStanding is where the copy of issue read for w's task, of stored, stands: the task's own
@@ -187,25 +192,30 @@ func noPlanScope(issue record.Issue) TaskScope {
 
 // scopesOn is the scope of each task of stored, the plan of issue's run, in task id order
 // (scopeOfRow, on the task that merges read once, as walksOf reads it), and the one scope
-// noPlanScope makes where stored is nil.
-func scopesOn(issue record.Issue, stored *record.StoredPlan) []TaskScope {
+// noPlanScope makes where stored is nil. A plan any one of whose tasks is no walk of this release
+// is an error (walkOfTask), so a reader of every task reads none of such a plan.
+func scopesOn(issue record.Issue, stored *record.StoredPlan) ([]TaskScope, error) {
 	if stored == nil {
-		return []TaskScope{noPlanScope(issue)}
+		return []TaskScope{noPlanScope(issue)}, nil
 	}
 	merging, _ := stored.MergingTask()
 	scopes := make([]TaskScope, len(stored.Tasks))
 	for at, row := range stored.Tasks {
-		scopes[at] = scopeOfRow(issue, stored, row, merging)
+		s, err := scopeOfRow(issue, stored, row, merging)
+		if err != nil {
+			return nil, err
+		}
+		scopes[at] = s
 	}
-	return scopes
+	return scopes, nil
 }
 
 // scopeOrNoPlan is the scope of task of stored, the plan of issue's run at the generation issue
 // names, which the caller read: noPlanScope where stored is nil, whatever task is named; false
-// where the plan holds no such task.
-func scopeOrNoPlan(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool) {
+// where the plan holds no such task, and an error where the task is no walk (scopeOn).
+func scopeOrNoPlan(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool, error) {
 	if stored == nil {
-		return noPlanScope(issue), true
+		return noPlanScope(issue), true, nil
 	}
 	return scopeOn(issue, stored, task)
 }
@@ -218,7 +228,10 @@ func (e *Engine) scopeOf(ctx context.Context, tx pgx.Tx, issue record.Issue, tas
 	if err != nil {
 		return TaskScope{}, err
 	}
-	s, ok := scopeOrNoPlan(issue, stored, task)
+	s, ok, err := scopeOrNoPlan(issue, stored, task)
+	if err != nil {
+		return TaskScope{}, err
+	}
 	if !ok {
 		return s, fmt.Errorf("read %s at generation %d for task %s: its plan holds no such task", issue.Key, issue.Generation, task)
 	}
@@ -232,7 +245,7 @@ func (e *Engine) scopes(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]T
 	if err != nil {
 		return nil, err
 	}
-	return scopesOn(issue, stored), nil
+	return scopesOn(issue, stored)
 }
 
 // mergingScope is the scope of the task of issue's plan whose work is the issue's that merges
@@ -252,8 +265,12 @@ func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 // which is not nil.
 func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
 	task, ok := stored.MergingTask()
-	if s, on := scopeOn(issue, stored, task); ok && on {
-		return s, nil
+	if !ok {
+		return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
+	}
+	s, on, err := scopeOn(issue, stored, task)
+	if err != nil || on {
+		return s, err
 	}
 	return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
 }
@@ -279,8 +296,8 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 	if stored == nil {
 		return noPlanScope(issue), nil
 	}
-	if s, ok := actScopeOn(issue, stored, issue.Phase); ok {
-		return s, nil
+	if s, ok, err := actScopeOn(issue, stored, issue.Phase); err != nil || ok {
+		return s, err
 	}
 	return mergingScopeOn(issue, stored)
 }
@@ -296,8 +313,8 @@ func (e *Engine) pullRequestScope(ctx context.Context, tx pgx.Tx, issue record.I
 		return noPlanScope(issue), err
 	}
 	if task, ok := stored.TaskOfBranch(issue.Key, pr.Branch); ok {
-		if s, ok := scopeOn(issue, stored, task); ok {
-			return s, nil
+		if s, ok, err := scopeOn(issue, stored, task); err != nil || ok {
+			return s, err
 		}
 	}
 	return mergingScopeOn(issue, stored)
@@ -335,7 +352,10 @@ func (e *Engine) scopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // of one issue at two phases are two starts rather than one start of the issue's phase.
 func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.RunningStep) (TaskScope, error) {
 	issue = IssueAtStep(issue, step)
-	s, ok := scopeOrNoPlan(issue, stored, step.Task)
+	s, ok, err := scopeOrNoPlan(issue, stored, step.Task)
+	if err != nil {
+		return TaskScope{}, err
+	}
 	if !ok {
 		return TaskScope{}, fmt.Errorf("read %s at generation %d for the step of task %s: its plan holds no such task", issue.Key, issue.Generation, step.Task)
 	}
@@ -359,7 +379,11 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			return scopeOrStanding(issue, stored, step.Task)
 		}
 	}
-	for _, s := range scopesOn(issue, stored) {
+	scopes, err := scopesOn(issue, stored)
+	if err != nil {
+		return TaskScope{}, err
+	}
+	for _, s := range scopes {
 		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(s.issue.Phase) == role {
 			return s, nil
 		}
@@ -371,8 +395,8 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // and which is not nil (scopeOn), else, where the plan holds no such task, the scope of the task
 // that stands where issue stands (standingScopeOn).
 func scopeOrStanding(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, error) {
-	if s, ok := scopeOn(issue, stored, task); ok {
-		return s, nil
+	if s, ok, err := scopeOn(issue, stored, task); err != nil || ok {
+		return s, err
 	}
 	return standingScopeOn(issue, stored)
 }
@@ -426,8 +450,7 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 		return noPlanScope(issue), err == nil, err
 	}
 	if step, ok := issue.StepOfAgent(factAgent(fact.Role, fact.Claim)); ok {
-		s, ok := scopeOn(issue, stored, step.Task)
-		return s, ok, nil
+		return scopeOn(issue, stored, step.Task)
 	}
 	if token := factClaim(issue, fact.Role, fact.Claim); token != "" {
 		rows, err := e.store.Phases(ctx, tx, issue.Key)
@@ -441,12 +464,16 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 			}
 		}
 		if task != "" {
-			s, ok := scopeOn(issue, stored, task)
-			return s, ok, nil
+			return scopeOn(issue, stored, task)
 		}
 	}
-	s, err := mergingScopeOn(issue, stored)
-	return s, err == nil, nil
+	// A plan with no one task that merges reads the completion as of no step; a task that is no
+	// walk of this release is an error (scopeOn).
+	merging, merges := stored.MergingTask()
+	if !merges {
+		return TaskScope{}, false, nil
+	}
+	return scopeOn(issue, stored, merging)
 }
 
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
@@ -459,19 +486,22 @@ func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, at
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err == nil && issue.Phase == at, err
 	}
-	s, ok := actScopeOn(issue, stored, at)
-	return s, ok, nil
+	return actScopeOn(issue, stored, at)
 }
 
 // actScopeOn is actScope on stored, the plan of issue's run, which the caller read and which is
-// not nil.
-func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (TaskScope, bool) {
-	for _, s := range scopesOn(issue, stored) {
+// not nil; an error where a task of it is no walk of this release (scopesOn).
+func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (TaskScope, bool, error) {
+	scopes, err := scopesOn(issue, stored)
+	if err != nil {
+		return TaskScope{}, false, err
+	}
+	for _, s := range scopes {
 		if s.issue.Phase == at {
-			return s, true
+			return s, true, nil
 		}
 	}
-	return TaskScope{}, false
+	return TaskScope{}, false, nil
 }
 
 // backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
@@ -485,12 +515,12 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return noPlanScope(issue), err
 	}
 	if fact.Requester == claim.RoleArchitect {
-		if s, ok := actScopeOn(issue, stored, phase.Accepting); ok {
-			return s, nil
+		if s, ok, err := actScopeOn(issue, stored, phase.Accepting); err != nil || ok {
+			return s, err
 		}
 	} else if step, ok := issue.StepOfAgent(tokenAgent(fact.By)); ok {
-		if s, ok := scopeOn(issue, stored, step.Task); ok {
-			return s, nil
+		if s, ok, err := scopeOn(issue, stored, step.Task); err != nil || ok {
+			return s, err
 		}
 	}
 	return mergingScopeOn(issue, stored)
@@ -514,8 +544,12 @@ func (e *Engine) heldScopes(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		}
 		return []TaskScope{noPlanScope(issue)}, nil
 	}
+	scopes, err := scopesOn(issue, stored)
+	if err != nil {
+		return nil, err
+	}
 	var held, stopped []TaskScope
-	for _, s := range scopesOn(issue, stored) {
+	for _, s := range scopes {
 		switch {
 		case !standsHeld(s.issue):
 		case s.walk.State == record.TaskStopped:
@@ -583,8 +617,8 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	open := OpenStepsOf(issue)
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
-		if s, ok := scopeOn(issue, stored, open[at].Task); ok {
-			return s, nil
+		if s, ok, err := scopeOn(issue, stored, open[at].Task); err != nil || ok {
+			return s, err
 		}
 	}
 	return mergingScopeOn(issue, stored)
@@ -661,15 +695,23 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 	if stored == nil {
 		return "", nil, nil, fmt.Errorf("put %s at generation %d: its plan rows are gone", s.issue.Key, s.issue.Generation)
 	}
-	at, hold := tasksStandingOn(s, stored)
+	at, hold, err := tasksStandingOn(s, stored)
+	if err != nil {
+		return "", nil, nil, err
+	}
 	return at, hold, stored, nil
 }
 
 // tasksStandingOn is tasksStanding on stored, the plan of s's run, which is not nil and which the
 // caller read after its last write of a task (awaitChildren, on the plan heldWait read), so no plan
-// is read again.
-func tasksStandingOn(s TaskScope, stored *record.StoredPlan) (phase.Phase, *record.Hold) {
-	return derivedStanding(s.issue, walksOf(s.issue.Key, stored), heldBefore(s))
+// is read again. A task of it that is no walk of this release is an error (walksOf).
+func tasksStandingOn(s TaskScope, stored *record.StoredPlan) (phase.Phase, *record.Hold, error) {
+	walks, err := walksOf(s.issue.Key, stored)
+	if err != nil {
+		return "", nil, err
+	}
+	at, hold := derivedStanding(s.issue, walks, heldBefore(s))
+	return at, hold, nil
 }
 
 // derivedStanding is where an issue standing as issue stands for its tasks, the walk of each

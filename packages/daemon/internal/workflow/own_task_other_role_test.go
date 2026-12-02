@@ -69,7 +69,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 		seedPR(t, pool, pr)
 		if ask == nil {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutConflictNotice(t.Context(), tx, root.Key, otherRoleNotice(t, at, row.head))
+				return record.NewStore().PutConflictNotice(t.Context(), tx, root.Key, row.number, otherRoleNotice(t, at, row.head))
 			})
 		}
 	}

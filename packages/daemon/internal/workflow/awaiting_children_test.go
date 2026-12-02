@@ -829,7 +829,11 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue := record.Issue{Key: cwParent, Phase: phase.AwaitingChildren, ChildrenWait: &record.ChildrenWait{Start: tc.start}}
-			got, hold := derivedStanding(issue, walksOf(cwParent, tc.stored), false)
+			walks, err := walksOf(cwParent, tc.stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, hold := derivedStanding(issue, walks, false)
 			if got != tc.want || (hold != nil) != (tc.want == phase.Held) {
 				t.Fatalf("a wait holding %s stands in %s (hold %+v), want %s", tc.start, got, hold, tc.want)
 			}
@@ -870,11 +874,19 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			for _, s := range scopesOn(issue, tc.stored) {
+			scopes, err := scopesOn(issue, tc.stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			walks, err := walksOf(cwParent, tc.stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range scopes {
 				if s.issue.Phase != tc.want[s.Task()] {
 					t.Errorf("the copy of %s read for task %s stands in %s, want %s", cwParent, s.Task(), s.issue.Phase, tc.want[s.Task()])
 				}
-				if got, hold := derivedStanding(s.issue, walksOf(cwParent, tc.stored), false); got != phase.AwaitingChildren || hold != nil {
+				if got, hold := derivedStanding(s.issue, walks, false); got != phase.AwaitingChildren || hold != nil {
 					t.Errorf("a write of %s through the copy read for task %s stands in %s (hold %+v), want awaiting_children", cwParent, s.Task(), got, hold)
 				}
 			}

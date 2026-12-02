@@ -112,7 +112,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	for _, id := range ready {
-		s, ok := scopeOn(written, stored, id)
+		s, ok, err := scopeOn(written, stored, id)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
 		}
@@ -147,9 +150,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		written, stored = moved, s.plan
-		// The role of the task's first step, read on the walk arrive moved (Walk.endingRole): at
-		// step, the role the step names, a role the deployment defines.
-		role := s.walk.endingRole(steps[0])
+		role := phase.RoleFor(steps[0])
 		if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 			return err
 		}

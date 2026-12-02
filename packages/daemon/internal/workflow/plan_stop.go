@@ -216,7 +216,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	target, onPlan := scopeOrNoPlan(*issue, stored, fact.Task)
+	target, onPlan, err := scopeOrNoPlan(*issue, stored, fact.Task)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	if !onPlan {
 		var tasks []string
 		for _, task := range stored.Tasks {
