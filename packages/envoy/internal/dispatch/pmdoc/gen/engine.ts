@@ -12,9 +12,7 @@ export function createEngine(readOnly = false) {
   const blockSchema = JSON.parse(
     readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
   );
-  return readOnly
-    ? createHeadlessProof({ blockSchema, readOnly: true })
-    : createHeadlessProof({ blockSchema });
+  return createHeadlessProof({ blockSchema, readOnly });
 }
 
 export async function createMarkdownReader(readOnly = false) {

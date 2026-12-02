@@ -51,8 +51,13 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ]),
     # differential.sh builds a pmdoc test binary at each revision with the same command.
     pinned_step("envoy-go-build", PMDOC_DIFF_STEP, PMDOC, "\n".join([
-        f"base=$(../../../../../{EDITED_MIGRATIONS_BASE})",
-        'bash gen/differential.sh --base "$base" --out "$RUNNER_TEMP/pmdoc-differential"',
+        'if ! bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential"; then',
+        '  report="$RUNNER_TEMP/pmdoc-differential/report.jsonl"',
+        '  if [ -f "$report" ]; then',
+        '    head -n 50 "$report"',
+        '  fi',
+        '  exit 1',
+        'fi',
     ]), [
         (PMDOC, ["."], "differential.sh's GOWORK=off go test -c . at the base and head",
          {"env": {"GOWORK": "off"}}),
@@ -87,7 +92,6 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
      "/api/v1 one"),
     (CONTRACTS_SRC, "packages/contracts/scripts/gen-go.ts's imports of ../src/*; "
                     f"{at('envoy-go-build', PMDOC_DIFF_STEP)}: the editor's sources import @legion/contracts"),
-    (f"{PMDOC}/gen/differential.sh", f"{at('envoy-go-build', PMDOC_DIFF_STEP)} runs it"),
     (f"{PMDOC}/gen/**", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)} runs gen.ts --check, and "
                        f"{at('envoy-go-build', PMDOC_DIFF_STEP)} runs differential.ts through differential.sh; "
                        "both use engine.ts"),
@@ -96,7 +100,7 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     (f"{PMDOC}/schema/blocks.json", f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and "
                                    f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)}: gen/engine.ts reads the block schema"),
     ("packages/proof-editor/src/**", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)} and "
-                                    f"{at('envoy-go-build', PMDOC_DIFF_STEP)}: gen.ts and gen/engine.ts import "
+                                    f"{at('envoy-go-build', PMDOC_DIFF_STEP)}: gen/engine.ts imports "
                                     "@legion/proof-editor and its headless entry point"),
     # The web app's display-tree fixture, whose content the fixture step's --check compares the
     # trees it builds with, and whose existence the other test of WEB_FIXTURE_TESTS,
@@ -132,10 +136,9 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
      f"{at('envoy-go-build', './.github/actions/architecture-check')} and "
      f"{at('envoy-go-build', './.github/actions/spec-check')}: "
      "`.github/actions/architecture-check/check.sh#build()` and `.github/actions/spec-check/check.sh#build()` run it"),
-    (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)} and "
-                             f"{at('envoy-go-build', PMDOC_DIFF_STEP)} run it for the base they compare with"),
+    (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)} runs it for the base it compares with"),
     (".github/scripts/fetch-depth-if-shallow.sh",
-     f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)} and {at('envoy-go-build', PMDOC_DIFF_STEP)}: "
+     f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)}: "
      "edited-migrations-base.sh fetches the base through it"),
     # The step judges the action's default path, .dispatch/spec, which holds no file on main;
     # the read names .dispatch whole because a read that matches no file is refused, and the

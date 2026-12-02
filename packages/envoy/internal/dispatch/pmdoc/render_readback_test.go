@@ -694,8 +694,8 @@ func TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem(t *testing.T) {
 
 // Go decodes a named reference from HTML's table and the engine from the `character-entities`
 // package, so a name one knows and the other does not would read in the agent's copy as written
-// and in the editor as its character. Every name the engine itself loads (gen/entity-names.ts) is
-// read as a paragraph of its own, and Go must read it as the engine does, which decodes each.
+// and in the editor as its character. gen/engine.ts's entityNames supplies the names through
+// testdata/engine-answers.json. Go must read each name in its own paragraph as the engine does.
 func TestEveryNameTheEngineKnowsReadsAsTheEngineReadsIt(t *testing.T) {
 	t.Parallel()
 	names := engineEntityNames(t)

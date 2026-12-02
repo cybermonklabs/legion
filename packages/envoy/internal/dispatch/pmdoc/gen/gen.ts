@@ -1,36 +1,35 @@
 // Regenerate fixtures.json, splices.json, typed-fence-lines.json, testdata/engine-answers.json
 // and schema/editor-node-names.json from the browser editor's engine.
-// With --check, compare the fixtures without writing them. With --asks, take the engine inputs
-// from the given JSONL file instead of testdata/engine-answers.json. Run `bash gen/engine-answers.sh`
-// from pmdoc to record new inputs and regenerate the answers.
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+// With --check, compare the fixtures without writing them. With --questions, take the engine
+// inputs from the given JSONL file instead of testdata/engine-answers.json.
+// Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
 import { setBlockIdGenerator } from "@legion/proof-editor";
-import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import { createMarkdownReader, decodeUpdate, editUpdate, entityNames } from "./engine.ts";
+import { parseScriptArgs } from "./args.ts";
+import {
+  createEngine,
+  createMarkdownReader,
+  decodeUpdate,
+  editUpdate,
+  entityNames,
+} from "./engine.ts";
 
-const usage = "usage: bun gen.ts [--check | --asks <file>]";
-let check: boolean;
-let asksPath: string | undefined;
-try {
-  const { values } = parseArgs({
-    args: process.argv.slice(2),
-    options: { check: { type: "boolean", default: false }, asks: { type: "string" } },
-    strict: true,
-    allowPositionals: false,
-  });
-  check = values.check;
-  asksPath = values.asks;
-  if (check && asksPath !== undefined) throw new Error("--asks cannot be used with --check");
-} catch (error) {
-  console.error(`${(error as Error).message}\n${usage}`);
+const usage = "usage: bun gen.ts [--check | --questions <file>]";
+const {
+  values: { check, questions: questionsPath },
+} = parseScriptArgs(usage, {
+  options: { check: { type: "boolean", default: false }, questions: { type: "string" } },
+  allowPositionals: false,
+});
+if (check && questionsPath !== undefined) {
+  console.error(`--questions cannot be used with --check\n${usage}`);
   process.exit(2);
 }
 
@@ -38,7 +37,6 @@ const here = import.meta.dir;
 const corpus = join(here, "..", "testdata", "corpus");
 const out = join(here, "..", "testdata", "fixtures.json");
 const spliceOut = join(here, "..", "testdata", "splices.json");
-const blockSchema = JSON.parse(readFileSync(join(here, "..", "schema", "blocks.json"), "utf8"));
 
 // One happy-dom document draws every file's reading: `readDocument` serializes into the document
 // it is given, and a window per corpus file would buy nothing. It is also the global one, because
@@ -54,7 +52,7 @@ for (const file of readdirSync(corpus)
   .sort()) {
   let blockNumber = 0;
   setBlockIdGenerator(() => `b-${String(++blockNumber).padStart(6, "0")}`);
-  const engine = await createHeadlessProof({ blockSchema });
+  const engine = await createEngine();
   const markdown = readFileSync(join(corpus, file), "utf8");
   const doc = engine.parseMarkdown(markdown);
   const ydoc = new Y.Doc();
@@ -72,7 +70,7 @@ for (const file of readdirSync(corpus)
 
 let spliceBlockNumber = 0;
 setBlockIdGenerator(() => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
-const engine = await createHeadlessProof({ blockSchema });
+const engine = await createEngine();
 
 // These are browser-oracle replaceRange cases. A single paragraph replacement
 // is sliced open to model Splice's inline paragraph replacement contract.
@@ -544,20 +542,27 @@ const nextEditorNames = `${JSON.stringify(
   2
 )}\n`;
 
-type EngineAsk = { kind: string; input: string };
+type EngineQuestion = { kind: string; input: string };
 const answersOut = join(here, "..", "testdata", "engine-answers.json");
-const currentAnswers = existsSync(answersOut) ? readFileSync(answersOut, "utf8") : undefined;
-let asks: EngineAsk[];
+let currentAnswers: string | undefined;
 try {
-  asks =
-    asksPath === undefined
+  currentAnswers = readFileSync(answersOut, "utf8");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+}
+let questions: EngineQuestion[];
+try {
+  questions =
+    questionsPath === undefined
       ? JSON.parse(currentAnswers ?? "[]")
-      : readFileSync(asksPath, "utf8")
+      : readFileSync(questionsPath, "utf8")
           .split("\n")
           .filter((line) => line.trim())
           .map((line) => JSON.parse(line));
 } catch (error) {
-  throw new Error(`could not read engine inputs from ${asksPath ?? answersOut}`, { cause: error });
+  throw new Error(`could not read engine inputs from ${questionsPath ?? answersOut}`, {
+    cause: error,
+  });
 }
 
 // The splice and fence oracles are done with their shared counter. Engine answers use a
@@ -573,13 +578,13 @@ const answerers = {
   "entity-names": { inputs: new Set([""]), run: () => names },
   markdown: { inputs: new Set<string>(), run: readMarkdown },
 };
-for (const { kind, input } of asks) {
+for (const { kind, input } of questions) {
   if (
     !Object.hasOwn(answerers, kind) ||
     typeof input !== "string" ||
     (kind === "entity-names" && input !== "")
   ) {
-    throw new Error(`invalid engine ask: ${JSON.stringify({ kind, input })}`);
+    throw new Error(`invalid engine question: ${JSON.stringify({ kind, input })}`);
   }
   answerers[kind as keyof typeof answerers].inputs.add(input);
 }

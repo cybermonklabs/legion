@@ -769,6 +769,8 @@ The three jobs whose tag steps lean on this job's untagged run of ./cmd/dispatch
 and ./cmd/cipherd: each runs only what its tag adds, so a change that starts one
 must start this job too (check-ci-filters.sh's rule 15).
 
+## envoy_go: No job of envoy-go installs Bun
+
 No job of envoy-go installs Bun. pmdoc's Go tests, the only ones of its packages that ran the
 browser editor, read its answers from testdata/engine-answers.json, which envoy-go-build checks.
 
@@ -791,7 +793,7 @@ The job installs Bun and the workspace for the generated Go contracts check, "Ch
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
 reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's
-read-only engine. It uses the base from the edited-migrations check and fails the job if any
+read-only engine. It takes the edited-migrations step's base output and fails the job if any
 `GATE` count is above zero. The filter includes the differential script, generator, Go test
 closure, corpus, editor and contracts sources, and Bun install inputs.
 

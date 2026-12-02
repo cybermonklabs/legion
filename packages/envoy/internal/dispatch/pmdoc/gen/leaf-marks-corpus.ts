@@ -46,20 +46,10 @@
 // need a line prefix on the second line or cannot hold a line ending at all. No form holds a `|`,
 // so no table cell needs an escape.
 import { writeFileSync } from "node:fs";
-import { parseArgs } from "node:util";
+import { parseScriptArgs } from "./args.ts";
 
 const usage = "usage: bun leaf-marks-corpus.ts <out.jsonl>";
-let positionals: string[];
-try {
-  ({ positionals } = parseArgs({
-    args: process.argv.slice(2),
-    strict: true,
-    allowPositionals: true,
-  }));
-} catch (error) {
-  console.error(`${(error as Error).message}\n${usage}`);
-  process.exit(2);
-}
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
 const [output] = positionals;
 if (!output) {
   console.error(usage);

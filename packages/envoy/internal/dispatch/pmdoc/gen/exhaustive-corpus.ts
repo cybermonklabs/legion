@@ -11,20 +11,10 @@
 // file is written a chunk of lines at a time, so a long corpus is never held whole. The same
 // arguments write the same file.
 import { closeSync, openSync, writeSync } from "node:fs";
-import { parseArgs } from "node:util";
+import { parseScriptArgs } from "./args.ts";
 
 const usage = "usage: bun exhaustive-corpus.ts <out.jsonl> <max length> <alphabet...>";
-let positionals: string[];
-try {
-  ({ positionals } = parseArgs({
-    args: process.argv.slice(2),
-    strict: true,
-    allowPositionals: true,
-  }));
-} catch (error) {
-  console.error(`${(error as Error).message}\n${usage}`);
-  process.exit(2);
-}
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
 const [output, maxArgument, ...alphabet] = positionals;
 const max = Number(maxArgument);
 if (

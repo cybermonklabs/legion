@@ -15,7 +15,7 @@
 // name. That is what the cross-reader gate holds Go's display read against.
 import { closeSync, openSync, readSync, writeSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { parseArgs } from "node:util";
+import { parseScriptArgs } from "./args.ts";
 import { createMarkdownReader } from "./engine.ts";
 
 /**
@@ -51,21 +51,11 @@ function* lines(path: string): Generator<string> {
 }
 
 const usage = "usage: bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...";
-let positionals: string[];
-let readOnly: boolean;
-try {
-  const parsed = parseArgs({
-    args: process.argv.slice(2),
-    options: { "read-only": { type: "boolean", default: false } },
-    strict: true,
-    allowPositionals: true,
-  });
-  positionals = parsed.positionals;
-  readOnly = parsed.values["read-only"];
-} catch (error) {
-  console.error(`${(error as Error).message}\n${usage}`);
-  process.exit(2);
-}
+const { positionals, values } = parseScriptArgs(usage, {
+  options: { "read-only": { type: "boolean", default: false } },
+  allowPositionals: true,
+});
+const readOnly = values["read-only"];
 const [input, output, ...fields] = positionals;
 if (!input || !output || fields.length === 0) {
   console.error(usage);

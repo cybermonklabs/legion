@@ -6,21 +6,11 @@
 //
 // Writes one name per line, without its `&` and `;`, in the engine's order.
 import { writeFileSync } from "node:fs";
-import { parseArgs } from "node:util";
+import { parseScriptArgs } from "./args.ts";
 import { entityNames } from "./engine.ts";
 
 const usage = "usage: bun entity-names.ts <out.txt>";
-let positionals: string[];
-try {
-  ({ positionals } = parseArgs({
-    args: process.argv.slice(2),
-    strict: true,
-    allowPositionals: true,
-  }));
-} catch (error) {
-  console.error(`${(error as Error).message}\n${usage}`);
-  process.exit(2);
-}
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
 const [output] = positionals;
 if (!output) {
   console.error(usage);

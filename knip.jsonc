@@ -204,8 +204,9 @@
     },
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
-        // ../update_test.go runs decode.ts and edit-blocks.ts, ../render_readback_test.go runs
-        // entity-names.ts, and differential.sh runs differential.ts.
+        // decode.ts, edit-blocks.ts and entity-names.ts are hand-run tools over engine.ts.
+        // gen.ts writes their answers to testdata/engine-answers.json; no test runs these tools.
+        // differential.sh runs differential.ts.
         "decode.ts",
         "edit-blocks.ts",
         "entity-names.ts",

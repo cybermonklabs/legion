@@ -22,20 +22,10 @@
 // picked with the high bits of a linear congruential generator, since its low bits cycle with
 // period 16. The same arguments write the same file.
 import { writeFileSync } from "node:fs";
-import { parseArgs } from "node:util";
+import { parseScriptArgs } from "./args.ts";
 
 const usage = "usage: bun indented-code-corpus.ts <out.jsonl> [count]";
-let positionals: string[];
-try {
-  ({ positionals } = parseArgs({
-    args: process.argv.slice(2),
-    strict: true,
-    allowPositionals: true,
-  }));
-} catch (error) {
-  console.error(`${(error as Error).message}\n${usage}`);
-  process.exit(2);
-}
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
 const [output, countArgument] = positionals;
 if (!output) {
   console.error(usage);
