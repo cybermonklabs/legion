@@ -7,19 +7,19 @@ package textcheck
 import "testing"
 
 // The way back of the release that ends a branch row GitHub refuses for good stands in two files:
-// the header of store migration 20261130081103_branch_refusals, which ships the block with the
+// the header of store migration 20261201223439_branch_refusals, which ships the block with the
 // migration, and a fenced block of docs/kubernetes.md, under "Rolling back the release that ends a
 // branch row GitHub refuses for good", which is where an operator reads it at a rollback. This test
 // holds the guide's block to the header's, as the merged-new-work way back is held
 // (merged_new_work_way_back_doc_test.go).
 const (
 	// branchRefusalsVersion is the migration whose header carries the block.
-	branchRefusalsVersion = 20261130081103
+	branchRefusalsVersion = 20261201223439
 	// branchRefusalsWayBackSection is the heading of the guide's section that gives the way back.
 	branchRefusalsWayBackSection = "Rolling back the release that ends a branch row GitHub refuses for good"
 	// branchRefusalsWayBackMark is the line that deletes the migration's version row, which no other
 	// rollback's block carries.
-	branchRefusalsWayBackMark = "delete from schema_version where version = 20261130081103;"
+	branchRefusalsWayBackMark = "delete from schema_version where version = 20261201223439;"
 )
 
 // The guide's way back of the release that ends a branch row GitHub refuses for good is the block

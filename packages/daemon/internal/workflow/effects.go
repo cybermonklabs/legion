@@ -185,24 +185,17 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // PhaseWorkerOwedTurn is whether role's worker of issue's phase is still owed a turn, the half of
 // a silence only the store can answer: false for a phase its terminating fact has met
 // (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (the
-// phase row's CompletedAt, which the next phase's start clears in clearHandoff). It answers the
-// role's phase row too, an empty row naming the issue and role where the record holds none, so
-// the silence repair reads it once.
+// phase row's CompletedAt, which the next phase's start clears in clearHandoff). The row is the
+// role's row now (phaseRowIn). It answers that row too, an empty row naming the issue and role
+// where the record holds none, so the silence repair reads it once.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, bool, error) {
 	finished, err := PhaseFinished(ctx, store, tx, issue)
 	if err != nil || finished {
 		return record.PhaseRow{}, false, err
 	}
-	rows, err := store.Phases(ctx, tx, issue.Key)
+	row, err := phaseRowIn(ctx, store, tx, issue.Key, role)
 	if err != nil {
 		return record.PhaseRow{}, false, err
-	}
-	row := record.PhaseRow{Issue: issue.Key, Role: role}
-	for _, r := range rows {
-		if r.Role == role {
-			row = r
-			break
-		}
 	}
 	return row, row.CompletedAt.IsZero(), nil
 }
@@ -1152,11 +1145,12 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // return out of awaiting_children (ReturnFromChildren), which asks for the phase's work to be done
 // again now that the children's work is in, so a completion from before the wait is refused at
 // the same head, and the restart of a stopped task at its first step (restartTask). Its one reader
-// is the completion route's entry fence, which takes a completion of an earlier entry at the head
-// the record holds and refuses it whatever head it names when the entry standing now was raised by
-// a move back, since such an entry asks for the phase's work to be done again
-// (record.PhaseRow.EntryMovedBack, api/handoff.go). It is written here rather than counted
-// anywhere (record.PhaseRow.EntryMovedBack says why no count answers it).
+// is the entry fence (intake.EntryFence), which the completion route judges and the workflow's
+// handoff judges again under the fact's lock: it takes a completion of an earlier entry at the
+// head the record holds and refuses it whatever head it names when the entry standing now was
+// raised by a move back, since such an entry asks for the phase's work to be done again
+// (record.PhaseRow.EntryMovedBack). It is written here rather than counted anywhere
+// (record.PhaseRow.EntryMovedBack says why no count answers it).
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
 // move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
@@ -1264,7 +1258,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 // of which are a phase worker's. The rule it is held to is enter's own, which is why it is one
 // call and not a second implementation: it is made in the transaction that writes that start. The
 // entry is raised by no move back (record.PhaseRow.EntryMovedBack): that mark's one reader is the
-// completion route's entry fence, and the architect completes nothing there.
+// entry fence (intake.EntryFence), and the architect completes nothing there.
 func (e *Engine) EnterArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, task string, awaiting *record.Awaiting) (int64, error) {
 	entry, _, err := e.enter(ctx, tx, root, nil, claim.RoleArchitect, task, "", false, awaiting)
 	return entry, err

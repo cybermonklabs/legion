@@ -11,8 +11,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // Canonical policy for the listener's durable consumer. DeliverSubject is
@@ -208,7 +210,7 @@ const (
 	durableBindLogEvery = 30 * time.Second
 )
 
-// durableBind is how many attempts a bind took and how long it waited.
+// durableBind is how many attempts a bind took and how long it waited, read on its clock.
 type durableBind struct {
 	attempts int
 	waited   time.Duration
@@ -220,9 +222,11 @@ type durableBind struct {
 // bind (bus.ErrPublishDenied, returned as is: the grant refuses it again however often it is
 // sent, so waiting out deadline would only delay the start's end), deadline passes
 // (errListenerDurableBindExhausted, wrapping the last failure), or ctx ends (ctx.Err()). It logs
-// the first failure and then one every durableBindLogEvery, and the bind itself.
-func bindListenerDurable(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
-	start := time.Now()
+// the first failure and then one every durableBindLogEvery, and the bind itself. Its retry waits,
+// its deadline and its record of how long it waited (durableBind.waited) run on clk: the real
+// clock in main.go, and a clocktest.Fake a test moves past each wait rather than waiting it out.
+func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
+	start := clk.Now()
 	var bind durableBind
 	bound := func(autoResubscribe bool) (durableBind, error) {
 		logger.Info("durable bound",
@@ -235,12 +239,12 @@ func bindListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 	var logged time.Time
 	for {
 		if err := ctx.Err(); err != nil {
-			bind.waited = time.Since(start)
+			bind.waited = clk.Now().Sub(start)
 			return bind, err
 		}
 		bind.attempts++
 		_, err := startListenerSubscription(client, consumer, handler)
-		bind.waited = time.Since(start)
+		bind.waited = clk.Now().Sub(start)
 		if err == nil {
 			return bound(false)
 		}
@@ -251,8 +255,8 @@ func bindListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 			return bind, fmt.Errorf("%w after %d attempts in %s: %w", errListenerDurableBindExhausted, bind.attempts, bind.waited.Round(time.Millisecond), err)
 		}
 		wait := min(interval, deadline-bind.waited)
-		if logged.IsZero() || time.Since(logged) >= durableBindLogEvery {
-			logged = time.Now()
+		if logged.IsZero() || clk.Now().Sub(logged) >= durableBindLogEvery {
+			logged = clk.Now()
 			logger.Warn("subscribe failed, retrying",
 				slog.String("error", err.Error()),
 				slog.Int("attempt", bind.attempts),
@@ -260,8 +264,8 @@ func bindListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 				slog.String("deadline", deadline.String()),
 			)
 		}
-		if err := waitUnlessDone(ctx, wait); err != nil {
-			bind.waited = time.Since(start)
+		if err := clk.Sleep(ctx, wait); err != nil {
+			bind.waited = clk.Now().Sub(start)
 			return bind, err
 		}
 		// A reconnect during the wait re-subscribes the subscription the failed attempt registered
@@ -270,7 +274,7 @@ func bindListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 		// handle with a bind racing the server's release of it, which can be refused with "consumer
 		// is already bound to a subscription".
 		if client.SubOK() {
-			bind.waited = time.Since(start)
+			bind.waited = clk.Now().Sub(start)
 			return bound(true)
 		}
 	}
@@ -317,7 +321,7 @@ const durableProbeConfirm = 250 * time.Millisecond
 // probe failure than an unclassified error is.
 func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
 	for read := range 2 {
-		if read > 0 && waitUnlessDone(ctx, durableProbeConfirm) != nil {
+		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
 		info, err := client.JS().ConsumerInfo(bus.Stream, consumer, nats.Context(ctx))
@@ -353,18 +357,21 @@ const (
 // errDurableUnbound, naming how long it waited, once deadline passes, and a read the connection's
 // grant refuses (bus.ErrPublishDenied) at once, since no later read gets past it. Each read runs
 // under ctx and ends no later than deadline, so neither a cancellation nor the deadline waits on
-// a read the server has not answered.
-func awaitDurableBound(ctx context.Context, client *bus.Client, consumer string, interval, deadline time.Duration) error {
-	start := time.Now()
+// a read the server has not answered. Its waits, its deadline and the bound on each read run on
+// clk, the real clock in main.go and a clocktest.Fake a test moves.
+func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, interval, deadline time.Duration) error {
+	start := clk.Now()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		waited := time.Since(start)
+		waited := clk.Now().Sub(start)
 		if waited >= deadline {
 			return fmt.Errorf("durable %s %w after %s", consumer, errDurableUnbound, waited.Round(time.Millisecond))
 		}
-		readCtx, cancel := context.WithTimeout(ctx, deadline-waited)
+		// The read's bound is on clk and shown to nats.go as a deadline it can read: on the real
+		// clock it is the read context's own deadline (clock.WithShownTimeout).
+		readCtx, cancel := clock.WithShownTimeout(clk, ctx, deadline-waited)
 		info, err := client.JS().ConsumerInfo(bus.Stream, consumer, nats.Context(readCtx))
 		cancel()
 		if errors.Is(err, bus.ErrPublishDenied) {
@@ -373,23 +380,9 @@ func awaitDurableBound(ctx context.Context, client *bus.Client, consumer string,
 		if err == nil && !durableUnbound(info, client) {
 			return nil
 		}
-		if err := waitUnlessDone(ctx, min(interval, deadline-time.Since(start))); err != nil {
+		if err := clk.Sleep(ctx, min(interval, deadline-clk.Now().Sub(start))); err != nil {
 			return err
 		}
-	}
-}
-
-// waitUnlessDone waits d out and reports nil, or returns ctx.Err() when ctx ended first. Both the
-// bind retry and the bound wait sleep this way, so neither holds a shutdown waiting for a timer
-// the cancellation cannot cut.
-func waitUnlessDone(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
 }
 
@@ -401,8 +394,13 @@ func waitUnlessDone(ctx context.Context, d time.Duration) error {
 // interest of this machine (the registry's subject index) whose session's consumer does not hold
 // it (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's start is in
 // no consumer, and fanoutDelivery in cmd/listener/delivery.go decides it); with none, the fan-out
-// would deliver it to nobody and report nothing. An interest that matches subject only through a
-// topic its session's consumer filter leaves out is no recipient at all, an earlier build's row,
+// would deliver it to nobody and report nothing. On a listener that is not an edge, a subject
+// also needs it when a stopped row (store.Registry.AnyStopped), or an interest of this machine
+// whose session is gone, follows it and is owed a wake (followedWakeOwed). The fan-out reports
+// that wake (reportFollowedWakes). A subject that reaches a private subject for that follower
+// or whose wake is already stored for the interval needs no decode for that wake. An
+// interest that matches subject only through a topic its session's consumer filter leaves out is
+// no recipient at all, an earlier build's row,
 // and is skipped with its WARN line (skipLeftOutInterest): were it read as a consumer that holds
 // the message, the message would be acknowledged here, before the fan-out could see it, with no
 // word.
@@ -413,7 +411,25 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject))
 	}
+	var interval time.Time
+	var overlapsPrivate bool
+	wakeOwed := func(sessionID string) bool {
+		if interval.IsZero() {
+			interval = cfg.now().Truncate(followedWakeInterval)
+			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
+		}
+		key := followedWakeKey{session: sessionID, subject: subject}
+		return followedWakeOwed(cfg, interval, key, overlapsPrivate)
+	}
+	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
+		return true, 0
+	}
 	for _, interest := range cfg.registry.Match(cfg.machineID, subject) {
+		if cfg.edge == nil {
+			if _, state := cfg.sessions.Lookup(interest.SessionID); state == session.Gone && wakeOwed(interest.SessionID) {
+				return true, 0
+			}
+		}
 		if skipLeftOutInterest(cfg.logger, interest, subject) {
 			continue
 		}
