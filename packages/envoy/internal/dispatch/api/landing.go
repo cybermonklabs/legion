@@ -303,6 +303,10 @@ type landingDocumentPage struct {
 	Subscribers []subscriber `json:"subscribers"`
 	// Comments is GET /api/v1/artifacts/{id}/comments.
 	Comments []shapedComment `json:"comments"`
+	// References is GET /api/v1/references?to=<the document's address>, with no kind and no
+	// since: the Referenced by panel's read, at the address the page writes for the document
+	// (artifactReference).
+	References *graphReferencesRead `json:"references"`
 }
 
 // landingRequest is one landing as its query asks for it: the page, and the parameters that page
@@ -761,6 +765,16 @@ func (s *server) landingInboxPage(ctx context.Context, caller model.Actor, trees
 // reader for the page, so the three are one read of the stored trees. The subscribers, which the
 // listener answers, are read beside the database parts (landingServicePart), started here rather
 // than with the shell's because they name the document this reads first.
+//
+// The references are the Referenced by panel's read, and the page names the documents its rows
+// cite only once that read has answered, so a page that read it for itself would read those
+// names a wave later. The panel reads the address the page writes for the document it draws
+// (buildDispatchReference(documentRoute(artifact)) in web/src/features/refs/routes.ts), which
+// artifactReference writes from the same row by the same rule (refs.ArtifactRef): a project
+// document's `dispatch://<project>/artifact/<slug>`, the only kind of document a project's slug
+// names (loadArtifactByDocumentReference reads ref_key `<project>/<slug>`, or a project document
+// by its filename). The read is the references route's own (loadReferences) over a reader of its
+// own, as that route shapes its answer.
 func (s *server) landingDocumentPage(ctx context.Context, caller model.Actor, project, slug string, kept, trees bool) *landingDocumentPage {
 	page := &landingDocumentPage{}
 
@@ -795,6 +809,16 @@ func (s *server) landingDocumentPage(ctx context.Context, caller model.Actor, pr
 	comments, err := s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, documentOwner(artifact.ID), "")
 	page.Comments = shapedComments(landingPart(ctx, "document.comments", comments, err), reader)
 	reader.resolve()
+
+	// The caller is a person (getLanding's actingPerson), and human decides nothing a part
+	// carries: only the first lines the refusal of an ambiguous prefix lists, and a refusal
+	// leaves the part null.
+	var references graphReferencesRead
+	query, ref, unknownKinds, err := referencesQueryFor(artifactReference(artifact), "", "", s.deps.Origins)
+	if err == nil {
+		references, err = s.loadReferences(ctx, caller, query, ref, unknownKinds, true, trees)
+	}
+	page.References = landingPart(ctx, "document.references", &references, err)
 	page.Subscribers = subscribers.wait()
 	return page
 }

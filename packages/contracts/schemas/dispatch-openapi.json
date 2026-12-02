@@ -27469,6 +27469,16 @@
               "null"
             ]
           },
+          "references": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphReferences"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "subscribers": {
             "items": {
               "$ref": "#/components/schemas/Subscriber"
@@ -27495,7 +27505,8 @@
           "blocks",
           "asks",
           "subscribers",
-          "comments"
+          "comments",
+          "references"
         ],
         "type": "object"
       },

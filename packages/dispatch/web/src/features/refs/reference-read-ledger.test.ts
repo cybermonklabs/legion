@@ -14,6 +14,7 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { referencesQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactText,
@@ -34,7 +35,6 @@ import {
   commentQuery,
   issueSummaryQuery,
   prefetchReference,
-  referencesQuery,
   useReferenceTarget,
 } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";

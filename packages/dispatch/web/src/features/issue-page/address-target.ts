@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useNavigate } from "react-router-dom";
 
 import { ambiguousItems } from "../../api/client";
+import { referencesQuery } from "../../api/queries";
 import type { Ask, Comment, IssueDetails, MessageRead } from "../../api/types";
 import {
   type ItemLanding,
@@ -13,7 +14,7 @@ import {
   useItemLanding,
 } from "../issue/useItemLanding";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, referencesQuery } from "../refs/reference-target";
+import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { prefixReference } from "../refs/text-references";
 import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";

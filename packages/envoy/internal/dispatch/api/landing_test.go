@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -266,7 +267,9 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 // Every other page of the landing answers its own member and leaves the issue's null, and each
 // member carries what that page's own routes answer. The fake listener holds one session's
 // interest in every Dispatch topic, so the document page's subscribers are a list of one on both
-// sides rather than the 503 a deployment with no listener gives.
+// sides rather than the 503 a deployment with no listener gives. A second document's block cites
+// the document, so its references carry that mention with its excerpt on both sides rather than
+// the empty list of a document nothing cites.
 func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing.T) {
 	t.Parallel()
 	listenerURL, _ := newFakeListener(t,
@@ -282,6 +285,10 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 	if document.ID == "" {
 		t.Fatalf("the project document has no id: %+v", document)
 	}
+	// The address the document page's Referenced by panel reads (documentRoute in
+	// web/src/features/refs/routes.ts).
+	reference := "dispatch://LAND/artifact/" + document.Slug
+	createProjectDocument(t, handler, "LAND", "notes.md", "# Notes\n\nThe rollout is written in "+reference+".\n")
 	// pageOf reads the landing at target and answers its page's members, and fails unless the
 	// landing left the issue's member null.
 	pageOf := func(target, page string) map[string]json.RawMessage {
@@ -325,12 +332,24 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 		{"page.document.asks", page["asks"], "/api/v1/artifacts/" + document.ID + "/asks?state=all"},
 		{"page.document.comments", page["comments"], "/api/v1/artifacts/" + document.ID + "/comments"},
 		{"page.document.subscribers", page["subscribers"], "/api/v1/artifacts/" + document.ID + "/subscribers"},
+		{"page.document.references", page["references"], "/api/v1/references?" + url.Values{"to": {reference}}.Encode()},
 	} {
 		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 	}
 	var subscribers []subscriber
 	if err := json.Unmarshal(page["subscribers"], &subscribers); err != nil || len(subscribers) != 1 {
 		t.Errorf("page.document.subscribers = %s (%v), want the one session the listener holds an interest for", page["subscribers"], err)
+	}
+	// The references carry notes.md's mention with its excerpt, or the row above compares nothing.
+	var references graphReferencesRead
+	if err := json.Unmarshal(page["references"], &references); err != nil {
+		t.Fatalf("decode the landing's page.document.references %s: %v", page["references"], err)
+	}
+	if references.Node.ID != document.ID || !slices.ContainsFunc(references.Edges, func(edge graphEdgeRead) bool {
+		return edge.Kind == "mentions" && edge.Excerpt != nil && strings.Contains(edge.Excerpt.Text, reference)
+	}) {
+		t.Errorf("page.document.references = %s, want the document %s and notes.md's mention of it with its excerpt",
+			page["references"], document.ID)
 	}
 }
 
@@ -870,9 +889,9 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 		null []string
 	}{
 		{"an issue key that is no issue", "/api/v1/landing?page=issue&key=LAND-404", "issue", []string{"issue"}},
-		{"a slug that is no document", "/api/v1/landing?page=document&project=LAND&slug=no-such-document", "document", []string{"artifact"}},
+		{"a slug that is no document", "/api/v1/landing?page=document&project=LAND&slug=no-such-document", "document", []string{"artifact", "references"}},
 		{"a filename two documents share", "/api/v1/landing?page=document&project=LAND&slug=" + shared.Name, "document",
-			[]string{"artifact", "text", "blocks", "asks", "subscribers", "comments"}},
+			[]string{"artifact", "text", "blocks", "asks", "subscribers", "comments", "references"}},
 		{"a slug that names a file", "/api/v1/landing?page=document&project=LAND&slug=" + image.Slug, "document", []string{"text", "blocks"}},
 	} {
 		t.Run(landing.name, func(t *testing.T) {

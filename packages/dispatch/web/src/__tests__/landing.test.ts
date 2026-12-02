@@ -52,6 +52,7 @@ import {
   projectIssuesQuery,
   projectsQuery,
   readLanding,
+  referencesQuery,
   userAgentStateQuery,
   userStateQuery,
   whoAmIQuery,
@@ -61,6 +62,7 @@ import type {
   Artifact,
   ArtifactBlock,
   AuthenticatedUser,
+  GraphReferences,
   IssueAskRow,
   IssueCheckResults,
   IssueCoverage,
@@ -77,6 +79,7 @@ import { agentsQuery } from "../features/refs/agent-registry";
 import { referenceRouteFromHref } from "../features/refs/routes";
 import { replyRow } from "../features/threads/replies-fixture";
 import { settle } from "./fake-clock";
+import { graphNode, graphNodeFields } from "./graph-fixture";
 
 /** The project document the document landing opens, and the artifact it names. */
 const projectDocument: Artifact = {
@@ -92,6 +95,38 @@ const projectDocument: Artifact = {
   session_id: null,
   slug: "rollout-md",
   versions: [],
+};
+
+/** What the document page's Referenced by panel reads: the document, and the block of another
+ *  project document that cites it, with its excerpt. */
+const projectDocumentReferences: GraphReferences = {
+  edges: [
+    {
+      created_at: "2026-09-09T00:00:00Z",
+      direction: "in",
+      excerpt: {
+        block_id: "b1",
+        text: "The rollout is written in dispatch://CORE/artifact/rollout-md.",
+      },
+      kind: "mentions",
+      node: {
+        ...graphNodeFields(),
+        block_id: "b1",
+        document: "dispatch://CORE/artifact/notes-md",
+        id: "CORE/notes-md#b1",
+        kind: "block",
+        project: "CORE",
+        ref: "dispatch://CORE/artifact/notes-md#b-b1",
+      },
+      source_seq: 7,
+    },
+  ],
+  node: graphNode({
+    id: projectDocument.id,
+    kind: "artifact",
+    project: "CORE",
+    ref: "dispatch://CORE/artifact/rollout-md",
+  }),
 };
 
 const threads: MyRepliesResponse = {
@@ -287,6 +322,10 @@ function readsBehindTheLanding() {
     getMyAgentState: spyOn(api, "getMyAgentState").mockResolvedValue({}),
     getMyState: spyOn(api, "getMyState").mockResolvedValue({}),
     getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue(projectDocument),
+    getReferences: spyOn(api, "getReferences").mockResolvedValue({
+      edges: [],
+      node: graphNode({ id: "artifact-read-again", kind: "artifact" }),
+    }),
     listAgents: spyOn(api, "listAgents").mockResolvedValue([]),
     listArtifactAsks: spyOn(api, "listArtifactAsks").mockResolvedValue([]),
     listArtifactComments: spyOn(api, "listArtifactComments").mockResolvedValue([]),
@@ -415,6 +454,7 @@ test("a document landing seeds the document its page gates on and everything tha
         asks: [],
         blocks: [],
         comments: [],
+        references: projectDocumentReferences,
         subscribers: [],
         text: { markdown: "# Rollout\n", token: "t-3", unsettled: false, version: 1 },
       },
@@ -448,6 +488,11 @@ test("a document landing seeds the document its page gates on and everything tha
     expect(await client.fetchQuery(ownerAsksQuery(owner))).toEqual([]);
     expect(await client.fetchQuery(ownerSubscribersQuery(owner))).toEqual([]);
     expect(await client.fetchQuery(ownerCommentsQuery(owner))).toEqual([]);
+    // The page's Referenced by panel, under the address the page writes for the document
+    // (`documentRoute` in `features/refs/routes.ts`).
+    expect(await client.fetchQuery(referencesQuery("dispatch://CORE/artifact/rollout-md"))).toEqual(
+      projectDocumentReferences
+    );
     expect(reads.whatWentOut()).toEqual([]);
   } finally {
     getLanding.mockRestore();

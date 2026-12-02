@@ -2,13 +2,13 @@ import { useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
+import { referencesQuery } from "../../api/queries";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import {
   issueSummaryQuery,
   questionReferences,
   REFERENCE_READ,
-  referencesQuery,
   resolvedPrefixItems,
   useQuestionMap,
 } from "./reference-target";

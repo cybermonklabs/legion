@@ -15,6 +15,7 @@ import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { agentsQuery } from "../features/refs/agent-registry";
 import { parseIssuePath, parseProjectPath } from "../features/refs/page-routes";
+import { buildDispatchReference, documentRoute } from "../features/refs/routes";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
@@ -428,6 +429,17 @@ export const projectArtifactQuery = (
       if (route === undefined) throw new Error("A project document read needs its address.");
       return api.getProjectArtifact(route.project, route.slug);
     },
+  });
+
+/** `GET /api/v1/references?to=<reference>`: the node a reference names and the edges pointing at
+ *  it, read by the Referenced by panel and, for a block, by the reference's title and card. It is
+ *  declared here, beside the landing that seeds a document page's panel, and not in
+ *  `features/refs/reference-target.ts`: that module imports this file, so this file importing it
+ *  back would be an import cycle. */
+export const referencesQuery = (reference: string | undefined) =>
+  queryOptions({
+    queryKey: ["references", "to", reference] as const,
+    queryFn: () => api.getReferences(reference ?? ""),
   });
 
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
@@ -1213,6 +1225,13 @@ function seedDocumentPage(
   }
   if (page.comments !== null) {
     client.setQueryData(ownerCommentsQuery(owner).queryKey, page.comments);
+  }
+  // The page's Referenced by panel (`referencesQuery`), under the address the page writes for the
+  // document it draws (`DocumentPage`). The panel's rows name what their words cite only once
+  // this read has answered, so seeded, those names are read with the page's first reads.
+  if (page.references !== null) {
+    const reference = buildDispatchReference(documentRoute(artifact));
+    client.setQueryData(referencesQuery(reference).queryKey, page.references);
   }
 }
 

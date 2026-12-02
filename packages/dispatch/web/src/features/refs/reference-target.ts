@@ -19,6 +19,7 @@ import {
   issueCollaboratorsQuery,
   issueQuery,
   liveTextQueryOptions,
+  referencesQuery,
   usersQuery,
 } from "../../api/queries";
 import type {
@@ -334,14 +335,6 @@ export const architectureQuery = (project: string | undefined) =>
   queryOptions({
     queryKey: ["architecture", project],
     queryFn: () => api.getArchitecture(project ?? ""),
-  });
-
-/** `GET /api/v1/references?to=<reference>`: the node a reference names and the edges pointing at
- *  it, read by the Referenced by panel and, for a block, by the reference's title and card. */
-export const referencesQuery = (reference: string | undefined) =>
-  queryOptions({
-    queryKey: ["references", "to", reference] as const,
-    queryFn: () => api.getReferences(reference ?? ""),
   });
 
 /** A block reference's graph read, under the Referenced by panel's key: its node carries the

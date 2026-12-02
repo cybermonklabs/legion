@@ -31,16 +31,17 @@
  * questions whose answers it already had the means to ask for.
  *
  * What the row drives. Five cold landings - an issue page, the board, the inbox, a document
- * page, and the issue page of a reader whose stored issue-page choice is `outline`, the new issue
- * page, on an issue of its own that holds a plan, a Verification document with a result, a
- * decisions document and Dashboard items that cite references (`OutlineIssue`) - each in a browser
- * context of its own, so no query cache, no HTTP cache and no
- * warmed chunk of an earlier landing can answer a read this one should have sent. Each landing is
- * measured from its own navigation until that page's OWN content is on the screen. "On the
- * screen" has no observable of its own, so each page names the locator the suite already waits
- * for when it lands there, and each comment beside a locator names the row it was taken from, so
- * that the two cannot drift apart: a locator that stopped meaning "this page is drawn" would
- * otherwise leave this row measuring a window that ends somewhere else.
+ * page whose Referenced by panel lists a block that cites two other project documents
+ * (`World.document`), and the issue page of a reader whose stored issue-page choice is `outline`,
+ * the new issue page, on an issue of its own that holds a plan, a Verification document with a
+ * result, a decisions document and Dashboard items that cite references (`OutlineIssue`) - each
+ * in a browser context of its own, so no query cache, no HTTP cache and no warmed chunk of an
+ * earlier landing can answer a read this one should have sent. Each landing is measured from its
+ * own navigation until that page's OWN content is on the screen. "On the screen" has no
+ * observable of its own, so each page names the locator the suite already waits for when it
+ * lands there, and each comment beside a locator names the row it was taken from, so that the two
+ * cannot drift apart: a locator that stopped meaning "this page is drawn" would otherwise leave
+ * this row measuring a window that ends somewhere else.
  *
  * What the row holds besides the waves. The route chunk of each page that has one - the issue
  * page's, the board's and the document page's - is asked for before the landing read is sent.
@@ -57,17 +58,19 @@
  * A reader who turned the new issue page on in Settings lands on the issue page's own route and
  * chunk: `/issues/<key>` renders that chunk for every reader, and the chunk draws the new page or
  * today's by the stored choice (`web/src/features/issue-page/IssuePage.tsx`), so the entry's
- * start serves that reader too. The bound holds every issue page, that reader's included, so that
- * landing is held to the bound of the default issue page - at most `ISSUE_READ_BOUND` reads in at
- * most `WAVE_BOUND` waves - as well as to the shell's one wave and to the start of its route
- * chunk.
+ * start serves that reader too.
+ *
+ * The bounds. Every landing is held to at most `WAVE_BOUND` waves, to the shell's one wave before
+ * its own data can start (`SHELL_WAVE_BOUND`) and, where it has a route chunk, to the start of
+ * that chunk. Each issue page, the outline reader's included, is held to at most
+ * `ISSUE_READ_BOUND` reads as well.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
  */
 import { once } from "node:events";
 
-import type { LandingResponse } from "../web/src/api/types";
+import type { GraphReferences, LandingResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   baseUrl,
@@ -93,6 +96,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { specDocument } from "./issue-layout-seed-text";
+import { referencesTo } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { LANDING_PATH } from "./landing";
 import {
@@ -106,9 +110,11 @@ import {
 } from "./test";
 import { asUser } from "./users";
 
-/** The bound on one issue landing: at most this many reads, in at most `WAVE_BOUND` waves. */
-const ISSUE_READ_BOUND = 12;
+/** The bound on every landing: at most this many waves. */
 const WAVE_BOUND = 2;
+
+/** The bound on each issue landing, the outline reader's included: at most this many reads. */
+const ISSUE_READ_BOUND = 12;
 
 /** The bound on every one of the landings: the reads the shell sends before the page's own
  *  data can start are one wave, never a chain of them. */
@@ -187,10 +193,10 @@ interface Landing {
    *  turned the new issue page on stores that choice here (`withIssuePage`), since each landing
    *  is a context of its own. */
   readonly prepare?: (context: BrowserContext) => Promise<void>;
-  /** The bound on the whole landing - at most `ISSUE_READ_BOUND` reads in at most `WAVE_BOUND`
-   *  waves - where there is one. Each issue page has one: the default one and the outline
-   *  reader's. */
-  readonly bounds?: { readonly reads: number; readonly waves: number };
+  /** The bound on the landing's reads, at most `ISSUE_READ_BOUND`, where there is one: each
+   *  issue page has one, the default one and the outline reader's. Every landing, whatever it
+   *  reads, is held to at most `WAVE_BOUND` waves. */
+  readonly readBound?: number;
 }
 
 /** What the seed left behind for the five landings to open. */
@@ -199,7 +205,10 @@ interface World {
   /** The slug of the project document the document landing opens. It is a document of the
    *  project and not of the issue, because `/issues/:key/*` is the issue page's own route: an
    *  issue artifact drawn there is the issue page again with another document in it, while
-   *  `/projects/:key/documents/:slug` is `DocumentPage`'s own chunk and its own read chain. */
+   *  `/projects/:key/documents/:slug` is `DocumentPage`'s own chunk and its own read chain. The
+   *  page's Referenced by panel lists the outline reader's plan task that cites it, whose words
+   *  cite two other project documents beside it, budget.md and timing.md, and the page names each
+   *  of the three it draws in that row (`documentSeed`). */
   readonly document: string;
   readonly outline: OutlineIssue;
 }
@@ -214,11 +223,12 @@ const ISSUE_TITLE = "Measure the landing waterfall";
  * an issue holds are all on this page. Each address one of its texts cites is named by that text
  * alone, so a names read that went out without it would have to be asked again:
  *
- * - its plan's first task cites a project document, rollout.md, and a second one, budget.md, as a
- *   dashboard URL of this server (`OutlineIssue.budgetUrl`), which the page asks for in its
- *   `dispatch://` form; its second task's words run past the runes of a block's stored excerpt
- *   (`EXCERPT_RUNES`) and cite a third, waves.md, only there. No node of the tree holds any of the
- *   three, and the outline reads each one's name from the answer that gives the task its words;
+ * - its plan's first task cites three project documents, rollout.md, timing.md and budget.md, the
+ *   last as a dashboard URL of this server (`OutlineIssue.budgetUrl`), which the page asks for in
+ *   its `dispatch://` form; its second task's words run past the runes of a block's stored
+ *   excerpt (`EXCERPT_RUNES`) and cite a fourth, waves.md, only there. No node of the tree holds
+ *   any of the four, and the outline reads each one's name from the answer that gives the task
+ *   its words;
  * - its Verification document's one check has one recorded result, whose observed words cite a
  *   comment of `World.issue` that only the result names;
  * - its decisions document holds one decision;
@@ -447,6 +457,10 @@ async function seedWorld(): Promise<World> {
     content: "# Waves\n\nHow the waves of a landing are counted.\n",
     name: "waves.md",
   });
+  const timing = await createProjectDocument("CORE", {
+    content: "# Timing\n\nHow each read of a landing is timed.\n",
+    name: "timing.md",
+  });
   const head = await seedCommentThread(
     issue.key,
     "How many waves does a cold landing take?",
@@ -465,15 +479,18 @@ async function seedWorld(): Promise<World> {
     { question: `Is ${issue.key} where the waves are counted?` },
     asSession()
   );
-  // The plan's first task cites rollout.md as a `dispatch://` reference and budget.md as a
-  // dashboard URL of this server; its second task cites waves.md only past its stored excerpt.
+  // The plan's first task cites rollout.md and timing.md as `dispatch://` references and
+  // budget.md as a dashboard URL of this server, so the document page's Referenced by row of that
+  // task cites two documents besides the page's own; its second task cites waves.md only past its
+  // stored excerpt.
   const budgetUrl = new URL(`/projects/CORE/documents/${budget.artifact.slug}`, baseUrl).href;
   const wavesRef = `dispatch://CORE/artifact/${waves.artifact.slug}`;
   const longWords = `Count ${"each wave as it lands on the outline reader's page, ".repeat(10)}`;
   const plan = await createIssueArtifact(outline.key, {
     content:
       `:::plan_task{#t1}\nDraw the outline as dispatch://CORE/artifact/${rollout.artifact.slug} ` +
-      `cuts it and as ${budgetUrl} budgets it.\n:::\n\n` +
+      `cuts it, as ${budgetUrl} budgets it and as ` +
+      `dispatch://CORE/artifact/${timing.artifact.slug} times it.\n:::\n\n` +
       `:::plan_task{#t2}\n${longWords}as ${wavesRef} counts them.\n:::\n`,
     name: "plan.md",
   });
@@ -603,6 +620,64 @@ async function outlineSeed(outline: OutlineIssue): Promise<{ faults: string[]; l
   };
 }
 
+/** A project document of CORE as a text cites it - a `dispatch://` reference or the address of
+ *  its page on the dashboard - with the slug it names. */
+const CORE_DOCUMENT_CITATION =
+  /(?:dispatch:\/\/CORE\/artifact\/|\/projects\/CORE\/documents\/)([a-z0-9]+(?:-[a-z0-9]+)*)/gu;
+
+/** The slugs of the project documents of CORE other than `slug` that the words of `listed`'s rows
+ *  cite, each once, in the order the rows first cite them. */
+function citedDocuments(listed: GraphReferences, slug: string): string[] {
+  const cited = new Set<string>();
+  for (const edge of listed.edges ?? []) {
+    for (const [, written] of (edge.excerpt?.text ?? "").matchAll(CORE_DOCUMENT_CITATION)) {
+      if (written !== undefined && written !== slug) cited.add(written);
+    }
+  }
+  return [...cited];
+}
+
+/**
+ * What the document page's Referenced by panel lists, read back from the references route as the
+ * panel reads it (`referencesTo`): each row, and the project documents besides the page's own
+ * that the rows' words cite, which the page names as it draws those rows. Fewer than two is a
+ * fault, since the page would then name less than this row says it measures.
+ *
+ * A document's mention is listed with its block's words only once the document's index has
+ * placed it in that block, and with the document's name until then (`documentMentionExcerpts` in
+ * `packages/envoy/internal/dispatch/api/references.go`), so the read is asked again until a row's
+ * words cite the page's own document.
+ */
+async function documentSeed(slug: string): Promise<{ faults: string[]; lines: string[] }> {
+  const reference = `dispatch://CORE/artifact/${slug}`;
+  await expect
+    .poll(
+      async () =>
+        ((await referencesTo(reference)).edges ?? []).some(
+          (edge) => edge.excerpt?.text.includes(reference) === true
+        ),
+      { message: `what references ${reference} lists no block whose words cite it` }
+    )
+    .toBe(true);
+  const listed = await referencesTo(reference);
+  const cited = citedDocuments(listed, slug);
+  const faults =
+    cited.length < 2
+      ? [
+          `the document page's Referenced by rows cite ${cited.length} project document(s) ` +
+            `besides ${reference}, fewer than the two the page must name`,
+        ]
+      : [];
+  return {
+    faults,
+    lines: [
+      `the document page's document ${reference} is cited by`,
+      ...(listed.edges ?? []).map((edge) => `  ${edge.kind} ${edge.node.ref ?? edge.node.id}`),
+      `  whose words cite these project documents besides it: ${cited.join(", ") || "none"}`,
+    ],
+  };
+}
+
 /** The issue page's route chunk, which `/issues/<key>` renders for every reader, whatever issue
  *  page they chose (`web/src/features/issue-page/IssuePage.tsx`). */
 const ISSUE_PAGE_CHUNK = /\/assets\/IssuePage-[^/]+\.js$/u;
@@ -633,7 +708,9 @@ function landingsOf(world: World): Landing[] {
     prepare: (context) => withIssuePage(context, "alice"),
     routeChunk: ISSUE_PAGE_CHUNK,
   };
-  // The issue's own data, which the issue page and the outline reader's issue page each read.
+  // The default issue page's own data: `World.issue`, read from its own route or carried by the
+  // landing of its page. The outline reader's page lands on an issue of its own, and its own data
+  // is that issue's (its `ownData` below).
   const issueData = (read: Read): boolean =>
     read.pathname === `/api/v1/issues/${world.issue}` || landingFor(read, "issue");
   return [
@@ -643,7 +720,7 @@ function landingsOf(world: World): Landing[] {
       // what `/issues/<key>` opens on. The locator is `e2e/prefix-links.e2e.ts`'s, which waits for
       // `documentEditor(page).locator('[data-block-id="…"]')` when it lands on an issue's spec.
       content: (page) => documentEditor(page).locator("[data-block-id]").first(),
-      bounds: { reads: ISSUE_READ_BOUND, waves: WAVE_BOUND },
+      readBound: ISSUE_READ_BOUND,
       name: "issue page",
       routeChunk: ISSUE_PAGE_CHUNK,
       ownData: issueData,
@@ -705,7 +782,7 @@ function landingsOf(world: World): Landing[] {
       // that read has answered and the threads' own reads have drawn their entries; a window
       // that closed at the page's column (`issueRead`'s locator, `e2e/issue-page.ts`) closed
       // before Dashboard's reads were sent at all. The item ids are `e2e/dashboard-support.ts`'s
-      // (`testIdOf`). It is held to the default issue page's bound.
+      // (`testIdOf`). It is held to the default issue page's bound of reads.
       content: (page) =>
         world.outline.items.reduce(
           (dashboard, item) =>
@@ -718,7 +795,7 @@ function landingsOf(world: World): Landing[] {
             }),
           page.locator("[data-dashboard]")
         ),
-      bounds: { reads: ISSUE_READ_BOUND, waves: WAVE_BOUND },
+      readBound: ISSUE_READ_BOUND,
       name: "issue page of an outline reader",
       ...outlineReader,
       ownData: (read) =>
@@ -735,12 +812,18 @@ function landingsOf(world: World): Landing[] {
 // merge queue.
 test("a cold landing draws each page from at most two waves of reads", async ({ browser }) => {
   const world = await seedWorld();
-  // The outline reader's issue holds each of the four the row drives on that page, and the row
-  // says so before it measures: a seed that lost one would leave that page measuring an issue
-  // that holds less than R9 names.
-  const seed = await outlineSeed(world.outline);
-  console.log(`LANDING-READS-SEED\n${seed.lines.join("\n")}`);
-  expect(seed.faults, seed.lines.join("\n")).toEqual([]);
+  // What the seed must hold for the pages that draw it: the outline reader's issue holds a plan, a
+  // Verification document with a result, a decisions document and Dashboard references, and the
+  // words of the document page's Referenced by rows cite two project documents besides the
+  // page's own. The row says what the seed holds before it measures, so a seed that lost one
+  // fails here rather than leaving its page measuring less than the row says.
+  const seeds = [await outlineSeed(world.outline), await documentSeed(world.document)];
+  const seedLines = seeds.flatMap((seed) => seed.lines).join("\n");
+  console.log(`LANDING-READS-SEED\n${seedLines}`);
+  expect(
+    seeds.flatMap((seed) => seed.faults),
+    seedLines
+  ).toEqual([]);
 
   const measured: Measurement[] = [];
   for (const landing of landingsOf(world)) {
@@ -761,19 +844,17 @@ test("a cold landing draws each page from at most two waves of reads", async ({ 
   const faults: string[] = [];
   for (const measurement of measured) {
     const { landing, reads, waves } = measurement;
-    if (landing.bounds !== undefined) {
-      if (reads.length > landing.bounds.reads) {
-        faults.push(
-          `the ${landing.name} sent ${reads.length} reads, over the ${landing.bounds.reads} ` +
-            "R9 of dispatch://INFRA-6276/spec allows"
-        );
-      }
-      if (waves.length > landing.bounds.waves) {
-        faults.push(
-          `the ${landing.name} took ${waves.length} waves, over the ${landing.bounds.waves} ` +
-            "R9 of dispatch://INFRA-6276/spec allows"
-        );
-      }
+    if (landing.readBound !== undefined && reads.length > landing.readBound) {
+      faults.push(
+        `the ${landing.name} sent ${reads.length} reads, over the ${landing.readBound} ` +
+          "R9 of dispatch://INFRA-6276/spec allows"
+      );
+    }
+    if (waves.length > WAVE_BOUND) {
+      faults.push(
+        `the ${landing.name} took ${waves.length} waves, over the ${WAVE_BOUND} ` +
+          "R9 of dispatch://INFRA-6276/spec allows"
+      );
     }
     const shell = shellWavesBeforeOwnData(measurement);
     if (shell === undefined) {
