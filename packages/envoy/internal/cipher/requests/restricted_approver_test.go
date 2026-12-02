@@ -27,7 +27,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,7 +37,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // guestMember is a person an access list admitted from outside the sign-in domain, whom Dispatch
@@ -371,14 +373,14 @@ func TestARestrictedMemberKeepsWhatIsTheirOwn(t *testing.T) {
 // list, their own expired machine login is dismissed, asking Dispatch nothing, since a person's
 // machine login is theirs alone to decide, their revoke of their own session's grant ends it, since
 // a revoke as the operator asks Dispatch nothing, and a person outside the group is refused
-// ErrNotApprover, as before, having asked nothing either. Their revoke of the group's grant is
-// refused *projectaccess.MemberKindUncheckable naming them, with the grant left live and no
+// ErrNotApprover, having asked nothing either. Their revoke of the group's grant is refused
+// *projectaccess.MemberKindUncheckable naming them, with the grant left live and no
 // RevokeUncheckedMessage line: the grant's session acts for groupAsker, who ends it as its
 // operator asking nothing, so a revoke through its group does not go ahead (revokeApproves). Once
 // Dispatch answers, the lists hold the group's requests again, the dismissal is written, and their
 // revoke ends the group's grant.
 func TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	rows := groupApproverRows(t)
 	m := rows.m
 	ctx := context.Background()
@@ -445,8 +447,7 @@ func TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover(t *testing.T) {
 		requireMemberKindUnchecked(t, m, *own.GrantID, false)
 	})
 	t.Run("while Dispatch cannot say, a member's revoke of the group's grant is refused", func(t *testing.T) {
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 		asked := rows.dispatch.Calls()
 		// A fresh client, so the read is a call of its own and not the failure the reads above
 		// kept (projectaccess's failureTTL): the revoke is seen to ask.
@@ -826,11 +827,11 @@ func personSessionAnyoneRows(t *testing.T) approverRows {
 // session acts for a person, who ends it as its operator asking nothing, or for nobody, a service's
 // pod: a full member's and a restricted member's alike are refused, in words that say the broker
 // could not ask Dispatch. Once Dispatch answers, a full member ends a service pod's grant through
-// its group or as anyone, as before, and its audit row marks nothing. A failure an earlier read
-// kept is no answer for the revoke either: it asks Dispatch itself, so a restricted member whose
-// grant list failed to read their kind a moment before is refused once Dispatch answers.
+// its group or as anyone, and its audit row marks nothing. A failure an earlier read kept is no
+// answer for the revoke either: it asks Dispatch itself, so a restricted member whose grant list
+// failed to read their kind a moment before is refused once Dispatch answers.
 func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	answers := func(status int, body string) func(*testing.T, approverRows) {
 		return func(_ *testing.T, r approverRows) { r.dispatch.SetAnswer(status, body); r.asks() }
 	}
@@ -842,11 +843,14 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			r.m.Projects = projectaccess.New("http://dispatch.example", r.dispatch.Account, client)
 		}
 	}
-	wentAhead := func(t *testing.T, rows approverRows, person string) {
+	// revokedAhead fails t unless person's revoke of rows' grant, which answered err while capture
+	// held the lines of rows' machine, ended the grant, marked its grant.revoked audit row
+	// member_kind_unchecked and wrote one WARN RevokeUncheckedMessage line naming them. It reads
+	// nothing of where the revoke ran, so a row that made the call on a goroutine of its own
+	// checks it here, on the test goroutine.
+	revokedAhead := func(t *testing.T, rows approverRows, person string, capture *logtest.Recorder, err error) {
 		t.Helper()
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
-		if err := rows.m.RevokeByApprover(t.Context(), rows.grant, person, record.HumanActor(person)); err != nil {
+		if err != nil {
 			t.Fatalf("RevokeByApprover by %s = %v; want it ended", person, err)
 		}
 		requireRevokedBy(t, rows.m, rows.grant, person)
@@ -854,6 +858,11 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		if lines := linesOf(capture, RevokeUncheckedMessage); len(lines) != 1 || lines[0]["person"] != person || lines[0]["level"] != "WARN" {
 			t.Fatalf("the log holds %v of %q; want one WARN line naming %s", lines, RevokeUncheckedMessage, person)
 		}
+	}
+	wentAhead := func(t *testing.T, rows approverRows, person string) {
+		t.Helper()
+		capture := captureRecords(rows.m)
+		revokedAhead(t, rows, person, capture, rows.m.RevokeByApprover(t.Context(), rows.grant, person, record.HumanActor(person)))
 	}
 	for _, fault := range []struct {
 		name string
@@ -864,7 +873,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		{"a gateway in front of Dispatch answers 504", answers(http.StatusGatewayTimeout, `<html>gateway timeout</html>`)},
 		{"Dispatch answers 503 DATABASE_UNAVAILABLE", answers(http.StatusServiceUnavailable, `{"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}`)},
 		{"Dispatch answers 503 OIDC_ISSUER_UNAVAILABLE", answers(http.StatusServiceUnavailable, `{"code":"OIDC_ISSUER_UNAVAILABLE","error":"the service-account token issuer cannot be reached; try again in a minute"}`)},
-		{"Dispatch answers after the read's bound", func(_ *testing.T, r approverRows) { r.dispatch.SetStall(dispatchRelayWait); r.asks() }},
 		{"Dispatch answers 500 INTERNAL", answers(http.StatusInternalServerError, `{"code":"INTERNAL","error":"internal server error"}`)},
 		{"Dispatch answers 500 naming no code", answers(http.StatusInternalServerError, `<html>internal server error</html>`)},
 		{"a proxy in front of Dispatch answers 408", answers(http.StatusRequestTimeout, `<html>408 Request Timeout</html>`)},
@@ -881,6 +889,30 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			wentAhead(t, rows, secondMember)
 		})
 	}
+	// Dispatch holds its answer past the run, so only the read's bound
+	// (projectaccess.RelayedReadBound) ends the read. The bound runs on the machine's clock, a
+	// clocktest.Fake here: the revoke runs on a goroutine of its own, and once the read has reached
+	// Dispatch the test moves the fake past the bound (passBound).
+	t.Run("the named approver's revoke goes ahead: Dispatch answers after the read's bound", func(t *testing.T) {
+		rows := ownerApproverRows(t, secondMember)
+		fake := clocktest.New(time.Now())
+		rows.m.Clock = fake
+		rows.dispatch.SetStall(24 * time.Hour)
+		rows.asks()
+		capture := captureRecords(rows.m)
+		ctx := t.Context()
+		calls := rows.dispatch.Calls()
+		at := fake.Now().Add(projectaccess.RelayedReadBound)
+		answered := onItsOwn(func() (struct{}, error) {
+			return struct{}{}, rows.m.RevokeByApprover(ctx, rows.grant, secondMember, record.HumanActor(secondMember))
+		})
+		testwait.Until(t, "the revoke's member-kind read to reach Dispatch", func() (int, bool) {
+			n := rows.dispatch.Calls()
+			return n, n > calls
+		})
+		got := passBound(t, fake, "the revoke's relayed member-kind read's bound", at, answered)
+		revokedAhead(t, rows, secondMember, capture, got.err)
+	})
 	// unread, cannotRead and the two words after them are how a MemberKindUncheckable ends: the
 	// broker could not ask Dispatch, Dispatch answered what the broker cannot read, Dispatch refused
 	// the broker's own account, and Dispatch answered a member kind this broker does not know.
@@ -892,8 +924,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	)
 	refused := func(t *testing.T, rows approverRows, person string, is error, why string) {
 		t.Helper()
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(rows.m)
 		err := rows.m.RevokeByApprover(t.Context(), rows.grant, person, record.HumanActor(person))
 		var uncheckable *projectaccess.MemberKindUncheckable
 		if !errors.As(err, &uncheckable) || uncheckable.Person != person || is != nil && !errors.Is(err, is) {
@@ -946,8 +977,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		}))
 		t.Cleanup(hanging.Close)
 		rows.m.Projects = projectaccess.New(hanging.URL, rows.dispatch.Account, nil)
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(rows.m)
 		err := rows.m.RevokeByApprover(ctx, rows.grant, secondMember, record.HumanActor(secondMember))
 		var uncheckable *projectaccess.MemberKindUncheckable
 		if !errors.As(err, &uncheckable) || uncheckable.Person != secondMember || !uncheckable.CallerEnded() {
@@ -1028,8 +1058,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			projects: projectaccess.New(rows.dispatch.URL, rows.dispatch.Account, nil),
 			kinds:    projectaccess.New(kinds.URL, kinds.Account, nil),
 		}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(rows.m)
 		if err := rows.m.RevokeByApprover(t.Context(), rows.grant, secondMember, record.HumanActor(secondMember)); err != nil {
 			t.Fatalf("RevokeByApprover by %s while Dispatch answers = %v; want it ended", secondMember, err)
 		}
@@ -1045,8 +1074,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	for _, arm := range servicePodArms {
 		t.Run("while Dispatch answers, a full member's revoke of "+arm.name+" ends it", func(t *testing.T) {
 			rows := arm.build(t)
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
+			capture := captureRecords(rows.m)
 			if err := rows.m.RevokeByApprover(t.Context(), rows.grant, secondMember, record.HumanActor(secondMember)); err != nil {
 				t.Fatalf("RevokeByApprover by %s while Dispatch answers = %v; want it ended", secondMember, err)
 			}
@@ -1172,16 +1200,16 @@ func TestARestrictedMemberDecidesNoSecretRequest(t *testing.T) {
 // must end before it, or the route answers nobody.
 const dispatchRelayWait = 5 * time.Second
 
-// stalledKind is a projectaccess.Access whose member-kind reads Dispatch never answers: each waits
-// until its caller's context ends, and records how long that context had left. A read whose
-// context has no deadline would wait as long as its caller, so it is answered at once with an
-// error and counted as unbounded, which the rows read as the fault. Its project questions are
-// projects's.
+// stalledKind is a projectaccess.Access whose member-kind reads Dispatch never answers: each says
+// so on arrived as it arrives, without blocking, so give that room for one read of each call,
+// waits until its caller's context ends, is counted as it returns (returned), and answers that
+// context's error. It reads no deadline of its context: a context a clocktest.Fake ends reports
+// its parent's deadline, never its own, so the rows read the bound from the fake (AwaitArmedAt).
+// Its project questions are projects's.
 type stalledKind struct {
-	projects  projectaccess.Access
-	mu        sync.Mutex
-	unbounded int
-	bounds    []time.Duration
+	projects projectaccess.Access
+	arrived  chan struct{}
+	returned atomic.Int32
 }
 
 func (s *stalledKind) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
@@ -1193,72 +1221,162 @@ func (s *stalledKind) States(ctx context.Context, projects []string) (map[string
 }
 
 func (s *stalledKind) MemberKind(ctx context.Context, _ string) (string, error) {
-	deadline, bounded := ctx.Deadline()
-	s.mu.Lock()
-	if !bounded {
-		s.unbounded++
-		s.mu.Unlock()
-		return "", errors.New("stalledKind: a member-kind read with no deadline")
+	select {
+	case s.arrived <- struct{}{}:
+	default:
 	}
-	s.bounds = append(s.bounds, time.Until(deadline))
-	s.mu.Unlock()
 	<-ctx.Done()
+	s.returned.Add(1)
 	return "", ctx.Err()
 }
 
-// requireBounded fails t unless what asked s at least one member-kind read, and every read it
-// asked had a deadline short of dispatchRelayWait.
-func (s *stalledKind) requireBounded(t *testing.T, what string) {
+// callAnswer is what a call of the machine made on a goroutine of its own answered.
+type callAnswer[V any] struct {
+	value V
+	err   error
+}
+
+// onItsOwn makes call on a goroutine of its own, which only makes the call and sends what it
+// answered, and answers the channel that answer comes on. The channel has room for the answer,
+// so the goroutine ends whether or not anyone receives it.
+func onItsOwn[V any](call func() (V, error)) <-chan callAnswer[V] {
+	answered := make(chan callAnswer[V], 1)
+	go func() {
+		value, err := call()
+		answered <- callAnswer[V]{value: value, err: err}
+	}()
+	return answered
+}
+
+// passBound moves fake past at, where the bound what names falls, for the call whose answer comes
+// on answered (onItsOwn). It waits until the code has armed that bound or the call has answered,
+// whichever comes first, and fails t if the call answered: each call cancels its bound as it
+// returns, so a call that answers before its bound takes the timer off the fake, and a wait for the
+// timer alone would give up, at the test binary's deadline, blaming a bound never armed. Once the
+// bound is armed it fails t again if the call has answered since, runs each of checks, the caller's
+// own checks of that moment, moves fake forward to at, which fires the bound, and answers what the
+// call then answered. A fake already past at fails t rather than moving back. Every check runs on
+// the test goroutine.
+func passBound[V any](t *testing.T, fake *clocktest.Fake, what string, at time.Time, answered <-chan callAnswer[V], checks ...func()) callAnswer[V] {
 	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.unbounded != 0 || len(s.bounds) == 0 {
-		t.Fatalf("%s asked %d member-kind reads with no deadline and %d with one; want at least one read, each bounded", what, s.unbounded, len(s.bounds))
+	answeredEarly := func(got callAnswer[V]) {
+		t.Helper()
+		t.Fatalf("the call answered %+v, %v before %s passed; want it to wait for that bound", got.value, got.err, what)
 	}
-	for _, bound := range s.bounds {
-		if bound >= dispatchRelayWait {
-			t.Fatalf("%s read a member kind with %s to run; want less than the %s Dispatch waits for the route", what, bound, dispatchRelayWait)
+	var early *callAnswer[V]
+	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano)+", or the call's answer", func() ([]time.Time, bool) {
+		select {
+		case got := <-answered:
+			early = &got
+			return nil, true
+		default:
 		}
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, at.Equal)
+	})
+	if early != nil {
+		answeredEarly(*early)
 	}
+	select {
+	case got := <-answered:
+		answeredEarly(got)
+	default:
+	}
+	for _, check := range checks {
+		check()
+	}
+	now := fake.Now()
+	if now.After(at) {
+		t.Fatalf("the fake is at %s, past %s at %s, before the move past it", now.Format(time.RFC3339Nano), what, at.Format(time.RFC3339Nano))
+	}
+	fake.Advance(at.Sub(now))
+	return testwait.Receive(t, "the call's answer once "+what+" has passed", answered)
+}
+
+// endsAtTheBound drives what, one call of a route Dispatch relays whose member-kind read s holds,
+// with the machine's clock on fake. It reads where the read's bound
+// (projectaccess.RelayedReadBound) falls on fake and how many of s's reads have returned, and
+// starts call on a goroutine of its own (onItsOwn). Once the read has reached Dispatch
+// (s.arrived), it passes the bound (passBound), checking, once the bound is armed and before the
+// move, that no read of s has returned since the call began; it answers what the call then
+// answered. Every check runs on the test goroutine.
+func endsAtTheBound[V any](t *testing.T, s *stalledKind, fake *clocktest.Fake, what string, call func() (V, error)) callAnswer[V] {
+	t.Helper()
+	at := fake.Now().Add(projectaccess.RelayedReadBound)
+	returned := s.returned.Load()
+	answered := onItsOwn(call)
+	testwait.Receive(t, what+"'s member-kind read to reach Dispatch", s.arrived)
+	return passBound(t, fake, what+"'s relayed member-kind read's bound", at, answered, func() {
+		t.Helper()
+		if n := s.returned.Load() - returned; n != 0 {
+			t.Fatalf("%s: %d member-kind reads returned before the fake reached their bound; want none, since Dispatch does not answer", what, n)
+		}
+	})
 }
 
 // TestAMemberKindReadDispatchDoesNotAnswerEndsWithinTheRelaysWait: Dispatch's server waits
 // dispatchRelayWait for the broker's answer to a route it relays, and one read of Dispatch may take
 // longer (projectaccess's requestTimeout), so every member-kind read of such a route has a bound
-// of its own below that wait. A read Dispatch does not answer within it is one Dispatch did not
-// answer: the named approver's revoke goes ahead and ends the grant; the pending list answers with
-// the person's own machine login on it and the approver rows left off; the grant list answers
-// with the approver grant left off; and the dismissal is refused
-// *projectaccess.MemberKindUncheckable.
+// of its own below that wait (projectaccess.RelayedReadBound). The bound runs on the machine's
+// clock, a clocktest.Fake here: each call runs on a goroutine of its own, and the test moves the
+// fake past the bound once the call's read has reached Dispatch and armed it, so the bound alone
+// ends the read. A read Dispatch does not answer within it is one Dispatch did not answer: the
+// named approver's revoke goes ahead and ends the grant; the pending list answers with the
+// person's own machine login on it and the approver rows left off; the grant list answers with
+// the approver grant left off; and the dismissal is refused *projectaccess.MemberKindUncheckable.
 func TestAMemberKindReadDispatchDoesNotAnswerEndsWithinTheRelaysWait(t *testing.T) {
 	t.Parallel()
+	if projectaccess.RelayedReadBound >= dispatchRelayWait {
+		t.Fatalf("projectaccess.RelayedReadBound is %s; want less than the %s Dispatch waits for a route it relays", projectaccess.RelayedReadBound, dispatchRelayWait)
+	}
 	t.Run("the named approver's revoke", func(t *testing.T) {
 		rows := ownerApproverRows(t, secondMember)
-		stalled := &stalledKind{projects: rows.m.Projects}
+		fake := clocktest.New(time.Now())
+		rows.m.Clock = fake
+		stalled := &stalledKind{projects: rows.m.Projects, arrived: make(chan struct{}, 1)}
 		rows.m.Projects = stalled
-		if err := rows.m.RevokeByApprover(t.Context(), rows.grant, secondMember, record.HumanActor(secondMember)); err != nil {
+		ctx := t.Context()
+		err := endsAtTheBound(t, stalled, fake, "the revoke", func() (struct{}, error) {
+			return struct{}{}, rows.m.RevokeByApprover(ctx, rows.grant, secondMember, record.HumanActor(secondMember))
+		}).err
+		if err != nil {
 			t.Fatalf("RevokeByApprover by %s, the grant's named approver, while Dispatch does not answer = %v; want it ended", secondMember, err)
 		}
 		requireRevokedBy(t, rows.m, rows.grant, secondMember)
-		stalled.requireBounded(t, "the revoke")
 	})
 	t.Run("the lists and the dismissal", func(t *testing.T) {
 		rows := anyoneApproverRows(t)
 		login := insertMachineLogin(t, rows.m, secondMember, "own-host", "BCDF-GHJK", time.Now().Add(time.Hour))
-		stalled := &stalledKind{projects: rows.m.Projects}
+		fake := clocktest.New(time.Now())
+		rows.m.Clock = fake
+		stalled := &stalledKind{projects: rows.m.Projects, arrived: make(chan struct{}, 3)}
 		rows.m.Projects = stalled
-		got := listedStates(t, rows.m, secondMember, bothStates)
+		ctx := t.Context()
+		pending := endsAtTheBound(t, stalled, fake, "the pending list", func() ([]PendingSummary, error) {
+			return rows.m.PendingForApprover(ctx, secondMember, bothStates)
+		})
+		if pending.err != nil {
+			t.Fatalf("PendingForApprover(%s, %+v): %v", secondMember, bothStates, pending.err)
+		}
+		got := listings(pending.value)
 		if !slices.Contains(got, listing(login, "pending")) || slices.Contains(got, listing(rows.pending, "pending")) || slices.Contains(got, listing(rows.expired, "expired")) {
 			t.Errorf("PendingForApprover(%s) while Dispatch does not answer = %v; want their own machine login %s, and neither shared request", secondMember, got, login)
 		}
-		if listsGrant(t, rows.m, secondMember, rows.grant) {
+		grants := endsAtTheBound(t, stalled, fake, "the grant list", func() ([]ApproverGrant, error) {
+			return rows.m.GrantsForApprover(ctx, secondMember)
+		})
+		if grants.err != nil {
+			t.Fatalf("GrantsForApprover(%s): %v", secondMember, grants.err)
+		}
+		if slices.ContainsFunc(grants.value, func(g ApproverGrant) bool { return g.GrantID == rows.grant }) {
 			t.Errorf("GrantsForApprover(%s) while Dispatch does not answer holds the shared grant %s", secondMember, rows.grant)
 		}
-		_, err := rows.m.Dismiss(t.Context(), rows.expired, secondMember)
+		dismissed := endsAtTheBound(t, stalled, fake, "the dismissal", func() (Dismissal, error) {
+			return rows.m.Dismiss(ctx, rows.expired, secondMember)
+		})
 		var refused *projectaccess.MemberKindUncheckable
-		if !errors.As(err, &refused) || refused.Person != secondMember {
-			t.Errorf("Dismiss by %s while Dispatch does not answer = %v; want MemberKindUncheckable naming them", secondMember, err)
+		if !errors.As(dismissed.err, &refused) || refused.Person != secondMember {
+			t.Errorf("Dismiss by %s while Dispatch does not answer = %v; want MemberKindUncheckable naming them", secondMember, dismissed.err)
 		}
-		stalled.requireBounded(t, "the lists and the dismissal")
 	})
 }
