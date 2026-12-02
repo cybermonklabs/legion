@@ -51,8 +51,7 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	}
 	// decision and reading, every attribute of decision and ask's shaped are read from version 12
 	// and created from version 15: this build reads a store the slice that gives them nodes wrote,
-	// and refuses to create them before it. Version 14, which adds check's ci_repo and writes none
-	// of them, moved their creatable_since from 14 to 15.
+	// and refuses to create them before it.
 	for _, typ := range schema.Types[5:7] {
 		if typ.Since != 12 || typ.CreatableSince != 15 {
 			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 15", typ.Name, typ.Since, typ.CreatableSince)
@@ -69,7 +68,7 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	if steps, declared := schema.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
-	// plan_role is read from version 13 and created from version 15, which version 14 moved it to.
+	// plan_role is read from version 13 and created from version 15.
 	role := schema.Types[7]
 	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 15 {
 		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 15", role.Content, role.Since, role.CreatableSince)

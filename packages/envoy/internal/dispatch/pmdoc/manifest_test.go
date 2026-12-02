@@ -276,7 +276,7 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne,
 // TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne,
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
-// TestThePlanRoleIsReadAtNAndWrittenFromNPlusOne,
+// TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
 // TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
@@ -453,12 +453,8 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13, N. Its writer staged it to be created
-// from version 14, N+1, as the task block's parent is read at its own N and created from its N+1
-// (TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne), and version 14, which adds check's ci_repo
-// and does not write plan_role, moved its creatable_since to 15 by the raise rule
-// (TestThisBuildReadsTheDecisionBlocksAndThePlanRoleAndCreatesNone). The name says N+1 from when
-// version 13 was the manifest's.
+// Markdown, is the role's prompt), is read from version 13, N. It is created from version 15, above
+// this build's version (TestThisBuildReadsTheDecisionBlocksAndThePlanRoleAndCreatesNone).
 // A build at N reads a stored plan_role, with the headings, lists and code a prompt holds, and
 // writes one only into a document that already holds it, so no write of it puts one into a
 // document that holds none; a build at N-1, the release before, declares no plan_role, so it
@@ -466,7 +462,7 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 // (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT; requireReadAtNAndCreatedFrom), while it
 // still reads a plan task carrying parent. Each build is the embedded manifest as of its version
 // (manifestAsOf), so each assertion holds whether this build is N or later.
-func TestThePlanRoleIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
+func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 	const n, creates = 13, 15
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	stored := requireReadAtNAndCreatedFrom(t, Element{Kind: TypedBlockElement, Name: "plan_role"}, n, creates, markdown, "More.\n")
@@ -694,12 +690,12 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // and the plan_role block, and creates none of them: decision, reading, decision's attributes and
 // shaped are read from version 12 and plan_role from version 13, and each is created only from
 // version 15, above this build's 14. A raise of the version by a change that is not an element's
-// writer sets that element's creatable_since to the new version plus one, so version 14, which
-// adds check's ci_repo, moved each of them from 14 to 15. This build reads a document that holds
-// one, edits beside it, and refuses a write that puts one into a document that holds none, saying
-// it cannot write it yet (api's TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the
-// write routes). This case reads the shipped manifest as it is, so it fails when blocks.json
-// creates one of them at its own version or moves its numbers.
+// writer sets that element's creatable_since to the new version plus one. This build reads a
+// document that holds one, edits beside it, and refuses a write that puts one into a document that
+// holds none, saying it cannot write it yet (api's
+// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes). This case reads
+// the shipped manifest as it is, so it fails when blocks.json creates one of them at its own
+// version or moves its numbers.
 func TestThisBuildReadsTheDecisionBlocksAndThePlanRoleAndCreatesNone(t *testing.T) {
 	t.Parallel()
 	const creates = 15

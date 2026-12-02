@@ -472,7 +472,7 @@ func (s *server) ciRepoScope(check model.CheckBlock) string {
 }
 
 // ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository in
-// the form Dispatch stores one it reads (refs.ExternalRepo: lower-cased, one trailing `.git`
+// the form Dispatch stores one it reads (refs.ParseExternalRepo: lower-cased, one trailing `.git`
 // trimmed off the name, as GitHub strips it and as the rules take it, refs.SplitGitHubRepo), under
 // its canonical name under this deployment's rename pairs (refs.Renames.Canonical), since every
 // pull request row is stored under the canonical name, lower-cased, since rows are compared with
@@ -482,8 +482,8 @@ func (s *server) ciRepoScopeOf(repo string) string {
 	if repo == "" {
 		return ""
 	}
-	if owner, name, found := strings.Cut(repo, "/"); found {
-		repo = refs.ExternalRepo(owner, name)
+	if parsed, ok := refs.ParseExternalRepo(repo); ok {
+		repo = parsed
 	}
 	return strings.ToLower(s.deps.Renames.Canonical(repo))
 }
