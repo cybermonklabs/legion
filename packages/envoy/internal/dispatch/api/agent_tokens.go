@@ -27,20 +27,34 @@ const agentTokenPrefixLength = 8
 // so it finds no read-only token and answers it 401, rather than read its scopes and let it
 // write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns, and
 // agentTokenColumns is what every statement here answers of a row, as scanAgentToken reads it.
-const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used_at, revoked_at`
+const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used_at, revoked_at, expires_at`
 
-// The mint and a token's last use each run one of two statements, one per table. Each names its
-// table in its own text, so the census of item-row writers (item_writer_census_test.go) reads the
-// table it writes, and takes what follows the table from one of these, so the two stay one text:
-// agentTokenInsert is the mint's columns, their values and the row it answers (createAgentTokenFrom),
-// and agentTokenUse is a token's last use, written at most once a minute (personalTokenActor).
+// Each statement of the mint and of a token's last use names its table in its own text, so the
+// census of item-row writers (item_writer_census_test.go) reads the table it writes, and takes
+// what follows the table from one of these, so the statements of the two tables stay one text:
+//
+//   - agentTokenInsert is the mint of a body that names no expires_at: its columns, their values
+//     and the row it answers (createAgentTokenFrom). It names no expires_at either, so the column's
+//     default, 90 days after the mint, decides it (migration 20261202060032_agent_token_expiry).
+//   - agentTokenInsertNamingExpiry is the mint of a body that names one ($6). The statement holds
+//     the bound itself: it inserts nothing, and answers no row, for a time that is not after the
+//     database's now() or that is more than 366 days after it, so the database's one clock judges
+//     the time whichever process mints. 366 days to the microsecond is inside the bound. Its
+//     values are a select, whose parameters take no type from the columns, so each is cast.
+//   - agentTokenUse is a token's last use, written at most once a minute, and never to a token
+//     past its expiry (personalTokenActor).
 const (
 	agentTokenInsert = `(owner, name, token_hash, prefix, scopes)
 		values ($1, $2, $3, $4, $5)
 		returning ` + agentTokenColumns
+	agentTokenInsertNamingExpiry = `(owner, name, token_hash, prefix, scopes, expires_at)
+		select $1::text, $2::text, $3::bytea, $4::text, $5::text[], $6::timestamptz
+		where $6::timestamptz > now() and $6::timestamptz <= now() + interval '366 days'
+		returning ` + agentTokenColumns
 	agentTokenUse = `set last_used_at = now()
 		where token_hash = $1
 		  and revoked_at is null
+		  and expires_at > now()
 		  and (last_used_at is null or last_used_at < now() - interval '1 minute')`
 )
 
@@ -108,6 +122,10 @@ type createAgentTokenInput struct {
 	// holds read is a read-only token's: read alone, or read beside person, never beside approve
 	// or p0.
 	Scopes *[]string `json:"scopes" enum:"person,approve,p0,read"`
+	// ExpiresAt is the moment the new token stops working, an RFC 3339 time after the database's
+	// now and at most 366 days after it. A body that names none, or null, gets 90 days after the
+	// mint, the column's default (agentTokenInsert).
+	ExpiresAt *time.Time `json:"expires_at"`
 }
 
 // createAgentToken is POST /api/v1/me/agent-tokens. Its answer is the one time the token's
@@ -130,7 +148,9 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 
 // createAgentTokenFrom mints the token input asks for as actor and answers it, the plaintext with
 // it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
-// its body.
+// its body. An expires_at that is not after the database's now, or that is more than 366 days
+// after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
+// (agentTokenInsertNamingExpiry).
 func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
 	input.Name = strings.TrimSpace(input.Name)
 	if input.Name == "" {
@@ -141,10 +161,19 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	if !ok {
 		return
 	}
-	// Each statement names its table in its own text (agentTokenInsert).
-	insert := `insert into agent_tokens ` + agentTokenInsert
-	if slices.Contains(scopes, model.ScopeRead) {
+	// Each statement names its table in its own text (agentTokenInsert), and one that names an
+	// expiry holds it to its bounds (agentTokenInsertNamingExpiry).
+	readOnly := slices.Contains(scopes, model.ScopeRead)
+	var insert string
+	switch {
+	case readOnly && input.ExpiresAt != nil:
+		insert = `insert into agent_read_tokens ` + agentTokenInsertNamingExpiry
+	case readOnly:
 		insert = `insert into agent_read_tokens ` + agentTokenInsert
+	case input.ExpiresAt != nil:
+		insert = `insert into agent_tokens ` + agentTokenInsertNamingExpiry
+	default:
+		insert = `insert into agent_tokens ` + agentTokenInsert
 	}
 
 	plaintext, hash, err := newAgentToken()
@@ -153,13 +182,23 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	prefix := plaintext[len("dsp_") : len("dsp_")+agentTokenPrefixLength]
+	arguments := []any{actor.ID, input.Name, hash[:], prefix, scopes}
+	if input.ExpiresAt != nil {
+		arguments = append(arguments, *input.ExpiresAt)
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, actor.ID, input.Name, hash[:], prefix, scopes))
+	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, arguments...))
+	if input.ExpiresAt != nil && errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.AgentTokenInput, fmt.Sprintf(
+			"expires_at %s is not after now, or is more than 366 days after it: a token expires after its mint, and at most 366 days after it",
+			input.ExpiresAt.UTC().Format(time.RFC3339Nano)))
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
@@ -206,8 +245,9 @@ func (s *server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 
 // updateAgentTokenScopesFrom gives the caller's token the path's {id} names the set input holds
 // and answers the token: the work of PATCH /api/v1/me/agent-tokens/{id} and PATCH
-// /api/v2/me/agent-tokens/{id} once each has read its body. A token of another person's, or
-// none, is 404 NOT_FOUND; the /api/v2 route has answered its own 404 for one already.
+// /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
+// token keeps its expires_at: a change of scopes never extends a token. A token of another
+// person's, or none, is 404 NOT_FOUND; the /api/v2 route has answered its own 404 for one already.
 func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input updateAgentTokenScopesInput) {
 	if input.Scopes == nil {
 		writeError(w, r, apicode.TokenScopesInput,
@@ -408,24 +448,28 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // agent_read_tokens in one query, and answers the zero actor for a token neither table holds. A
 // row of agent_read_tokens is a read-only credential (model.Credential.ReadOnly), which the
 // read-only gate holds to the read class: its scopes are the person scope where the row holds it,
-// and never read, which marks the credential and is no scope a route can require. A token's use is
-// written to its own row at most once a minute, so a busy agent costs its row one write a minute
-// rather than one a request.
+// and never read, which marks the credential and is no scope a route can require. A revoked token
+// is 401 TOKEN_REVOKED, and one at or past its expires_at 401 TOKEN_EXPIRED, naming the expiry;
+// revocation is read first, so a revoked token keeps its own answer once it has expired too. The
+// database's now() judges the expiry, so two processes on hosts whose clocks differ refuse a token
+// from the same moment. A token's use is written to its own row at most once a minute, so a busy
+// agent costs its row one write a minute rather than one a request.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
 	var id, name, owner string
 	var scopes []string
 	var revokedAt *time.Time
-	var readOnly bool
+	var expiresAt time.Time
+	var expired, readOnly bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select id::text, name, owner, scopes, revoked_at, false
+		select id::text, name, owner, scopes, revoked_at, expires_at, expires_at <= now(), false
 		from agent_tokens
 		where token_hash = $1
 		union all
-		select id::text, name, owner, scopes, revoked_at, true
+		select id::text, name, owner, scopes, revoked_at, expires_at, expires_at <= now(), true
 		from agent_read_tokens
 		where token_hash = $1
-	`, hash[:]).Scan(&id, &name, &owner, &scopes, &revokedAt, &readOnly)
+	`, hash[:]).Scan(&id, &name, &owner, &scopes, &revokedAt, &expiresAt, &expired, &readOnly)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Actor{}, nil
 	}
@@ -434,6 +478,10 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	}
 	if revokedAt != nil {
 		return model.Actor{}, errorf(apicode.TokenRevoked, "agent token has been revoked")
+	}
+	if expired {
+		return model.Actor{}, errorf(apicode.TokenExpired,
+			"agent token expired at %s; its owner mints a new one in Settings", expiresAt.UTC().Format(time.RFC3339Nano))
 	}
 	// Each statement names its table in its own text (agentTokenUse).
 	recordUse := `update agent_tokens ` + agentTokenUse
@@ -474,7 +522,7 @@ type rowScanner interface {
 
 func scanAgentToken(row rowScanner) (model.AgentToken, error) {
 	var token model.AgentToken
-	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt); err != nil {
+	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt); err != nil {
 		return model.AgentToken{}, fmt.Errorf("scan agent token: %w", err)
 	}
 	return token, nil

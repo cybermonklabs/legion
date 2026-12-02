@@ -44,6 +44,7 @@ afterEach(() => capabilities.mockRestore());
 
 const token: AgentToken = {
   created_at: "2026-09-12T00:00:00Z",
+  expires_at: "2026-12-11T00:00:00Z",
   id: "11111111-1111-1111-1111-111111111111",
   last_used_at: null,
   name: "architect",

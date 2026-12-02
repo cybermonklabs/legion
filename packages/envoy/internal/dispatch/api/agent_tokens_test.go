@@ -26,6 +26,7 @@ type agentTokenResponse struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
 	Token      string     `json:"token"`
 }
 
@@ -37,6 +38,7 @@ type agentTokenRow struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
 }
 
 func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {

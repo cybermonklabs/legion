@@ -203,6 +203,9 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
+	// AgentTokenExpiryOutOfBounds is a personal token's expires_at given at or before the
+	// database's now, or more than 366 days after it.
+	AgentTokenExpiryOutOfBounds = Condition{"agent token expiry out of bounds"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}

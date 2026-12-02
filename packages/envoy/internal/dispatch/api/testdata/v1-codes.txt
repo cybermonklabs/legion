@@ -333,6 +333,7 @@ STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request
 STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
+TOKEN_EXPIRED 401 # INFRA-7327, a personal token is refused from its expires_at on
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results and nothing else
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else

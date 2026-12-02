@@ -428,6 +428,7 @@ var (
 	ThreadForbidden    = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput      = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput       = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	TokenExpired       = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked       = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput   = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 	TurnRequiresAsk    = both("TURN_REQUIRES_ASK", http.StatusBadRequest)

@@ -6423,7 +6423,10 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/me/agent-tokens` (GET, POST; cookie, trusted header, or bearer; GET needs the `person` scope, POST `person` and `approve`)
 
-  List personal-token metadata, the tokens that write and the read-only ones together, each row with the `scopes` its token holds, or mint a personal agent token `{name, scopes?}`.
+  List personal-token metadata, the tokens that write and the read-only ones together, each row with the `scopes` its token holds and its `expires_at`, or mint a personal agent token `{name, scopes?, expires_at?}`.
+  `expires_at` is when the token stops working: a time after the database's `now()` and at most 366 days after it, or `400 AGENT_TOKEN_INPUT`, and 90 days after the mint where the body names none (the column's default, migration `20261202060032_agent_token_expiry`, which gave each token that existed before it 90 days after the migration).
+  From its `expires_at` on, the token is refused `401 TOKEN_EXPIRED`, whose message names the expiry; a revoked token keeps its `401 TOKEN_REVOKED`.
+  A token is never extended: its owner mints a new one.
   `scopes` defaults to every scope the caller's own credential holds except `p0`, so a token holds `p0` only where its maker names it, and may hold `p0` alone.
   A scope this deployment does not know, `approve` without `person`, or `read` beside `approve` or `p0` is `400 TOKEN_SCOPES_INPUT`, and a scope the caller does not hold itself, `p0` among them, is `403 OAUTH_SCOPE_REQUIRED`.
   A set that holds `read`, alone or beside `person`, makes a read-only token: Dispatch serves it on the reads of its read class alone, and keeps it in a table of its own, `agent_read_tokens`, which a build before it never reads, so such a build answers the token `401`.
@@ -6431,7 +6434,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/me/agent-tokens/{id}` (PATCH, DELETE; cookie, trusted header, or bearer; needs the `person` and `approve` scopes)
 
-  PATCH sets the token's scopes `{scopes}` — the whole set it is to hold, refused as the mint's are — and answers the token.
+  PATCH sets the token's scopes `{scopes}` — the whole set it is to hold, refused as the mint's are — and answers the token, which keeps its `expires_at`.
   A credential without `p0` that names `p0` in the set is refused `403 OAUTH_SCOPE_REQUIRED` naming `p0`, also for a token that holds `p0` already, since the set sent is the whole set.
   DELETE revokes the token, a token that writes or a read-only one.
   No token changes to or from `read`: a set that holds `read`, and any change to a read-only token, is `400 TOKEN_SCOPES_INPUT`, since a person makes a new token for that.

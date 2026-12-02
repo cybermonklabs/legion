@@ -15,7 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the " +
 			"403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 " +
 			"OAUTH_SCOPE_REQUIRED: only a credential that holds p0 names p0 in a set, also for a token that holds it " +
-			"already, since the set sent is the whole set. Answers the token, with no plaintext. Needs the person and " +
+			"already, since the set sent is the whole set. Answers the token, with no plaintext; it keeps its " +
+			"expires_at. Needs the person and " +
 			"approve scopes. " +
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
 		Handler:  s.updateAgentTokenV2,
