@@ -133,6 +133,9 @@ export const issueFields = {
    *  own project, else the project's default repository (`Project.default_repo`), else null.
    *  Legion records it when it first records the issue. */
   resolved_repo: z.string().nullable(),
+  /** The day the issue is due, `YYYY-MM-DD`; null when none is set. Absent from a Dispatch older
+   *  than due dates. */
+  due_date: z.string().nullable().optional(),
   /** Null for issues created before Dispatch recorded their creator. */
   created_by: ActorSchema.nullable(),
   created_at: z.string(),
@@ -203,13 +206,13 @@ export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
-   *  `labels`, `route`, `repo`, `components`, `advances`, `blocked_by` and `external_links`; for
-   *  `issue.created`, every field the new issue holds a value in. `resolved_priority` and
-   *  `priority_from` move with the priority the issue takes and the issue it takes it from, which
-   *  a write of its own priority or of its parent can move, together or either alone. A write that
-   *  moves them on the issues under the written one, in any project, also appends one
-   *  `issue.updated` on each of those issues whose `changed` names only those of the two that
-   *  moved; such an event is quiet, and wakes no session. */
+   *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `blocked_by` and
+   *  `external_links`; for `issue.created`, every field the new issue holds a value in.
+   *  `resolved_priority` and `priority_from` move with the priority the issue takes and the issue
+   *  it takes it from, which a write of its own priority or of its parent can move, together or
+   *  either alone. A write that moves them on the issues under the written one, in any project,
+   *  also appends one `issue.updated` on each of those issues whose `changed` names only those of
+   *  the two that moved; such an event is quiet, and wakes no session. */
   changed: z.array(z.string()).optional(),
   /** The issue's parent chain after the write, parent first up to the root; `[]` for a root. */
   ancestors: z.array(z.string()).optional(),
@@ -226,6 +229,8 @@ export const issueEventChangesFields = {
     .strictObject({ past: z.array(z.string()) })
     .readonly()
     .optional(),
+  /** Present when the write used the registered controller's authority to make work P0. */
+  p0_role: z.literal("controller").optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -241,7 +246,7 @@ export const WrittenIssueEventPayloadSchema = z
 export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
 
 /**
- * What a reader of the bus makes of an `issue.*` payload: the twelve fields Dispatch clients read
+ * What a reader of the bus makes of an `issue.*` payload: the fields Dispatch clients read
  * today, each optional because an event retained from before a field existed carries none, and
  * everything else dropped. A frame is untrusted, so a malformed display field must not discard a
  * valid event header, and `forced` is read loosely for the same reason.
@@ -258,6 +263,7 @@ export const IssueEventPayloadSchema = z.object({
   changed: issueEventChangesFields.changed,
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
+  p0_role: issueEventChangesFields.p0_role,
   forced: z.object({ past: z.array(z.string()) }).optional(),
 });
 

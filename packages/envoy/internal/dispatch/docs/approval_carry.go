@@ -68,16 +68,19 @@ import (
 // issue's version to it, and an approval of the version from before the close carries to it
 // where it holds that version's text again (restoresApprovedText).
 //
-// The other cases are R2's, R10's, R7's and R9's. A reading never changes the decision it reads,
-// so the readings of a version's decisions and of its answered asks, added, edited or removed, are
-// no change to anything its reviewer approved (readingCase): the version a session writes when it
-// adds its reading of a person's decision still reads approved, at the version it wrote. The
-// server-owned ask attributes are R10's (attributeRemovalCase). The answered asks the restore
-// returns to the spec's `## Decisions` part, in place of the part's pointer line, are R7's
-// (restoreCase): the restore changes where an ask's block stands and not its words. The decisions
-// the conversion of an issue's decisions document writes into that part, and the links it gives
-// an answered ask as `shaped` pointers, are R9's (conversionCase): a decision and its ties are
-// outside what a spec's approval covers. Those two hold for the
+// The other cases are R2's, R10's, a Decision of the spec's, R7's and R9's. A reading never
+// changes the decision it reads, so the readings of a version's decisions and of its answered
+// asks, added, edited or removed, are no change to anything its reviewer approved (readingCase):
+// the version a session writes when it adds its reading of a person's decision still reads
+// approved, at the version it wrote. The server-owned ask attributes are R10's
+// (attributeRemovalCase). The marks a check block gains where the approved block held neither are
+// the spec's Decision that an edit that only adds the marks does not reword a check
+// (checkMarksCase). The answered asks the restore returns to the spec's `## Decisions` part, in
+// place of the part's pointer line, are R7's (restoreCase): the restore changes where an ask's
+// block stands and not its words. The decisions the conversion of an issue's decisions document
+// writes into that part, and the links it gives an answered ask as `shaped` pointers, are R9's
+// (conversionCase): a decision and its ties are outside what a spec's approval covers. Those two
+// hold for the
 // decisions step's own write alone (decisionStepCases), and take out only what that write added:
 // an agent's upload or edit that makes the same change carries nothing by them, and neither does
 // an agent's change the step's version keeps - a decision whose words it rewrote, a pointer it gave
@@ -145,11 +148,20 @@ func CarriedFromVersion(reason string) (int, bool) {
 
 // carriedReasonPrefix opens the reason of every review a carry case records, naming the version
 // of the approval it stands for (approvalOrigin): CarriedReviewReasonPrefix and the version. The
-// changes of the cases that carried follow it, joined, and carriedReasonEnd closes it.
+// changes of the cases that carried follow it, joined, and carriedReasonEnd closes it, or
+// carriedChainReasonEnd where that approval had been carried to the version compared with.
 const carriedReasonPrefix = CarriedReviewReasonPrefix + "%d: "
 
-// carriedReasonEnd closes a carried reason after the changes it names (carryVerdict).
+// carriedReasonEnd closes a carried reason after the changes it names (carryVerdict) where the
+// person approved the version the changes are compared with: "it" is the approval the opening
+// names, and its version is that one.
 const carriedReasonEnd = ", were the whole change since it."
+
+// carriedChainReasonEnd is carriedReasonEnd where the approval the opening names had been carried
+// to the version the changes are compared with, A, which is not the version the person approved
+// (carryInput.carriedTo): the changes are those since A alone, so it names A, the version that
+// approval was carried to, as restoreCarriedReason names the version whose text is restored.
+const carriedChainReasonEnd = ", were the whole change since version %d, which that approval was carried to."
 
 // FormGate is the form gate of The Spec (R49) as a carry asks it: whether the approval the carry
 // would write in the person's name - of document, at its version, answering request, the approval
@@ -219,7 +231,7 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 // NewerContentError, which fails the version write (skipUnreadableVersion). It reads rendered.tree
 // and never changes it: the tree is the live document's. steps names the decisions step's phases
 // whose own write the version is (versionWrite.steps), whose cases alone it weighs beside the
-// answer case, the reading case and the attribute-removal case.
+// answer case, the reading case, the attribute-removal case and the check marks' case.
 //
 // Every read and every rule run where it is called, the transaction's read phase: the newest
 // review, the ask rows and the copies' sources the version's blocks are held to
@@ -287,13 +299,19 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // version agrees with its node (asksAgreeWithTheirNodes), and then either the version's text is
 // A's stored text byte for byte (restoresApprovedText), or every difference from it is one of the
 // carry cases (carryVerdict). It appends nothing otherwise, and hands sink what it appends, as
-// carryApproval does. A is read only for a version holding an ask block or a decision: every case
-// is a difference in one of those blocks, and a version holding neither either holds A's text or
-// holds none of A's decisions and ask blocks, which still have to stand. steps names the decisions
-// step's phases whose own write the version is, and what that write added, whose cases
-// (restoreCase, conversionCase) it weighs beside the other three; zero for every other write.
-// gate is the form gate every carry asks (writeCarriedReview), and logger the carrying service's,
-// which its lines go to (logTo).
+// carryApproval does. The carry cases read A (approvedVersion) only for a version holding an ask
+// block, a decision or a check block that holds a mark (holdsCheckMark): every case is a
+// difference in one of those blocks, and a version holding none of them holds no mark a check
+// could have gained, and either holds A's text, which restoresApprovedText has read, or holds none
+// of A's decisions and ask blocks, which still have to stand. steps names the decisions step's
+// phases whose own write the version is, and what that write added, whose cases (restoreCase,
+// conversionCase) it weighs beside the other four; zero for every other write. The carried reason
+// names the version the person approved (approvalOrigin), and, where newest is itself a carry to A
+// of an earlier version's approval, A, the version the cases compared with (carryInput.carriedTo,
+// carriedChainReasonEnd), as restoredReason does for a restore. So approvalOrigin is read before
+// the verdict, which closes the reason; it reads the reviews only where newest's reason is a
+// carried one. gate is the form gate every carry asks (writeCarriedReview), and logger the
+// carrying service's, which its lines go to (logTo).
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
@@ -310,7 +328,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 		}
 		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origins, sink)
 	}
-	if len(shown.nodes) == 0 && !holdsDecision(tree) {
+	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
 		return nil
 	}
 	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
@@ -331,16 +349,19 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if steps.restore {
 		input.restored = restoredAskBlocks(approved, tree, steps.restored, steps.restoredShaped)
 	}
+	origin, err := approvalOrigin(ctx, tx, artifactID, newest)
+	if err != nil {
+		return err
+	}
+	if origin != newest.Version {
+		input.carriedTo = newest.Version
+	}
 	change, carried, err := carryVerdict(input)
 	if err != nil {
 		return skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	if !carried {
 		return nil
-	}
-	origin, err := approvalOrigin(ctx, tx, artifactID, newest)
-	if err != nil {
-		return err
 	}
 	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origins, sink)
 }
@@ -367,8 +388,10 @@ func restoredReason(ctx context.Context, tx pgx.Tx, artifactID string, newest mo
 // own, at which artifactID holds an approval by newest's own actor. A reason a person or an agent
 // wrote in that opening for a version nobody approved, or one after newest's own, names nothing,
 // and newest's own version stands. The comparison itself is with newest's own version, whose text
-// the carry stands on (restoresApprovedText, approvedVersion). The Legion daemon reads a carried
-// reason's opening alone (intake.CarriedApprovalReasonPrefix), never its number.
+// the carry stands on (restoresApprovedText, approvedVersion), and which the reason names beside
+// the person's where the two differ (restoreCarriedReason, carriedChainReasonEnd). The Legion
+// daemon reads a carried reason's opening alone (intake.CarriedApprovalReasonPrefix), never its
+// number.
 func approvalOrigin(ctx context.Context, tx pgx.Tx, artifactID string, newest model.ArtifactReview) (int, error) {
 	var origin int
 	if newest.Reason == nil {

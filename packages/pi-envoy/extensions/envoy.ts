@@ -212,6 +212,7 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
+import { publishTaskSignal } from "@legion/pi-shared/task-values";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import * as host from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -1592,13 +1593,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // How a card that starts a turn goes, and the wake for one the host folds into the context with
   // no turn (`../src/card-wake`). A card the host's dispose flushes at shutdown wakes nothing. The
-  // start-turn mark the Legion entry keeps, as published at this build's interface version, holds
-  // the startup phase while it names the session open here (`sessionOpen`: this instance's own and
-  // the host's live one), never a `task` subagent's.
+  // start-turn mark the Legion entry keeps and the task-turn mark, which no plugin of this release
+  // sets, as published at this build's interface version, each hold an idle card back while it
+  // names the session open here (`sessionOpen`: this instance's own and the host's live one),
+  // never a `task` subagent's.
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
     startupTurn: () => publishedInterface?.startupTurn,
+    taskTurnPending: () => publishedInterface?.taskTurnPending,
     isOwnSession: (session) => sessionOpen(session),
     // The tests' record of the startup phase, written only where ENVOY_CARD_WAKE_RECORD_FILE
     // names a file.
@@ -2530,11 +2533,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             const injectionSessionID = sessionID;
             noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
             notedSessionIDs.add(injectionSessionID);
-            pi.sendUserMessage(delivery.content, {
-              ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-              // The person's own turn, from outside the session, as `runTypedInput` sends it.
-              origin: "outside",
-            });
+            // Oh My Pi rejects a prompt it dropped before its turn began
+            // (`PiApi.sendUserMessage`): the drop is logged through the tell gate (`logger`), as
+            // every warning of this delivery's own is.
+            void Promise.resolve(
+              pi.sendUserMessage(delivery.content, {
+                ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
+                // The person's own turn, from outside the session, as `runTypedInput` sends it.
+                origin: "outside",
+              })
+            ).catch((error: unknown) =>
+              logger.warn(
+                `envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`,
+                {
+                  error: messageFor(error),
+                }
+              )
+            );
             markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
             // Done once the host writes the user message its text is found as, or at the run's
             // end, which stops that search (`endInjectedUserTurns`).
@@ -2877,6 +2892,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  pass while that session has no relay yet (the start's dial failed before one existed). */
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
+  // The Legion entry's taker of the task values throwing is that entry's failure, not the
+  // relay's: it is logged, and the relay goes on.
+  const logTaker = (message: string, error: unknown): void =>
+    logger.warn(`envoy: ${message}`, { error: messageFor(error) });
+
   // A relay frame for a session the host is no longer on (a switch, before the next pass closes
   // its relay), or one that drains in while the session shuts down, is one the session cannot
   // take: `nak`, so the listener sends it again to whoever takes the session next.
@@ -2913,6 +2933,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             `envoy: ${message}`,
             error === undefined ? undefined : { error: messageFor(error) }
           ),
+        // A claim's task value, which the listener relays to the session holding the claim's
+        // role: handed through the interface to the Legion entry's taker, if one is set
+        // (`@legion/pi-shared/task-values`). A relay this instance has closed, or one that drains
+        // in while the session shuts down, hands over nothing.
+        onTaskValue: (value) => {
+          if (shuttingDown || relay?.delivery !== delivery) return;
+          publishTaskSignal(publishedInterface, { kind: "value", session: id, value }, logTaker);
+        },
       },
       publish: (reply, body) => {
         if (connection === undefined) throw new Error("no NATS connection");
@@ -3072,13 +3100,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // What a registration's answer says of consumer delivery, for the session it registered and
   // the relay it asked for. An answer for a session this instance has left, or for a relay since
   // closed, changes nothing.
+  //
+  // The first answer of each epoch of the relay (its first subscription, a resubscribe, a NATS
+  // reconnect) tells the Legion entry's taker, if one is set, that the relay began again: a task
+  // frame the listener relayed while this session was not subscribed is lost, so the taker is to
+  // read its claim's value again (`@legion/pi-shared/task-values`). It goes once the listener has
+  // answered, which is when it relays to this session's subject again.
   const takeDeliveryAnswer = (
     registeredSession: string,
     asked: Relay,
     result: SubscribeResult
   ): void => {
     if (sessionID !== registeredSession || relay !== asked) return;
-    asked.delivery.answered(result.delivery);
+    if (!asked.delivery.answered(result.delivery)) return;
+    publishTaskSignal(publishedInterface, { kind: "epoch", session: asked.sessionID }, logTaker);
   };
 
   // The live agent conversation stream (LEGION-232). This session's own turns, tool calls and
@@ -3677,12 +3712,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     log: logger,
     appendRoleClaimEntry: ({ role, sessionID: claimedFor, clientInstanceID }) => {
       // The transcript is the one thing `omp --resume` guarantees, so it is the durable record
-      // of the claim: the listener reaps a dead session's interest row 15 minutes after the
-      // row's last write and releases the role claim separately, one session TTL after
-      // heartbeats stop (a role claim is not an interest: see `ReapRoleClaims` in
-      // packages/envoy/internal/store/kv.go), and this process's memory dies with it. A session
-      // that holds a role heartbeats from here on, whichever claim took it. The record names the
-      // session the claim was made for and this process, so a second process reading the same
+      // of the claim: the listener drops a role lane when it stops a dead session's interest
+      // row past the 15-minute allowance after the row's last write, keeping its subscriptions,
+      // and releases the role claim separately, one session TTL after heartbeats stop (a role
+      // claim is not an interest: see `ReapRoleClaims` in packages/envoy/internal/store/reaper.go),
+      // and this process's memory dies with it. A session that holds a role heartbeats from here
+      // on, whichever claim took it. The record names the session the claim was made for and this
+      // process, so a second process reading the same
       // transcript — a continuation that resumed a live session's id — tells its own records
       // from this one's. The launch's role is claimed again at every pass, so a claim of it that
       // the newest record on the branch already names — that role, for that session, by this
@@ -4199,9 +4235,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // reason: an edge listener judges the GitHub topics of the session's stored row at each
     // registration, so a restored one would refuse the role claim and every other topic while the
     // edge cannot read the project's repositories. Both kinds go in one removal.
-    // The topics the newest ledger state names come back too: the listener reaps a dead session's
-    // interests after its grace, and the transcript still says what the session followed. A topic
-    // it unfollowed is absent from that state.
+    // The topics the newest ledger state names come back too: the listener keeps a stopped
+    // session's subscriptions for its next registration, but a listener of an earlier build
+    // reaps a dead session's interests after its grace, and the transcript still says what the
+    // session followed. A topic it unfollowed is absent from that state.
     //
     // `fate` decides each registered or remembered topic once, the first that fits:
     //  - A lane: the session's agent subject or a role lane, which this function never follows.

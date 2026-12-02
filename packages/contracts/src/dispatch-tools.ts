@@ -475,7 +475,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
@@ -514,6 +514,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "advances_revision",
   "components",
   "repo",
+  "due_date",
   "before",
   "after",
 ] as const;
@@ -600,6 +601,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly advances?: unknown;
     readonly components?: unknown;
     readonly repo?: unknown;
+    readonly due_date?: unknown;
     readonly before?: unknown;
     readonly after?: unknown;
   };
@@ -628,6 +630,8 @@ function issueUpdateProblem(value: unknown): string | undefined {
     Array.isArray(input.advances) ||
     (typeof input.components === "object" && input.components !== null) ||
     typeof input.repo === "string" ||
+    typeof input.due_date === "string" ||
+    input.due_date === null ||
     typeof input.before === "string" ||
     typeof input.after === "string";
   return changesAField ? undefined : ISSUE_UPDATE_FIELDS_RULE;
@@ -1084,10 +1088,10 @@ function resultsProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "json"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
-    : `With issue, the read takes at, brief and as_of alone, and this call also carries ${projectOnly.join(", ")}.`;
+    : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
 }
 
 /** What a refusal over `SEARCH_QUERY_MAX` tells the caller to send instead; generated into Go
@@ -1245,7 +1249,11 @@ export const dispatchToolSpecs = [
       parent: z
         .string()
         .describe(
-          "Optional parent issue, in any project. A new issue with no priority of its own takes the priority its parent reads (the parent's own, else that of the nearest issue above it that has one), so a create with no priority under a parent that reads P0 needs the p0 scope unless your session is that parent's own architect."
+          "Optional parent issue, in any project. A new issue without its own priority takes the nearest priority above it. " +
+            "A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies " +
+            "or the controller registered for the new issue's project uses its own broker credential. " +
+            "The controller's credential must prove the registered session. The architect's credential must prove its " +
+            "session when the parent's project requires proven sessions."
         )
         .optional(),
       blocked_by: z
@@ -1285,7 +1293,12 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). Setting 0 needs the p0 scope. Left out, the new issue takes the priority its parent reads, so under a parent that reads P0 the create needs the p0 scope unless your session is that parent's own architect; a priority from 1 to 3 needs no scope."
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope " +
+            "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
+            "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
+            "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
+            "for the new issue's project uses its own broker credential. The controller's credential must prove the " +
+            "registered session. The architect's credential must prove its session when the parent's project requires proven sessions."
         )
         .optional(),
       assignee: z
@@ -1301,6 +1314,15 @@ export const dispatchToolSpecs = [
           "The repository the issue targets, owner/name. When unset, the issue takes the nearest ancestor's in its own project, and an issue with none above it in its own project takes the project's default."
         )
         .optional(),
+      // Describes last, after `.nullable().optional()`, for the reason `priority` of
+      // dispatch_issue_update does.
+      due_date: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "The day the issue is due, YYYY-MM-DD, such as 2026-12-03, a day in the past included; null clears it, so the new issue has no due date, as when it is left out. Dispatch refuses any other form with 400 DUE_DATE_INPUT."
+        ),
     }),
   },
   {
@@ -1317,8 +1339,8 @@ export const dispatchToolSpecs = [
       "run, a document), set its " +
       "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
       "blocked by, replace the priorities it advances, attach it to " +
-      "architecture components, set the repository it targets, or move it on its project's " +
-      "board. Status is one of " +
+      "architecture components, set the repository it targets, set or clear its due date, or move " +
+      "it on its project's board. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
@@ -1417,7 +1439,11 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. Setting 0 needs the p0 scope, unless the issue's own priority is 0 already. An issue with no priority of its own takes the priority of the nearest issue above it that has one, and passes it on to each issue under it that has none, so a clear needs the p0 scope too where it would turn the issue's own 1 to 3 into a P0 taken from an issue above it; clearing an own 0 needs none."
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's " +
+            "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
+            "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
+            "its project's registered controller uses its own broker credential. The controller's credential must prove " +
+            "the registered session. A clear of an own 0 needs neither."
         ),
       assignee: z
         .string()
@@ -1446,7 +1472,11 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Parent issue key, in any project; null clears the parent. A parent in another project passes on no repository, components or legion label. A parent of any project passes on its priority: an issue with no priority of its own takes the priority of the nearest issue above it that has one, so a move under a parent needs the p0 scope where it makes the issue, or an issue under it that takes its priority from it, P0 when it was not. A move that leaves every priority as it was needs no scope, and neither does null, which sets no parent."
+          "Parent issue key, in any project. Null clears the parent. A parent in another project passes on no repository, " +
+            "components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. " +
+            "A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the registered " +
+            "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
+            "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
@@ -1473,6 +1503,14 @@ export const dispatchToolSpecs = [
           "The repository the issue targets, owner/name. An empty string clears it, so the issue takes the nearest ancestor's in its own project, or the project's default, again."
         )
         .optional(),
+      // Describes last, after `.nullable().optional()`, for the reason `priority` does.
+      due_date: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "The day the issue is due, YYYY-MM-DD, such as 2026-12-03, a day in the past included; null clears it. Dispatch refuses any other form with 400 DUE_DATE_INPUT."
+        ),
       before: z
         .string()
         .describe(
@@ -2706,7 +2744,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except the check runs of a check CI proves, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, so that check's result stands at this commit only where it is the head it was read at."
+          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
         )
         .optional(),
       brief: z
@@ -2722,7 +2760,7 @@ export const dispatchToolSpecs = [
       json: z
         .boolean()
         .describe(
-          "Print the complete results wire answer as JSON; with project, the stored results, one in-toto statement each."
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, each stored result is an in-toto statement.'
         )
         .optional(),
     }),

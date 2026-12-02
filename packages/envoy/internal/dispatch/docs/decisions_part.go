@@ -124,7 +124,7 @@ func withoutAddedShapedPointers(tree *pmdoc.Node, added map[string][]string, dec
 	if len(added) == 0 {
 		return tree, false
 	}
-	return withAskBlocksChanged(tree, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+	return withBlocksOfTypeChanged(tree, "ask", func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
 		taken := added[id]
 		if len(taken) == 0 || !decided[id] {

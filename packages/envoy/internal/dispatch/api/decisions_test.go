@@ -240,7 +240,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		agent, person := decisions[agentRef], decisions[personRef]
 		if len(view.Decisions) != 2 || agent.Kind != "agent" || person.Kind != "person" {
 			t.Fatalf("%s the old decisions member = %s, want the decision %s (agent) and the answered ask %s (person) and nothing else",
-				when, entryJSON(t, view.Decisions), agentRef, personRef)
+				when, valueJSON(t, view.Decisions), agentRef, personRef)
 		}
 		if _, listed := decisions["dispatch://CORE-1/ask/"+open]; listed {
 			t.Fatalf("%s the old decisions member lists the open ask %s", when, open)
@@ -248,7 +248,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		for _, decision := range []model.Decision{agent, person} {
 			if len(decision.Links) != 1 || decision.Links[0].To.ID != spec.address("r1") {
 				t.Errorf("%s %s answers the links %s, want one, to %s, from its shaped tuple",
-					when, decision.Ref, entryJSON(t, decision.Links), spec.address("r1"))
+					when, decision.Ref, valueJSON(t, decision.Links), spec.address("r1"))
 			}
 		}
 		if !agent.WaitingReview || person.WaitingReview || agent.TextSHA256 != decisionread.TextSum(agent.Text) {
@@ -331,16 +331,16 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	if len(decisions) != 2 || person.Kind != "person" || person.WaitingReview || person.Kept != nil ||
 		agent.Kind != "agent" || !agent.WaitingReview || agent.Kept != nil {
 		t.Fatalf("the old decisions member = %s, want alice's p1 of kind person waiting for nobody and the agent's a1 of kind agent waiting for review, neither kept",
-			entryJSON(t, decisions))
+			valueJSON(t, decisions))
 	}
 	if entry, found := entries[spec.address("p1")]; !found || entry.Kind != "agent" || entry.DecidedBy == nil || entry.DecidedBy.Kind != graphstore.KindPerson {
-		t.Errorf("the entry of p1 reads %s (found %t), want kind agent, the node's shape, decided by a person", entryJSON(t, entry), found)
+		t.Errorf("the entry of p1 reads %s (found %t), want kind agent, the node's shape, decided by a person", valueJSON(t, entry), found)
 	}
 
 	keepBlock(t, handler, spec.id, "p1", person.TextSHA256)
 	decisions, _ = read()
 	if kept := decisions["p1"]; kept.Kind != "agent" || kept.Kept == nil || kept.Kept.KeptBy != "alice" || kept.WaitingReview {
-		t.Errorf("after alice's Keep the old decisions member answers p1 as %s, want kind agent with alice's Keep, waiting for nobody", entryJSON(t, kept))
+		t.Errorf("after alice's Keep the old decisions member answers p1 as %s, want kind agent with alice's Keep, waiting for nobody", valueJSON(t, kept))
 	}
 }
 
@@ -539,7 +539,7 @@ func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
 			for _, link := range entry.Shaped {
 				if link.TextChangedAt == nil || link.ChangedSinceTie || link.Stale {
 					t.Errorf("%s the link %s of %s reads %s, want its requirement's change recorded, changed_since_tie false and stale false",
-						when, link.To.ID, block, entryJSON(t, link))
+						when, link.To.ID, block, valueJSON(t, link))
 				}
 			}
 		}
@@ -645,7 +645,7 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 	}
 	entries := entriesByNode(view.Entries)
 	if _, held := entries[graphstore.KindAsk+":"+fine]; !held {
-		t.Errorf("the entries hold no entry for the ask %s whose node parses: %s", fine, entryJSON(t, view.Entries))
+		t.Errorf("the entries hold no entry for the ask %s whose node parses: %s", fine, valueJSON(t, view.Entries))
 	}
 	for _, dropped := range []string{late, listed} {
 		if _, held := entries[graphstore.KindAsk+":"+dropped]; held {

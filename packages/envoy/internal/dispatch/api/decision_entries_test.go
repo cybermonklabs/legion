@@ -53,13 +53,13 @@ func requireEntry(t *testing.T, entries []decisionEntry, what, node string) deci
 	t.Helper()
 	entry, found := entriesByNode(entries)[node]
 	if !found {
-		t.Fatalf("the Decisions read answers no entry for %s (%s); it answered %s", what, node, entryJSON(t, entries))
+		t.Fatalf("the Decisions read answers no entry for %s (%s); it answered %s", what, node, valueJSON(t, entries))
 	}
 	return entry
 }
 
-// entryJSON is value as the read answers it, for a failure to print.
-func entryJSON(t *testing.T, value any) string {
+// valueJSON is value as the read answers it, for a failure to print.
+func valueJSON(t *testing.T, value any) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -103,9 +103,9 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) m
 				return link
 			}
 		}
-		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, entryJSON(t, decision.Links))
+		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, valueJSON(t, decision.Links))
 	}
-	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, entryJSON(t, read.Decisions))
+	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, valueJSON(t, read.Decisions))
 	return model.DecisionLink{}
 }
 
@@ -304,7 +304,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if targets := shapedTargets(ask); !slices.Equal(targets, []string{spec.address("r1")}) || ask.Shaped[0].FromBlock != "a1" ||
 		ask.Shaped[0].Event == nil {
 		t.Errorf("the answered ask's entry answers the shaped links %s, want one, to %s, from its block a1, with the tuple's event",
-			entryJSON(t, ask.Shaped), spec.address("r1"))
+			valueJSON(t, ask.Shaped), spec.address("r1"))
 	}
 	// The options are compared with the ones the fixture wrote into a1's block, never with the
 	// asks row's column, which is where the read itself takes them from.
@@ -320,10 +320,10 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, wantOptions) ||
 		ask.Answer == nil || *ask.Answer != storedAnswer || storedAnswer != viewAnswer {
 		t.Errorf("the answered ask's entry = %s, want the question %q as the store holds it, the options %+v the fixture wrote and the answer %q",
-			entryJSON(t, ask), question, wantOptions, storedAnswer)
+			valueJSON(t, ask), question, wantOptions, storedAnswer)
 	}
-	if held := strings.Count(entryJSON(t, entries), viewAnswer); held != 1 {
-		t.Errorf("the read holds the answer %q %d times, want once, in the answered ask's answer:\n%s", viewAnswer, held, entryJSON(t, entries))
+	if held := strings.Count(valueJSON(t, entries), viewAnswer); held != 1 {
+		t.Errorf("the read holds the answer %q %d times, want once, in the answered ask's answer:\n%s", viewAnswer, held, valueJSON(t, entries))
 	}
 	// The copy in the second document is no entry of its own.
 	askEntries := 0
@@ -332,7 +332,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 			askEntries++
 		}
 		if entry.Document != nil && entry.Document.ArtifactID == notes.id && entry.Document.BlockID == "a1" {
-			t.Errorf("the copy of the answered ask in notes.md is an entry of its own: %s", entryJSON(t, entry))
+			t.Errorf("the copy of the answered ask in notes.md is an entry of its own: %s", valueJSON(t, entry))
 		}
 	}
 	if askEntries != 1 {
@@ -345,9 +345,9 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if !found || !refusal.Declined || refusal.Kind != "declined" || refusal.DeclinedNote == nil || *refusal.DeclinedNote != viewDeclineNote ||
 		refusal.Answer != nil || refusal.Selected != nil || refusal.AnsweredBy != nil || refusal.AnsweredAt != nil || refusal.DecidedBy != nil {
 		t.Errorf("the declined ask's entry (found %t) = %s, want one marked declined with the note %q and no answer",
-			found, entryJSON(t, refusal), viewDeclineNote)
+			found, valueJSON(t, refusal), viewDeclineNote)
 	}
-	t.Logf("the declined ask's entry as the read answers it: %s", entryJSON(t, refusal))
+	t.Logf("the declined ask's entry as the read answers it: %s", valueJSON(t, refusal))
 
 	// The agent's decision: its text, its uncertainty, its reason and its author, the far end
 	// of the stored decided_by tuple, the agent's session whose credential wrote it, which
@@ -358,7 +358,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		d1.UncertaintyReason == nil || *d1.UncertaintyReason != viewD1Reason || d1.DecidedBy == nil ||
 		*d1.DecidedBy != (decisionDecider{Kind: decidedBy.ToKind, ID: decidedBy.ToID}) {
 		t.Errorf("the agent's decision's entry = %s, want its words %q, uncertainty low, the reason %q and the author %s:%s",
-			entryJSON(t, d1), viewD1Words, viewD1Reason, decidedBy.ToKind, decidedBy.ToID)
+			valueJSON(t, d1), viewD1Words, viewD1Reason, decidedBy.ToKind, decidedBy.ToID)
 	}
 
 	// Each entry names the node that holds it, and the ask whose block is in notes.md names a node
@@ -371,7 +371,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 			}
 		case refs.BlockNodeKind:
 			if entry.Document == nil || entry.Document.Block != entry.Node.ID {
-				t.Errorf("the decision entry %s names the place %s, want its own node", entryKey(entry), entryJSON(t, entry.Document))
+				t.Errorf("the decision entry %s names the place %s, want its own node", entryKey(entry), valueJSON(t, entry.Document))
 			}
 		default:
 			t.Errorf("the entry %s is held by a node of kind %q, want an ask or a decision's block", entryKey(entry), entry.Node.Kind)
@@ -379,7 +379,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	}
 	inNotes := requireEntry(t, entries, "the ask notes.md holds", graphstore.KindAsk+":"+openInNotes)
 	if inNotes.Document == nil || inNotes.Document.ArtifactID != notes.id || inNotes.Document.Block != notes.address("a2") {
-		t.Errorf("the ask whose block is in notes.md names the place %s, want notes.md's block %s and not the spec's", entryJSON(t, inNotes.Document), notes.address("a2"))
+		t.Errorf("the ask whose block is in notes.md names the place %s, want notes.md's block %s and not the spec's", valueJSON(t, inNotes.Document), notes.address("a2"))
 	}
 
 	// Two decisions under one block id, in the spec and in notes.md, are two entries; a Keep on
@@ -387,7 +387,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	specD9 := requireEntry(t, entries, "the spec's d9", refs.BlockNodeKind+":"+spec.address("d9"))
 	notesD9 := requireEntry(t, entries, "notes.md's d9", refs.BlockNodeKind+":"+notes.address("d9"))
 	if specD9.Node == notesD9.Node || !specD9.WaitingReview || !notesD9.WaitingReview {
-		t.Fatalf("the two d9 decisions read %s and %s, want two nodes, each waiting for review", entryJSON(t, specD9), entryJSON(t, notesD9))
+		t.Fatalf("the two d9 decisions read %s and %s, want two nodes, each waiting for review", valueJSON(t, specD9), valueJSON(t, notesD9))
 	}
 	keepBlock(t, handler, spec.id, "d9", specD9.TextSHA256)
 	entries = readEntries(t, handler, issue.Key)
@@ -415,7 +415,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 			t.Errorf("the link %s of %s names the block %q it is written from, want d1, the decision's own block", link.To.ID, entryKey(d1), link.FromBlock)
 		}
 	}
-	t.Logf("the agent's decision's entry as the read answers it: %s", entryJSON(t, d1))
+	t.Logf("the agent's decision's entry as the read answers it: %s", valueJSON(t, d1))
 	requireEntriesReadOwnDocuments(t, database, issue.Key)
 
 	// A link carries two facts (model.DecisionLink). changed_since_tie goes true when the
@@ -423,7 +423,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	// the decision's own words change after the tie and the requirement has not changed since they
 	// did. The decision's own version moves only with its own words.
 	if link := shapedLink(t, d1, spec.address("r1")); link.Stale || link.ChangedSinceTie || link.Event == nil || link.TextChangedEvent == nil {
-		t.Fatalf("the link %s of %s reads %s before the requirement changed, want stale and changed_since_tie false, with both events", spec.address("r1"), entryKey(d1), entryJSON(t, link))
+		t.Fatalf("the link %s of %s reads %s before the requirement changed, want stale and changed_since_tie false, with both events", spec.address("r1"), entryKey(d1), valueJSON(t, link))
 	}
 	wroteD1, wroteD1At := d1.ChangedVersion, d1.ChangedAt
 	if wroteD1 != 1 || wroteD1At == nil || !wroteD1At.Equal(versionCreatedAt(t, database, choices.id, 1)) {
@@ -433,10 +433,10 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	d1 = requireEntry(t, readEntries(t, handler, issue.Key), "the agent's decision", entryKey(d1))
 	if link := shapedLink(t, d1, spec.address("r1")); !link.ChangedSinceTie || link.Stale || link.TextChangedEvent == nil || link.Event == nil || *link.TextChangedEvent <= *link.Event {
 		t.Errorf("the link %s of %s reads %s after version %d rewrote the requirement, want changed_since_tie true, its text changed after the tie, and stale false, the decision's words unchanged since the tie",
-			spec.address("r1"), entryKey(d1), entryJSON(t, link), reworded.Number)
+			spec.address("r1"), entryKey(d1), valueJSON(t, link), reworded.Number)
 	}
 	if link := shapedLink(t, d1, spec.address("r2")); link.Stale || link.ChangedSinceTie {
-		t.Errorf("the link %s reads %s after a version that left it and the decision alone, want stale and changed_since_tie false", spec.address("r2"), entryJSON(t, link))
+		t.Errorf("the link %s reads %s after a version that left it and the decision alone, want stale and changed_since_tie false", spec.address("r2"), valueJSON(t, link))
 	}
 	if d1.ChangedVersion != wroteD1 || d1.ChangedAt == nil || !d1.ChangedAt.Equal(*wroteD1At) {
 		t.Errorf("after the requirement's words changed the decision reads changed_version %d at %v, want %d at %v, unchanged",
@@ -455,11 +455,11 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	// both.
 	if link := shapedLink(t, d1, spec.address("r2")); !link.Stale || link.ChangedSinceTie {
 		t.Errorf("the link %s of %s reads %s after version %d reworded the decision, want stale true, the decision changed after the tie and the requirement not since, and changed_since_tie false",
-			spec.address("r2"), entryKey(d1), entryJSON(t, link), ownWords.Number)
+			spec.address("r2"), entryKey(d1), valueJSON(t, link), ownWords.Number)
 	}
 	if link := shapedLink(t, d1, spec.address("r1")); !link.Stale || !link.ChangedSinceTie {
 		t.Errorf("the link %s of %s reads %s after version %d reworded the decision, want stale and changed_since_tie true",
-			spec.address("r1"), entryKey(d1), entryJSON(t, link), ownWords.Number)
+			spec.address("r1"), entryKey(d1), valueJSON(t, link), ownWords.Number)
 	}
 	// The same links read through the old decisions member read the same two facts.
 	for _, link := range d1.Shaped {
@@ -503,7 +503,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	}
 	for _, link := range d1.Shaped {
 		if link.Stale {
-			t.Errorf("the link %s of %s reads %s after the words changed back to those it was tied at, want stale false", link.To.ID, entryKey(d1), entryJSON(t, link))
+			t.Errorf("the link %s of %s reads %s after the words changed back to those it was tied at, want stale false", link.To.ID, entryKey(d1), valueJSON(t, link))
 		}
 		if old := decisionMemberLink(t, changedBack, d1.Ref, link.To.ID); old.Stale {
 			t.Errorf("the link %s of %s reads stale in the decisions member after the words changed back, want false", link.To.ID, d1.Ref)
@@ -567,7 +567,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	heavyEntries := readEntries(t, handler, heavyIssue.Key)
 	if len(heavyEntries) != 1 || heavyEntries[0].Node != (decisionEntryNode{Kind: refs.BlockNodeKind, ID: heavySpec.address("h1")}) ||
 		!strings.Contains(heavyEntries[0].Text, "The heavy spec decides once.") || heavyEntries[0].ChangedVersion != 1 {
-		t.Fatalf("the heavy spec's Decisions read answers %s, want its one decision %s, its words, at version 1", entryJSON(t, heavyEntries), heavySpec.address("h1"))
+		t.Fatalf("the heavy spec's Decisions read answers %s, want its one decision %s, its words, at version 1", valueJSON(t, heavyEntries), heavySpec.address("h1"))
 	}
 }
 
@@ -680,9 +680,9 @@ func TestADecisionAPersonDecidedWaitsForNoReviewAndAnAgentsDoes(t *testing.T) {
 			t.Errorf("%s (%s): the read answers no entry for it", want.what, want.node)
 		case entry.Kind != "agent" || entry.Kept != nil || !reflect.DeepEqual(entry.DecidedBy, want.decider):
 			t.Errorf("%s (%s): the entry reads %s, want kind agent, the node's shape, no Keep and the decided_by %v",
-				want.what, want.node, entryJSON(t, entry), want.decider)
+				want.what, want.node, valueJSON(t, entry), want.decider)
 		case entry.WaitingReview == nil || *entry.WaitingReview != want.waiting:
-			t.Errorf("%s (%s): the entry reads %s, want waiting_review %t", want.what, want.node, entryJSON(t, entry), want.waiting)
+			t.Errorf("%s (%s): the entry reads %s, want waiting_review %t", want.what, want.node, valueJSON(t, entry), want.waiting)
 		}
 	}
 }
@@ -789,7 +789,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	// Keep acts on the decision's own node: waiting for review, then a person keeps it.
 	unkept := readD1("the agent's decision before its Keep")
 	if !unkept.WaitingReview || unkept.Kept != nil {
-		t.Fatalf("the agent's decision before any Keep reads %s, want it waiting for review and kept by nobody", entryJSON(t, unkept))
+		t.Fatalf("the agent's decision before any Keep reads %s, want it waiting for review and kept by nobody", valueJSON(t, unkept))
 	}
 	keepBlock(t, handler, choices.id, "d1", unkept.TextSHA256)
 	keptBy := currentTies(t, database, d1, refs.TupleKeptBy)
@@ -800,7 +800,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 	before := readD1("the agent's decision after its Keep")
 	if before.WaitingReview || before.Kept == nil || before.Kept.KeptBy != "alice" || before.KeptBy == nil || *before.KeptBy != "alice" {
-		t.Fatalf("the kept decision reads %s, want it kept by alice and waiting for no review", entryJSON(t, before))
+		t.Fatalf("the kept decision reads %s, want it kept by alice and waiting for no review", valueJSON(t, before))
 	}
 	first := readOfEntry(before)
 
@@ -876,12 +876,12 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	if held := entryReadings(answeredAfter); !slices.Equal(held, []string{g3 + "<-" + graphstore.KindSession + ":" + decidingSession}) {
 		t.Errorf("the answered ask answers the readings %v, want the reading %s, by the agent", held, g3)
 	}
-	t.Logf("the answered ask's entry with its reading as the read answers it: %s", entryJSON(t, answeredAfter))
+	t.Logf("the answered ask's entry with its reading as the read answers it: %s", valueJSON(t, answeredAfter))
 	if !reflect.DeepEqual(answeredAfter.Question, answeredBefore.Question) || !reflect.DeepEqual(answeredAfter.Options, answeredBefore.Options) ||
 		!reflect.DeepEqual(answeredAfter.Answer, answeredBefore.Answer) || !reflect.DeepEqual(answeredAfter.Selected, answeredBefore.Selected) ||
 		answeredAfter.AnswerState == nil || *answeredAfter.AnswerState != "answered" || answeredAfter.WaitingReview {
 		t.Errorf("the answered ask reads %s once a reading hangs in it and settlement ran, and read %s before: its question, options and answer stand",
-			entryJSON(t, answeredAfter), entryJSON(t, answeredBefore))
+			valueJSON(t, answeredAfter), valueJSON(t, answeredBefore))
 	}
 
 	// A reading inside the open ask, which holds no answer, is refused and writes no version.
@@ -920,7 +920,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	// Its own words change: it waits for review again, and a Keep of the old sum is refused.
 	agentUploadAs(t, handler, issue.Key, "choices.md", choicesText("We ship gRPC first.", ""), nil)
 	if changed := readD1("the agent's decision after its words changed"); !changed.WaitingReview || changed.TextSHA256 == first.sum {
-		t.Errorf("the decision reads %s after its words changed, want a new sum and waiting for review again", entryJSON(t, changed))
+		t.Errorf("the decision reads %s after its words changed, want a new sum and waiting for review again", valueJSON(t, changed))
 	}
 	keptHistory := func() (int, int) {
 		t.Helper()
@@ -944,8 +944,8 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 
 	// A decision marked replaced waits for no review and names no successor.
 	replaced := requireEntry(t, readEntries(t, handler, issue.Key), "the replaced decision", refs.BlockNodeKind+":"+choices.address("d2"))
-	if !replaced.Replaced || replaced.WaitingReview || strings.Contains(entryJSON(t, replaced), d1) {
-		t.Errorf("the replaced decision reads %s, want it replaced, waiting for no review, and naming no decision beside it", entryJSON(t, replaced))
+	if !replaced.Replaced || replaced.WaitingReview || strings.Contains(valueJSON(t, replaced), d1) {
+		t.Errorf("the replaced decision reads %s, want it replaced, waiting for no review, and naming no decision beside it", valueJSON(t, replaced))
 	}
 	successors, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, choices.address("d2"), nil)
 	if err != nil {
@@ -994,7 +994,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	if got := readApproval(t, handler, spec.id).Approval; got == nil || got.State != "approved" || got.Version == nil ||
 		*got.Version != got.LatestVersion || got.LatestVersion != approval.Version+1 {
 		t.Errorf("GET /api/v1/artifacts/%s answers the approval %s after the CLI's insert, want it approved at version %d, the latest, carried from alice's approval of version %d",
-			spec.id, entryJSON(t, got), approval.Version+1, approval.Version)
+			spec.id, valueJSON(t, got), approval.Version+1, approval.Version)
 	}
 }
 
@@ -1230,7 +1230,7 @@ func TestAnAnsweredAskWhoseBlockLeftItsDocumentNamesNoDocument(t *testing.T) {
 	asks := readDecisionDocument(t, database, issue.Key, "asks-md")
 	if held := requireEntry(t, readEntries(t, handler, issue.Key), "the answered ask", graphstore.KindAsk+":"+askID); held.Document == nil ||
 		held.Document.Block != asks.address("a1") {
-		t.Fatalf("the answered ask names the place %s while its block stands, want %s", entryJSON(t, held.Document), asks.address("a1"))
+		t.Fatalf("the answered ask names the place %s while its block stands, want %s", valueJSON(t, held.Document), asks.address("a1"))
 	}
 	uploadAs(t, handler, issue.Key, "asks.md", "Other.\n", "alice")
 	settleIssue(t, documents, issue.Key)
@@ -1241,7 +1241,7 @@ func TestAnAnsweredAskWhoseBlockLeftItsDocumentNamesNoDocument(t *testing.T) {
 	}
 	left := requireEntry(t, readEntries(t, handler, issue.Key), "the answered ask", graphstore.KindAsk+":"+askID)
 	if left.Document != nil || left.AnswerState == nil || *left.AnswerState != "answered" {
-		t.Errorf("the answered ask whose block left asks.md reads %s, want it answered and naming no document", entryJSON(t, left))
+		t.Errorf("the answered ask whose block left asks.md reads %s, want it answered and naming no document", valueJSON(t, left))
 	}
 }
 
@@ -1271,7 +1271,7 @@ func TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument(t *test
 	}
 	left := requireEntry(t, readEntries(t, handler, issue.Key), "the answered ask", graphstore.KindAsk+":"+askID)
 	if left.Document != nil || left.AnswerState == nil || *left.AnswerState != "answered" {
-		t.Errorf("the answered ask whose block id a callout of asks.md took reads %s, want it answered and naming no document: %s holds the callout, not the ask", entryJSON(t, left), asks.address("a1"))
+		t.Errorf("the answered ask whose block id a callout of asks.md took reads %s, want it answered and naming no document: %s holds the callout, not the ask", valueJSON(t, left), asks.address("a1"))
 	}
 }
 
@@ -1404,7 +1404,7 @@ func TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns(t *testin
 	notListed := func(what, node string) {
 		t.Helper()
 		if entry, listed := entriesByNode(readEntries(t, handler, issue.Key))[node]; listed {
-			t.Errorf("%s: the Decisions read still lists %s", what, entryJSON(t, entry))
+			t.Errorf("%s: the Decisions read still lists %s", what, valueJSON(t, entry))
 		}
 	}
 
@@ -1472,7 +1472,7 @@ func (f *staleFixture) requireStale(what string, want bool) {
 	f.t.Helper()
 	entry := requireEntry(f.t, readEntries(f.t, f.handler, f.issue.Key), "the agent's decision", refs.BlockNodeKind+":"+f.node)
 	if link := shapedLink(f.t, entry, f.spec.address("r1")); link.Stale != want {
-		f.t.Errorf("%s: the link of %s to %s reads stale %t, want %t: %s", what, f.node, f.spec.address("r1"), link.Stale, want, entryJSON(f.t, link))
+		f.t.Errorf("%s: the link of %s to %s reads stale %t, want %t: %s", what, f.node, f.spec.address("r1"), link.Stale, want, valueJSON(f.t, link))
 	}
 }
 

@@ -83,6 +83,7 @@ export function issueDetails(): IssueDetails {
     created_by: READER_ACTOR,
     decisions_artifact_id: "",
     design_gates: [],
+    due_date: null,
     external_links: [],
     holder_state: null,
     key: KEY,

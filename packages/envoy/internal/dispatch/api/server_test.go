@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -72,12 +73,15 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
 // The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
-// test's cleanup, so no broker harness wraps the run.
+// test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
+// test binary that the walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	code := storetest.Main(m)
+	removeCountedWalkBuild()
+	os.Exit(code)
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -200,6 +204,10 @@ type testServerOptions struct {
 	// (connectBrowserPeer) can open a document's socket as alice, as a person's editor does; false
 	// is every test that edits no document through its socket.
 	documentSocket bool
+	// documentLogger is where the document service writes its lines (docs.Deps.Logger): nil is the
+	// default logger, and a test that reads the service's lines passes one of its own, so it runs
+	// beside the others.
+	documentLogger *slog.Logger
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -237,9 +245,6 @@ type testServerOptions struct {
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
 	takeoverWindow time.Duration
-	// testHookTimeout replaces the test hooks' acknowledgement timeout (Deps.TestHookTimeout);
-	// zero keeps the production ten seconds.
-	testHookTimeout time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass a storetest.XidTracer.
@@ -285,6 +290,19 @@ type testServerOptions struct {
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
 	inboxStatementBound time.Duration
+	// searchHedgeAfter is the server's Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how
+	// long a search of the present lets its meaning statement run before it starts its keyword
+	// statement beside it. Zero is no hedge, the deployment that has not set it.
+	searchHedgeAfter time.Duration
+	// claimWalkStatement is the statement the claim's Legion-managed walk runs
+	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
+	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
+	claimWalkStatement string
+	// claimWalkBound is the claim's Legion-managed walk's statement_timeout
+	// (server.claimWalkBound); zero keeps production's claimWalkTimeout. A case that asserts the
+	// walk's answer passes pastTheRun (claimHandler); a case whose walk hangs passes a short bound
+	// its stand-in never finishes inside.
+	claimWalkBound time.Duration
 	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
 	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
 	// mentionLookupTimeout. A case whose verdict needs a lookup the listener answers to count as
@@ -411,7 +429,7 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
-		t.Fatalf("testServerOptions: documentClock and settle are both set; a server on a fake document clock runs production's settle (docs.DefaultSettle)")
+		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
 	}
 	settle := options.settle
 	if options.documentClock == nil && settle == 0 {
@@ -444,18 +462,13 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
+	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
+	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
+	// (documentClock) does not move at the cleanup, so that give-up is its one bound there.
 	t.Cleanup(func() {
-		var err error
-		if options.documentClock != nil {
-			// The shutdown's drain budget runs on the service's clock, which a fake that no one
-			// moves never reaches, so the shared wait's give-up is its one bound.
-			err = docstest.Shutdown(t, testwait.Context(t), documentService)
-		} else {
-			err = documentService.Shutdown(context.Background())
-		}
-		if err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -499,7 +512,6 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		TestHookTimeout:        options.testHookTimeout,
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
@@ -520,6 +532,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
+		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,
@@ -537,6 +550,8 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
+	served.claimWalkStatement = options.claimWalkStatement
+	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
@@ -2579,8 +2594,7 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 }
 
 // The two waits below live here, in a file every build compiles, because tests built with and
-// without -race both call them: the xid-window tests (built without -race only), and the
-// read-only results and drive tests (built with it too).
+// without -race both call them.
 
 // awaitSettledDocuments waits until no document owes a settlement and no backend has held an xid
 // for a quiet spell, so a test that needed settlement to run first measures its request alone.

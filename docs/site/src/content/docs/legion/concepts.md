@@ -58,8 +58,8 @@ An issue may name any `owner/name`, and the account that installs a role's GitHu
 Each role's gh bundle of its GitHub App holds at most one token for each owner that App is installed on,
 and a worker in an issue pod sees only the owners both role Apps are installed on (below).
 Each token is minted on that owner's installation with the role's own permissions cut to what the
-installation is granted: the implement App's write set for the implementer and the merger, the
-review App's review set for every other role.
+installation is granted: the implement App's write set for the implementer, the merger and each
+role of `roles` whose `github_app` is `implement`, the review App's review set for every other role.
 The bundle holds one directory per owner the App is installed on, one more per owner a configured
 rename moved a repository away from while the project serves the name it moved to, and one for the
 issue's recorded owner, less each, save `GH_CONFIG_DIR`'s, whose lease GitHub definitively refuses.
@@ -274,7 +274,7 @@ A deployment can define roles of its own in `legion.yaml`: `roles` names each on
 adds) and its `prompt_file`, and may name its `model` and its `github_app`, `implement` or
 `review` (`review` where it names none, and the only one a role of the type `review` may name).
 The loader and `legion config check` judge these keys and the state's settings show them.
-`worker_backends` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of
+`worker_backends`, `role_config_files` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of
 the deployment yet.
 
 A step a plan leaves out hands its duty on. With no tester step, the implementer's own results
@@ -493,12 +493,7 @@ While that version owes its digest, the gate holds each member's first phase and
 Just before each of those starts, the daemon reads the approval of each gated document from Dispatch again, and a start whose approval Dispatch does not show standing waits for its next try.
 
 With a Dispatch that sends no digest verdict, the latest version must hold the approval: approval is pinned to a version, and a later edit to the spec closes the gate again until someone approves the new version.
-Your answer to an ask block writes one version, which changes only the block's `state`, answerer and time.
-Dispatch carries an approval that already stands: an answer never approves a spec that is not approved.
-When an answer, resolve or decline is the whole change since the approved version, Dispatch records the new version as approved in the approver's name, so the gate stays open.
-If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.
-When the architect adds an ask to the spec you approved, that version closes the gate; your own answer to it, given in the browser or under a credential with the approve scope, records your approval again when it is the whole change since the version you approved, and the gate opens again.
-When your answer means the spec's text must change outside the ask block, the architect writes that change and asks you to approve again, naming what changed since your approval.
+Dispatch carries the approval over a few changes, which [Documents](/legion/dispatch/documents/#approvals) lists: when every change since the approved version is one of them, such as your answer to an ask block, Dispatch records the approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
 
 Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
@@ -677,7 +672,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
   or any other of the 28 moves back a task's line can make, such as `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
-  beside the round count. A move made while the daemon's request to merge the base forward onto
+  beside the round count.
+  The move back from `step`, the phase a role the deployment defines runs as
+  (`step-implementing`), is one no task of this release makes:
+  `register_plan` and `default_steps` take Legion's roles alone.
+  A move made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn raises no pair; a move at a head that only conflicts
   with its base raises its pair as any other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an

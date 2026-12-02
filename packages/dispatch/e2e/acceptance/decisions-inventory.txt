@@ -1844,6 +1844,7 @@ packages/claude-envoy/codex/README.md	no
 packages/contracts/AGENTS.md	no
 packages/contracts/README.md	no
 packages/contracts/fixtures/classification/README.md	no
+packages/daemon/internal/githubtest/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
 packages/daemon/internal/prompts/code_precedence_test.go	no
 packages/daemon/internal/prompts/common_part_test.go	no
@@ -1888,12 +1889,15 @@ packages/envoy-client/README.md	no
 packages/envoy/AGENTS.md	no
 packages/envoy/README.md	no
 packages/envoy/cmd/cipher/README.md	no
+packages/envoy/cmd/cipher/testdata/broker-answers/README.md	no
 packages/envoy/cmd/cipherd/README.md	no
 packages/envoy/cmd/dispatch/AGENTS.md	no
 packages/envoy/cmd/dispatch/README.md	no
 packages/envoy/deploy/README.md	no
 packages/envoy/infra/AGENTS.md	no
 packages/envoy/infra/README.md	no
+packages/envoy/internal/cipher/identity/README.md	no
+packages/envoy/internal/cipher/proxyrules/lean/README.md	no
 packages/envoy/internal/dispatch/deliveryaudit/README.md	no
 packages/envoy/internal/dispatch/store/README.md	no
 packages/envoy/loadtest/README.md	no
@@ -1928,6 +1932,7 @@ skills/envoy/references/sources.md	no
 skills/legion-architect/SKILL.md	no
 skills/legion-architect/references/acceptance-steps.md	no
 skills/legion-architect/references/acceptance.md	no
+skills/legion-architect/references/capped-pull-request.md	no
 skills/legion-architect/references/decomposition.md	no
 skills/legion-architect/references/design-gate.md	no
 skills/legion-architect/references/operations.md	no

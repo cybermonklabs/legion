@@ -935,7 +935,8 @@ type phaseWorker struct {
 }
 
 // phaseWorkerOf is issue as a candidate of a repair over phase workers, and whether it is one:
-// an issue of this project whose phase has a worker role (workflow.OpenPhaseRole) and whose work
+// an issue of this project whose phase has a worker role (workflow.OpenRoleOf, read with the
+// issue) and whose work
 // the record shows under way in a tree that does not linger. project is the project's claim
 // token (claim.ProjectToken), and byKey is the project's live records by key, which the tree
 // roots are read from and which the slot repair walks its slots and its issues in accepting,
@@ -953,7 +954,7 @@ type phaseWorker struct {
 //
 // A candidate with no work where it stands is passed over, because both repairs are about a
 // worker that is owed a turn, and that candidate has none to start. The gate is unreachable on
-// this release: the role skip above it passes over every phase phase.RoleFor names no worker
+// this release: the role skip above it passes over every phase Issue.RoleAt names no worker
 // role for — the architect's admitted and accepting, and the empty role of held,
 // awaiting_person, awaiting_children and done — and merging, the one holder record.AtWork used
 // to answer false for, is a worker's phase now, since its merger makes the merge itself. It is
@@ -967,7 +968,7 @@ type phaseWorker struct {
 func (a *Admission) phaseWorkerOf(project string, issue record.Issue, byKey map[string]record.Issue,
 	facts record.LineFacts,
 ) (phaseWorker, bool) {
-	role := workflow.OpenPhaseRole(issue.Phase)
+	role := workflow.OpenRoleOf(issue)
 	if role == "" {
 		return phaseWorker{}, false
 	}
@@ -3986,7 +3987,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // size of it on every pass, while the rule asked here costs two map lookups for each issue
 // in accepting, retro or merging, of which a healthy project has a handful.
 //
-// Only the role of each candidate's current phase is read (workflow.OpenPhaseRole, in the
+// Only the role of each candidate's current phase is read (workflow.OpenRoleOf, in the
 // selection both repairs over phase workers make, phaseWorkerOf), and a root's own architect
 // (rootArchitectOf), so a role the issue's phase has left is no part of the answer: its phases
 // row keeps the entry it was last handed work on, and nothing here would ever send that work
@@ -3995,7 +3996,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 //
 // The per-issue tests of the shared selection (phaseWorkerOf) bound the phase workers it names,
 // and they are what keeps it from starting a worker the cap has not admitted:
-// workflow.OpenPhaseRole answers no worker role for accepting, which is the own phase of the
+// workflow.OpenRoleOf answers no worker role for accepting, which is the own phase of the
 // architect that owns the issue, so the selection passes over it, and record.AtWork is false for
 // accepting. So the widening reaches the worker of a retro and of a merging, where the merger's
 // own work ends the phase, and no other phase worker. An issue at work that holds no row because

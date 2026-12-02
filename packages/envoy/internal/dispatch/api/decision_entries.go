@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -413,12 +414,12 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
-		registerBlockTree(reader, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
+		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
 		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
-		registerBlockTree(reader, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
+		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
 	}
 	return entries, decisions, nil
 }

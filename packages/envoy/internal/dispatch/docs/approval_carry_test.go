@@ -1023,13 +1023,15 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 	}
 }
 
-// A carried approval is carried again by the next version it holds, and that carry's review names
-// the version the person approved, not the carried version between: alice approves the version
-// the release before's settlement wrote with the ask's open state; once the fleet is one build and
-// bob has answered, a named version drops the state and carries her approval (the server-owned
-// attributes' case), and a reading added under bob's answer carries it again (the reading case).
-// Each carry's reason opens with alice's own version, the one she approved (approvalOrigin), as
-// the Legion daemon's intake reads a carry by that opening (intake.CarriedApprovalReasonPrefix).
+// A carried approval is carried again by the next version it holds, and that carry's review opens
+// on the version the person approved, not the carried version between, and closes naming the
+// carried version between as the one its changes are since (carriedChainReasonEnd): alice approves
+// the version the release before's settlement wrote with the ask's open state; once the fleet is
+// one build and bob has answered, a named version drops the state and carries her approval (the
+// server-owned attributes' case), and a reading added under bob's answer carries it again (the
+// reading case). Each carry's reason opens with alice's own version, the one she approved
+// (approvalOrigin), as the Legion daemon's intake reads a carry by that opening
+// (intake.CarriedApprovalReasonPrefix).
 func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -1098,8 +1100,8 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	if read != dropped+1 {
 		t.Fatalf("the latest version is %d after the reading, want %d", read, dropped+1)
 	}
-	if reason := carriedReason(read); reason != want+readingCase.change+carriedReasonEnd {
-		t.Fatalf("the review carried to version %d, over the carry to version %d, reads %q, want %q: it names the version alice approved", read, dropped, reason, want+readingCase.change+carriedReasonEnd)
+	if reason, chained := carriedReason(read), want+readingCase.change+fmt.Sprintf(carriedChainReasonEnd, dropped); reason != chained {
+		t.Fatalf("the review carried to version %d, over the carry to version %d, reads %q, want %q: it opens on the version alice approved and names the version it was carried to", read, dropped, reason, chained)
 	}
 }
 
