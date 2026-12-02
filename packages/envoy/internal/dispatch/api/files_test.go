@@ -251,11 +251,9 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 // DISPATCH_FILE_STORE_BUCKET, or one of a build that predates the fleet columns, which registers
 // no file_store - an upload to a process with a bucket keeps its bytes in its row as well as in the
 // bucket, so the bucketless process serves it. A live process with a bucket, or a bucketless one
-// whose row has lapsed, leaves the bytes in the bucket alone. Each row but the earlier build's is
-// this build's process, so it names this build's owner lock protocol ($1), as processes.Register
-// writes it. The other process registers before the issue is filed: the earlier build's insert
-// takes the owner lock gate and waits, at most 5 s, for every transaction holding it, and before
-// the issue there is no document whose settlement could hold it.
+// whose row has lapsed, leaves the bytes in the bucket alone. The fixture for a build that
+// predates the fleet columns leaves the schema numbers and file_store at their defaults, but
+// registers the current owner lock protocol like the other fixtures.
 func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 	t.Parallel()
 	thisBuild := []any{store.OwnerLockProtocol}
@@ -265,7 +263,7 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 		keepsBytes   bool
 	}{
 		{"bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, $1)`, thisBuild, true},
-		{"process that predates the fleet columns", `insert into server_processes (instance, signing_keys) values (gen_random_uuid(), '{fingerprint}')`, nil, true},
+		{"process that predates the fleet columns", `insert into server_processes (instance, signing_keys, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', $1)`, thisBuild, true},
 		{"process with a bucket", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, true, $1)`, thisBuild, false},
 		{"lapsed bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, now() - interval '1 hour', $1)`, thisBuild, false},
 	} {

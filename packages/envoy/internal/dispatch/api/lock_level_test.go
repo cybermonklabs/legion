@@ -40,29 +40,23 @@ var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 
 // ownerRowTables are the tables whose rows are owners (store.LockOwner): an issue, a document no
 // issue owns, a project. A writer serialises on the owner's advisory lock, and the only row locks
-// on these tables are the write phase's own and the one the owner lock takes beside its advisory
-// lock while a process of an earlier build, which serialises on the row, is live.
+// on these tables are the write phase's own (ownerRowLockSites).
 var ownerRowTables = []string{"issues", "artifacts", "projects"}
 
 // ownerRowLockSites are the places allowed to lock an owner row, keyed by the file that declares
 // them, each named as a statement's locatedStatement names where it is: a function, or a
 // package-level value. They are the events' lockEventOwner, which takes the row `for no key
-// update` when the transaction appends, under the owner's advisory lock it takes first; the
-// store's three owner lock levels, the package-level variables ownerLockExclusive,
-// ownerLockShared and ownerLockTry, whose row locks are the statements the owner lock runs right
-// after its advisory lock, before the read it guards, while its fleet read answers that a process
-// of an earlier build is live (store.lockOwnerRows); and an issue create's `for share` of its
-// parent's row (createIssueFrom, the create both versions run). That one runs only with the
-// parent-status rule on, in the create's write phase, after the update of the project's
-// next_number gave the transaction its id, as the statement just before `insert into issues`. It
-// orders the create against a close of that parent: a close whose update ran first makes it wait
-// and read `done`, and a create whose share lock ran first makes the close's update wait, and the
-// close's second read then sees the new child. It takes no lock in the read phase and replaces no
-// advisory lock. Every other declaration and function of ownerlock.go is under the rule.
+// update` when the transaction appends, under the owner's advisory lock it takes first; and an
+// issue create's `for share` of its parent's row (createIssueFrom, the create both versions run).
+// That one runs only with the parent-status rule on, in the create's write phase, after the
+// update of the project's next_number gives the transaction its id, just before `insert into
+// issues`. It orders the create against a close of that parent. If the close updates first, the
+// create waits and reads `done`. If the create takes the share lock first, the close waits and
+// sees the new child in its second read. The create takes no row lock in the read phase and
+// still takes the advisory lock.
 var ownerRowLockSites = map[string][]string{
 	"internal/dispatch/api/issue_create.go": {"createIssueFrom"},
 	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
-	"internal/dispatch/store/ownerlock.go":  {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
 }
 
 var (
@@ -79,13 +73,12 @@ var (
 // writer holding the room lock then deadlocks against whoever holds the owner row.
 //
 // The second is the owner lock's: no statement takes any row lock - `for update`, `for no key
-// update`, `for share` or `for key share` - on issues, artifacts or projects, outside the owner-row
-// locks the owner lock's own code takes (ownerRowLockSites): the write phase's, and the one the
-// read phase takes beside the advisory lock while a process of an earlier build is live. A writer
-// serialises on its owner's advisory lock (store.LockOwner), which assigns no transaction id; a
-// row lock does, so one taken in a transaction's read phase would hold that id across everything
-// the read phase does, and an owner row locked by a writer that skips the advisory lock no longer
-// excludes the read phase of one that takes it. A missed owner-row lock, or a new one, reds here.
+// update`, `for share` or `for key share` - on issues, artifacts or projects, outside the
+// write-phase exceptions (ownerRowLockSites). A writer serialises on its owner's advisory lock
+// (store.LockOwner), which assigns no transaction id; a row lock does, so taking one in a
+// transaction's read phase would hold that id across every read. An owner row locked by a
+// writer that skips the advisory lock no longer excludes a reader that takes it. A missed
+// owner-row lock, or a new one, reds here.
 // Asks are outside the second rule, which names issues, artifacts and projects alone, so a weaker
 // level on an ask row would pass this check; none is taken now, since the ask rows a settlement
 // reconciles are read plainly under the document owner's lock (docs/ask_blocks.go's loadAskBlocks).
@@ -161,7 +154,7 @@ func TestNoForUpdateOnOwnerTables(t *testing.T) {
 			strings.Join(ownerLockTables, ", "), strings.Join(forUpdates, "\n\t"))
 	}
 	if len(rowLocks) > 0 {
-		t.Errorf("a row lock on %s is refused outside the owner lock's own owner-row locks (events.lockEventOwner; store.ownerLockExclusive, ownerLockShared and ownerLockTry, the owner lock levels):\n\t%s\n"+
+		t.Errorf("a row lock on %s is refused outside the two write-phase exceptions (events.lockEventOwner and api.createIssueFrom):\n\t%s\n"+
 			"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) "+
 			"and read the row plainly in the statement after it.",
 			strings.Join(ownerRowTables, ", "), strings.Join(rowLocks, "\n\t"))

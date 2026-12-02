@@ -537,8 +537,8 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(ctx, `
-			insert into dashboard_builds (build, entry, last_started_at)
-			select 'filler-' || n, '', now() - make_interval(mins => n) from generate_series(1, $1) n`, KeepNewest); err != nil {
+			insert into dashboard_builds (build, entry, last_started_at, owner_lock_protocol)
+			select 'filler-' || n, '', now() - make_interval(mins => n), $2 from generate_series(1, $1) n`, KeepNewest, store.OwnerLockProtocol); err != nil {
 			t.Fatal(err)
 		}
 

@@ -1007,10 +1007,7 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 // Dispatch process, so its backend is found by its statement, the owner-lock statement a PATCH
 // sends first (lockIssueOwners in internal/dispatch/api/issue_parent.go). A settlement sends the
 // same statement for the same lock, but only once it holds its document's lock, an advisory lock
-// of its own; the title change holds none of those while it waits. Both hold the owner lock's
-// gate, which every write of this build takes shared in that same statement before it waits on
-// the owner (store.OwnerLockGateNamespace, migration 20261115200014), so the gate is the one
-// advisory lock that tells the two apart by nothing and is left out of the exclusion.
+// of its own; the title change holds no advisory lock while it waits.
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx, within time.Duration) uint32 {
 	t.Helper()
 	ctx := context.Background()
@@ -1021,9 +1018,8 @@ func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx, wit
 			where datname = current_database() and query = $1
 			  and pid not in (
 			    select pid from pg_locks
-			    where locktype = 'advisory' and granted
-			      and not (objsubid = 2 and classid = $2::oid and objid = $3::oid))
-		`, store.OwnerLockStatement, int64(store.OwnerLockGateNamespace), int64(store.OwnerLockGateKey))
+			    where locktype = 'advisory' and granted)
+		`, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatalf("read the sessions waiting on an owner lock: %v", err)
 		}

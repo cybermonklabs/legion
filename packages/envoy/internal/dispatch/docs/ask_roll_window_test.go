@@ -72,10 +72,10 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 			for _, process := range test.fleet {
 				var err error
 				if process.version == nil {
-					// A build older than the fleet columns predates the owner lock protocol too: 0.
+					// The fixture leaves the schema numbers at their defaults.
 					_, err = database.Pool.Exec(ctx, `
-						insert into server_processes (instance, commit, heartbeat_at)
-						values (gen_random_uuid(), $1, now() + interval '1 hour')`, process.commit)
+						insert into server_processes (instance, commit, heartbeat_at, owner_lock_protocol)
+						values (gen_random_uuid(), $1, now() + interval '1 hour', $2)`, process.commit, store.OwnerLockProtocol)
 				} else {
 					// The base release, this one and the one after register this build's owner
 					// lock protocol.

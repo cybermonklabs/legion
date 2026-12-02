@@ -55,17 +55,9 @@ func rowWait(t *testing.T) time.Duration {
 }
 
 // fleetProcess writes the server_processes row of another server process straight into the
-// registry: one that reads schema version, creates up to creatable and registers owner lock
-// protocol ownerLockProtocol, whose last heartbeat is age before the database's now(). A version
-// of 0 is the row of a build that predates the fleet columns.
-//
-// The owner lock protocol is the row's build's, as it registers it: store.OwnerLockProtocol for
-// this build and every build after it (processes.admit), and 0, the column's default, for a build
-// before that protocol. A row at 0 is an earlier build's arrival, whose insert takes the owner lock
-// gate exclusively and so waits for every transaction of this build that holds it - a settlement of
-// the document a test seeded among them - for at most 5 seconds, and then fails with 55P03
-// (migration 20261115200014_owner_lock_legacy_gate). A row of a later build at 0 would make that
-// wait in a test where no such build waits.
+// registry: one that reads schema version and creates up to creatable, whose last heartbeat is age
+// before the database's now(). A version of 0 models a build that predates the fleet columns.
+// Every row names the supported owner lock protocol, regardless of schema version.
 func fleetProcess(t *testing.T, service *Service, version, creatable, ownerLockProtocol int, age time.Duration) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), `
@@ -76,11 +68,8 @@ func fleetProcess(t *testing.T, service *Service, version, creatable, ownerLockP
 	}
 }
 
-// The row of the build after this one goes in while a transaction of this build holds an owner
-// lock, and with it the owner lock gate, as a settlement of the document a test seeded does while
-// that test's page joins (TestARevokeWaitsForTheMessageTheServerHasInFlight): that build's
-// registration takes no gate. The gate is read held first, so a row that took it would wait here
-// for the registration's 5 seconds and fail.
+// A later build can register while an owner lock is held, as a settlement does when it waits
+// for a page to join.
 func TestTheNextBuildsFleetProcessWaitsForNoOwnerLock(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -97,13 +86,13 @@ func TestTheNextBuildsFleetProcessWaitsForNoOwnerLock(t *testing.T) {
 	if err := tx.QueryRow(ctx, `
 		select exists (
 			select from pg_locks
-			where locktype = 'advisory' and classid::bigint = $1 and objid::bigint = $2 and objsubid = 2
-				and pid = pg_backend_pid() and mode = 'ShareLock' and granted)`,
-		store.OwnerLockGateNamespace, store.OwnerLockGateKey).Scan(&held); err != nil {
-		t.Fatalf("read the owner lock gate: %v", err)
+			where locktype = 'advisory' and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)
+				and objsubid = 2 and pid = pg_backend_pid() and mode = 'ExclusiveLock' and granted)`,
+		store.OwnerLockNamespace, store.IssueOwner("DOC-1").LockKey()).Scan(&held); err != nil {
+		t.Fatalf("read the issue's owner lock: %v", err)
 	}
 	if !held {
-		t.Fatal("the owner lock's transaction holds no owner lock gate, so this cannot tell a row that waits for it from one that does not")
+		t.Fatal("the transaction holds no issue owner lock")
 	}
 	version := pmdoc.SchemaVersion()
 	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
@@ -327,13 +316,11 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	}
 	current, creates := v+1, r
 	older, newer := current-1, current+1
-	// The build after this one registers this build's owner lock protocol; the first version's
-	// build, and one that predates the fleet columns, came before that protocol and register none
-	// (fleetProcess).
+	// The fixtures vary the schema numbers independently of the owner lock protocol.
 	nextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol}
 	lapsedNextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol, age: time.Hour}
-	firstVersion := process{version: 1, creatable: 1}
-	predatesFleetColumns := process{}
+	firstVersion := process{version: 1, creatable: 1, ownerLockProtocol: store.OwnerLockProtocol}
+	predatesFleetColumns := process{ownerLockProtocol: store.OwnerLockProtocol}
 	for _, c := range []struct {
 		name     string
 		future   bool

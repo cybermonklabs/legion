@@ -210,29 +210,20 @@ func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 }
 
-// raceAnotherBlockIndex runs a forms drain pass while another process indexes document first. A
-// build before the owner lock protocol serialises on the owner's row, so it holds the document's
-// owner row, the issue's, for the length of its index. While a process of such a build is in the
-// fleet, this build takes that row too, beside its advisory lock (store.LockOwner), so the drain's
-// index waits on it. The fleet holds one here: a server_processes row with no
-// owner_lock_protocol, as api.registerEarlierBuildProcess writes one. Once the drain has owed the
-// document its block index and waits on that row, the other process records its index with
-// record and its arguments and commits, and the drain's pass goes on. It answers the drain's tick.
+// raceAnotherBlockIndex runs a forms drain pass while another process indexes document first.
+// The other process holds the document owner's advisory lock for the length of its index.
+// Once the drain has owed the document its block index and waits on that lock, the other process
+// records its index and commits, and the drain's pass goes on. It answers the drain's tick.
 func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service, document, record string, arguments ...any) RefsFormsTick {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into server_processes (instance, commit, signing_keys)
-		values (gen_random_uuid(), 'earlier0build', '{fingerprint}')`); err != nil {
-		t.Fatalf("register a process of an earlier build: %v", err)
-	}
 	other, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the other process's index: %v", err)
 	}
 	defer other.Rollback(ctx)
-	if _, err := other.Exec(ctx, `select 1 from issues where key = 'CORE-1' for no key update`); err != nil {
-		t.Fatalf("take the document's owner row as the other process's block index does: %v", err)
+	if err := store.LockOwner(ctx, other, store.IssueOwner("CORE-1")); err != nil {
+		t.Fatalf("take the document's owner lock as the other process's block index does: %v", err)
 	}
 	var blocker int32
 	if err := other.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
@@ -251,7 +242,7 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 		owedIndex bool
 		waiting   int
 	}
-	testwait.Until(t, "the drain to owe the document a block index and wait on its owner row", func() (progress, bool) {
+	testwait.Until(t, "the drain to owe the document a block index and wait on its owner's lock", func() (progress, bool) {
 		var read progress
 		if err := database.Pool.QueryRow(ctx, `
 			select (select version is null from document_block_versions where artifact_id = $1),
@@ -272,7 +263,7 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other process's index: %v", err)
 	}
-	result := testwait.Receive(t, "the forms drain pass to finish once the owner row is free", passed)
+	result := testwait.Receive(t, "the forms drain pass to finish once the owner's lock is free", passed)
 	if result.err != nil {
 		t.Fatalf("forms drain pass: %v", result.err)
 	}

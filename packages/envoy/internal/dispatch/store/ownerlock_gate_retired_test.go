@@ -90,3 +90,97 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 		}
 	})
 }
+
+func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	ctx := t.Context()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	// The three statements as shipped by legion-envoy-v35.89.0 in store/ownerlock.go.
+	const (
+		exclusive = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
+		shared    = `select locked_key, legacy_fleet from public.owner_lock('shared', $1, $2::text[], $3, $4) as owner_lock`
+		try       = `select locked_key, legacy_fleet from public.owner_lock('try', $1, $2::text[], $3, $4) as owner_lock`
+	)
+	for _, mode := range []struct {
+		name, statement, lockMode string
+	}{
+		{"exclusive", exclusive, "ExclusiveLock"},
+		{"shared", shared, "ShareLock"},
+		{"try", try, "ExclusiveLock"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := t.Context()
+			keys := []string{"issue:TEST-2", "issue:TEST-3", "issue:TEST-1"}
+			wantKeys := keys
+			if mode.name == "try" {
+				blocker, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer blocker.Rollback(ctx)
+				if _, err := blocker.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2))`, OwnerLockNamespace, keys[1]); err != nil {
+					t.Fatalf("hold the middle key: %v", err)
+				}
+				wantKeys = []string{keys[0], keys[2]}
+			} else {
+				keys = append(keys, keys[0])
+			}
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			rows, err := tx.Query(ctx, mode.statement, OwnerLockNamespace, keys, 600.0, 3600.0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type answer struct {
+				key    *string
+				legacy bool
+			}
+			got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (answer, error) {
+				var a answer
+				err := row.Scan(&a.key, &a.legacy)
+				return a, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRows := 1
+			if mode.name == "try" {
+				wantRows = len(wantKeys)
+			}
+			if len(got) != wantRows {
+				t.Fatalf("owner_lock returned %d rows, want %d", len(got), wantRows)
+			}
+			for i, row := range got {
+				if row.legacy {
+					t.Errorf("row %d returned legacy_fleet = true, want false", i)
+				}
+				if mode.name == "try" {
+					if row.key == nil || *row.key != wantKeys[i] {
+						t.Errorf("try row %d: want key %q in caller order, got %+v", i, wantKeys[i], row.key)
+					}
+				} else if row.key != nil {
+					t.Errorf("%s returned a locked_key, want null", mode.name)
+				}
+			}
+			for _, key := range wantKeys {
+				var held bool
+				if err := tx.QueryRow(ctx, `
+					select exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'
+					  and objsubid = 2 and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)
+					  and mode = $3 and granted)`, int64(OwnerLockNamespace), key, mode.lockMode).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				if !held {
+					t.Errorf("the transaction does not hold %s on %q", mode.lockMode, key)
+				}
+			}
+		})
+	}
+}
