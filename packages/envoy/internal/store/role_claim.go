@@ -26,8 +26,8 @@ import (
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
 
 // ClaimBinding proves that a claim write took the role from Previous through the takeover record
-// whose subject carries Attempt. ClaimedAt is that record's timestamp, reused by the bound claim.
-// A zero binding is an ordinary claim.
+// whose subject carries Attempt. ClaimedAt is the broker timestamp of that record, reused by the
+// bound claim. A zero binding is an ordinary claim.
 type ClaimBinding struct {
 	Attempt   string
 	Previous  string
