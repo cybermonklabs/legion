@@ -328,8 +328,9 @@ describe("dispatch-broker.sh", () => {
   const k2 = "TheDaemonWritesAsItselfOnlyInItsProject";
   const k4 = "ARoleWritesEveryKindWithItsOwnToken";
   const c2 = "TheProxyServesAToolRunWithOneTradeForEachRenewal";
-  // The name that picks the mode: a row sets it where it runs under it, and inherits it never.
-  const modeNames = ["LEGION_E2E_PROXY"];
+  const controller = "BrokerDaemonPublishesProjectController";
+  // The names that pick the mode: a row sets each where it runs under it, and inherits none.
+  const modeNames = ["LEGION_E2E_PROXY", "LEGION_E2E_CONTROLLER"];
   const goTestNoneRan = [
     ...noTestsRan,
     "ok  \tgithub.com/sjawhar/legion/daemon/internal/daemon\t0.019s [no tests to run]",
@@ -376,14 +377,20 @@ describe("dispatch-broker.sh", () => {
     {
       mode: "the default mode",
       env: {},
-      checks: [k2, k4],
-      bench: `^(Benchmark${k2}|Benchmark${k4})$`,
+      checks: [k2, k4, controller],
+      bench: `^(Benchmark${k2}|Benchmark${k4}|Benchmark${controller})$`,
     },
     {
       mode: "LEGION_E2E_PROXY=1",
       env: { LEGION_E2E_PROXY: "1" },
       checks: [c2],
       bench: `^Benchmark${c2}$`,
+    },
+    {
+      mode: "LEGION_E2E_CONTROLLER=1, which wins over LEGION_E2E_PROXY=1",
+      env: { LEGION_E2E_PROXY: "1", LEGION_E2E_CONTROLLER: "1" },
+      checks: [controller],
+      bench: `^Benchmark${controller}$`,
     },
   ];
 
@@ -405,15 +412,16 @@ describe("dispatch-broker.sh", () => {
   }
 
   test("fails a default run whose second check printed no PASS line, naming it alone", () => {
-    const run = broker(goTestPassed(k2), 0);
+    const run = broker(goTestPassed(k2, controller), 0);
     expect(run.code).toBe(1);
     const failed = lineStarting(run.err, "FAIL tests: ");
     expect(failed).toContain(k4);
     expect(failed).not.toContain(k2);
+    expect(failed).not.toContain(controller);
   });
 
   test("ends with go test's own status when go test fails, though it printed each PASS line", () => {
-    const run = broker(goTestPassed(k2, k4), 3);
+    const run = broker(goTestPassed(k2, k4, controller), 3);
     expect(run.code).toBe(3);
   });
 });
