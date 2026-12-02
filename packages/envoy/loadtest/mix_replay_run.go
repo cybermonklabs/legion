@@ -3,6 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
 	"log"
 	"math/rand/v2"
 	"net/http"
@@ -13,9 +18,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -176,7 +178,7 @@ const mixPoolLimit = 50000
 
 // loadMixPools reads the pools of s from the copy's database.
 func loadMixPools(ctx context.Context, conn *pgx.Conn, s *mixSetup) (mixPools, error) {
-	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}}
+	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, phases: map[string][]string{}}
 	strs := func(q string, args ...any) ([]string, error) {
 		rows, err := conn.Query(ctx, q, args...)
 		if err != nil {
@@ -217,7 +219,136 @@ func loadMixPools(ctx context.Context, conn *pgx.Conn, s *mixSetup) (mixPools, e
 			}
 		}
 	}
+	// The documents, handoffs, blocks, versions and repositories the slug, phase, block, version
+	// and github routes name, so each path points at an item the copy holds (correlate).
+	issueDocKeys, projectDocKeys, phaseKeys := docRouteKeys(s.doc.Routes)
+	if err := loadMixDocs(ctx, conn, &p, issueDocKeys, false); err != nil {
+		return p, fmt.Errorf("mix pools: issue documents: %w", err)
+	}
+	if err := loadMixDocs(ctx, conn, &p, projectDocKeys, true); err != nil {
+		return p, fmt.Errorf("mix pools: project documents: %w", err)
+	}
+	if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
+		return p, fmt.Errorf("mix pools: handoff phases: %w", err)
+	}
+	if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_block_texts order by md5(artifact_id::text) limit $1`); err != nil {
+		return p, fmt.Errorf("mix pools: document blocks: %w", err)
+	}
+	if p.versionPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, number::text from public.artifact_versions order by md5(artifact_id::text) limit $1`); err != nil {
+		return p, fmt.Errorf("mix pools: document versions: %w", err)
+	}
+	repoStrs, err := strs(`select repo from (select repo from public.spec_sources union select repo from public.deploys) r limit $1`, mixDocPairLimit)
+	if err != nil {
+		return p, fmt.Errorf("mix pools: repositories: %w", err)
+	}
+	for _, rp := range repoStrs {
+		if owner, name, ok := strings.Cut(rp, "/"); ok && owner != "" && name != "" {
+			p.repos = append(p.repos, [2]string{owner, name})
+		}
+	}
 	return p, nil
+}
+
+// mixDocPairLimit bounds the (artifact, block), (artifact, version) and repository rows read.
+const mixDocPairLimit = 20000
+
+// docRouteKeys are the top {key} values of the mix's slug, phase, project-document and github
+// routes, by owner kind, so loadMixPools reads those owners' documents and handoffs.
+func docRouteKeys(routes []mixRoute) (issueKeys, projectKeys, phaseKeys []string) {
+	for i := range routes {
+		rt := &routes[i]
+		holes := routeHoles(rt.Route)
+		slug := slices.Contains(holes, "slug")
+		phase := slices.Contains(holes, "phase")
+		if !slug && !phase {
+			continue
+		}
+		res, _ := holeResolver(rt.Route, "key")
+		for _, k := range rt.Keys {
+			if k.Hole != "key" {
+				continue
+			}
+			for _, kw := range k.Top {
+				switch {
+				case phase:
+					phaseKeys = append(phaseKeys, kw.Key)
+				case res == resolveProject:
+					projectKeys = append(projectKeys, kw.Key)
+				default:
+					issueKeys = append(issueKeys, kw.Key)
+				}
+			}
+		}
+	}
+	return
+}
+
+// loadMixDocs reads the documents (their slug and version numbers) of the owners keys names: an
+// issue by issue_key, or a project by project_key with no issue.
+func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string, project bool) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	owner, cond := "issue_key", "a.issue_key = any($1)"
+	if project {
+		owner, cond = "project_key", "a.project_key = any($1) and a.issue_key is null"
+	}
+	rows, err := conn.Query(ctx, `select a.`+owner+`, a.slug,
+		coalesce(array_agg(av.number::text order by av.number) filter (where av.number is not null), '{}')
+		from public.artifacts a left join public.artifact_versions av on av.artifact_id = a.id
+		where a.kind = 'doc' and `+cond+`
+		group by a.id, a.`+owner+`, a.slug`, keys)
+	if err != nil {
+		return err
+	}
+	var own, slug string
+	var versions []string
+	_, err = pgx.ForEachRow(rows, []any{&own, &slug, &versions}, func() error {
+		if _, ok := p.docs[own]; !ok {
+			if project {
+				p.docProjects = append(p.docProjects, own)
+			} else {
+				p.docIssues = append(p.docIssues, own)
+			}
+		}
+		p.docs[own] = append(p.docs[own], mixDoc{slug: slug, versions: slices.Clone(versions)})
+		return nil
+	})
+	return err
+}
+
+// loadMixPhases reads each issue's handoff phases.
+func loadMixPhases(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := conn.Query(ctx, `select issue_key, array_agg(distinct phase) from public.handoffs where issue_key = any($1) group by issue_key`, keys)
+	if err != nil {
+		return err
+	}
+	var key string
+	var phases []string
+	_, err = pgx.ForEachRow(rows, []any{&key, &phases}, func() error {
+		p.phases[key] = slices.Clone(phases)
+		p.phaseIssues = append(p.phaseIssues, key)
+		return nil
+	})
+	return err
+}
+
+// loadMixPairs reads q's two text columns into pairs, bounded by mixDocPairLimit.
+func loadMixPairs(ctx context.Context, conn *pgx.Conn, q string) ([][2]string, error) {
+	rows, err := conn.Query(ctx, q, mixDocPairLimit)
+	if err != nil {
+		return nil, err
+	}
+	var a, b string
+	var out [][2]string
+	_, err = pgx.ForEachRow(rows, []any{&a, &b}, func() error {
+		out = append(out, [2]string{a, b})
+		return nil
+	})
+	return out, err
 }
 
 // issueReadDraw is the issue read's key hole as the setup plans it, nil without one.
@@ -343,10 +474,11 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 	}
 	base := "ws" + strings.TrimPrefix(st.cfg.ep.dispatch, "http")
 	schema := strconv.Itoa(pmdoc.SchemaVersion())
+	creatable := strconv.Itoa(pmdoc.SchemaCreatable())
 	rooms := mr.setup.docRooms(n)
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
 	for i, room := range rooms {
-		url := base + "/ws/doc/" + room + "?schema_version=" + schema
+		url := base + "/ws/doc/" + room + "?schema_version=" + schema + "&schema_creatable=" + creatable
 		header := http.Header{"X-Dispatch-User": {fmt.Sprintf("person-doc-%d", i)}}
 		wg.Go(func() {
 			opened := false
@@ -361,6 +493,14 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 				}
 				opened = true
 				mr.docOpen.Add(1)
+				// The server keeps a socket that sends the editor's opening handshake; a reader
+				// that only reads is dropped (mixDocHandshake).
+				if err := mixDocHandshake(conn, room, schema); err != nil {
+					_ = conn.Close()
+					mr.docOpen.Add(-1)
+					sleepUntil(ctx, time.Now().Add(time.Second))
+					continue
+				}
 				go func() {
 					<-ctx.Done()
 					_ = conn.Close()
@@ -377,6 +517,29 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 		})
 	}
 	return &wg
+}
+
+// mixDocHandshake sends a document socket's opening frames the editor sends
+// (packages/dispatch/web/src/features/doc/connection.ts): the Hocuspocus auth token, the page's
+// schema version, and sync step 1, so the server admits the socket and answers the room's sync.
+// The socket is read-only: the replay observes the room and never writes an update to it.
+func mixDocHandshake(conn *websocket.Conn, room, schema string) error {
+	frame := func(tag uint64, payload []byte) []byte {
+		return encoding.EncodeBytes(func(e *encoding.Encoder) {
+			e.WriteVarString(room)
+			e.WriteVarUint(tag)
+			e.WriteRaw(payload)
+		})
+	}
+	auth := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarUint(hocuspocusAuthToken)
+		e.WriteVarString(schema)
+	})
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteMessage(websocket.BinaryMessage, frame(hocuspocusAuth, auth)); err != nil {
+		return err
+	}
+	return conn.WriteMessage(websocket.BinaryMessage, frame(hocuspocusSync, ygsync.EncodeSyncStep1(crdt.New())))
 }
 
 // docRooms are n rooms: the room hole's source values by its spread, each mapped to a replica,
@@ -421,7 +584,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	for _, id := range targets {
 		at := st.winStart.Add(time.Duration(r.Float64() * float64(window)))
 		marker := st.marker.Add(1)
-		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test"}
+		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": "btw"}
 		wg.Go(func() {
 			if !sleepUntil(ctx, at) {
 				return
@@ -478,9 +641,9 @@ type mixRecord struct {
 	Sessions       int     `json:"sessions"`
 	PollsPerSecond float64 `json:"polls_per_second"`
 	// LiveSockets are the browser sockets the run opened on /ws/live, the dashboard's own
-	// (startDashboard); DocSockets the document sockets with how many were open at the end and
-	// how many reopened.
-	LiveSockets int              `json:"live_sockets"`
+	// (startDashboard): registered, open at the window's end and reopened after an earlier socket
+	// ended; DocSockets the document sockets counted the same way.
+	LiveSockets mixSocketCounts  `json:"live_sockets"`
 	DocSockets  mixSocketCounts  `json:"doc_sockets"`
 	Messages    mixMessageCounts `json:"messages"`
 	// Writes are the marked writes of the window, Committed those whose event the commit rows
@@ -529,12 +692,12 @@ type mixEntryRecord struct {
 }
 
 // record is the run's mixRecord from its in-window request records and the commit rows read.
-func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, liveSockets int) *mixRecord {
+func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
 	s := mr.setup
 	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.hourName, RateMultiple: s.opt.rate,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
-		LiveSockets: liveSockets,
+		LiveSockets: live,
 		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docOpen.Load(), Reconnected: mr.docReconn.Load()},
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
 		LeftOut:     s.leftOut}
@@ -589,7 +752,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		}
 	}
 	out.Frames.Events = len(events)
-	out.Frames.Expected = len(events) * liveSockets
+	out.Frames.Expected = len(events) * live.Registered
 	for _, f := range frames {
 		if f.replay || !events[f.id] {
 			continue

@@ -13,11 +13,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -508,7 +514,7 @@ func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 		st.winStart, st.winEnd = st.start, st.start.Add(time.Second)
 		load, done := st.runMix(context.Background(), newAPI(srv.URL, "", 64), &population{requestStream: requestStream})
 		<-done
-		return st.mix.record(load.recs.snapshot(), nil, nil, 0)
+		return st.mix.record(load.recs.snapshot(), nil, nil, mixSocketCounts{})
 	}
 	over := run(200*time.Millisecond, 2)
 	e := over.Entries[0]
@@ -632,7 +638,7 @@ func TestAMixRunWithTrackingOffReachesTheJudge(t *testing.T) {
 	}
 	first, second := &liveFrames{nonce: nonce}, &liveFrames{nonce: nonce}
 	frames := []liveFrame{frame(first, 202), frame(first, 201), frame(second, 201)}
-	sum := summary{Events: events, Mix: mr.record(nil, commits, frames, 2)}
+	sum := summary{Events: events, Mix: mr.record(nil, commits, frames, mixSocketCounts{Registered: 2})}
 	if err := stepFailure(sum); err != nil {
 		t.Fatalf("the step failed: %v", err)
 	}
@@ -718,5 +724,254 @@ func TestTheReplayKeepsAnUnevenCreateSplit(t *testing.T) {
 	share := float64(bodies["BETA"]) / n
 	if sd := math.Sqrt(0.1 * 0.9 / n); !within(share, 0.1, 4*sd) {
 		t.Errorf("BETA took %.3f of %d creates, want 0.10 ± %.3f", share, int(n), 4*sd)
+	}
+}
+
+// TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles draws the fixture's whole mix and checks that
+// every write entry drew a body the replay can send and that no path has an unresolved or empty
+// hole, so CI exercises every body generator and every resolver (the fixture holds one route of
+// each shape the real mix holds above 100 a day).
+func TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles(t *testing.T) {
+	s := mixTestSetup(t, mixReplayOptions{})
+	ids := s.sessionIDs()
+	var counter int64
+	const nonce = 20261130
+	d := newMixDrawer(s, ids, nonce, func() int64 { counter++; return counter })
+	bodied := map[string]bool{}
+	r := rand.New(rand.NewPCG(7, 0x6669))
+	for range 300000 {
+		req := d.draw(r)
+		for _, seg := range strings.Split(strings.SplitN(req.path, "?", 2)[0], "/") {
+			if strings.ContainsAny(seg, "{}") {
+				t.Fatalf("%s left a hole unresolved: %s", req.entry.Name, req.path)
+			}
+		}
+		for i, seg := range strings.Split(strings.TrimPrefix(strings.SplitN(req.path, "?", 2)[0], "/"), "/") {
+			if seg == "" {
+				t.Fatalf("%s resolved a hole to an empty segment (%d): %s", req.entry.Name, i, req.path)
+			}
+		}
+		if req.entry.Kind != kindWrite {
+			continue
+		}
+		if req.body == nil {
+			t.Fatalf("%s is a write but drew no body", req.entry.Name)
+		}
+		b, err := json.Marshal(req.body)
+		if err != nil {
+			t.Fatalf("%s drew a body that does not marshal: %v", req.entry.Name, err)
+		}
+		if !json.Valid(b) {
+			t.Fatalf("%s drew invalid JSON: %s", req.entry.Name, b)
+		}
+		bodied[req.entry.Name] = true
+	}
+	for _, e := range s.entries {
+		if e.Kind == kindWrite && !bodied[e.Name] {
+			t.Errorf("no body was ever drawn for the write %s", e.Name)
+		}
+	}
+}
+
+// TestADocumentSocketOfTheReplayStaysOpen opens a document socket on a server built at the head on
+// storetest.Open with the handshake the editor sends (schema_version, schema_creatable and the
+// first sync message, mixDocHandshake and connection.ts): the socket receives the room's sync and
+// stays open for 10 s, since the server keeps a socket that sends the editor's opening frames.
+func TestADocumentSocketOfTheReplayStaysOpen(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	handler := newCopyTestServer(t, database)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"DOC","name":"Doc room"}`)
+	created := copyTestPost(t, handler, "/api/v1/issues", `{"project":"DOC","title":"A document to observe","spec":"# Spec\n\nText the room holds.\n"}`)
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(created, &issue); err != nil {
+		t.Fatal(err)
+	}
+	var artID string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, issue.Key).Scan(&artID); err != nil {
+		t.Fatalf("find the issue's primary document: %v", err)
+	}
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artID +
+		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
+	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": {"alice"}}, artID, crdt.New())
+	select {
+	case <-peer.Answers:
+	case <-peer.Ended:
+		t.Fatal("the document socket ended before it received the room's sync")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the document socket received no sync within 10 s")
+	}
+	select {
+	case <-peer.Ended:
+		t.Fatal("the document socket closed before it had stayed open for 10 s")
+	case <-time.After(10 * time.Second):
+	}
+}
+
+// TestRemappedKeysAreDrawnByIssueSize: a right-skewed issue-bytes distribution draws a higher rank
+// more often than a uniform draw would, and remapIssueNumber stays within the project's span, so a
+// key the copy does not hold remaps to a larger issue more often (the plan's "Items").
+func TestRemappedKeysAreDrawnByIssueSize(t *testing.T) {
+	d := copyDistribution{Count: 1000, P50: 3000, P90: 9000, P95: 15000, P99: 40000, Max: 120000}
+	r := rand.New(rand.NewPCG(5, 5))
+	const n = 200000
+	var sum float64
+	for range n {
+		rank := sizeWeightedRank(d, r.Float64())
+		if rank < 0 || rank >= 1 {
+			t.Fatalf("rank %v is outside [0, 1)", rank)
+		}
+		sum += rank
+	}
+	if mean := sum / n; mean <= 0.55 {
+		t.Errorf("the size-weighted mean rank is %.3f, want it clearly above a uniform draw's 0.5", mean)
+	}
+	s := mixTestSetup(t, mixReplayOptions{})
+	for range 10000 {
+		if num := s.remapIssueNumber(400, r); num < 1 || num > 400 {
+			t.Fatalf("remap issue number %d is outside 1..400", num)
+		}
+	}
+}
+
+// TestCorrelatedHolesNameItemsTheCopyHolds builds a server at the head on storetest.Open with a
+// few issues, documents, versions, handoffs, blocks and a repository, then draws the slug, phase,
+// block, version and github routes against pools read from that copy (loadMixPools) and checks
+// that every drawn path names an item the copy holds, rather than a redacted placeholder.
+func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	handler := newCopyTestServer(t, database)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
+	titles := []string{"Harbor bridge telemetry", "Lunar vineyard cascade", "Quartz lantern ledger", "Velvet turbine almanac", "Cobalt meadow beacon"}
+	var issueKeys []string
+	for i, title := range titles {
+		created := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"ACME","title":%q,"spec":"# Spec %d\n\nText.\n"}`, title, i))
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(created, &issue); err != nil {
+			t.Fatal(err)
+		}
+		issueKeys = append(issueKeys, issue.Key)
+	}
+	copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", `{"name":"charter.md","content":"# Charter\n\nProject text.\n"}`)
+	// A primary artifact to hang a block on, and handoffs and a repository the copy holds.
+	var primaryID string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, issueKeys[0]).Scan(&primaryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into document_block_texts (artifact_id, block_id, version, text) values ($1, 'b1', 1, 'one'), ($1, 'b2', 1, 'two')`, primaryID); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range issueKeys[:3] {
+		if _, err := database.Pool.Exec(ctx, `insert into handoffs (issue_key, phase, version, body, author) values ($1, 'planner', 1, '{}', '{}'), ($1, 'implementer', 1, '{}', '{}')`, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into spec_sources (project_key, repo, branch, created_by) values ('ACME', 'octo/dispatch', 'main', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+
+	keySpread := func(keys []string) []mixKeySpread {
+		top := make([]mixKeyWeight, len(keys))
+		for i, k := range keys {
+			top[i] = mixKeyWeight{Key: k, Weight: 1 / float64(len(keys))}
+		}
+		return []mixKeySpread{{Hole: "key", Top: top, Distinct: len(keys), RestWeight: 0}}
+	}
+	route := func(method, r string, keys []mixKeySpread) mixRoute {
+		return mixRoute{Method: method, Route: r, Family: familyOther, Kind: kindRead, RequestsPerDay: 1000, Basis: mixBasisExact,
+			Statuses: map[string]float64{"2xx": 1000}, CallerKinds: map[string]float64{"session": 1000}, AnswerBytes: mixBytes{P50: 100, P95: 1000}, Keys: keys}
+	}
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{
+		route("GET", "/api/v1/issues/{key}/artifacts/{slug}", keySpread(issueKeys)),
+		route("GET", "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", keySpread(issueKeys)),
+		route("GET", "/api/v1/projects/{key}/artifacts/{slug}", keySpread([]string{"ACME"})),
+		route("GET", "/api/v1/issues/{key}/handoffs/{phase}/latest", keySpread(issueKeys[:3])),
+		route("GET", "/api/v1/artifacts/{id}/blocks/{block_id}", nil),
+		route("GET", "/api/v1/github/app-installation/{owner}/{repo}", nil),
+		route("GET", "/api/v2/artifacts/{id}/versions/{number}", nil),
+	}}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 1000}},
+		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}}
+	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}
+	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, isolatedTestDatabaseURL(t, ctx, database))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	pools, err := loadMixPools(ctx, conn, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err = planMixSetup(o, doc, "", rec, "", pools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(q string, args ...any) int {
+		var n int
+		if err := database.Pool.QueryRow(ctx, q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	seg := func(path string, i int) string {
+		parts := strings.Split(strings.SplitN(path, "?", 2)[0], "/")
+		if i >= len(parts) {
+			t.Fatalf("path %s has no segment %d", path, i)
+		}
+		return parts[i]
+	}
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(3, 9))
+	seen := map[string]int{}
+	for range 4000 {
+		req := d.draw(r)
+		p, name := req.path, req.entry.Route
+		seen[name]++
+		switch name {
+		case "/api/v1/issues/{key}/artifacts/{slug}":
+			if count(`select count(*) from artifacts where issue_key = $1 and slug = $2 and kind = 'doc'`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("issue document path %s names no held document", p)
+			}
+		case "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}":
+			if count(`select count(*) from artifact_versions av join artifacts a on a.id = av.artifact_id where a.issue_key = $1 and a.slug = $2 and av.number = $3`, seg(p, 4), seg(p, 6), seg(p, 8)) == 0 {
+				t.Fatalf("issue version path %s names no held version", p)
+			}
+		case "/api/v1/projects/{key}/artifacts/{slug}":
+			if count(`select count(*) from artifacts where project_key = $1 and issue_key is null and slug = $2 and kind = 'doc'`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("project document path %s names no held document", p)
+			}
+		case "/api/v1/issues/{key}/handoffs/{phase}/latest":
+			if count(`select count(*) from handoffs where issue_key = $1 and phase = $2`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("handoff path %s names no held handoff", p)
+			}
+		case "/api/v1/artifacts/{id}/blocks/{block_id}":
+			if count(`select count(*) from document_block_texts where artifact_id = $1 and block_id = $2`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("block path %s names no held block", p)
+			}
+		case "/api/v1/github/app-installation/{owner}/{repo}":
+			if count(`select count(*) from spec_sources where repo = $1`, seg(p, 5)+"/"+seg(p, 6)) == 0 {
+				t.Fatalf("github path %s names no held repository", p)
+			}
+		case "/api/v2/artifacts/{id}/versions/{number}":
+			if count(`select count(*) from artifact_versions where artifact_id = $1 and number = $2`, seg(p, 4), seg(p, 6)) == 0 {
+				t.Fatalf("version path %s names no held version", p)
+			}
+		}
+	}
+	for _, rt := range doc.Routes {
+		if seen[rt.Route] == 0 {
+			t.Errorf("the draw never sent %s", rt.Route)
+		}
 	}
 }

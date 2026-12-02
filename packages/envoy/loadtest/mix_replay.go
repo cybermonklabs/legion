@@ -648,6 +648,7 @@ const (
 	resolveSession = "session"
 	resolveNumber  = "number"
 	resolveUUID    = "uuid"
+	resolveText    = "text"
 )
 
 // mixUUIDTables are the tables a uuid hole draws from, by the path segment before it; a uuid hole
@@ -681,10 +682,16 @@ func holeResolver(route, hole string) (resolver, table string) {
 		return resolveSession, ""
 	case "number":
 		return resolveNumber, ""
-	case "id", "room":
-		if t, ok := mixUUIDTables[prev]; ok {
-			return resolveUUID, t
-		}
+	case "id", "room", "block_id":
+		// A uuid hole: map a source id to its replica (copyReplicaID). Known segments carry a
+		// pool of the copy's own ids for the spread's rest (mixUUIDTables); any other draws the
+		// spread's top ids alone.
+		return resolveUUID, mixUUIDTables[prev]
+	case "slug", "phase", "owner", "repo":
+		// A hole the mix keeps as a placeholder (keyOrUUID is false, mix_redact.go): a document
+		// slug, a handoff phase, a GitHub owner or repository. The replay sends the placeholder
+		// the spread drew; the real value was redacted and cannot be recovered.
+		return resolveText, ""
 	}
 	return "", ""
 }
@@ -701,16 +708,42 @@ func routeHoles(route string) []string {
 }
 
 // mixBodyGen writes the body of a write of entry e: the run's marker in its text.
-type mixBodyGen func(s *mixSetup, e *mixEntry, r *rand.Rand, marker string) (body any, target string)
+type mixBodyGen func(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (body any, target string)
 
 // mixBodyGens are the writes the replay has a body for, by mount; any other write has none and
 // is refused or left out (mixRefuseAbove). A DELETE has none on purpose: the replay deletes
 // nothing of the copy.
 var mixBodyGens = map[string]mixBodyGen{
-	"POST /api/v1/issues":                       genIssueCreate,
-	"POST /api/v1/issues/{key}/comments":        genComment,
-	"POST /api/v1/issues/{key}/asks":            genAsk,
-	"POST /api/v1/agents/{session_id}/messages": genMessage,
+	"POST /api/v1/issues":                           genIssueCreate,
+	"POST /api/v1/issues/{key}/comments":            genComment,
+	"POST /api/v1/issues/{key}/asks":                genAsk,
+	"POST /api/v1/agents/{session_id}/messages":     genMessage,
+	"POST /api/v1/issues/{key}/messages":            genIssueMessage,
+	"PATCH /api/v1/issues/{key}":                    genPatchIssue,
+	"POST /api/v1/issues/{key}/artifacts":           genUploadArtifact,
+	"POST /api/v1/projects/{key}/artifacts":         genUploadArtifact,
+	"POST /api/v1/issues/{key}/claim":               genClaim,
+	"PUT /api/v1/issues/{key}/design-gates":         genDesignGates,
+	"PUT /api/v1/issues/{key}/role-holders":         genRoleHolders,
+	"POST /api/v1/issues/{key}/handoffs/{phase}":    genHandoff,
+	"PUT /api/v1/issues/{key}/plans/{id}":           genPlanRecord,
+	"PUT /api/v1/issues/{key}/steps/{id}":           genStepRecord,
+	"PUT /api/v1/issues/{key}/steps/{id}/rating":    genStepRating,
+	"POST /api/v1/issues/{key}/results":             genCheckResult,
+	"POST /api/v1/issues/{key}/results/dry-run":     genCheckResult,
+	"POST /api/v1/results/{id}/retract":             genRetract,
+	"PATCH /api/v1/comments/{id}":                   genEditComment,
+	"POST /api/v1/asks/{id}/answer":                 genAnswerAsk,
+	"POST /api/v1/artifacts/{id}/approval-requests": genApprovalRequest,
+	"POST /api/v1/artifacts/{id}/edits":             genArtifactEdit,
+	"POST /api/v1/artifacts/{id}/plan-reviews":      genPlanReview,
+	"POST /api/v1/deploys":                          genDeploy,
+	"POST /api/v1/markdown/round-trip":              genMarkdownRoundTrip,
+	"POST /api/v1/markdown/file-round-trip":         genFileRoundTrip,
+	"PUT /api/v1/me/documents/{id}/read":            genDocumentRead,
+	"PUT /api/v1/me/issues/{key}/state":             genUserState,
+	"PUT /api/v1/me/threads/{id}/read":              genThreadRead,
+	"POST /api/v1/me/inbox/dismiss":                 genInboxDismiss,
 }
 
 // mixBodyTargets are the writes whose body, not their path, names their target, with the event
@@ -922,7 +955,7 @@ func (s *mixSetup) replicaKey(source string, r *rand.Rand) (key string, replica 
 		if span == 0 {
 			return source, 0, true
 		}
-		num = 1 + r.IntN(span)
+		num = s.remapIssueNumber(span, r)
 	}
 	replica = r.IntN(s.copy.Multiple)
 	return project + "-" + strconv.Itoa(num+replica*span), replica, remapped
@@ -939,20 +972,81 @@ func copyReplicaID(id string, replica int) string {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
+// remapIssueNumber draws an issue number in 1..span for a key the copy does not hold, by the
+// copy's issue sizes (K4's issue_bytes quantiles): a request is remapped more often to a larger
+// issue, as production reads larger issues more (the plan's "Items", "by the copy's issue sizes").
+// K4 holds the aggregate quantiles, not each held issue's bytes, so this models an issue's bytes
+// by its rank through the quantile curve (sizeWeightedRank); per-issue sizes in K4 would let it
+// weight each held issue by its own bytes.
+func (s *mixSetup) remapIssueNumber(span int, r *rand.Rand) int {
+	if span <= 1 || s.copy.Census.Sizes.Copy.IssueBytes.Max <= 0 {
+		return 1 + r.IntN(span)
+	}
+	rank := sizeWeightedRank(s.copy.Census.Sizes.Copy.IssueBytes, r.Float64())
+	return 1 + min(int(rank*float64(span)), span-1)
+}
+
+// sizeWeightedRank draws a rank in [0,1) from a density proportional to the issue size at that
+// rank: it models an issue's bytes at normalized rank x as sizeFrom(d, x), the quantile curve, and
+// draws x by inverse-transform over the area under that curve, piecewise linear between the
+// quantile points. A right-skewed size distribution draws a higher rank more often.
+func sizeWeightedRank(d copyDistribution, u float64) float64 {
+	pts := []struct{ q, v float64 }{{0, 0}, {0.5, d.P50}, {0.9, d.P90}, {0.95, d.P95}, {0.99, d.P99}, {1, d.Max}}
+	areas := make([]float64, len(pts)-1)
+	var total float64
+	for i := 1; i < len(pts); i++ {
+		areas[i-1] = (pts[i].q - pts[i-1].q) * (pts[i-1].v + pts[i].v) / 2
+		total += areas[i-1]
+	}
+	if total <= 0 {
+		return u
+	}
+	target := u * total
+	for i := 1; i < len(pts); i++ {
+		if target <= areas[i-1] || i == len(pts)-1 {
+			frac := 0.0
+			if areas[i-1] > 0 {
+				frac = min(target/areas[i-1], 1)
+			}
+			return pts[i-1].q + frac*(pts[i].q-pts[i-1].q)
+		}
+		target -= areas[i-1]
+	}
+	return u
+}
+
 // mixSourceRef is one source a question can be asked on: its kind and id.
 type mixSourceRef struct {
 	Kind string
 	ID   string
 }
 
-// mixPools are the copy's own values a request draws that copy.json does not hold: the ids of
-// each uuid table, the question-map sources of each clone issue (replica 0), and the words of its
-// text. A dry plan makes its own (dryMixPools).
+// mixPools are the copy's own values a request draws that copy.json does not hold: the ids of each
+// uuid table, the question-map sources of each clone issue (replica 0), the words of its text, and
+// the documents, handoffs, blocks, versions and repositories a document, handoff, block, version
+// or github route names (correlate). A dry plan makes its own (dryMixPools).
 type mixPools struct {
 	ids     map[string][]string
 	sources map[string][]mixSourceRef
 	words   []string
-	dry     bool
+	// docs is each owner's documents, keyed by the owner the route names: an issue by its source
+	// (replica 0) key, since a replica issue holds the same slugs, or a project by its key, whose
+	// slugs already hold the replica suffix K4 gives a project document.
+	docs         map[string][]mixDoc
+	docIssues    []string            // issue source keys that hold a document
+	docProjects  []string            // project keys that hold a document
+	phases       map[string][]string // issue source key -> its handoff phases
+	phaseIssues  []string
+	blockPairs   [][2]string // (artifact id, block id) the copy holds
+	versionPairs [][2]string // (artifact id, version number) the copy holds
+	repos        [][2]string // (owner, repo) the copy holds
+	dry          bool
+}
+
+// mixDoc is one document of an owner: its slug and the version numbers it holds.
+type mixDoc struct {
+	slug     string
+	versions []string
 }
 
 // dryMixPools are the pools of a plan that sends nothing: made-up ids, n of each table, and words.
@@ -967,6 +1061,174 @@ func dryMixPools(n int) mixPools {
 		p.words = append(p.words, fmt.Sprintf("word%d", i+1))
 	}
 	return p
+}
+
+// correlate draws a document, handoff, block, version or repository of the copy for a route whose
+// holes name one, so its path points at an item the copy holds rather than a redacted placeholder
+// (the slug, phase, owner, repo and block holes mix-fetch cannot keep). It returns each hole's
+// value and source value, how many draws the copy could not pair (remapped), and the issue key the
+// path names; nil for a route that names no such item, which the per-hole resolvers fill.
+func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]string, remapped int, issueKey string) {
+	s := d.s
+	holes := routeHoles(e.Route)
+	has := func(h string) bool { return slices.Contains(holes, h) }
+	switch {
+	case has("owner") && has("repo"):
+		o, p := s.drawRepo(r)
+		return map[string]string{"owner": o, "repo": p}, map[string]string{"owner": o, "repo": p}, 0, ""
+	case has("block_id"):
+		id, blk := s.drawBlock(r)
+		return map[string]string{"id": id, "block_id": blk}, map[string]string{"id": id, "block_id": blk}, 0, ""
+	case has("slug"):
+		return d.correlateDoc(r, e, has("number"))
+	case has("phase"):
+		return d.correlatePhase(r, e)
+	case has("number") && has("id"):
+		id, num := s.drawVersion(r)
+		return map[string]string{"id": id, "number": num}, map[string]string{"id": id, "number": num}, 0, ""
+	}
+	return nil, nil, 0, ""
+}
+
+// keyHole is entry e's {key} hole draw, nil when it has none.
+func (s *mixSetup) keyHole(e *mixEntry) *mixHoleDraw {
+	for _, h := range s.holes[e.Name] {
+		if h.hole == "key" {
+			return h
+		}
+	}
+	return nil
+}
+
+// correlateDoc draws a document of the owner e's key spread names (a project when its {key} is a
+// project, else an issue), and a version number when withNumber: an issue by its source key among
+// the issues that hold a document, then one of that issue's slugs, which a replica issue holds the
+// same; a project the same over its documents, whose slugs already hold the replica suffix. A key
+// the copy cannot pair with a document is redrawn from the owners that hold one, and counted
+// remapped.
+func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (map[string]string, map[string]string, int, string) {
+	s := d.s
+	res, _ := holeResolver(e.Route, "key")
+	project := res == resolveProject
+	src := ""
+	if h := s.keyHole(e); h != nil {
+		src = h.draw(r)
+	}
+	if s.pools.dry {
+		key, source := src, src
+		if project {
+			if key == "" || s.spans[key] == 0 {
+				key = s.project(r)
+			}
+			source = key
+		} else {
+			source = cmp.Or(src, s.sourceKey(r))
+			key, _, _ = s.replicaKey(source, r)
+		}
+		slug := "slug-" + strconv.Itoa(1+r.IntN(50))
+		vals := map[string]string{"key": key, "slug": slug}
+		srcs := map[string]string{"key": source, "slug": slug}
+		if withNumber {
+			vals["number"], srcs["number"] = "1", "1"
+		}
+		return vals, srcs, 0, key
+	}
+	remapped := 0
+	docs := s.pools.docs[src]
+	if len(docs) == 0 {
+		pool := s.pools.docIssues
+		if project {
+			pool = s.pools.docProjects
+		}
+		if len(pool) > 0 {
+			src = pool[r.IntN(len(pool))]
+			docs = s.pools.docs[src]
+		}
+		remapped++
+	}
+	if len(docs) == 0 {
+		return nil, nil, 0, ""
+	}
+	doc := docs[r.IntN(len(docs))]
+	key := src
+	if project {
+		if s.spans[src] == 0 {
+			key = s.project(r)
+			remapped++
+		}
+	} else {
+		key, _, _ = s.replicaKey(src, r)
+	}
+	vals := map[string]string{"key": key, "slug": doc.slug}
+	srcs := map[string]string{"key": src, "slug": doc.slug}
+	if withNumber {
+		num := "1"
+		if len(doc.versions) > 0 {
+			num = doc.versions[r.IntN(len(doc.versions))]
+		}
+		vals["number"], srcs["number"] = num, num
+	}
+	return vals, srcs, remapped, key
+}
+
+// correlatePhase draws a handoff phase of the issue e's key spread names, redrawing a key the copy
+// holds no handoff of from the issues that hold one (remapped).
+func (d *mixDrawer) correlatePhase(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
+	s := d.s
+	src := ""
+	if h := s.keyHole(e); h != nil {
+		src = h.draw(r)
+	}
+	if s.pools.dry {
+		source := cmp.Or(src, s.sourceKey(r))
+		key, _, _ := s.replicaKey(source, r)
+		phase := "phase-" + strconv.Itoa(1+r.IntN(4))
+		return map[string]string{"key": key, "phase": phase}, map[string]string{"key": source, "phase": phase}, 0, key
+	}
+	remapped := 0
+	phases := s.pools.phases[src]
+	if len(phases) == 0 {
+		if len(s.pools.phaseIssues) > 0 {
+			src = s.pools.phaseIssues[r.IntN(len(s.pools.phaseIssues))]
+			phases = s.pools.phases[src]
+		}
+		remapped++
+	}
+	if len(phases) == 0 {
+		return nil, nil, 0, ""
+	}
+	key, _, _ := s.replicaKey(src, r)
+	phase := phases[r.IntN(len(phases))]
+	return map[string]string{"key": key, "phase": phase}, map[string]string{"key": src, "phase": phase}, remapped, key
+}
+
+// drawRepo draws a repository the copy holds as owner and repo; a made-up one in a dry plan or an
+// empty pool.
+func (s *mixSetup) drawRepo(r *rand.Rand) (owner, repo string) {
+	if !s.pools.dry && len(s.pools.repos) > 0 {
+		p := s.pools.repos[r.IntN(len(s.pools.repos))]
+		return p[0], p[1]
+	}
+	return "owner-" + strconv.Itoa(1+r.IntN(4)), "repo-" + strconv.Itoa(1+r.IntN(20))
+}
+
+// drawBlock draws an artifact and one of its block ids the copy holds; a made-up pair otherwise.
+func (s *mixSetup) drawBlock(r *rand.Rand) (id, block string) {
+	if !s.pools.dry && len(s.pools.blockPairs) > 0 {
+		p := s.pools.blockPairs[r.IntN(len(s.pools.blockPairs))]
+		return p[0], p[1]
+	}
+	return copyReplicaID(fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), 0), fmt.Sprintf("b%d", 1+r.IntN(50))
+}
+
+// drawVersion draws an artifact and one of its version numbers the copy holds; a made-up pair
+// otherwise.
+func (s *mixSetup) drawVersion(r *rand.Rand) (id, number string) {
+	if !s.pools.dry && len(s.pools.versionPairs) > 0 {
+		p := s.pools.versionPairs[r.IntN(len(s.pools.versionPairs))]
+		return p[0], p[1]
+	}
+	return copyReplicaID(fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), 0), strconv.Itoa(1 + r.IntN(5))
 }
 
 // mixRequest is one request the replay sends.
@@ -1051,7 +1313,8 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	var b strings.Builder
 	holes := s.holes[e.Name]
 	hi := 0
-	issueKey := ""
+	cvals, csrcs, crem, issueKey := d.correlate(r, e)
+	req.remapped += crem
 	for _, seg := range strings.Split(strings.TrimPrefix(e.Route, "/"), "/") {
 		b.WriteByte('/')
 		if !strings.HasPrefix(seg, "{") {
@@ -1070,6 +1333,13 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 			req.sources = append(req.sources, id)
 			b.WriteString(id)
 			continue
+		}
+		if cvals != nil {
+			if v, ok := cvals[h.hole]; ok {
+				req.sources = append(req.sources, csrcs[h.hole])
+				b.WriteString(url.PathEscape(v))
+				continue
+			}
 		}
 		src := h.draw(r)
 		req.sources = append(req.sources, src)
@@ -1090,6 +1360,8 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 			}
 		case resolveUUID:
 			value = copyReplicaID(src, r.IntN(s.copy.Multiple))
+		case resolveText:
+			value = src
 		case resolveNumber:
 			value = cmp.Or(src, "1")
 		case resolveSession:
@@ -1115,7 +1387,11 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 			if d.marker != nil {
 				req.marker = d.marker()
 			}
-			req.body, req.target = gen(s, e, r, markerTag(d.nonce, req.marker))
+			session := ""
+			if req.who.person == "" && !req.anonymous {
+				session = req.reader
+			}
+			req.body, req.target = gen(s, e, r, markerTag(d.nonce, req.marker), session)
 		}
 	}
 	return req
@@ -1281,7 +1557,7 @@ func answerSize(e *mixEntry, r *rand.Rand) int {
 
 // genIssueCreate is POST /api/v1/issues: its project follows the named day's split of
 // issue.created by project (write_targets), its spec the copy's issue sizes.
-func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, marker string) (any, string) {
+func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
 	targets := s.createTargets[mixBodyTargets[e.Method+" "+e.Route]]
 	var total int64
 	for _, t := range targets {
@@ -1303,19 +1579,190 @@ func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, marker string) (any,
 }
 
 // genComment is a comment's body, of its route's answer size.
-func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, marker string) (any, string) {
+func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
 	return map[string]any{"body": s.text(r, marker, answerSize(e, r))}, ""
 }
 
 // genAsk is an ask with two options.
-func genAsk(s *mixSetup, e *mixEntry, r *rand.Rand, marker string) (any, string) {
+func genAsk(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
 	return map[string]any{"question": s.text(r, marker, 80), "urgency": "low",
 		"options": []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}}, ""
 }
 
-// genMessage is a message to a session.
-func genMessage(s *mixSetup, e *mixEntry, r *rand.Rand, marker string) (any, string) {
-	return map[string]any{"body": s.text(r, marker, answerSize(e, r))}, ""
+// genMessage is a person's message to a session: its body and its delivery, which the route
+// requires (createAgentMessageInput, internal/dispatch/api/messages.go:100-102).
+func genMessage(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"body": s.text(r, marker, answerSize(e, r)), "delivery": "btw"}, ""
+}
+
+// mixActor names the calling session in a write's body, as an agent write does (api.go's api
+// comment); a person's request (session "") names nobody, since the identity header carries it.
+func mixActor(body map[string]any, session string) map[string]any {
+	if session != "" {
+		body["actor"] = sessionActor(session)
+	}
+	return body
+}
+
+// mixHex is a 40-character hex string from marker, for a write body that names a commit.
+func mixHex(marker string) string {
+	sum := sha256.Sum256([]byte(marker))
+	return hex.EncodeToString(sum[:20])
+}
+
+// genIssueMessage is POST /api/v1/issues/{key}/messages: its body carries the marker
+// (createMessageInput, internal/dispatch/api/messages.go:29-31).
+func genIssueMessage(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"body": s.text(r, marker, answerSize(e, r))}, session), ""
+}
+
+// genPatchIssue is PATCH /api/v1/issues/{key}: a title under the cap, carrying the marker
+// (updateIssueInput, internal/dispatch/api/issue_patch.go:42).
+func genPatchIssue(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"title": s.text(r, marker, 40)}, ""
+}
+
+// genUploadArtifact is POST /api/v1/issues/{key}/artifacts and POST /api/v1/projects/{key}/artifacts:
+// a markdown document named for the marker, its content the marker's text (jsonArtifactUpload,
+// internal/dispatch/api/artifacts.go:124-135).
+func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"name": marker + ".md", "content": s.text(r, marker, answerSize(e, r))}, session), ""
+}
+
+// genClaim is POST /api/v1/issues/{key}/claim: the calling session, no text (claimIssueInput,
+// internal/dispatch/api/issue_claim.go:738-741).
+func genClaim(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{}, session), ""
+}
+
+// genDesignGates is PUT /api/v1/issues/{key}/design-gates: the empty set, which the daemon
+// publishes for an issue whose gates record none (issueDesignGatesInput,
+// internal/dispatch/api/issue_design_gates.go:82-85).
+func genDesignGates(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"gates": []any{}}, session), ""
+}
+
+// genRoleHolders is PUT /api/v1/issues/{key}/role-holders: the empty set, which the daemon
+// publishes for an issue where no session holds a role (issueRoleHoldersInput,
+// internal/dispatch/api/issue_role_holders.go:137-140).
+func genRoleHolders(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"holders": []any{}}, session), ""
+}
+
+// genHandoff is POST /api/v1/issues/{key}/handoffs/{phase}: body is one JSON object as a string,
+// carrying the marker (createHandoffInput, internal/dispatch/api/handoffs.go:45-48).
+func genHandoff(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	inner, _ := json.Marshal(map[string]any{"note": s.text(r, marker, min(answerSize(e, r), 4096))})
+	return mixActor(map[string]any{"body": string(inner)}, session), ""
+}
+
+// genPlanRecord is PUT /api/v1/issues/{key}/plans/{id}: the default source and one task
+// (planRecordInput, internal/dispatch/api/plans.go:46-52).
+func genPlanRecord(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	body := map[string]any{"generation": 1, "source": "default",
+		"tasks": []any{map[string]any{"id": "task", "steps": []string{"planner"}}}}
+	return mixActor(body, session), ""
+}
+
+// genStepRecord is PUT /api/v1/issues/{key}/steps/{id}: a report carrying the marker
+// (stepRecordInput, internal/dispatch/api/steps.go:98-110).
+func genStepRecord(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"report": s.text(r, marker, answerSize(e, r))}, session), ""
+}
+
+// genStepRating is PUT /api/v1/issues/{key}/steps/{id}/rating: a rating and its reason, which the
+// reason carries the marker (stepRatingInput, internal/dispatch/api/steps.go:141-144).
+func genStepRating(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"rating": 3, "rating_reason": s.text(r, marker, 120)}, session), ""
+}
+
+// genCheckResult is POST /api/v1/issues/{key}/results and its dry run: a result naming a check, a
+// commit and a verdict, its observed text carrying the marker (checkResultInput,
+// internal/dispatch/api/results.go:101-115).
+func genCheckResult(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	body := map[string]any{"check": "check", "commit": mixHex(marker), "verdict": "pass",
+		"observed": s.text(r, marker, min(answerSize(e, r), 4096))}
+	return mixActor(body, session), ""
+}
+
+// genRetract is POST /api/v1/results/{id}/retract: a reason carrying the marker
+// (checkResultRetractionInput, internal/dispatch/api/results_retract.go:29-32).
+func genRetract(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"reason": s.text(r, marker, 120)}, session), ""
+}
+
+// genEditComment is PATCH /api/v1/comments/{id}: a new body carrying the marker (editCommentInput,
+// internal/dispatch/api/comment_actions.go:240-242).
+func genEditComment(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"body": s.text(r, marker, answerSize(e, r))}, session), ""
+}
+
+// genAnswerAsk is POST /api/v1/asks/{id}/answer: the required expected_edited_at (null, the ask
+// was never edited) and a text carrying the marker (answerAskInput,
+// internal/dispatch/api/ask_transitions.go:204-212).
+func genAnswerAsk(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"expected_edited_at": nil, "text": s.text(r, marker, answerSize(e, r))}, session), ""
+}
+
+// genApprovalRequest is POST /api/v1/artifacts/{id}/approval-requests: an optional summary
+// carrying the marker (approvalRequestInput, internal/dispatch/api/reviews.go:631-634).
+func genApprovalRequest(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"summary": s.text(r, marker, 120)}, session), ""
+}
+
+// genArtifactEdit is POST /api/v1/artifacts/{id}/edits: a summary carrying the marker and no ops,
+// since the replay holds no quote of the copy's documents to anchor one (editArtifactInput,
+// internal/dispatch/api/artifacts.go:1809-1812).
+func genArtifactEdit(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"ops": []any{}, "summary": s.text(r, marker, 120)}, ""
+}
+
+// genPlanReview is POST /api/v1/artifacts/{id}/plan-reviews: the plan version it approves
+// (createPlanReviewInput, internal/dispatch/api/reviews.go:1300-1302).
+func genPlanReview(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"version": 1}, session), ""
+}
+
+// genDeploy is POST /api/v1/deploys: a program's build (deployInput,
+// internal/dispatch/api/results_deploys.go:20-26).
+func genDeploy(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"repo": "example/repo", "program": "dispatch", "commit": mixHex(marker)}, ""
+}
+
+// genMarkdownRoundTrip is POST /api/v1/markdown/round-trip: the text to check, carrying the marker
+// (markdownRoundTripInput, internal/dispatch/api/markdown_round_trip.go:116-118). It writes nothing.
+func genMarkdownRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"markdown": s.text(r, marker, answerSize(e, r))}, ""
+}
+
+// genFileRoundTrip is POST /api/v1/markdown/file-round-trip: the file bytes, which JSON encodes as
+// base64 (fileRoundTripInput, internal/dispatch/api/markdown_round_trip.go:127-129). It writes nothing.
+func genFileRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"file": []byte(s.text(r, marker, min(answerSize(e, r), mixBodyMax)))}, ""
+}
+
+// genDocumentRead is PUT /api/v1/me/documents/{id}/read: the read version (documentReadInput,
+// internal/dispatch/api/decisions.go:886-888).
+func genDocumentRead(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"version": 1}, ""
+}
+
+// genUserState is PUT /api/v1/me/issues/{key}/state: the caller's read mark (userIssueStateInput,
+// internal/dispatch/api/state.go:69-79).
+func genUserState(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return mixActor(map[string]any{"last_read_seq": 1}, session), ""
+}
+
+// genThreadRead is PUT /api/v1/me/threads/{id}/read: the time the mark moves to (threadReadInput,
+// internal/dispatch/api/replies.go:973-975).
+func genThreadRead(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339)}, ""
+}
+
+// genInboxDismiss is POST /api/v1/me/inbox/dismiss: the empty thread set with its seen replies
+// (inboxDismissRequest, internal/dispatch/api/inbox_dismiss.go:261-265).
+func genInboxDismiss(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
+	return map[string]any{"threads": []any{}, "seen_replies": map[string]any{}}, ""
 }
 
 // mixMessageSessions are the sessions the run addresses a message to: one in mixMessageEvery.
