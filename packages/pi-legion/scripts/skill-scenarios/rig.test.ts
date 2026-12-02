@@ -1215,7 +1215,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     for (const [shape, nats] of [
       ["an upper-case scheme", `NATS${url.href.slice(4)}`],
       ["no scheme", url.href.slice("nats://".length)],
-    ]) {
+    ] as const) {
       for (const provisions of [false, true]) {
         const run = provision(nats, provisions);
         const where = `${shape}, ${provisions ? "provisioned" : "a failed provisioning"}`;
