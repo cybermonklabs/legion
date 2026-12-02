@@ -1332,12 +1332,15 @@ sends only a review with (`dispatch review`, below). Dispatch gives `p0` to one 
 token only: a Dispatch sign-in's whose person ticked `p0` (`dispatch login --device --scope`,
 below), never this trade's. So an answer to an approval request, a machine login's decision and a
 personal token's mint need the person's browser, or a personal token (`DISPATCH_TOKEN`) the person
-gave `approve`, and a write that makes work P0 needs the person's browser, a personal token the
-person gave `p0`, or a Dispatch sign-in the person ticked `p0` for: one that makes an issue's own
-priority `0`, and a move, a clear or a new issue with no priority that makes an issue P0 by the
-priority it takes from an issue above it, though the session of a P0 parent's own architect files
-a new issue under it without `p0` (`dispatch issue-update` and `dispatch issue`, below). A read
-trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) holds `person` too, and writes nothing.
+gave `approve`.
+
+A browser sign-in, a personal token with `p0`, or a Dispatch sign-in with `p0` can make work P0.
+These credentials can set priority `0`, move an issue under a P0 parent, clear its priority to inherit P0,
+or file a child with no priority under a P0 parent.
+The project's registered Legion controller can make all four writes in its own project without `p0`.
+Its broker credential must prove the registered session.
+The parent's own architect can also file a child with no priority under a P0 parent without `p0`.
+A read trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) holds `person` too, and writes nothing.
 
 The client reads the sign-ins as the Go client reads them (`signins.ts`). The directory is
 `AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`, else
@@ -2217,11 +2220,10 @@ session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside
 Dispatch's write and keeping the others; never beside `labels`, which is refused before any
 request), `priority` (`0` for P0 down to `3` for P3, or `null` to clear it, `--clear-priority`; a
-write that makes the issue's own priority `0` needs the `p0` scope, as `dispatch issue --priority 0`
-does, and so does a clear where the issue's own priority is `1` to `3` and the issue would then take
-P0 from an issue above it), `parent` (an issue key of any project, or an empty string for none: a
-move under a parent needs the `p0` scope where it makes the issue, or an issue under it that takes
-its priority from it, P0 when it was not, and a move that sets no parent needs none), `route`,
+write that sets priority `0` or clears a priority to inherit P0 follows the scope rule below),
+`parent` (an issue key of any project, or an empty string for none;
+a move that makes the issue or a descendant inherit P0 follows the same scope rule),
+`route`,
 and `external_links`: a non-empty list merges into the issue's existing links by URL rather than
 replacing them, and an explicit empty list (`--clear-external-links`) clears every link instead;
 `before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue on its project's board —
@@ -2235,12 +2237,16 @@ a PATCH that fails after the post names the posted message. The result is one li
 `priority cleared` on a clear and `reason posted as message <id> (<ref>)` ahead of a close — and a
 server refusal keeps its `code` (`INVALID_STATUS`, `ISSUE_CLOSED`, `EXTERNAL_LINK_TAKEN`) at the
 head of the thrown message.
-`dispatch issue` with no `--priority` under a `--parent` that reads P0 needs the `p0` scope unless
-the session is that parent's own architect, since the new issue takes the priority its parent
-reads. Dispatch refuses a move, a clear or a new child that needs `p0` from a credential without it
-with `403 OAUTH_SCOPE_REQUIRED` and writes nothing of the request; the command prints
-`OAUTH_SCOPE_REQUIRED: <Dispatch's words>` and exits 1. Each flag's help, from the specs, says
-when the write needs `p0`.
+Changing an issue's own priority to `0` requires `p0` unless an exception below applies.
+Moves and clears that make work inherit P0 follow the same rule.
+So does `dispatch issue` with no `--priority` under a `--parent` that reads P0.
+The project's registered Legion controller can make all four writes without `p0` in its own project.
+Its broker credential must prove the registered session.
+The parent's own architect can also file the child without `p0`.
+Detaching an issue from its parent does not make it P0.
+If the credential lacks `p0` and no exception applies, Dispatch refuses the write with `403 OAUTH_SCOPE_REQUIRED`.
+The command prints `OAUTH_SCOPE_REQUIRED: <Dispatch's words>` and exits 1.
+Each flag's help, from the specs, states the rule.
 `dispatch read --issue <KEY>` prints on its `Priority:` line the priority the issue works at:
 `Priority: P2` for its own, `Priority: P0 (from ACME-1)` where it has none of its own and takes it
 from ACME-1, the nearest issue above it that has one, and no line where it resolves none
