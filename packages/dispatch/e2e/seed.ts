@@ -268,8 +268,9 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // open refetches whenever the live stream tells it to, and the server runs its own sweeps on
 // timers. So before the delete, the reset takes ACCESS EXCLUSIVE on every table it empties: each
 // ordinary table of the `public` schema that `keptTables` does not name, which the block reads
-// from pg_class at the moment it runs, and the store's two (`storeDeletes`), which it empties in
-// part. It never waits while it holds one of those locks. Each try takes them all with NOWAIT;
+// from pg_class at the moment it runs, less the one that keeps a retired build's values
+// (`retiredBuildsTable`), and the store's two (`storeDeletes`), which it empties in part. It
+// never waits while it holds one of those locks. Each try takes them all with NOWAIT;
 // when one is held, the try lets go of every lock it took and names that table's holders, and the
 // next try first waits for that one table while it holds none, so the wait cannot close a cycle.
 // Once it holds them all, nothing else touches those tables until the block commits; the reset's
@@ -399,11 +400,6 @@ async function resetDatabaseOnce(): Promise<void> {
         IF cardinality(ended) > 0 THEN
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
-        -- The served build, as it was before a row retired it (retireTheServedBuild): this is
-        -- what puts it back after a row that never reached its own finally. It runs before the
-        -- targets are read, because it drops the table that keeps the build's values: else that
-        -- table is a target, and the deletes below empty it before the values go back.
-        ${restoreRetiredBuildsBlock}
         -- A kept name that no table of this schema carries excuses nothing, and the migration
         -- that renamed or dropped the table would leave the name here unread. The list is
         -- checked against the schema instead, so such a name fails the reset and names itself.
@@ -414,13 +410,15 @@ async function resetDatabaseOnce(): Promise<void> {
         IF missing IS NOT NULL THEN
           RAISE EXCEPTION 'the reset keeps tables this schema has not got: %', missing;
         END IF;
-        -- Every ordinary table of the public schema but those and the store's own two, in a fixed
-        -- order, which is the order the locks below are taken in. A table a later migration adds
-        -- is a target the day it exists, with nobody naming it here.
+        -- Every ordinary table of the public schema but those, the store's own two and the one
+        -- that keeps a retired build's values (\`retiredBuildsTable\`), which the restore at the
+        -- block's end reads and drops, in a fixed order, which is the order the locks below are
+        -- taken in. A table a later migration adds is a target the day it exists, with nobody
+        -- naming it here.
         SELECT array_agg(c.oid::regclass ORDER BY c.relname) INTO targets
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind = 'r'
-            AND c.relname <> ALL (ARRAY[${keptTableList}, ${storeTableList}]::text[]);
+            AND c.relname <> ALL (ARRAY[${keptTableList}, ${storeTableList}, ${sqlLiteral(retiredBuildsTable)}]::text[]);
         -- Every table this block empties, which is the targets plus the store's own two: the
         -- locks cover what the scoped deletes below touch as well, so nothing writes a node or a
         -- tuple between the projection's delete and theirs.
@@ -548,6 +546,9 @@ ${storeDeletes
         INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
           .map((login) => `(${sqlLiteral(login)}, 0)`)
           .join(", ")};
+        -- The served build, as it was before a row retired it (retireTheServedBuild): this is
+        -- what puts it back after a row that never reached its own finally.
+        ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
         -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of

@@ -2,16 +2,17 @@
  *
  *  `retireTheServedBuild` (`e2e/seed.ts`) keeps the served build's own `dashboard_builds` values
  *  in a table of the stack's database, `e2e_retired_builds`, so that a row which times out, or
- *  whose worker dies, before its `finally` still leaves them for the next row's reset. Nothing in
- *  `e2e/seed.ts` keeps that table by name, so the reset, which empties every table it does not
- *  keep, would empty it too. The reset must read it first and put the values back, else the build
- *  stays retired for every later row on the stack: each page's live socket is closed as a retired
- *  build's (`retiredBuild`, `api/dashboard_builds.go`), and the rows that read a live feed fail.
+ *  whose worker dies, before its `finally` still leaves them for the next row's reset. The reset
+ *  empties each table that `keptTables` (`e2e/seed.ts`) does not name, and `keptTables` does not
+ *  name this one. So the reset must leave it out of what it empties and put the values back from
+ *  it, else the build stays retired for every later row on the stack: each page's live socket is
+ *  closed as a retired build's (`retiredBuild`, `api/dashboard_builds.go`), and the rows that
+ *  read a live feed fail.
  *
  *  This row is the row that never reached its `finally`: it retires the build, runs the reset
  *  every row of this suite starts from (`resetDatabase`), and reads the served build back as it
- *  was, with `e2e_retired_builds` gone. Against a reset that puts the values back only after its
- *  deletes, the last reads fail: the deletes empty the table first, and the build stays retired.
+ *  was, with `e2e_retired_builds` gone. Against a reset whose deletes empty `e2e_retired_builds`
+ *  before its restore reads it, the read of the build's values fails: the build stays retired.
  *
  *  The row drives no browser, and it stands on a named exemption in `e2e/no-browser-rows.ts`:
  *  what it reads is the reset every row of this suite starts from, which it runs itself and which
@@ -35,6 +36,9 @@ test("the reset puts back a build a row retired and never restored, though it em
   const before = await sql(servedValues);
   expect(before, "the values of the one build this stack's live processes serve").toMatch(
     /^[^|\n]+\|\/assets\/index-[^/|]+\.js\|[^|\n]+$/
+  );
+  expect(before, "the served build, not retired yet").not.toContain(
+    "|/assets/index-retired-by-e2e.js|"
   );
   try {
     expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
