@@ -106,7 +106,8 @@ type collaboratorAgent struct {
 // collaboratorLegion is one pair of the issue's role holders, a role and a session that holds or
 // held it: the role, its token (legionRoleTokenOf), and StartedAt, the first time Dispatch
 // recorded the pair. ReplacedBy and ReplacedAt name the session that took the role after it and
-// that session's newest recorded time for the role, null for the role's last session.
+// the first time that session took the role after this one's last hold, null for the role's last
+// session.
 type collaboratorLegion struct {
 	Role       string  `json:"role"`
 	RoleToken  string  `json:"role_token"`
@@ -278,17 +279,39 @@ func tallyCollaboratorEvents(
 }
 
 // collaboratorRoleHolderRecord is the times of one (role, session) pair of an issue's role
-// holders: the first and the newest time Dispatch recorded the pair, and whether the issue's
-// stored set names it.
+// holders: every distinct time Dispatch recorded the pair, ascending, since a pair that leaves the
+// set and comes back is recorded again, and whether the issue's stored set names it.
 type collaboratorRoleHolderRecord struct {
-	first   time.Time
-	newest  time.Time
+	times   []time.Time
 	current bool
 }
 
+// first is the first time Dispatch recorded the pair, when the session first took the role.
+func (record collaboratorRoleHolderRecord) first() time.Time {
+	return record.times[0]
+}
+
+// newest is the newest time Dispatch recorded the pair, when the session last took the role.
+func (record collaboratorRoleHolderRecord) newest() time.Time {
+	return record.times[len(record.times)-1]
+}
+
+// takenAfter is the earliest time Dispatch recorded the pair after at, or the pair's newest time
+// where none is after at.
+func (record collaboratorRoleHolderRecord) takenAfter(at time.Time) time.Time {
+	index, found := slices.BinarySearchFunc(record.times, at, time.Time.Compare)
+	if found {
+		index++
+	}
+	if index == len(record.times) {
+		return record.newest()
+	}
+	return record.times[index]
+}
+
 // collaboratorRoleHolders is every pair (role, session) the role holders of an issue name, in its
-// stored set or in either set of one of its issue.role_holders_changed events, with the first and
-// newest time Dispatch recorded the pair and whether the stored set names it.
+// stored set or in either set of one of its issue.role_holders_changed events, with every distinct
+// time Dispatch recorded the pair and whether the stored set names it.
 type collaboratorRoleHolders map[issueRoleHolder]collaboratorRoleHolderRecord
 
 // add records each of pairs an event names (keep).
@@ -301,17 +324,15 @@ func (held collaboratorRoleHolders) addStored(pairs ...issueRoleHolderRecord) {
 	held.keep(true, pairs)
 }
 
-// keep records, for each of pairs, the earliest and newest of its time and the times already
-// recorded, and marks it current when current is true.
+// keep records, for each of pairs, its time among the times already recorded for the pair, once
+// and in ascending order, and marks it current when current is true. A pair that stays in the set
+// is named at its one time by every set that holds it, so each time is kept once.
 func (held collaboratorRoleHolders) keep(current bool, pairs []issueRoleHolderRecord) {
 	for _, pair := range pairs {
 		named := issueRoleHolder{Role: pair.Role, Session: pair.Session}
-		record, seen := held[named]
-		if !seen || pair.RecordedAt.Before(record.first) {
-			record.first = pair.RecordedAt
-		}
-		if !seen || pair.RecordedAt.After(record.newest) {
-			record.newest = pair.RecordedAt
+		record := held[named]
+		if index, found := slices.BinarySearchFunc(record.times, pair.RecordedAt, time.Time.Compare); !found {
+			record.times = slices.Insert(record.times, index, pair.RecordedAt)
 		}
 		record.current = record.current || current
 		held[named] = record
@@ -324,8 +345,10 @@ func (held collaboratorRoleHolders) keep(current bool, pairs []issueRoleHolderRe
 // role token, which is one for each role of one issue (legionRoleTokenOf), then newest first.
 // Within a role the sessions stand in the order each last took the role: by the pair's newest
 // recorded time, with the stored holder winning a tie on time and then ties by session id. Each
-// entry's ReplacedBy and ReplacedAt name the session that took the role after it and that
-// session's newest time for the role, and both are null for the role's last (current) session.
+// entry's ReplacedBy names the session that comes after it in that order, and its ReplacedAt the
+// first time that session took the role after this one's last hold: the earliest recorded time of
+// the next pair after this pair's newest, or the next pair's newest where none is after it. Both
+// are null for the role's last (current) session.
 func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {
 	type roleHolder struct {
 		session string
@@ -341,7 +364,7 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 		holders := byRole[role]
 		slices.SortFunc(holders, func(left, right roleHolder) int {
 			return cmp.Or(
-				left.newest.Compare(right.newest),
+				left.newest().Compare(right.newest()),
 				boolOrder(left.current, right.current),
 				strings.Compare(left.session, right.session),
 			)
@@ -355,12 +378,13 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 				legion: collaboratorLegion{
 					Role:      role,
 					RoleToken: token,
-					StartedAt: timestampValue(holder.first),
+					StartedAt: timestampValue(holder.first()),
 				},
 			}
 			if index+1 < len(holders) {
 				next := &holders[index+1]
-				agent.legion.ReplacedBy, agent.legion.ReplacedAt = &next.session, timestampPtr(&next.newest)
+				replacedAt := timestampValue(next.takenAfter(holder.newest()))
+				agent.legion.ReplacedBy, agent.legion.ReplacedAt = &next.session, &replacedAt
 			}
 			agents = append(agents, agent)
 		}
@@ -387,7 +411,7 @@ func (s *server) collaboratorAgents(
 			continue
 		}
 		incumbent := roleHolderAgents[prev]
-		if !incumbent.current && (entry.current || entry.newest.After(incumbent.newest)) {
+		if !incumbent.current && (entry.current || entry.newest().After(incumbent.newest())) {
 			chosen[entry.sessionID] = index
 		}
 	}

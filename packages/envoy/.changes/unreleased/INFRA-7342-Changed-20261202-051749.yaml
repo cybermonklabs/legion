@@ -7,15 +7,15 @@ body: |-
   `started_at` is the first time Dispatch recorded the pair, `role_token` is
   `legion-<project>-<issue>-<role>` lower-cased, and within a role the sessions stand in the order
   of each pair's newest recorded time (the stored holder current), with `replaced_by`/`replaced_at`
-  naming the session that took the role after it and that session's newest time for the role,
-  `null` for the role's last session. A session that held more than one role is one row carrying
-  its current role from the stored set, or where it holds none, the pair it took last, standing
-  where that entry stands. A Legion session's `title` is the newest title it stamped on what it
-  wrote, as every other session's is, and no longer the registry's. `legion_registry` is `ok`
-  whenever the read succeeds, also when the listener errors, does not answer or is not configured;
-  its enum keeps `unavailable`, which a server of the release before still answers while a release
-  rolls. Dispatch's listener client no longer reads the registry: its `Agent`, `RoleAgents` and
-  `IssueAgents` are gone.
+  naming the session that took the role after it and the first time that session took the role
+  after this one's last hold, `null` for the role's last session. A session that held more than
+  one role is one row carrying its current role from the stored set, or where it holds none, the
+  pair it took last, standing where that entry stands. A Legion session's `title` is the newest
+  title it stamped on what it wrote, as every other session's is, and no longer the registry's.
+  `legion_registry` is `ok` whenever the read succeeds, also when the listener errors, does not
+  answer or is not configured; its enum keeps `unavailable`, which a server of the release before
+  still answers while a release rolls. Dispatch's listener client no longer reads the registry: its
+  `Agent`, `RoleAgents` and `IssueAgents` are gone.
 time: 2026-12-02T05:17:49Z
 custom:
   Issue: INFRA-7342
