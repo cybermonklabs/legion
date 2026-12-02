@@ -2645,7 +2645,7 @@ TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
 # name carries the module path, so the path is written once and the name is built from it.
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
-# The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
+# The tools module (tools/, a module of the root go.work): this job
 # runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
 # quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
 TOOLS_TEST_STEP = "Test the tools module"

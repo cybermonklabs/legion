@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "smoke_test",
+    srcs = [
+        "listener_test.go",
+        "rdsbundle_test.go",
+        "subject_not_deployed_test.go",
+    ],
+    data = [
+        "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        "//packages/envoy/internal/smoke/systemroots",  # keep
+    ],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
+        "@com_github_testcontainers_testcontainers_go//network",
+        "@com_github_testcontainers_testcontainers_go//wait",
+        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
+    ],
+)

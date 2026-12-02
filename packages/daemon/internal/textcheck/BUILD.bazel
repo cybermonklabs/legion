@@ -1,0 +1,131 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "textcheck",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/textcheck",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "textcheck_test",
+    srcs = [
+        "both_readings_test.go",
+        "classify_imports_test.go",
+        "credential_argument_test.go",
+        "file_copy_test.go",
+        "guide_and_skill_texts_test.go",
+        "intake_give_up_way_back_doc_test.go",
+        "kubernetes_doc_extracts_test.go",
+        "look_id_way_back_doc_test.go",
+        "migration_entry_link_test.go",
+        "operator_guides_code_test.go",
+        "owner_steps_way_back_doc_test.go",
+        "owner_told_way_back_doc_test.go",
+        "phase_entry_migrations_doc_test.go",
+        "plan_needs_way_back_doc_test.go",
+        "plan_ratings_way_back_doc_test.go",
+        "production_check_rule_test.go",
+        "project_pause_way_back_doc_test.go",
+        "reclaim_doc_test.go",
+        "role_for_readers_test.go",
+        "run_retros_way_back_doc_test.go",
+        "set_back_sequence_way_back_doc_test.go",
+        "step_models_way_back_doc_test.go",
+        "step_records_way_back_doc_test.go",
+        "step_variant_way_back_doc_test.go",
+        "test_executables_test.go",
+        "transaction_boundary_test.go",
+        "troubleshooting_refusals_doc_test.go",
+        "visible_markdown_test.go",
+        "waiting_line_texts_test.go",
+        "way_back_doc_test.go",
+        "way_back_headers_doc_test.go",
+        "without_jit_test.go",
+    ],
+    # The two tests that run `go list -deps ./cmd/legion` are textcheck_go_list_test's (below).
+    args = [
+        "-test.skip",
+        "^(TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage)$$",
+    ],  # keep
+    data = [
+        "//:docs/kubernetes.md",  # keep
+        "//:docs/site/src/content/docs/legion/concepts.md",  # keep
+        "//:docs/site/src/content/docs/legion/running-legion.md",  # keep
+        "//:docs/site/src/content/docs/legion/troubleshooting.md",  # keep
+        "//:docs/site/src/content/docs/legion/using-legion.md",  # keep
+        "//:docs/site/src/content/docs/legion/walkthrough.md",  # keep
+        "//:scripts/e2e/README.md",  # keep
+        "//:scripts/e2e/stage3-devbox-workflow.sh",  # keep
+        "//:scripts/e2e/stage4b-sandbox-tree.sh",  # keep
+        "//:tree",  # keep
+        "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep
+        "//packages/contracts:.changes/unreleased/pr2989-Added-20261108-074056.yaml",  # keep
+        "//packages/contracts:src/legion-api.ts",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/daemon/cmd/legion:awaiting_summary_extract.txt",  # keep
+        "//packages/daemon/cmd/legion:troubleshooting_refusals_extract.txt",  # keep
+        "//packages/daemon/cmd/legion:waiting_line_block_extract.txt",  # keep
+        "//packages/daemon/internal/api:waiting_line_contract_extract.txt",  # keep
+        "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
+        "//packages/daemon/internal/daemon:upgrade_architect_entry_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/daemon:upgrade_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/launcher:testpg_disk_doc_extract.txt",  # keep
+        "//packages/daemon/internal/runtime/sandbox:reclaim_doc_extract.txt",  # keep
+        "//packages/daemon/internal/store:owner_does_a_step_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/store:plan_needs_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/store:step_variant_way_back_extract.txt",  # keep
+        "//packages/daemon/internal/workflow:waiting_line_words_extract.txt",  # keep
+        "//packages/pi-legion:.changes/unreleased/pr2989-Changed-20261108-074108.yaml",  # keep
+        "//packages/pi-legion:AGENTS.md",  # keep
+    ],
+    embed = [":textcheck"],
+    deps = [
+        "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/testdoc",
+        "//packages/envoy/testexec",
+        "@org_golang_x_tools//go/packages",
+    ],
+)
+
+# The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
+# packages.Load, which runs go list too), outside the sandbox: go needs its module cache, its
+# build cache and the network for a module the cache lacks, which .bazelrc's ci config passes
+# through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
+# entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
+# that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
+# workspace's go.work, go.work.sum and tools module files, since go.work names every module.
+# keep
+go_test_part(
+    name = "textcheck_go_list_test",
+    # packages.Load type-checks the whole of ./cmd/legion, past the default 300 s on 2 busy CPUs.
+    timeout = "long",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^(TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage)$$",
+    ],
+    data = [
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "visible_markdown_test.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/textcheck:__pkg__",
+    ],
+)

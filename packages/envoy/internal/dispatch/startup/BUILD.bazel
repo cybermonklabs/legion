@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "startup",
+    srcs = ["started.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/startup",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "startup_test",
+    srcs = [
+        "parallel_rule_test.go",
+        "started_test.go",
+    ],
+    data = [
+        "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",  # keep
+    ],
+    embed = [":startup"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+    ],
+)

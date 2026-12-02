@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "secretstore",
+    srcs = [
+        "backend.go",
+        "deadline.go",
+        "options.go",
+        "permissions.go",
+        "store.go",
+        "words.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/ratelimit",
+    ],
+)
+
+go_test(
+    name = "secretstore_test",
+    srcs = [
+        "deadline_test.go",
+        "options_test.go",
+        "print_test.go",
+        "store_test.go",
+    ],
+    deps = [
+        ":secretstore",
+        "//packages/envoy/cipheraddr",
+    ],
+)

@@ -1,0 +1,68 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "architecture",
+    srcs = [
+        "flight.go",
+        "importer.go",
+        "push.go",
+        "ticker.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttrees",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "architecture_test",
+    srcs = [
+        "importer_record_test.go",
+        "importer_refusers_test.go",
+        "importer_supersede_test.go",
+        "importer_test.go",
+        "parallel_rule_test.go",
+        "push_test.go",
+        "ticker_lease_test.go",
+        "ticker_test.go",
+    ],
+    data = [
+        "//packages/envoy:scripts/fixtures/github/push.json",  # keep
+    ],
+    embed = [":architecture"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

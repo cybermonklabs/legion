@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wirecheck",
+    srcs = ["wirecheck.go"],
+    importpath = "github.com/sjawhar/envoy/internal/wirecheck",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "wirecheck_test",
+    srcs = ["wirecheck_test.go"],
+    deps = [":wirecheck"],
+)

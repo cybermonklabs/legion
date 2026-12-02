@@ -1,0 +1,23 @@
+# The sources a package that imports @legion/test-fixtures reads: its modules and its manifest,
+# whose exports map names them.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

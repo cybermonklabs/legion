@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "publishcapture_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/notify/publishcapture",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/publishfixture",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/record",
+    ],
+)
+
+go_binary(
+    name = "publishcapture",
+    embed = [":publishcapture_lib"],
+    visibility = ["//packages/daemon:__subpackages__"],
+)

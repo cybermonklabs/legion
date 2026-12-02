@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testpg",
+    srcs = ["testpg.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testpg",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)

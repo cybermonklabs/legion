@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "omplaunch",
+    srcs = ["omplaunch.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/omplaunch",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
+    ],
+)
+
+go_test(
+    name = "omplaunch_test",
+    srcs = [
+        "childenv_test.go",
+        "omplaunch_test.go",
+    ],
+    embed = [":omplaunch"],
+    deps = ["//packages/daemon/internal/envlisting"],
+)

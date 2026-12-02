@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "pmdoctest",
+    srcs = ["pmdoctest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+)

@@ -1,0 +1,15 @@
+# The directories Bazel does not read as part of this repository.
+ignore_directories([
+    # Version control: no package lives there, and a walk of //... would read every object.
+    ".git",
+    ".jj",
+    # bun install's output, on a developer's machine; the Bun targets read the install that
+    # bazel/bun/repositories.bzl makes.
+    "**/node_modules",
+    # Go modules whose tests no job runs (dispatch://INFRA-6699's plan, D7).
+    "docs/research/temporal-evaluation-2026-11/prototype",
+    "scripts/nats-census",
+    # Not the third module D7 names, packages/envoy/internal/dispatch/specgraph/testdata/citations/repo:
+    # the specgraph tests read it (citations_test.go), so it is data of their go_test, and
+    # Gazelle leaves its Go files alone (the exclude of testdata in //:BUILD.bazel).
+])

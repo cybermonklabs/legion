@@ -1,0 +1,115 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "storetest",
+    srcs = [
+        "causes.go",
+        "large_arguments.go",
+        "leases.go",
+        "locks.go",
+        "log.go",
+        "machine_login_revocations.go",
+        "plans.go",
+        "second.go",
+        "sent.go",
+        "storetest.go",
+        "traced.go",
+        "xidwindow.go",
+        "xidwindow_gaps.go",
+        "xidwindow_measure.go",
+        "xidwindow_norace.go",
+        "xidwindow_race.go",
+        "xidwindow_softirq.go",
+        "xidwindow_softirq_linux.go",
+        "xidwindow_softirq_other.go",
+        "xidwindow_threadclock.go",
+        "xidwindow_threadclock_linux.go",
+        "xidwindow_threadclock_other.go",
+        "xidwindow_trace.go",
+        "xidwindow_trace_other.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "storetest_test",
+    srcs = [
+        "admin_late_test.go",
+        "jit_test.go",
+        "past_end_test.go",
+        "pool_hold_test.go",
+        "sent_test.go",
+        "storetest_test.go",
+        "teardown_bound_test.go",
+        "teardown_end_test.go",
+        "template_bound_test.go",
+        "xidwindow_alone_test.go",
+        "xidwindow_gaps_test.go",
+        "xidwindow_measure_test.go",
+        "xidwindow_quota_linux_test.go",
+        "xidwindow_softirq_linux_test.go",
+        "xidwindow_softirq_test.go",
+        "xidwindow_threadclock_linux_test.go",
+        "xidwindow_trace_linux_test.go",
+        "xidwindow_tracepages_linux_test.go",
+    ],
+    embed = [":storetest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/internal/dispatch/store/storetest/collabtest:all_files",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -26,7 +26,7 @@ Extends docs/solutions/infra/a-shared-limit-during-a-roll-counts-terminating-pod
 - **Run the comparison test from its own module.** `TestDispatchConnectionsPerPodIsTheServers`
   lives in the `packages/envoy/infra` module, so `go test ./...` from `packages/envoy` does not run
   it: run `cd packages/envoy/infra && go test -run TestDispatchConnectionsPerPodIsTheServers ./gcp/`.
-  That run can rewrite `packages/envoy/infra/go.work.sum`; restore the file before you commit.
+  That run can rewrite the root `go.work.sum`; restore the file before you commit.
 
 ## Evidence
 

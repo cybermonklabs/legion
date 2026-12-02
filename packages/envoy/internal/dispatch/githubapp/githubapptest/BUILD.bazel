@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubapptest",
+    srcs = [
+        "rate_limits.go",
+        "request_timeout.go",
+        "webhook.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "githubapptest_test",
+    srcs = ["webhook_test.go"],
+    embed = [":githubapptest"],
+)

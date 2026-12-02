@@ -1,0 +1,64 @@
+"""The Go rules Gazelle writes, through `# gazelle:map_kind` in //:BUILD.bazel.
+
+Each is rules_go's rule of the same name, and each also declares its package's `all_files`, once:
+a filegroup of every file of the package (`glob(["**"])`, which stops at a subpackage, so each file
+of the repository is in exactly one package's `all_files`). A test that reads a whole tree holds
+the tree's aggregate (`tree`, written by bazel/tree-aggregates.sh), which lists the `all_files` of
+every package under it.
+
+go_test also holds //:bazel_pins (.bazelversion and .bazelrc) in its data: Bazel reads neither file
+as a label, so this is how a change to either reaches every Go test (dispatch://INFRA-6699's plan,
+D14).
+"""
+
+load(
+    "@rules_go//go:def.bzl",
+    _go_binary = "go_binary",
+    _go_library = "go_library",
+    _go_test = "go_test",
+)
+
+def all_files():
+    """The package's `all_files`, unless an earlier rule of the package declared it."""
+    if not native.existing_rule("all_files"):
+        native.filegroup(
+            name = "all_files",
+            srcs = native.glob(["**"]),
+            visibility = ["//visibility:public"],
+        )
+
+def go_library(**kwargs):
+    all_files()
+    _go_library(**kwargs)
+
+def go_binary(**kwargs):
+    all_files()
+    _go_binary(**kwargs)
+
+def go_test(name, data = [], **kwargs):
+    all_files()
+    _go_test(
+        name = name,
+        data = data + ["//:bazel_pins"],
+        **kwargs
+    )
+
+def go_test_part(name, of, args, data = [], **kwargs):
+    """A second go_test of the go_test `of` written before it in this package: the same sources,
+    dependencies and embedded library, with its own args (a `-test.run` of the tests it takes),
+    its own data and its own tags. A test group of a package, as plan D7 says: `of` passes the
+    complementary `-test.skip`, so a test added later lands in `of`. Gazelle writes `of`, and the
+    part follows each change of it with no edit."""
+    base = native.existing_rule(of)
+    if not base:
+        fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
+    go_test(
+        name = name,
+        srcs = base["srcs"],
+        embed = base.get("embed", []),
+        embedsrcs = base.get("embedsrcs", []),
+        deps = base.get("deps", []),
+        args = args,
+        data = data,
+        **kwargs
+    )

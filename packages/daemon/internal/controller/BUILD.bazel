@@ -1,0 +1,32 @@
+# The listenerwire test of packages/envoy runs go list -deps -export over this package, so its
+# go_test holds this library in its data, and the library is visible to it.
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "controller",
+    srcs = [
+        "controller.go",
+        "liveness.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/controller",
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy/listenerwire:__pkg__",  # keep
+    ],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/redact",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "controller_test",
+    srcs = ["liveness_test.go"],
+    embed = [":controller"],
+    deps = [
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/testport",
+    ],
+)

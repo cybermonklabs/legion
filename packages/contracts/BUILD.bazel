@@ -1,0 +1,347 @@
+# The sources a package that imports @legion/contracts reads: its modules, its manifest, whose
+# exports map names them, and its bunfig.toml and tsconfig.json.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/daemon-api/state.json",
+    ],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/legion:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/capability-redaction-plugin-report.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/capabilities:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/capability-redaction.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/capabilities:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/project-tokens.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/claim:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/subject-project.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/notify:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/dispatch-public-url.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".changes/unreleased/pr2989-Added-20261108-074056.yaml",
+        "src/legion-api.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/dispatch-frame-property.json",
+        "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/envoy-session-no-interests.json",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/daemon-api/plan-rating-cases.json",
+        "fixtures/dedupe-keys.json",
+        "fixtures/dispatch-frame-verdicts.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/ask-reply-recipients.json",
+        "fixtures/live/event.json",
+        "fixtures/priority-ids.json",
+        "schemas/dispatch-openapi-v2.json",
+        "schemas/dispatch-openapi.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/daemon-api/observed-state.json",
+        "fixtures/daemon-api/state-events.json",
+        "fixtures/daemon-api/state-narrowed-repositories.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/legion:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/go-unicode-isspace.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/text:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/session-grant.json",
+    ],
+    visibility = [
+        "//packages/envoy/natsgrant:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_all",
+    srcs = glob(["**"]),
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_checks_settlement_any",
+    srcs = glob(["fixtures/checks-settlement/*"]),
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/cistore:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_classification_all",
+    srcs = glob(["fixtures/classification/**"]),
+    visibility = [
+        "//packages/daemon/internal/classify:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_daemon_api_all",
+    srcs = glob(["fixtures/daemon-api/**"]),
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_daemon_api_any",
+    srcs = glob(["fixtures/daemon-api/*"]),
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+        "//packages/daemon/internal/config:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_decision_blocks_any",
+    srcs = glob(["fixtures/decision-blocks/*"]),
+    visibility = [
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_dispatch_version_blocks_any",
+    srcs = glob(["fixtures/dispatch-version-blocks/*"]),
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_github_envelopes_all",
+    srcs = glob(["fixtures/github-envelopes/**"]),
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_github_envelopes_any",
+    srcs = glob(["fixtures/github-envelopes/*"]),
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_hash_gate_all",
+    srcs = glob(["fixtures/hash-gate/**"]),
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+        "//packages/daemon/internal/classify:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/workflow:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_live_any",
+    srcs = glob(["fixtures/live/*"]),
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_schemas_dispatch_openapiany_json",
+    srcs = glob(["schemas/dispatch-openapi*.json"]),
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_src_all",
+    srcs = glob(["src/**"]),
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_src_dispatch_apiany_ts",
+    srcs = glob(["src/dispatch-api*.ts"]),
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_entry_fixture_examples_any",
+    srcs = glob(["testdata/entry-fixture-examples/*"]),
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+    ],
+)

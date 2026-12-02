@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "gitx",
+    srcs = ["gitx.go"],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/gitx",
+    visibility = ["//tools/quality:__subpackages__"],
+)
+
+go_test(
+    name = "gitx_test",
+    srcs = ["gitx_test.go"],
+    embed = [":gitx"],
+    deps = ["//tools/quality/internal/testgit"],
+)

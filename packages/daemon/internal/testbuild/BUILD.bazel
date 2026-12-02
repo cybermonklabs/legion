@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testbuild",
+    srcs = ["testbuild.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testbuild",
+    visibility = ["//packages/daemon:__subpackages__"],
+)

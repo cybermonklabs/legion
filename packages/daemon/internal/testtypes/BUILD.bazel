@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testtypes",
+    srcs = ["testtypes.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testtypes",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "testtypes_test",
+    srcs = ["testtypes_test.go"],
+    embed = [":testtypes"],
+)

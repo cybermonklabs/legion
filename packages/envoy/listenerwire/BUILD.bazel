@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "listenerwire",
+    srcs = [
+        "envelope_generated.go",
+        "expects_reply.go",
+        "listenerwire.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/listenerwire",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/httpoutage"],
+)
+
+go_test(
+    name = "listenerwire_test",
+    srcs = [
+        "clients_test.go",
+        "deps_test.go",
+        "expects_reply_test.go",
+        "legion_handoff_test.go",
+        "outage_test.go",
+    ],
+    data = [
+        "//packages/daemon/internal/controller",  # keep
+        "//packages/daemon/internal/notify",  # keep
+        "//packages/envoy/internal/cipher/wake",  # keep
+        "//packages/envoy/internal/dispatch/envoy",  # keep
+        "//packages/envoy/internal/testnats/cmd/refillrig",  # keep
+        "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/loadtest/listenerclient",  # keep
+    ],
+    embed = [":listenerwire"],
+    deps = ["//packages/envoy/internal/wirecheck"],
+)

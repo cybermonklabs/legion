@@ -1,0 +1,32 @@
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "quality/npm/bun.lock",
+        "quality/npm/package.json",
+    ],
+    visibility = [
+        "//tools/quality/internal/tools:__pkg__",
+    ],
+)
+
+# The module files go.work names, for the test that runs go list (textcheck_go_list_test), and
+# the go.mod the model manifest's test validates.
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = [
+        "//packages/daemon/internal/textcheck:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+    ],
+)

@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "redeliver",
+    srcs = [
+        "index.go",
+        "state.go",
+        "sweep.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/redeliver",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/kvwatch",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "redeliver_test",
+    srcs = [
+        "bound_test.go",
+        "export_test.go",
+        "index_test.go",
+        "main_test.go",
+        "parallel_rule_test.go",
+        "sweep_lease_test.go",
+        "sweep_test.go",
+        "sweep_wait_test.go",
+    ],
+    embed = [":redeliver"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/routing",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

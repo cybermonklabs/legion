@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mergewindow",
+    srcs = [
+        "model.go",
+        "ready.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "mergewindow_test",
+    srcs = [
+        "conflict_test.go",
+        "ready_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":mergewindow"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+    ],
+)

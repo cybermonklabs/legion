@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "backends",
+    srcs = [
+        "aws.go",
+        "backends.go",
+        "gcp.go",
+        "memory.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/backends",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/aws",
+        "//packages/envoy/internal/cipher/secretstore/gcp",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+    ],
+)
+
+go_test(
+    name = "backends_test",
+    srcs = [
+        "backends_test.go",
+        "contract_test.go",
+        "second_prefix_test.go",
+        "writer_contract_test.go",
+    ],
+    deps = [
+        ":backends",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/aws",
+        "//packages/envoy/internal/cipher/secretstore/aws/awstest",
+        "//packages/envoy/internal/cipher/secretstore/gcp",
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
+        "@com_github_aws_smithy_go//:smithy-go",
+        "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
+        "@org_golang_google_grpc//codes",
+    ],
+)

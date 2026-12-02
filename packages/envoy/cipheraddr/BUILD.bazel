@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cipheraddr",
+    srcs = [
+        "airlockproxy.go",
+        "brokeraddr.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cipheraddr",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/redact"],
+)
+
+go_test(
+    name = "cipheraddr_test",
+    srcs = [
+        "airlockproxy_test.go",
+        "brokeraddr_test.go",
+    ],
+    embed = [":cipheraddr"],
+    deps = ["//packages/envoy/internal/redact"],
+)

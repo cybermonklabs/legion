@@ -1,0 +1,53 @@
+# Bazel's options for this repository. Every test target holds this file and .bazelversion in its
+# data (//:bazel_pins), so a change here reaches every test (dispatch://INFRA-6699's plan, D14).
+#
+# `bazel test <target>` runs a test as a developer runs it. A CI job adds --config=ci, and a job
+# whose tests need a Go build tag or the race detector adds that configuration too, from its
+# bazel-config: a tag is a configuration of the same go_test target, never a second target (D7).
+
+# No bazel-* symlinks in the workspace: the tree holds the sources only.
+build --symlink_prefix=/
+
+# A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
+test --test_env=PATH
+test --test_output=errors
+
+# CI runs each reached test once in each run: no result is read back from a cache (D12).
+test:ci --nocache_test_results
+# The environment the tests read to decide whether a missing tool fails or skips the test, and
+# the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
+# only where the job sets it.
+test:ci --test_env=CI
+test:ci --test_env=GITHUB_ACTIONS
+test:ci --test_env=LEGION_TEST_OMP
+test:ci --test_env=LEGION_TEST_CLAUDE
+test:ci --test_env=LEGION_TEST_UV
+test:ci --test_env=LEGION_TEST_PG_DSN
+test:ci --test_env=DISPATCH_TEST_DATABASE_URL
+test:ci --test_env=BROKER_TEST_DATABASE_URL
+test:ci --test_env=LEGION_TEST_NATS_URL
+test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
+# The host go of a test that runs it outside the sandbox (a no-sandbox target such as
+# //packages/daemon/internal/textcheck:textcheck_go_list_test) finds its module cache, its build
+# cache and its proxy where the job put them.
+test:ci --test_env=GOMODCACHE
+test:ci --test_env=GOCACHE
+test:ci --test_env=GOPATH
+test:ci --test_env=GOPROXY
+
+# The race detector: the go_test targets of the -race jobs.
+build:race --@rules_go//go/config:race
+
+# One configuration for each Go build tag a CI step runs tests or vet under; each builds the
+# files of that tag into the same go_test targets.
+build:e2e --@rules_go//go/config:tags=e2e
+build:memory --@rules_go//go/config:tags=memory
+build:modellive --@rules_go//go/config:tags=modellive
+build:moto --@rules_go//go/config:tags=moto
+build:multiprocess --@rules_go//go/config:tags=multiprocess
+build:natslive --@rules_go//go/config:tags=natslive
+build:odatrace --@rules_go//go/config:tags=odatrace
+build:pulumilive --@rules_go//go/config:tags=pulumilive
+build:serverchange --@rules_go//go/config:tags=serverchange
+build:smoke --@rules_go//go/config:tags=smoke
+build:twobuild --@rules_go//go/config:tags=twobuild

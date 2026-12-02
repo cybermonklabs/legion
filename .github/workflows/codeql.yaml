@@ -12,9 +12,8 @@ name: CodeQL
 # an ordinary failure, read in its own log.
 #
 # What is analysed, and why those languages (counted over the tracked tree):
-#   * go - the packages of packages/daemon and packages/envoy, which go.work binds, of
-#     packages/envoy/infra, which packages/envoy/infra/go.work binds to packages/envoy, and of
-#     tools, which tools/go.work binds (the step "Extract the Go code for CodeQL" runs each);
+#   * go - the packages of packages/daemon, packages/envoy, packages/envoy/infra and tools, the
+#     four modules the root go.work binds (the step "Extract the Go code for CodeQL" runs it);
 #   * javascript-typescript - 1,068 .ts, 304 .tsx and 4 .js files under packages/, docs/site and
 #     scripts/; CodeQL analyses both languages under this one name;
 #   * python - 8 .py files: the CI checks' engine (.github/scripts/ci_filter_coverage.py,
@@ -113,14 +112,13 @@ jobs:
       # each go.work, from its directory, on the modules it uses, with autobuild's -mod=readonly;
       # unlike autobuild, it leaves out a module outside that directory, which the run of the
       # go.work whose directory holds it extracts, and a module an earlier run extracted.
-      # packages/envoy/infra/go.work uses `..`, so autobuild's run for it (`./... ./../...`)
-      # extracted every file of packages/envoy a second time after the root run had. Before any
-      # run autobuild also ran `go mod tidy -e` and `go get -v ./...` in each module, envoy's
-      # once for each workspace, and after them one run for each module and loose .go file no
-      # go.work uses, each of which extracted nothing ("directory prefix . does not contain
-      # modules listed in go.work"). The extractor's own package load fetches the modules it
-      # needs, so none of that is kept. A package of packages/envoy that infra imports is still
-      # loaded by infra's run for its types, as every dependency is; its code is the root run's.
+      # Before the root go.work bound packages/envoy/infra, that module's own go.work used `..`,
+      # and autobuild's run for it (`./... ./../...`) extracted every file of packages/envoy a
+      # second time after the root run had. Before any run autobuild also ran `go mod tidy -e` and
+      # `go get -v ./...` in each module, envoy's once for each workspace, and after them one run
+      # for each module and loose .go file no go.work uses, each of which extracted nothing
+      # ("directory prefix . does not contain modules listed in go.work"). The extractor's own
+      # package load fetches the modules it needs, so none of that is kept.
       # The step fails when it finds no go.work, when go cannot read one (`shell: bash` runs it
       # with pipefail, so a failed `go work edit` fails the step rather than reading as a
       # go.work that uses nothing), and when no go.work whose directory holds a module left out

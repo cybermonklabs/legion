@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "textcheck",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/envoy/internal/textcheck",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "textcheck_test",
+    srcs = [
+        "agent_secrets_invocations_test.go",
+        "claims_doc_test.go",
+        "container_runtime_test.go",
+        "environment_reads_test.go",
+        "file_copy_test.go",
+        "host_picks_test.go",
+        "lock_wait_reads_test.go",
+        "parallel_rule_test.go",
+        "readme_commands_test.go",
+        "refusal_codes_test.go",
+        "server_origins_test.go",
+        "test_executables_test.go",
+        "test_support_imports_test.go",
+        "visible_markdown_copy_test.go",
+        "visible_markdown_test.go",
+        "without_jit_test.go",
+    ],
+    data = [
+        "//:docs/kubernetes.md",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/daemon/internal/prompts:files_all_any_md",  # keep
+        "//packages/daemon/internal/textcheck:visible_markdown_test.go",  # keep
+        "//packages/envoy:tree",  # keep
+        "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",  # keep
+        "//packages/envoy/infra:tree",  # keep
+        "//packages/envoy/internal/cipher/oauth:claims_doc_extract.txt",  # keep
+        "//packages/envoy/loadtest:README.md",  # keep
+        "//skills:tree",  # keep
+    ],
+    embed = [":textcheck"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testparallel",
+    ],
+)

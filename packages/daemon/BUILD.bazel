@@ -1,0 +1,166 @@
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/gh",
+    ],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/internal/runtime/workerbin:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/worker.Dockerfile",
+    ],
+    visibility = [
+        "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/podsafety:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/legion-testpg",
+    ],
+    visibility = [
+        "//packages/daemon/internal/launcher:__pkg__",
+        "//packages/envoy/internal/dispatch/testlimits:__pkg__",
+    ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/daemon/cmd/legion:all_files",
+        "//packages/daemon/internal/admit:all_files",
+        "//packages/daemon/internal/api:all_files",
+        "//packages/daemon/internal/apifixture:all_files",
+        "//packages/daemon/internal/appauth:all_files",
+        "//packages/daemon/internal/backoff:all_files",
+        "//packages/daemon/internal/blockers:all_files",
+        "//packages/daemon/internal/bootprobe:all_files",
+        "//packages/daemon/internal/capabilities:all_files",
+        "//packages/daemon/internal/capabilities/capabilitiestest:all_files",
+        "//packages/daemon/internal/cipher:all_files",
+        "//packages/daemon/internal/claim:all_files",
+        "//packages/daemon/internal/classify:all_files",
+        "//packages/daemon/internal/claudebridge:all_files",
+        "//packages/daemon/internal/claudelaunch:all_files",
+        "//packages/daemon/internal/clock:all_files",
+        "//packages/daemon/internal/clock/clocktest:all_files",
+        "//packages/daemon/internal/config:all_files",
+        "//packages/daemon/internal/controller:all_files",
+        "//packages/daemon/internal/credential:all_files",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/dispatch:all_files",
+        "//packages/daemon/internal/envlisting:all_files",
+        "//packages/daemon/internal/execfile:all_files",
+        "//packages/daemon/internal/experiment:all_files",
+        "//packages/daemon/internal/fixtureenv:all_files",
+        "//packages/daemon/internal/fixturegit:all_files",
+        "//packages/daemon/internal/ghbranch:all_files",
+        "//packages/daemon/internal/ghconfig:all_files",
+        "//packages/daemon/internal/ghrepo:all_files",
+        "//packages/daemon/internal/ghroute:all_files",
+        "//packages/daemon/internal/ghroute/ghroutetest:all_files",
+        "//packages/daemon/internal/githubrest:all_files",
+        "//packages/daemon/internal/githubtest:all_files",
+        "//packages/daemon/internal/intake:all_files",
+        "//packages/daemon/internal/launcher:all_files",
+        "//packages/daemon/internal/leakguard:all_files",
+        "//packages/daemon/internal/leakguard/leakguardtest:all_files",
+        "//packages/daemon/internal/lookpath:all_files",
+        "//packages/daemon/internal/memoryguard:all_files",
+        "//packages/daemon/internal/modeltoken:all_files",
+        "//packages/daemon/internal/natsauth:all_files",
+        "//packages/daemon/internal/notify:all_files",
+        "//packages/daemon/internal/notify/publishcapture:all_files",
+        "//packages/daemon/internal/notify/publishfixture:all_files",
+        "//packages/daemon/internal/ompdirs:all_files",
+        "//packages/daemon/internal/omplaunch:all_files",
+        "//packages/daemon/internal/ompsessions:all_files",
+        "//packages/daemon/internal/pause:all_files",
+        "//packages/daemon/internal/phase:all_files",
+        "//packages/daemon/internal/plan:all_files",
+        "//packages/daemon/internal/pods:all_files",
+        "//packages/daemon/internal/podsafety:all_files",
+        "//packages/daemon/internal/procgroup:all_files",
+        "//packages/daemon/internal/programbound:all_files",
+        "//packages/daemon/internal/projection:all_files",
+        "//packages/daemon/internal/promptrefs:all_files",
+        "//packages/daemon/internal/prompts:all_files",
+        "//packages/daemon/internal/record:all_files",
+        "//packages/daemon/internal/redact:all_files",
+        "//packages/daemon/internal/registry:all_files",
+        "//packages/daemon/internal/repocache:all_files",
+        "//packages/daemon/internal/repocache/fakegcs:all_files",
+        "//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:all_files",
+        "//packages/daemon/internal/reviewround:all_files",
+        "//packages/daemon/internal/rolefile:all_files",
+        "//packages/daemon/internal/runtime:all_files",
+        "//packages/daemon/internal/runtime/fake:all_files",
+        "//packages/daemon/internal/runtime/sandbox:all_files",
+        "//packages/daemon/internal/runtime/sandbox/rolegitconfig:all_files",
+        "//packages/daemon/internal/runtime/shellprefix:all_files",
+        "//packages/daemon/internal/runtime/tmux:all_files",
+        "//packages/daemon/internal/runtime/workerbin:all_files",
+        "//packages/daemon/internal/sessionproxy:all_files",
+        "//packages/daemon/internal/shim:all_files",
+        "//packages/daemon/internal/shimwire:all_files",
+        "//packages/daemon/internal/startwalk:all_files",
+        "//packages/daemon/internal/stateevent:all_files",
+        "//packages/daemon/internal/store:all_files",
+        "//packages/daemon/internal/store/migrations:all_files",
+        "//packages/daemon/internal/store/storetext:all_files",
+        "//packages/daemon/internal/stream:all_files",
+        "//packages/daemon/internal/subreaper:all_files",
+        "//packages/daemon/internal/supervise:all_files",
+        "//packages/daemon/internal/supervise/supervisetest:all_files",
+        "//packages/daemon/internal/termsafe:all_files",
+        "//packages/daemon/internal/testbin:all_files",
+        "//packages/daemon/internal/testbinary:all_files",
+        "//packages/daemon/internal/testbuild:all_files",
+        "//packages/daemon/internal/testdoc:all_files",
+        "//packages/daemon/internal/testfifo:all_files",
+        "//packages/daemon/internal/testgolden:all_files",
+        "//packages/daemon/internal/testkernel:all_files",
+        "//packages/daemon/internal/testlog:all_files",
+        "//packages/daemon/internal/testnats:all_files",
+        "//packages/daemon/internal/testnkeys:all_files",
+        "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/testdb:all_files",
+        "//packages/daemon/internal/testport:all_files",
+        "//packages/daemon/internal/testtmp:all_files",
+        "//packages/daemon/internal/testtypes:all_files",
+        "//packages/daemon/internal/testwait:all_files",
+        "//packages/daemon/internal/textcheck:all_files",
+        "//packages/daemon/internal/tlsalert:all_files",
+        "//packages/daemon/internal/treelifecycle:all_files",
+        "//packages/daemon/internal/volumestat:all_files",
+        "//packages/daemon/internal/wait:all_files",
+        "//packages/daemon/internal/wakepace:all_files",
+        "//packages/daemon/internal/workflow:all_files",
+        "//packages/daemon/internal/workspace:all_files",
+        "//packages/daemon/internal/yamlerr:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

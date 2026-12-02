@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "oidctest",
+    srcs = [
+        "issuer.go",
+        "token.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/oidc/oidctest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "oidctest_test",
+    srcs = ["issuer_test.go"],
+    embed = [":oidctest"],
+)

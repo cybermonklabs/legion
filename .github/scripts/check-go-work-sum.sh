@@ -9,8 +9,9 @@
 # With every hash committed, the download needs only the module proxy.
 # This check does not cover downloads that do not read the root go.work.sum: go install
 # pkg@version outside a module (the go-licenses install in scripts/go-third-party-notices.sh,
-# whose database request failed the listener image's job 138687314598), module-mode downloads
-# such as the listener image's go mod download, or packages/envoy/infra with its own go.work.
+# whose database request failed the listener image's job 138687314598), or module-mode downloads
+# such as the listener image's go mod download and the heldport wrapper image's build of
+# packages/envoy/infra.
 #
 # Resolve the pinned toolchain once with go env GOROOT. An older Go can switch here and verify
 # the toolchain against the checksum database, as a build does. Every later command uses that

@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "refillrig_lib",
+    srcs = [
+        "await.go",
+        "judge.go",
+        "judge_boot_outage.go",
+        "judge_interrupt.go",
+        "judge_recreate_live.go",
+        "judge_reread.go",
+        "main.go",
+        "poll.go",
+        "records.go",
+        "recreate.go",
+        "register.go",
+        "seed.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/refillrig",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "refillrig",
+    embed = [":refillrig_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

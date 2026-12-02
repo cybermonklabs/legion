@@ -1,0 +1,56 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+
+# The package's tests, as its job runs them: package.json's test script (`bun run test`).
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    data = glob(
+        [
+            "scripts/**",
+            "src/**",
+            "test/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "bunfig.toml",
+        "tsconfig.json",
+        # The workspace packages it imports: @legion/contracts (and bunfig.toml's preload of its
+        # held-secrets preload) and @legion/test-fixtures (the test script's --preload).
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+        # The Go corpora its tests hold the client to, read by relative path.
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
+        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
+        "//packages/envoy/internal/cipherclient:testdata/machine-identities.json",
+        "//packages/envoy/internal/cipherclient:testdata/renewal.json",
+        "//packages/envoy/internal/cipherclient:testdata/wire.json",
+        "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
+        "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
+    ],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "manifest",
+    srcs = [
+        "depth.go",
+        "manifest.go",
+        "reads.go",
+        "validate.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/manifest",
+    visibility = ["//tools/models:__subpackages__"],
+)
+
+go_test(
+    name = "manifest_test",
+    srcs = [
+        "manifest_test.go",
+        "reads_test.go",
+    ],
+    data = [
+        "//:.github/ci-tools.yaml",  # keep
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:scripts/airlock-lean-axioms.sh",  # keep
+        "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
+        "//packages/envoy/internal/fold:tree",  # keep
+        "//packages/envoy/modelreplay/fixturelock:tree",  # keep
+        "//tests/models:tree",  # keep
+        "//tools:go.mod",  # keep
+    ],
+    embed = [":manifest"],
+)

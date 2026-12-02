@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "host",
+    srcs = [
+        "listener.go",
+        "watchdog.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/host",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/providers",
+        "//packages/envoy/internal/bus",
+        "@com_github_pulumi_pulumi_command_sdk//go/command/remote",
+        "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
+        "@com_github_pulumi_pulumi_go_provider//infer",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+    ],
+)
+
+go_test(
+    name = "host_test",
+    srcs = [
+        "construct_test.go",
+        "export_test.go",
+        "listener_test.go",
+        "live_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",  # keep
+    ],
+    embed = [":host"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/internal/testnats",
+        "@com_github_pulumi_pulumi_command_sdk//go/command",
+        "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
+        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
+        "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -1,0 +1,6 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "skiponly_test",
+    srcs = ["skiponly_test.go"],
+)

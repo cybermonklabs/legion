@@ -595,6 +595,11 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+# go.work also uses packages/envoy/infra and tools, which no stage of this image copies or
+# compiles (.dockerignore leaves infra out of the context): the stage drops them from its go.work,
+# since a go command refuses a work file whose module it cannot read. Each module's go.mod holds
+# the versions the four-module workspace resolves (go work sync), so the two build with the same.
+RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
 # GOPROXY falls through to the next source on an error alone, so proxy.golang.org would never be

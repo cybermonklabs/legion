@@ -1,0 +1,101 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "routes",
+    srcs = [
+        "assets.go",
+        "client_address.go",
+        "devsignin.go",
+        "host_origins.go",
+        "oauthstate.go",
+        "router.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/githubapi",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/sessionanswers",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/weborigin",
+        "@org_golang_x_sync//semaphore",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "routes_test",
+    srcs = [
+        "access_log_test.go",
+        "api_v1_end_test.go",
+        "assets_encoding_test.go",
+        "assets_test.go",
+        "devsignin_test.go",
+        "host_origins_test.go",
+        "keyed_writes_test.go",
+        "log_restore_test.go",
+        "parallel_rule_test.go",
+        "refusal_codes_test.go",
+        "router_test.go",
+        "served_origins_base_test.go",
+        "served_origins_test.go",
+        "whoami_test.go",
+    ],
+    embed = [":routes"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapi",
+        "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_any_go_but_all_any_test_go",
+    srcs = glob(
+        ["*.go"],
+        exclude = [
+            "**/*_test.go",
+        ],
+    ),
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)

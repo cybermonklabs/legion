@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "specresults",
+    srcs = ["specresults.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/specgraph",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "specresults_test",
+    srcs = ["specresults_test.go"],
+    embed = [":specresults"],
+    deps = ["//packages/envoy/internal/dispatch/architecture/notes"],
+)

@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "collabtest",
+    srcs = ["collabtest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/collabtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)
+
+go_test(
+    name = "collabtest_test",
+    srcs = ["collabtest_test.go"],
+    embed = [":collabtest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testcleanup",
+    ],
+)

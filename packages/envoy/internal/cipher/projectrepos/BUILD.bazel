@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "projectrepos",
+    srcs = ["projectrepos.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/projectrepos",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/ciphertoken",
+    ],
+)
+
+go_test(
+    name = "projectrepos_test",
+    srcs = [
+        "projectrepos_refusal_code_test.go",
+        "projectrepos_test.go",
+    ],
+    deps = [
+        ":projectrepos",
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+    ],
+)

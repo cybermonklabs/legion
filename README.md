@@ -141,10 +141,10 @@ bun run docs:dev
 
 You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
 names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`; `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
-publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
-root `package.json`.
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
+so each resolves the same version of every module it shares with another; the TypeScript packages
+and the documentation site are Bun workspaces of the root `package.json`.
 
 ```sh
 bun install                                                  # every workspace
