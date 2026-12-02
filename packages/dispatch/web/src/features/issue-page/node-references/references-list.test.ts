@@ -426,6 +426,38 @@ test("a citing node's words write an issue by its key alone, named or not, with 
   }
 });
 
+// The page's batched read names nothing for an issue that is gone or that the reader cannot see.
+// An address of its plan or verification tab reads as the issue itself, so a citing node's words
+// write it by the issue's key alone, as they write the issue's own address, never by the word for
+// a document. Its spec is the issue's document, which they still write by the word for a document.
+test("a citing node's words write an unnamed issue's plan and verification tabs by its key alone, and its spec by the word for a document", () => {
+  const text =
+    "Compare dispatch://LAY-9/plan, dispatch://LAY-9/verification and dispatch://LAY-9/spec first.";
+  const [item] = referenceRows(
+    commentWords({ "c-1": reading(text) }),
+    [
+      edge({
+        excerpt: text,
+        id: "c-1",
+        kind: "mentions",
+        nodeKind: "comment",
+        ref: buildDispatchReference({ id: "c-1", key: "LAY-2", kind: "comment" }),
+      }),
+    ],
+    NO_TARGETS,
+    NO_KNOWN,
+    "LAY-2"
+  );
+  const document = NODE_REFERENCES_WORDS.kinds.artifact;
+  const words = item?.words ?? "";
+  expect(words).toBe(`Compare LAY-9, LAY-9 and ${document} first.`);
+  expect(words, "the row writes an address").not.toContain("dispatch://");
+  expect(
+    words.split(document).length - 1,
+    "the row writes a plan or verification tab by the word for a document"
+  ).toBe(1);
+});
+
 // A citing comment's words cite a comment a session wrote, which the agent registry lists under a
 // title. The outline's row names a post by its citation, its author named by the page's rule for
 // an author (`rowReferenceNames`, `AgentText.author`), from what the page's read answered of the

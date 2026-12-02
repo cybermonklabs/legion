@@ -12,6 +12,7 @@ import {
   dashboardOrigin,
   patchIssue,
 } from "./api";
+import { literal } from "./dashboard-support";
 import { documentEditor } from "./editor";
 import { nextFrames } from "./frames";
 import { inboxRow } from "./inbox-pane";
@@ -453,6 +454,10 @@ test("a bare key draws its mark and its key in a comment, the editor, a row and 
     // the one link the row's `o` follows, named as everywhere else.
     const reference = line.locator(`[data-dispatch-ref="dispatch://${cited.key}"]`).first();
     await expectRead(reference, cited, "todo");
+    // The row's link is named by its words, the reference by its key, status words and title (R3).
+    await expect(line).toHaveAccessibleName(
+      new RegExp(literal(issueReferenceName({ ...cited, status: "todo" })))
+    );
     // The thread's full title is plain text: the key alone, with no mark and no title.
     const fullTitle = `Where does ${cited.key} go, after ${WORDS}?`;
     await expect(line.locator("[data-markdown-preview]")).toHaveAttribute("title", fullTitle);
@@ -464,6 +469,9 @@ test("a bare key draws its mark and its key in a comment, the editor, a row and 
     // Each surface keeps the mark and the key, and its name takes the new title.
     await expectEverywhere(surfaces, renamed, "todo");
     await expectRead(reference, renamed, "todo");
+    await expect(line).toHaveAccessibleName(
+      new RegExp(literal(issueReferenceName({ ...renamed, status: "todo" })))
+    );
     await expect(line.locator("[data-markdown-preview]")).toHaveAttribute("title", fullTitle);
     // A worded link keeps its words: after the mark in a rendered comment, alone in a row.
     await expect(

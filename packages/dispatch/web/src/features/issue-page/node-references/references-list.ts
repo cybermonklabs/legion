@@ -382,12 +382,12 @@ function namedWords(
 
 /**
  * What a citing node's words draw for a reference the page's batched read names nothing for:
- * an issue by its key alone, as they write one the read named (`plainReferenceWords`), and anything
- * else by the page's word for its kind, as the list names a node it holds no words of
- * (`NODE_REFERENCES_WORDS.kinds`): a question, a comment or a message by its own word, a block of
- * any of them by its item's, a document, a block of one or an agent's file by the word for a
- * document, and a component by its own. Never its address, its slug, its id or a document's file
- * name.
+ * an issue, or a plan or verification tab address of one, by its key alone, as they write one the
+ * read named (`plainReferenceWords`), and anything else by the page's word for its kind, as the
+ * list names a node it holds no words of (`NODE_REFERENCES_WORDS.kinds`): a question, a comment or
+ * a message by its own word, a block of any of them by its item's, a document, a block of one or an
+ * agent's file by the word for a document, and a component by its own. Never its address, its
+ * slug, its id or a document's file name.
  */
 function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): string {
   switch (route.kind) {
@@ -399,9 +399,7 @@ function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): strin
       return NODE_REFERENCES_WORDS.kinds[route.item?.kind ?? "artifact"];
     case "agent-artifact":
     case "artifact":
-    case "plan":
     case "spec":
-    case "verification":
       return NODE_REFERENCES_WORDS.kinds.artifact;
     case "component":
       return NODE_REFERENCES_WORDS.kinds.component;
