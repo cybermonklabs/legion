@@ -15,6 +15,7 @@ import (
 func TestAReviewBesideAFixStartsAndEndsAtX(t *testing.T) {
 	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
+	assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "running", "k-ci")})
 	r.pushed(headTwo)
 	r.apply("fix-done", fixCompletion(headTwo))
 
@@ -108,6 +109,7 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 
 	t.Run("a stop of the review beside the fix ends it at the task's head", func(t *testing.T) {
 		r := besideTheFix(t)
+		assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "running", "k-ci")})
 		r.pushed(headTwo)
 		r.stop()
 		if got := r.reviewEndCommit(); got != headTwo {

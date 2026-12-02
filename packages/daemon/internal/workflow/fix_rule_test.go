@@ -55,9 +55,9 @@ type fixRig struct {
 }
 
 // newFixRig seeds LEGION-208 at admitted, its pull request #42 open at fixHead, on the plan whose
-// one task's steps are words (none: the project's default steps), starts its first step, and
-// moves it by each of moves, as the transitions of its line move it: the tests stand past the
-// testing step without deciding it.
+// one task's steps are words (none: the project's default steps), starts its first step, which
+// marks the run as one that takes a fix (takeFirstPlan), and moves it by each of moves, as the
+// transitions of its line move it: the tests stand past the testing step without deciding it.
 func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKind) *fixRig {
 	t.Helper()
 	pool := migratedPool(t)
@@ -68,13 +68,6 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 		seedStepsPlan(t, pool, root.Key, root.Generation, words...)
 	}
 	firstStep(t, pool, engine, root.Key)
-	// Until ON's hunk in takeFirstPlan marks a run started in this release, the rig marks its own,
-	// so the fix's tests run the fix's code while main, where nothing is marked, opens no fix
-	// (TestATaskOfTheReleaseBeforeStartsNoFix writes the mark the other way).
-	if _, err := pool.Exec(t.Context(), `update plan_tasks set fixes_ci = true where issue = $1 and generation = $2`,
-		root.Key, root.Generation); err != nil {
-		t.Fatalf("mark LEGION-208's run as one that takes a fix: %v", err)
-	}
 	for _, trigger := range moves {
 		move(t, pool, engine, root.Key, trigger, "", record.PhaseRow{})
 	}

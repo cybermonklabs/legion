@@ -149,6 +149,7 @@ func TestAPushOfTheFixReasksNoReview(t *testing.T) {
 func TestAReviewOfAnotherHeadStillWaits(t *testing.T) {
 	t.Parallel()
 	r := besideTheFix(t)
+	assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "running", "k-ci")})
 	r.pushed(headTwo)
 
 	r.reviewOf(1, "approved", headThree)

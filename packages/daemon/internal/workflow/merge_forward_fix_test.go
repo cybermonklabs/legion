@@ -88,8 +88,13 @@ func TestAConflictBesideAFixAsksNoMergeForward(t *testing.T) {
 		name  string
 		given func(r *fixRig)
 	}{
-		{name: "fix 1 runs", given: func(r *fixRig) { r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage}) }},
-		{name: "fix 1 reads its job", given: func(*fixRig) {}},
+		{name: "fix 1 runs", given: func(r *fixRig) {
+			r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+			assertStrings(r.t, "the fixes", r.fixes(), []string{fixOf(1, "running", "k-ci")})
+		}},
+		{name: "fix 1 reads its job", given: func(r *fixRig) {
+			assertStrings(r.t, "the fixes", r.fixes(), []string{fixOf(1, "reading", "k-ci")})
+		}},
 		{name: "fix 1 ended, its way pending", given: func(r *fixRig) {
 			r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
 			if result := r.apply("fix-done", fixCompletion(fixHead)); result.Refusal != nil {

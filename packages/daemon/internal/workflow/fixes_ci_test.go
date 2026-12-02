@@ -1,14 +1,10 @@
 package workflow
 
 import (
-	"context"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A run whose first step starts in this release takes a fix on each of its tasks
@@ -71,22 +67,19 @@ func TestARunThatStartsUnderThisReleaseTakesTheFlag(t *testing.T) {
 // before the version removes any task. This release runs one task for each issue, so a version
 // adds a task where it replaces the stopped one. A run whose first step started before the
 // release reads false on every task, as the upgrade wrote them, and the task its later version
-// adds reads false too. The twin: a run of this release, its task marked at its first step, gives
-// the task the version adds the flag.
+// adds reads false too. The twin: a run of this release, its task marked at its first step
+// (takeFirstPlan), gives the task the version adds the flag. The twin's red is that mark left out
+// of takeFirstPlan: its running task then reads false.
 func TestARunningRunOfTheReleaseBeforeKeepsNoFlag(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		mark func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error
-		want bool
+		// releaseBefore writes the run's tasks false after its first step, as the upgrade wrote
+		// a run the release before started; the twin keeps what its first step wrote.
+		releaseBefore bool
 	}{
-		{"a run of the release before", func(ctx context.Context, tx pgx.Tx, _ *Engine, issue record.Issue) error {
-			_, err := tx.Exec(ctx, `update plan_tasks set fixes_ci = false where issue = $1 and generation = $2`, issue.Key, int64(issue.Generation))
-			return err
-		}, false},
-		{"the twin: a run of this release", func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-			return engine.store.MarkRunFixesCI(ctx, tx, issue.Key, issue.Generation)
-		}, true},
+		{"a run of the release before", true},
+		{"the twin: a run of this release", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -94,10 +87,15 @@ func TestARunningRunOfTheReleaseBeforeKeepsNoFlag(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
+			want := !tc.releaseBefore
 			firstStep(t, pool, engine, key)
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return tc.mark(ctx, tx, engine, root) })
-			if running := taskOf(t, pool, engine, key); running.FixesCI != tc.want {
-				t.Fatalf("the running task default = %+v, want fixes_ci %t", running, tc.want)
+			if tc.releaseBefore {
+				if _, err := pool.Exec(t.Context(), `update plan_tasks set fixes_ci = false where issue = $1 and generation = $2`, key, int64(gen)); err != nil {
+					t.Fatalf("write the run as the upgrade found it: %v", err)
+				}
+			}
+			if running := taskOf(t, pool, engine, key); running.FixesCI != want {
+				t.Fatalf("the running task default = %+v, want fixes_ci %t", running, want)
 			}
 			if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
 				t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
@@ -106,8 +104,8 @@ func TestARunningRunOfTheReleaseBeforeKeepsNoFlag(t *testing.T) {
 			mustTake(t, "version 1, which replaces default by a", apply(planID(key, gen, 1),
 				ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 
-			if task := taskOf(t, pool, engine, key); task.Task != "a" || task.FixesCI != tc.want {
-				t.Fatalf("the task version 1 added = %+v, want a with fixes_ci %t, its run's", task, tc.want)
+			if task := taskOf(t, pool, engine, key); task.Task != "a" || task.FixesCI != want {
+				t.Fatalf("the task version 1 added = %+v, want a with fixes_ci %t, its run's", task, want)
 			}
 		})
 	}

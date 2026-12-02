@@ -691,6 +691,9 @@ func TestASettlementWhileLegionActsNextNamesItsActAndNoOther(t *testing.T) {
 				for _, role := range newsRoles {
 					assertStrings(t, "the "+string(role)+"'s role messages", r.told(role), nil)
 				}
+				if task := taskOf(t, r.pool, r.engine, "LEGION-208"); task.FixesCI != fixesCI {
+					t.Fatalf("task a of LEGION-208 reads fixes_ci %t, want %t", task.FixesCI, fixesCI)
+				}
 			})
 		}
 	}
@@ -702,6 +705,9 @@ func TestASettlementWhileLegionActsNextNamesItsActAndNoOther(t *testing.T) {
 			if n.Purpose == record.CINewsRuns && (n.Head != fixHead || n.Tested != headTwo) {
 				t.Fatalf("the report %+v names head %q and tested head %q, want %q and %q", n, n.Head, n.Tested, fixHead, headTwo)
 			}
+		}
+		if task := taskOf(t, r.pool, r.engine, "LEGION-208"); !task.FixesCI {
+			t.Fatalf("task a of LEGION-208 reads fixes_ci false, want true: the reports are of a run that takes a fix")
 		}
 	})
 }
