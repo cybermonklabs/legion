@@ -356,7 +356,7 @@ func TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord(t *testing.T) {
 // decisionFunc is what the walk reads of one function declaration, its function literals
 // included: they run as part of it (a transaction's body is one).
 type decisionFunc struct {
-	pkg       string // the package's last element
+	pkg       string
 	name      string // types.Func.FullName
 	at        string // file:line of the declaration
 	asks      bool   // names classify.ReviewSuperseded
@@ -398,7 +398,7 @@ type decisionSender struct {
 
 type decisionWalk struct {
 	funcs  []*decisionFunc
-	byName map[string]*decisionFunc // FullName → function
+	byName map[string]*decisionFunc
 	record *checkedPackage
 	// asking and rendering are, by a function's FullName, each position of a call of it
 	// (callSite) whose argument the function asks the predicate of, or writes whole into text,
