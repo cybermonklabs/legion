@@ -473,7 +473,7 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 // read is timed under the form it tried. Call it on the handler's goroutine before any write.
 func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesForm) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	if rec != nil && rec.observer != nil && (api == PrioritiesV1 || api == PrioritiesV2) {
+	if rec != nil {
 		rec.priorities = prioritiesLabels{api, form}
 	}
 }

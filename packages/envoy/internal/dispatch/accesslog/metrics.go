@@ -44,12 +44,17 @@ const (
 	PrioritiesSummary PrioritiesForm = true
 )
 
-// Label is the api label of a priorities read's series: "v1" or "v2".
+// Label is the api label of a priorities read's series: "v1" or "v2", and "" for the zero value,
+// which names no read.
 func (a prioritiesAPI) Label() string {
-	if a == PrioritiesV2 {
+	switch a {
+	case PrioritiesV1:
+		return "v1"
+	case PrioritiesV2:
 		return "v2"
+	default:
+		return ""
 	}
-	return "v1"
 }
 
 // Label is the form label of a priorities read's series: "summary" or "full".

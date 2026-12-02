@@ -177,8 +177,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 			continue
 		}
 		seenForms[key] = true
-		const p95Limit, p99Limit, errorLimit = 0.3, 1.0, 1.0 / 1000
-		const metric = prioritiesDurationMetric
+		// A priorities read is a read of the other family (families.go), held to the read limits.
+		p95Limit, p99Limit := percentileLimitsFor(familyOther, kindRead)
+		const errorLimit, metric = errorShareLimitFamily, prioritiesDurationMetric
 		id95 := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "p95")
 		id99 := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "p99")
 		id5xx := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "5xx_rate")
@@ -428,22 +429,22 @@ func keepRoute(method, pattern string) func(map[string]string) bool {
 // (accesslog's Label). A non-priorities entry returns neither label.
 func prioritiesEntryForm(entry string) (api, form string) {
 	route, rawQuery, _ := strings.Cut(entry, "?")
-	query, _ := url.ParseQuery(rawQuery)
 	switch route {
 	case "GET /api/v1/priorities":
+		query, _ := url.ParseQuery(rawQuery)
 		summary := query.Get("summary") == "true"
 		return accesslog.PrioritiesV1.Label(), accesslog.PrioritiesForm(summary).Label()
 	case "GET /api/v2/priorities":
-		limit, err := strconv.Atoi(query.Get("limit"))
-		summary := len(query["limit"]) == 1 && err == nil && limit == 0
+		query, _ := url.ParseQuery(rawQuery)
+		if limit, err := strconv.Atoi(query.Get("limit")); len(query["limit"]) != 1 || err != nil || limit != 0 {
+			return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesFull.Label()
+		}
 		for _, value := range query["include"] {
-			for include := range strings.SplitSeq(value, ",") {
-				if include == "fault_issues" {
-					summary = false
-				}
+			if slices.Contains(strings.Split(value, ","), "fault_issues") {
+				return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesFull.Label()
 			}
 		}
-		return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesForm(summary).Label()
+		return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesSummary.Label()
 	default:
 		return "", ""
 	}
@@ -567,7 +568,7 @@ func runJudge(args []string) error {
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>]")
-		fmt.Fprintln(fs.Output(), "Reads the run's four series, the clone's CPU and the probe report from the step and writes")
+		fmt.Fprintln(fs.Output(), "Reads the run's five series, the clone's CPU and the probe report from the step and writes")
 		fmt.Fprintln(fs.Output(), "report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each unmeasured.")
 		fs.PrintDefaults()
 	}

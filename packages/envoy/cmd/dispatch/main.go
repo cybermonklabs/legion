@@ -199,7 +199,7 @@ type bootConfig struct {
 	// TestRouteHooks are the load test's route hooks, DISPATCH_TEST_ROUTE_DELAY and
 	// DISPATCH_TEST_PLANT_ITEM, each only under the test hooks (testRouteHooks); zero sets none.
 	TestRouteHooks api.TestRouteHooks
-	// FinalMetricsLog is DISPATCH_FINAL_METRICS_LOG=1: the shutdown ends with the four load-test
+	// FinalMetricsLog is DISPATCH_FINAL_METRICS_LOG=1: the shutdown ends with the five load-test
 	// series written to the log (writeFinalMetrics).
 	FinalMetricsLog bool
 	// MarkWait is how long a mark the browser says it wrote is waited for before the server
