@@ -730,8 +730,9 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
   `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon
   module; the sign-in secret directory of `internal/cipher/config`, the overlay directory of the
   exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate
-  directory of `infra/seed/main_test.go` and the counted build directory of
-  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need
+  directory of `infra/seed/main_test.go`, the counted build directory of
+  `internal/dispatch/pmdoc/heavy_bodies_test.go` and the untouched initdb data directory of
+  `internal/cipher/store/storetest/main_test.go` in the envoy module) bind no socket, so they need
   no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a
   removal in that `TestMain`.
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test
