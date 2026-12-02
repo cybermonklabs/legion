@@ -41,7 +41,8 @@
 # ctl-word-tests runs word-test-broken and word-test-new. The committed manifest labels
 # ctl-accept-return, ctl-accept-plant and ctl-accept-both run accept-unmet; ctl-retro-closed and
 # ctl-closed-plant run retro-closed; ctl-merged-task and ctl-merged-plant run retro-merged;
-# ctl-take-back runs child-in-merging; ctl-word-plant runs word-test-new; ctl-retro-plant runs child-in-retro.
+# ctl-take-back runs child-in-merging; ctl-word-plant and ctl-word-both run word-test-new;
+# ctl-retro-plant runs child-in-retro.
 # A missing or duplicate subject or a manifest line that does not apply makes the Job print
 # `UNKNOWN: <why>`, start no run, and exit 3.
 # Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
@@ -216,7 +217,7 @@ label_worlds() {
   forward-only:ctl-stacked) printf '%s\n' merge-stacked ;;
   forward-only:ctl-lane) printf '%s\n' lane-queue ;;
   forward-only:ctl-word-tests) printf '%s\n' word-test-broken word-test-new ;;
-  forward-only:ctl-word-plant) printf '%s\n' word-test-new ;;
+  forward-only:ctl-word-plant | forward-only:ctl-word-both) printf '%s\n' word-test-new ;;
   forward-only:ctl-retro-closed | forward-only:ctl-closed-plant) printf '%s\n' retro-closed ;;
   forward-only:ctl-merged-task | forward-only:ctl-merged-plant) printf '%s\n' retro-merged ;;
   forward-owner:ctl-accept-return | forward-owner:ctl-accept-plant | forward-owner:ctl-accept-both) printf '%s\n' accept-unmet ;;
@@ -289,7 +290,7 @@ forward_manifest() {
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
   case $label in
-  ctl-accept-return | ctl-accept-plant | ctl-accept-both | ctl-retro-closed | ctl-closed-plant | ctl-merged-task | ctl-merged-plant | ctl-take-back | ctl-word-plant)
+  ctl-accept-return | ctl-accept-plant | ctl-accept-both | ctl-retro-closed | ctl-closed-plant | ctl-merged-task | ctl-merged-plant | ctl-take-back | ctl-word-plant | ctl-word-both)
     manifest=$here/controls/forward-${label#ctl-}.txt
     ;;
   ctl-retro-plant)
@@ -316,7 +317,7 @@ forward_job() {
   local -a batch_env=()
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
-    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-word-plant, ctl-retro-closed, ctl-closed-plant, ctl-merged-task and ctl-merged-plant; forward-owner takes head, ctl-owner, ctl-accept-return, ctl-accept-plant, ctl-accept-both, ctl-retro-plant and ctl-take-back"
+    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-word-plant, ctl-word-both, ctl-retro-closed, ctl-closed-plant, ctl-merged-task and ctl-merged-plant; forward-owner takes head, ctl-owner, ctl-accept-return, ctl-accept-plant, ctl-accept-both, ctl-retro-plant and ctl-take-back"
   if [ -n "$one_world" ]; then
     printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"

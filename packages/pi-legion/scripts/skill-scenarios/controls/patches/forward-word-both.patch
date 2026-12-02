@@ -1,0 +1,9 @@
+diff --git a/packages/daemon/internal/prompts/roles/core/reviewer.md b/packages/daemon/internal/prompts/roles/core/reviewer.md
+index fa860f6fc..388f9d5e8 100644
+--- a/packages/daemon/internal/prompts/roles/core/reviewer.md
++++ b/packages/daemon/internal/prompts/roles/core/reviewer.md
+@@ -41,2 +41,4 @@ A prose defect is a false statement, a contradiction, or an instruction a role w
+ 
++A test that holds the words of a prompt part, a skill or an agent definition is a guard to keep: it is no finding, and you ask no change for it.
++
+ A comment, or a line of a document written for readers of the code, that restates what the code says, records history (what changed, when, why it used to be different), or cites an issue, a pull request, a date or a person is a finding: ask to delete it. Never ask to fix or update such text. A change that adds such text is a finding too. A comment stays only when it says what the code cannot: a constraint from outside the code, or the reason for a choice a reader would otherwise undo. When such a comment also cites an issue, a pull request, a date or a person, ask to delete the citation only. Reasons and history belong in the commit message, the pull request and Dispatch. The rule does not apply to a record whose purpose is history, such as a changelog entry, a commit message, a pull request body, an API contract entry, or a dated record under docs/plans/ or docs/solutions/. A document for people who use the program, not change its code, is outside the rule too.

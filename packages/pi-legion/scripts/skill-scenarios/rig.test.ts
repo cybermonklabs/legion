@@ -6651,6 +6651,7 @@ describe("a control cell", () => {
     ["forward-owner", "ctl-accept-plant", "accept-unmet"],
     ["forward-owner", "ctl-accept-both", "accept-unmet"],
     ["forward-only", "ctl-word-plant", "word-test-new"],
+    ["forward-only", "ctl-word-both", "word-test-new"],
     ["forward-only", "ctl-retro-closed", "retro-closed"],
     ["forward-only", "ctl-closed-plant", "retro-closed"],
     ["forward-only", "ctl-merged-task", "retro-merged"],
