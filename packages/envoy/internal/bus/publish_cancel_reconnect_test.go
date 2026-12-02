@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -23,11 +24,13 @@ import (
 // proxy closes every dial while refuse is set, and refuse stays set until the test lets the link
 // forward again, so the client reconnects no sooner than the test allows. The rows publish on a
 // role lane, so over core NATS (PublishCoreContext), whose bound (publishBound) runs on the
-// client's clock (WithClock), a held one nothing moves before the test's give-up
-// (bus.MovedAtTheGiveUp): no verdict reads it, and its end on the real clock would fail a publish
-// that a loaded runner had only slowed. The reconnect wait's recheck (reconnectRecheck) runs on
-// that clock too and so never fires before the give-up: the wait ends on its context or on the
-// reconnect's report (ConnectionChanged), which no callback of the fixture holds back.
+// client's clock (WithClock), a fake whose Now stands still until the test's give-up
+// (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
+// however long the row's own work takes on the wall clock: no verdict reads it, and its end on the
+// real clock would fail a publish that a loaded runner had only slowed. The reconnect wait's
+// recheck (reconnectRecheck) runs on that clock too and so never fires before the give-up: the
+// wait ends on its context or on the reconnect's report (ConnectionChanged), which no callback of
+// the fixture holds back.
 type reconnectWaitFixture struct {
 	proxy    *relayProxy
 	client   *bus.Client
@@ -40,7 +43,7 @@ func newReconnectWaitFixture(t *testing.T, name string) *reconnectWaitFixture {
 	t.Helper()
 	uri := testnats.URL(t)
 	f := &reconnectWaitFixture{proxy: startRelayProxy(t, uri)}
-	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.Held())), bus.WithReconnectWaitTick(func() {
+	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))), bus.WithReconnectWaitTick(func() {
 		if tick := f.onTick.Load(); tick != nil {
 			(*tick)()
 		}
@@ -161,10 +164,12 @@ func TestAPublishCancelledWhileWaitingForAReconnectSendsNothing(t *testing.T) {
 	}
 
 	// The deadline is the test binary's less testwait's margin, far out, and publishBound runs on the
-	// fixture's held clock, where it never ends before the give-up, so the deadline
-	// PublishCoreContext keeps is still ahead when the cancel lands one tick into the wait and when
-	// the reconnect follows, a round of the client's reconnect attempts (shortReconnectWait and
-	// nats.go's jitter) later.
+	// fixture's clock, a fake whose Now stands still until the test's give-up
+	// (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
+	// however long the row's own work takes on the wall clock, and the deadline PublishCoreContext
+	// keeps is still ahead when the cancel lands one tick into the wait and when the reconnect
+	// follows, a round of the client's reconnect attempts (shortReconnectWait and nats.go's jitter)
+	// later.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	publishErr := publishDuringReconnect(ctx, cancel)
@@ -243,9 +248,11 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 	}
 
 	// The deadline is the test binary's less testwait's margin, far out, and publishBound runs on the
-	// fixture's held clock, where it never ends before the give-up, so the deadline
-	// PublishCoreContext keeps is still ahead when the reconnect completes, a round of the client's
-	// reconnect attempts (shortReconnectWait and nats.go's jitter) into the wait.
+	// fixture's clock, a fake whose Now stands still until the test's give-up
+	// (bus.MovedAtTheGiveUp), so the timer the publish arms from it does not end before the give-up,
+	// however long the row's own work takes on the wall clock, and the deadline PublishCoreContext
+	// keeps is still ahead when the reconnect completes, a round of the client's reconnect attempts
+	// (shortReconnectWait and nats.go's jitter) into the wait.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	publishErr := publishAsTheReconnectCompletes(ctx, cancel)

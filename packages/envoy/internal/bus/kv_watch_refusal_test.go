@@ -111,19 +111,19 @@ func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, K
 	held := &heldWatch{KeyValue: kv.WatchHandle(), started: make(chan struct{}), released: released, release: sync.OnceFunc(func() { close(released) }), built: make(chan watchBuilt, 1)}
 	t.Cleanup(held.release)
 	handle := NewKeyValue(kv.Legacy(), held, kv.Streams())
-	answered := make(chan watchBuilt, 1)
+	watched := make(chan watchBuilt, 1)
 	go func() {
 		watcher, err := watch(ctx, handle)
-		answered <- watchBuilt{watcher: watcher, err: err}
+		watched <- watchBuilt{watcher: watcher, err: err}
 	}()
 	select {
 	case <-held.started:
-	case got := <-answered:
+	case got := <-watched:
 		t.Fatalf("the watch answered before it reached its held construction: %v", got.err)
 	case <-testwait.Context(t).Done():
 		t.Fatal("the watch had not reached its held construction by the test's deadline")
 	}
-	return client, held, answered
+	return client, held, watched
 }
 
 // refuse has client's connection publish to subject, which its grant refuses, and flushes the

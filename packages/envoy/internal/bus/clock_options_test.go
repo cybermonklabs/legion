@@ -746,8 +746,11 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 // that waits on the cluster and is answered after it would fail the row the same way. The time left
 // to the give-up is past every guard of the row, so a request left unanswered ends at the shared
 // give-up, where the row's own wait fails naming what it waited for, and a start whose server never
-// answers ends there too, with the guard's error naming what it waited for. The span is read once,
-// here: nats.go gives it to every request of the client, and each step a start makes on the
+// answers ends there too, with the guard's error naming what it waited for, on the real clock or on
+// a fake that movedAtTheGiveUp wraps: on a fake or held client clock (WithClock) the guard fires
+// only when that clock moves, so such a client also takes movedAtTheGiveUp, and other rows of the
+// package that pass a raw fake still run such a start to the binary's -timeout. The span is read
+// once, here: nats.go gives it to every request of the client, and each step a start makes on the
 // client's connection, or its keeper's passes make, arms it on the client's clock (WithClock) as
 // the step begins, so a request or a step made later can run past the give-up by that much, where
 // the test binary's -timeout still ends it. Under -timeout 0, whose waits have no end, it puts
@@ -769,22 +772,22 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 // moved once the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
 // then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming
 // the move and those deadlines, and only then moves fake, on a goroutine of its own (StartMove),
-// to the last of those deadlines, or to its present when that is later, so every bound armed on
-// it fires; with nothing armed it fails the test all the same, saying so, and moves nothing. A
-// fake fires no timer by itself, so without the move a start's hang guard armed on it, the time
-// left to the give-up that answered gives it, would never fire. The clock stays exactly as the
-// row holds it until the give-up, so the verdict of a row that ends before then does not change,
-// and a row still running then fails. The failure comes before the move so that nothing the move
-// makes happen can turn into a pass: a row's own waits (testwait) give up at the same moment and
-// read their condition once more, and a bound that the move fires must not be read as the answer
-// the row waited for. The move only ends a call that would otherwise hold the test until the
-// binary's -timeout, such as a start whose server never answers, which then ends with the guard's
-// error naming what it waited for. The moment is read once, here, and a cleanup stops the
-// function, so a row that ends before it is neither failed nor moved by it: the function runs
-// under a lock it shares with the cleanup and does nothing once the cleanup has run, so it never
-// calls t after the row has ended, and it fails the test with Errorf, since it runs off the test
-// goroutine. Nobody joins the move: a timer's function that never returns holds only the move's
-// own goroutine. Under -timeout 0, whose waits have no end, it arms nothing.
+// to the last of those deadlines, so every bound armed on it fires; with nothing armed it fails
+// the test all the same, saying so, and moves nothing. A fake fires no timer by itself, so without
+// the move a start's hang guard armed on it, the time left to the give-up that answered gives it,
+// would never fire. The clock stays exactly as the row holds it until the give-up, so the verdict
+// of a row that ends before then does not change, and a row still running then fails. The failure
+// comes before the move so that nothing the move makes happen can turn into a pass: a row's own
+// waits (testwait) give up at the same moment and read their condition once more, and a bound that
+// the move fires must not be read as the answer the row waited for. The move only ends a call that
+// would otherwise hold the test until the binary's -timeout, such as a start whose server never
+// answers, which then ends with the guard's error naming what it waited for. The moment is read
+// once, here, and a cleanup stops the function, so a row that ends before it is neither failed nor
+// moved by it: the function runs under a lock it shares with the cleanup and does nothing once the
+// cleanup has run, so it never calls t after the row has ended, and it fails the test with Errorf,
+// since it runs off the test goroutine. Nobody joins the move: a timer's function that never
+// returns holds only the move's own goroutine. Under -timeout 0, whose waits have no end, it arms
+// nothing.
 func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -809,9 +812,6 @@ func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 			return
 		}
 		target := armed[len(armed)-1]
-		if now := fake.Now(); now.After(target) {
-			target = now
-		}
 		fake.StartMove("the move of the client's clock at the test's give-up", target)
 	})
 	t.Cleanup(func() {
