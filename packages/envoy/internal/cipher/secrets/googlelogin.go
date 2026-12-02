@@ -47,8 +47,6 @@ type googleTokenError struct {
 // that echoed the refresh token there must not reach the session or the log.
 var googleReauthSubtypes = map[string]bool{"invalid_rapt": true, "rapt_required": true}
 
-// googleSubtype is subtype as a refusal names it: itself when googleReauthSubtypes holds it,
-// "unknown" otherwise.
 func googleSubtype(subtype string) string {
 	if googleReauthSubtypes[subtype] {
 		return subtype

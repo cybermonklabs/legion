@@ -99,7 +99,6 @@ type Decision struct {
 	Expires time.Time
 }
 
-// The credential kinds a request is decided as, the kind label of the decision counter.
 const (
 	credentialSession = "session"
 	credentialService = "service"
@@ -123,7 +122,6 @@ func refuse(label, reason string) *Refusal {
 	return &Refusal{Label: label, Reason: reason}
 }
 
-// because records cause as r's Cause, for the reporter's line.
 func (r *Refusal) because(cause error) *Refusal {
 	r.Cause = cause
 	return r
@@ -292,12 +290,10 @@ func guard(grant natsgrant.Permissions) *Refusal {
 	return nil
 }
 
-// openDirectionReason is the refusal of a grant whose allow list in direction is empty.
 func openDirectionReason(direction string) string {
 	return "grant opens every subject: its " + direction + " allow list is empty"
 }
 
-// sessionNamePrefix opens the name of a session's user.
 const sessionNamePrefix = "session/"
 
 // decideSession decides a session's connection from the broker's introspection of its token, the

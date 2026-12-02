@@ -1,6 +1,3 @@
-// Package aws is the secret store over AWS Secrets Manager, with the agent-secrets key in AWS KMS:
-// Store, the broker's reads, and Backend, its registry entry. Its fake of the Secrets Manager and
-// KMS calls is awstest.Local.
 package aws
 
 import (
@@ -25,10 +22,8 @@ import (
 // KMS.
 const Name = "aws-secrets-manager"
 
-// awsKeyARNPattern is a KMS key's ARN, whose last segment is the key id.
 var awsKeyARNPattern = regexp.MustCompile(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$`)
 
-// ValidKeyARN reports whether arn names a KMS key by its key ARN, the form Store.KeyARN takes.
 func ValidKeyARN(arn string) bool {
 	return awsKeyARNPattern.MatchString(arn)
 }
@@ -64,9 +59,6 @@ func currentVersion(versionsToStages map[string][]string) string {
 	return ""
 }
 
-// SecretsManagerAPI is the three Secrets Manager calls the AWS store reads with: ListSecrets for
-// List, DescribeSecret for Describe and GetSecretValue for Read. Secrets Manager's own client and
-// awstest.Local both implement it.
 type SecretsManagerAPI interface {
 	secretsmanager.ListSecretsAPIClient
 	DescribeSecret(ctx context.Context, in *secretsmanager.DescribeSecretInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error)
@@ -79,10 +71,7 @@ type KMSAPI interface {
 	kms.ListAliasesAPIClient
 }
 
-// Store is the store over AWS Secrets Manager: from Secrets Manager and KMS themselves in
-// production, from an awstest.Local in tests.
 type Store struct {
-	// Client lists, describes and reads the secrets.
 	Client SecretsManagerAPI
 	// KMS resolves the aliases that point at KeyARN, read only when a secret names its key by an
 	// alias: Secrets Manager reports a secret's key in whatever form it was set with.
@@ -96,7 +85,6 @@ type Store struct {
 	Words secretstore.Words
 }
 
-// words is a.Words, or the broker's where it is unset.
 func (a Store) words() secretstore.Words {
 	if a.Words == nil {
 		return secretstore.BrokerWords{}
@@ -108,7 +96,6 @@ func (a Store) words() secretstore.Words {
 // the last five minutes" (ListSecrets API reference). DescribeSecret answers a write at once.
 const awsListLag = 5 * time.Minute
 
-// ListLag is ListSecrets' documented lag, five minutes.
 func (Store) ListLag() time.Duration { return awsListLag }
 
 // maxSecretNameLength is the longest name Secrets Manager gives a secret. DescribeSecret answers a
@@ -183,7 +170,6 @@ func (a Store) Describe(ctx context.Context, id string, opts secretstore.ReadOpt
 	}, a.keys(), opts), nil
 }
 
-// awsSecret is what ListSecrets and DescribeSecret both answer of one secret, which listing reads.
 type awsSecret struct {
 	name, arn, kmsKeyID           *string
 	tags                          []types.Tag
@@ -191,7 +177,6 @@ type awsSecret struct {
 	created, lastChanged, deleted *time.Time
 }
 
-// listing is the Listing of s, its OnKey over keys, with its versions when opts asks for them.
 func (a Store) listing(s awsSecret, keys *keyIdentifiers, opts secretstore.ReadOptions) secretstore.Listing {
 	version := currentVersion(s.versions)
 	tags := TagMap(s.tags)
@@ -221,14 +206,11 @@ func (a Store) listing(s awsSecret, keys *keyIdentifiers, opts secretstore.ReadO
 // the purge to restore it.
 const minRecoveryWindowDays = 7
 
-// unfilled reports whether a Secrets Manager secret with tags and versions is Listing.Unfilled:
-// it carries the CreateLabel tag and holds no version at all.
 func unfilled(tags map[string]string, versions map[string][]string) bool {
 	_, labelled := tags[secretstore.CreateLabel]
 	return labelled && len(versions) == 0
 }
 
-// TagMap is a Secrets Manager secret's tags as a map, the last value of a repeated key winning.
 func TagMap(tags []types.Tag) map[string]string {
 	m := make(map[string]string, len(tags))
 	for _, t := range tags {
@@ -237,7 +219,6 @@ func TagMap(tags []types.Tag) map[string]string {
 	return m
 }
 
-// TagList is tags as Secrets Manager's tag list, in key order: the inverse of TagMap.
 func TagList(tags map[string]string) []types.Tag {
 	list := make([]types.Tag, 0, len(tags))
 	for _, key := range slices.Sorted(maps.Keys(tags)) {
@@ -254,8 +235,6 @@ type keyIdentifiers struct {
 	aliases map[string]bool
 }
 
-// keys is the agent-secrets key's identifiers before any alias is read, shared by every listing of
-// one List or Describe.
 func (a Store) keys() *keyIdentifiers {
 	return &keyIdentifiers{arn: a.KeyARN, id: a.KeyARN[strings.LastIndex(a.KeyARN, "/")+1:]}
 }

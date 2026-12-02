@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// DeviceScope is the one scope a device login's form names: exactly one scope parameter, read by
-// oauthwire.DeviceScope, so machine or dispatch. A form naming no scope, several, or another word
-// is refused 400 invalid_scope SCOPE_INVALID (scopeInvalid), with one sentence wherever the
-// broker reads a device login's scope: the device route (LoginDevice), its preflight and the
-// broker's edge (api's deviceLoginCanOpen and edgeDeviceGate).
 func DeviceScope(form url.Values) (string, error) {
 	raw, named := form["scope"]
 	if !named || len(raw) != 1 {
@@ -28,8 +23,6 @@ func DeviceScope(form url.Values) (string, error) {
 	return scope, nil
 }
 
-// scopeInvalid is the refusal of a device login's scope that is not exactly one of machine and
-// dispatch (DeviceScope, servedScope).
 func scopeInvalid() *oauth.Refusal {
 	return &oauth.Refusal{Status: http.StatusBadRequest, OAuthError: "invalid_scope", Code: "SCOPE_INVALID",
 		Message: "a device login names exactly one scope, machine or dispatch"}
@@ -50,17 +43,10 @@ func (s *Service) servedScope(raw string) (string, error) {
 	return scope, nil
 }
 
-// servesDispatchSignIn reports whether this broker serves a Dispatch sign-in: its device grant's
-// provider says so (oauth.Provider.ServesDispatchSignIn), and a broker with no device grant
-// serves none.
 func (s *Service) servesDispatchSignIn() bool {
 	return s.OAuth != nil && s.OAuth.ServesDispatchSignIn()
 }
 
-// scopeNotConsentable is the refusal of a scope word no Dispatch sign-in may hold
-// (oauthwire.Consentable): asked for by a sign-in's request object (personLoginCheck), as 400
-// invalid_scope, and named by its approval (decisionScopes), as the API's 400 with the same code
-// and words.
 func scopeNotConsentable(word string) *oauth.Refusal {
 	return &oauth.Refusal{Status: http.StatusBadRequest, OAuthError: "invalid_scope", Code: "SCOPE_NOT_CONSENTABLE",
 		Message: fmt.Sprintf("the scope %q is not consentable; a Dispatch sign-in may approve only %s", word, strings.Join(oauthwire.ConsentableScopes, ", "))}

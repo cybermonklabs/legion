@@ -86,7 +86,6 @@ type approverStanding struct {
 	approves, restricted, unchecked bool
 }
 
-// approvesAsReadBy is the approverStanding of approvesSecrets' answer.
 func approvesAsReadBy(approves bool) approverStanding {
 	return approverStanding{approves: approves, restricted: !approves}
 }
@@ -120,9 +119,6 @@ func (m *Machine) personalLogin(ctx context.Context, recordID string) (bool, err
 // which the API answers 403 NOT_APPROVER with these words (projectaccess.NoApprover).
 var ErrRestrictedDismissal = projectaccess.NoApprover(record.ErrNotApprover, "a secret or of a service's machine login, so they dismiss only their own machine logins")
 
-// ErrRestrictedDecider is ApplyDecision's refusal of a person Dispatch calls a restricted member,
-// who decides no secret request, approving or denying, even one for a secret they own:
-// record.ErrNotApprover, in these words (projectaccess.NoApprover).
 var ErrRestrictedDecider = projectaccess.NoApprover(record.ErrNotApprover, "a secret, so they decide no secret request")
 
 // errRestrictedRevoker is RevokeByApprover's refusal of a person Dispatch calls a restricted member,

@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// pendingSignIn is a sign-in in progress, held in the browser's signInCookie between the redirect
-// to the provider and the callback: the state the callback compares, the nonce the ID token must
-// carry, the PKCE verifier, and the page the sign-in returns to.
 type pendingSignIn struct {
 	State    string `json:"state"`
 	Nonce    string `json:"nonce"`
@@ -29,8 +26,6 @@ type pendingSignIn struct {
 	Next     string `json:"next"`
 }
 
-// approvePrefix is the path every page of a record starts with, and the only place a sign-in may
-// return to.
 const approvePrefix = "/approve/"
 
 // validNext reports whether next is a record's page, /approve/<record id>: a sign-in returns
@@ -67,7 +62,6 @@ func (p *Page) beginSignIn(w http.ResponseWriter, r *http.Request, recordID, hin
 	redirect(w, http.StatusFound, authURL)
 }
 
-// readPending is the sign-in in progress r's signInCookie holds, when it holds one.
 func readPending(r *http.Request) (pendingSignIn, bool) {
 	c, err := r.Cookie(signInCookie)
 	if err != nil {
@@ -195,7 +189,6 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 	redirect(w, http.StatusSeeOther, pending.Next)
 }
 
-// workspaceRefusal is what the page tells a person oidc.WorkspaceLogin refused.
 func workspaceRefusal(err error, domain string) string {
 	switch {
 	case errors.Is(err, oidc.ErrNotInDomain):

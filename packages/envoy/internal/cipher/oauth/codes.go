@@ -15,8 +15,6 @@ import (
 // byte maps onto it without bias.
 const userCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-// NewUserCode is the code a person types to approve a machine login: eight random symbols from
-// userCodeAlphabet as XXXX-XXXX. The device grant mints its user code with it.
 func NewUserCode() (string, error) {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err != nil {
@@ -57,16 +55,12 @@ type codeStrategy struct {
 	*hoauth2.HMACCoreStrategy
 }
 
-// errNoJWT is what every jwt.Strategy method of codeStrategy answers: a caller reaching one is
-// asking this provider to sign or read a JSON Web Token of its own, which it does not do.
 var errNoJWT = errors.New("oauth: the broker's OAuth provider issues no JSON Web Tokens")
 
-// Encode refuses: nothing here mints a signed token.
 func (s *codeStrategy) Encode(context.Context, jwt.Claims, ...jwt.StrategyOpt) (string, string, error) {
 	return "", "", errNoJWT
 }
 
-// Decrypt refuses: nothing here holds a key a JSON Web Token could be encrypted to.
 func (s *codeStrategy) Decrypt(context.Context, string, ...jwt.StrategyOpt) (string, string, *jose.JSONWebEncryption, error) {
 	return "", "", nil, errNoJWT
 }
@@ -77,13 +71,10 @@ func (s *codeStrategy) Decode(context.Context, string, ...jwt.StrategyOpt) (*jwt
 	return nil, errNoJWT
 }
 
-// Validate refuses, for the same reason Decode does.
 func (s *codeStrategy) Validate(context.Context, *jwt.Token, ...jwt.StrategyOpt) error {
 	return errNoJWT
 }
 
-// GenerateRFC8628UserCode mints a NewUserCode and its signature, the HMAC the library stores it
-// under.
 func (s *codeStrategy) GenerateRFC8628UserCode(ctx context.Context) (string, string, error) {
 	code, err := NewUserCode()
 	if err != nil {

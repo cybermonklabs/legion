@@ -146,9 +146,6 @@ func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Intr
 	return p.withHold(ctx, answer, session)
 }
 
-// withHold is answer with the hold gate's Verdict on the person it names mapped onto it
-// (HoldAnswer): its person or, for a machine login's own token, which names none, the login's
-// operator (session's extraOperator).
 func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, session *oauthstore.ExchangeSession) (oauthwire.Introspection, error) {
 	person := answer.Person
 	if person == "" {

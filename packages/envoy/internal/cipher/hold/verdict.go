@@ -10,11 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 )
 
-// Kind is what one check of a person decided.
 type Kind int
 
 const (
-	// Served is a person the gate serves.
 	Served Kind = iota
 	// Held is a person Dispatch holds, by an answer the broker keeps.
 	Held
@@ -52,7 +50,6 @@ const (
 // answer naming no deadline, a person of whom no answer is kept) stay Uncheckable, so no caller's
 // switch can miss them; decode still gives each its own words.
 type Verdict struct {
-	// Kind is what the check decided.
 	Kind Kind
 	// Person is the person checked, as the caller named them.
 	Person string
@@ -70,8 +67,6 @@ type Verdict struct {
 	requireDeadline bool
 }
 
-// Decide is the gate's check of person as a Verdict: what every point that serves a person's
-// credential asks. A nil *Gate serves everyone.
 func (g *Gate) Decide(ctx context.Context, person string) Verdict {
 	until, err := g.checkUntil(ctx, person)
 	kind, words := decode(err)
@@ -104,10 +99,6 @@ func decode(err error) (Kind, string) {
 	return Uncheckable, kindWords(Uncheckable)
 }
 
-// Words is what a refused caller reads: for Held the gate's words for a held person (HeldWords),
-// and for every kind that decides nothing, HeldUnkept among them, that whether Dispatch holds the
-// person cannot be read and why: the reason decode chose, or, for a Verdict built outside Decide,
-// which carries none, its Kind's own reason (kindWords). Served says nothing.
 func (v Verdict) Words() string {
 	switch v.Kind {
 	case Served:
@@ -122,9 +113,6 @@ func (v Verdict) Words() string {
 	return "whether Dispatch holds " + v.Person + " cannot be read: " + words
 }
 
-// kindWords is the reason of a Kind that decides nothing when no decode chose a finer one: the
-// words decode gives that Kind's own error, and, for Uncheckable, the words of a check whose
-// answer could not be asked for nor read.
 func kindWords(k Kind) string {
 	switch k {
 	case HeldUnkept:
@@ -149,8 +137,6 @@ func (v Verdict) HeldWords() string {
 	return fmt.Sprintf("%[1]s's credentials are held by Dispatch; they work again when %[1]s signs in to Dispatch, or when Dispatch can confirm %[1]s with Google again", v.Person)
 }
 
-// Refusal is how a route refuses the person: 0, "" and "" for Served; 403 CodeHeld for Held; and
-// 503 CodeUncheckable for every kind that decides nothing, HeldUnkept among them; each with Words.
 func (v Verdict) Refusal() (status int, code, words string) {
 	switch v.Kind {
 	case Served:

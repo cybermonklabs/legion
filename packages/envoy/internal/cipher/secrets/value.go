@@ -23,8 +23,6 @@ const (
 	typeAnthropicFederation  = "anthropic-federation"
 )
 
-// Value is a type secret's stored value as ParseValue decodes it: the field of the type it was
-// decoded as holds its fields, and every other field is zero.
 type Value struct {
 	GitHubApp            GitHubAppValue
 	GitHubInstallations  GitHubInstallationsValue
@@ -34,22 +32,17 @@ type Value struct {
 	AnthropicFederation  AnthropicFederationValue
 }
 
-// GitHubAppValue is a github-app secret's value: the App's id, a run of ASCII digits, and its
-// private key, parsed, which has signed one JWT.
 type GitHubAppValue struct {
 	AppID string
 	Key   *rsa.PrivateKey
 }
 
-// GoogleLoginValue is a google-login secret's value: an authorized_user credential's three fields.
 type GoogleLoginValue struct {
 	ClientID     string
 	ClientSecret string
 	RefreshToken string
 }
 
-// GoogleServiceAccountValue is a google-service-account secret's value: the one service account
-// it names, an address ValidServiceAccountEmail accepts.
 type GoogleServiceAccountValue struct {
 	ServiceAccount string
 }
@@ -76,8 +69,6 @@ type AnthropicFederationValue struct {
 	WorkspaceID      string
 }
 
-// githubAppSecret, googleLoginSecret, googleServiceAccountSecret, azureLoginSecret and
-// anthropicFederationSecret are the JSON objects each type stores, as ParseValue decodes them.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
@@ -172,12 +163,10 @@ func parseGitHubApp(value string) (GitHubAppValue, error) {
 	return GitHubAppValue{AppID: secret.AppID, Key: key}, nil
 }
 
-// validGitHubAppID reports whether id is a non-empty run of ASCII digits.
 func validGitHubAppID(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool { return r < '0' || r > '9' })
 }
 
-// parseGoogleLogin is ParseValue for a google-login value.
 func parseGoogleLogin(value string) (GoogleLoginValue, error) {
 	var secret googleLoginSecret
 	if json.Unmarshal([]byte(value), &secret) != nil {
@@ -189,7 +178,6 @@ func parseGoogleLogin(value string) (GoogleLoginValue, error) {
 	return GoogleLoginValue{ClientID: secret.ClientID, ClientSecret: secret.ClientSecret, RefreshToken: secret.RefreshToken}, nil
 }
 
-// parseGoogleServiceAccount is ParseValue for a google-service-account value.
 func parseGoogleServiceAccount(value string) (GoogleServiceAccountValue, error) {
 	var secret googleServiceAccountSecret
 	if json.Unmarshal([]byte(value), &secret) != nil {
@@ -201,7 +189,6 @@ func parseGoogleServiceAccount(value string) (GoogleServiceAccountValue, error) 
 	return GoogleServiceAccountValue{ServiceAccount: secret.ServiceAccount}, nil
 }
 
-// parseAzureLogin is ParseValue for an azure-login value.
 func parseAzureLogin(value string) (AzureLoginValue, error) {
 	var secret azureLoginSecret
 	if json.Unmarshal([]byte(value), &secret) != nil || strings.TrimSpace(secret.TenantID) == "" || strings.TrimSpace(secret.ClientID) == "" {
@@ -222,7 +209,6 @@ var (
 	anthropicWorkspaceID    = regexp.MustCompile(`^wrkspc_[A-Za-z0-9]+$`)
 )
 
-// parseAnthropicFederation is ParseValue for an anthropic-federation value.
 func parseAnthropicFederation(value string) (AnthropicFederationValue, error) {
 	var secret anthropicFederationSecret
 	if json.Unmarshal([]byte(value), &secret) != nil {

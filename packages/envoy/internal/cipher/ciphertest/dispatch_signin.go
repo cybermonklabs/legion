@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 )
 
-// WithoutDispatchSignIn wires the broker as BROKER_DISPATCH_SIGNIN unset does: every step of a
-// Dispatch sign-in, its device request, approval, device code grant, refresh and trade, is
-// refused DISPATCH_SIGNIN_OFF, and every other login is served as ever. Without it a Rig serves
-// the Dispatch sign-in, as a broker started with BROKER_DISPATCH_SIGNIN=on does.
 func WithoutDispatchSignIn() Option {
 	return func(c *rigConfig) { c.dispatchSignInOff = true }
 }

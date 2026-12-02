@@ -1,5 +1,3 @@
-// Package policytest builds a live policy for tests: secrets held by a memory store, under one
-// namespace, loaded by the real policy.Loader.
 package policytest
 
 import (
@@ -37,8 +35,6 @@ func Secret(name, owner, tier, value string) memory.Secret {
 	}
 }
 
-// Judged is s with a judge tag of seconds (policy.TagJudge), which makes it a key the model judge
-// decides for that long, and a guidance tag of guidance (policy.TagGuidance) unless guidance is "".
 func Judged(s memory.Secret, seconds int, guidance string) memory.Secret {
 	s.Tags[policy.TagJudge] = strconv.Itoa(seconds)
 	if guidance != "" {
@@ -47,10 +43,6 @@ func Judged(s memory.Secret, seconds int, guidance string) memory.Secret {
 	return s
 }
 
-// JudgeTags puts a judge tag of seconds on the secret store holds as name, and a guidance tag of
-// guidance unless it is "", as its owner's `agent-secrets secret retag --judge --guidance` does,
-// and has cur read the namespace again, so the policy a test's broker holds gives the judge that
-// key from here on.
 func JudgeTags(t testing.TB, store *memory.Store, cur *policy.Current, name string, seconds int, guidance string) {
 	t.Helper()
 	secret, ok := store.Get(ID(name))
@@ -66,8 +58,6 @@ func JudgeTags(t testing.TB, store *memory.Store, cur *policy.Current, name stri
 	}
 }
 
-// FixtureGitHubOwners is the github-owners tag TypeSecret gives a github-app secret, in the
-// canonical form ParseGitHubOwners answers.
 const FixtureGitHubOwners = "acme ada"
 
 // FixtureMaxGrant is the max-grant tag TypeSecret gives a google-service-account secret
@@ -200,18 +190,14 @@ func ListedSecret(name, owner, tier, requesters, value string) memory.Secret {
 	return secret
 }
 
-// ID is the name in the store of the secret a session asks for as name.
 func ID(name string) string {
 	return Prefix + mustSlug(name)
 }
 
-// Source is the source the policy serves the secret a session asks for as name by: the memory
-// store's own (memory.Source) of its ID.
 func Source(name string) string {
 	return memory.Source(ID(name))
 }
 
-// mustSlug is name's slug under the prefix; a fixture naming no valid secret name is a test bug.
 func mustSlug(name string) string {
 	slug, err := policy.NameToSlug(name)
 	if err != nil {
@@ -220,21 +206,15 @@ func mustSlug(name string) string {
 	return slug
 }
 
-// Loader is the policy.Loader over store, with services registered.
 func Loader(store secretstore.Store, services ...string) policy.Loader {
 	return policy.Loader{Store: store, Prefix: Prefix, Services: services}
 }
 
-// Current loads store's policy, as the broker does at boot; Refresh rereads it after store
-// changes. It stops reloading when t ends.
 func Current(t testing.TB, store secretstore.Store, services ...string) *policy.Current {
 	t.Helper()
 	return current(t, Loader(store, services...))
 }
 
-// Profiles is file, a profiles file's text, as the broker's boot reads it: parsed by
-// policy.ParseProfiles and its requesters read against services (Profiles.CheckRequesters). A file
-// either refuses is a test bug.
 func Profiles(t testing.TB, file string, services ...string) policy.Profiles {
 	t.Helper()
 	profiles, err := policy.ParseProfiles([]byte(file))
@@ -247,8 +227,6 @@ func Profiles(t testing.TB, file string, services ...string) policy.Profiles {
 	return profiles
 }
 
-// ProfiledCurrent is Current with file as the deployment's profiles file (Profiles), so the
-// policy it loads serves those profiles and refuses each that fails against its source.
 func ProfiledCurrent(t testing.TB, store secretstore.Store, file string, services ...string) *policy.Current {
 	t.Helper()
 	loader := Loader(store, services...)
@@ -286,8 +264,6 @@ const Kinds = `[` +
 	`"allow": [{"method": "GET", "pathPrefix": "/v1/organizations/"}, {"method": "POST", "pathPrefix": "/v1/organizations/"}, {"method": "DELETE", "pathPrefix": "/v1/organizations/"}], "max_grant": "1h"}` +
 	`]`
 
-// KindsFile is ProfilesFile with Kinds declared after its profiles, on the line they end on, so
-// a profile may name a kind of Kinds as its proxy string and a secret's proxy tag may name one.
 func KindsFile(profiles ...string) string {
 	return KindsFileOf(Kinds, profiles...)
 }
@@ -305,24 +281,16 @@ func Proxied(s memory.Secret, kind string) memory.Secret {
 	return s
 }
 
-// Narrowed is s with the proxy-narrowed tag (policy.TagProxyNarrowed), which has the policy serve it
-// through exactly one profile, and one with an allow.
 func Narrowed(s memory.Secret) memory.Secret {
 	s.Tags[policy.TagProxyNarrowed] = policy.ProxyNarrowedTrue
 	return s
 }
 
-// MeteredCurrent is Current with the policy's two metrics on registry, as cmd/cipherd/main.go
-// registers them: broker_policy_store_reads_total counted from the first load on
-// (policy.NewStoreReads), and broker_unservable_secrets once that load answered
-// (policy.NewUnservableSecrets).
 func MeteredCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, services ...string) *policy.Current {
 	t.Helper()
 	return MeteredProfiledCurrent(t, store, registry, "", services...)
 }
 
-// MeteredProfiledCurrent is MeteredCurrent with file as the deployment's profiles file (Profiles),
-// or none for "", as BROKER_PROFILES_FILE is set or not.
 func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, file string, services ...string) *policy.Current {
 	t.Helper()
 	loader := Loader(store, services...)
@@ -332,9 +300,6 @@ func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *met
 	return Metered(t, loader, registry)
 }
 
-// Metered is loader's policy with the policy's two metrics on registry, as MeteredCurrent says,
-// for a caller that sets more of the loader than Loader does, as cmd/cipherd/main.go sets its
-// ProjectChecks.
 func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
@@ -343,7 +308,6 @@ func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *po
 	return cur
 }
 
-// current is loader's policy as NewCurrent first loads it, reloading hourly until t ends.
 func current(t testing.TB, loader policy.Loader) *policy.Current {
 	t.Helper()
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)

@@ -30,7 +30,6 @@ type BrowserSessionRef struct {
 	Login string
 }
 
-// BrowserSignIn is one sign-in to the approval page as its callback hands it over.
 type BrowserSignIn struct {
 	// Hash is the SHA-256 of the new session's cookie secret.
 	Hash [sha256.Size]byte
@@ -77,24 +76,17 @@ func (s *Store) CreateBrowserSession(ctx context.Context, in BrowserSignIn) erro
 	return tx.Commit(ctx)
 }
 
-// BrowserSession answers the login of the session whose secret hashes to hash while it is live at
-// now. A session past its expiry is absent, as one never made or logged out is: each answers
-// pgx.ErrNoRows.
 func (s *Store) BrowserSession(ctx context.Context, hash [sha256.Size]byte, now time.Time) (login string, err error) {
 	err = s.Pool.QueryRow(ctx, `select login from browser_sessions where secret_hash = $1 and expires_at > $2`,
 		hash[:], now).Scan(&login)
 	return login, err
 }
 
-// DeleteBrowserSession deletes the session whose secret hashes to hash, its logout. A session
-// already gone is no error.
 func (s *Store) DeleteBrowserSession(ctx context.Context, hash [sha256.Size]byte) error {
 	_, err := s.Pool.Exec(ctx, `delete from browser_sessions where secret_hash = $1`, hash[:])
 	return err
 }
 
-// DeleteExpiredBrowserSessions deletes every session no longer live at now and answers how many
-// it deleted.
 func (s *Store) DeleteExpiredBrowserSessions(ctx context.Context, now time.Time) (int64, error) {
 	tag, err := s.Pool.Exec(ctx, `delete from browser_sessions where expires_at <= $1`, now)
 	if err != nil {
@@ -103,9 +95,6 @@ func (s *Store) DeleteExpiredBrowserSessions(ctx context.Context, now time.Time)
 	return tag.RowsAffected(), nil
 }
 
-// DeleteBrowserSessionsForLogin deletes every session signed in as login, live or expired, and
-// answers how many it deleted: the `broker end-sessions <login>` subcommand, an operator ending
-// one person's sign-ins everywhere at once. A login with no session is no error and zero.
 func (s *Store) DeleteBrowserSessionsForLogin(ctx context.Context, login string) (int64, error) {
 	tag, err := s.Pool.Exec(ctx, `delete from browser_sessions where login = $1`, login)
 	if err != nil {

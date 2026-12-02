@@ -1,6 +1,3 @@
-// Package awssdk is how the broker loads the AWS SDK's configuration: with the broker's own logger,
-// for each part of the broker that calls AWS - the AWS secret store, the RDS IAM sign-in of its
-// database.
 package awssdk
 
 import (
@@ -15,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 )
 
-// Message is the message of a line the AWS SDK writes (Log).
 const Message = "broker: aws sdk"
 
 // Log is the logger the AWS SDK writes through (LoadConfig). The SDK's default logger is a
@@ -35,7 +31,6 @@ func (Log) Logf(classification smithylogging.Classification, format string, v ..
 	slog.Log(context.Background(), level, Message, answer.ClipFields([]any{"text", fmt.Sprintf(format, v...)})...)
 }
 
-// LoadConfig is the AWS configuration the broker loads, with Log as its logger.
 func LoadConfig(ctx context.Context) (aws.Config, error) {
 	return awsconfig.LoadDefaultConfig(ctx, awsconfig.WithLogger(Log{}))
 }

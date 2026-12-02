@@ -110,8 +110,6 @@ func anyChannelLimited(set *policy.Set, names []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return set.Secrets[name].ProjectChannels != "" })
 }
 
-// taggedProjects is each distinct project a name of names is tagged with in set, sorted, and nil
-// when none is.
 func taggedProjects(set *policy.Set, names []string) []string {
 	var tagged []string
 	for _, name := range names {
@@ -278,9 +276,6 @@ type logThrottle struct {
 	at map[string]time.Time
 }
 
-// due reports whether key's line may be written now, and if so counts it written. Keys last
-// written longer than projectaccess.CacheTTL ago are dropped as it goes, so the map holds only
-// the keys of the last CacheTTL.
 func (l *logThrottle) due(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -467,7 +462,6 @@ func projectNotNamed(name string) error {
 	return fmt.Errorf("%w: %w: %s belongs to a private project this session does not name", ErrGrantNotLive, errProjectNotNamed, name)
 }
 
-// projectDeny reports whether d is a Deny the project tag decided.
 func projectDeny(d policy.Decision) bool {
 	return d.Outcome == policy.Deny && (d.Reason == policy.ReasonProjectNotNamed || d.Reason == policy.ReasonProjectMissing)
 }
@@ -549,7 +543,6 @@ func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason s
 	return !may, nil
 }
 
-// privateProjects is the project of each of secrets that belongs to a private project.
 func privateProjects(secrets []SecretProject) []string {
 	var projects []string
 	for _, p := range secrets {
@@ -616,8 +609,6 @@ func judgeRunEnd(ctx context.Context) (time.Time, bool) {
 	return ctx.Deadline()
 }
 
-// UnderJudgeDispatch reports whether ctx is one JudgeDispatchOn made, the machine's judgeDispatch
-// included, or derived from one.
 func UnderJudgeDispatch(ctx context.Context) bool {
 	marked, _ := ctx.Value(judgeDispatchKey{}).(bool)
 	return marked
@@ -719,10 +710,6 @@ type projectSeen struct {
 	err      error
 }
 
-// maySeeAnswer is maySee's answer over what it learned of each project of the row (seens, in
-// sorted order): false when any project hides the row; else ErrProjectAccessUnavailable, with the
-// first project in that order whose read failed or that no read answered; else true, beside the
-// oldest time an answer it rests on was asked.
 func maySeeAnswer(seens []projectSeen) (bool, time.Time, error) {
 	if slices.ContainsFunc(seens, func(s projectSeen) bool { return s.hidden }) {
 		return false, time.Time{}, nil
@@ -750,7 +737,6 @@ func maySeeAnswer(seens []projectSeen) (bool, time.Time, error) {
 // round reuses the connections the round before it opened.
 const MaySeeAtOnce = record.MaxReasonProjects
 
-// accessMemoKey marks a context withAccessMemo made.
 type accessMemoKey struct{}
 
 // accessMemo is the answers of Dispatch's one list read was given, by project and person, so the
@@ -786,9 +772,6 @@ type accessMemoEntry struct {
 	cut    bool
 }
 
-// withAccessMemo is ctx carrying a memo of its own for maySee's questions (access), whose questions
-// run on ctx, the list's clock: the pending list and the grant list each read their rows under
-// one, made on the clock of the reader's own rows (listOwnRowsBound).
 func withAccessMemo(ctx context.Context) context.Context {
 	return context.WithValue(ctx, accessMemoKey{}, &accessMemo{list: ctx, entries: map[accessMemoQuestion]*accessMemoEntry{}, slots: make(chan struct{}, MaySeeAtOnce)})
 }
@@ -942,8 +925,6 @@ func (memo *accessMemo) slot(ctx context.Context) (release func()) {
 	}
 }
 
-// states is m.Projects.States within ctx's list's MaySeeAtOnce (withAccessMemo), so the rows a
-// list reads at once ask Dispatch at most that many questions at a time between them.
 func (m *Machine) states(ctx context.Context, projects []string) (map[string]projectaccess.Answer, error) {
 	memo, _ := ctx.Value(accessMemoKey{}).(*accessMemo)
 	defer memo.slot(ctx)()
@@ -1007,9 +988,6 @@ func (m *Machine) credentialsProjects(asked, current enrollmentRow) []string {
 	return projects
 }
 
-// mayDecide is the approve path's person rule (maySee), read before its transaction: the record's
-// tagged secrets under set, the projects the credentials it has had name (credentialsProjects),
-// and its reason. It answers maySee's time beside its answer.
 func (m *Machine) mayDecide(ctx context.Context, login string, facts projectFacts, sessionProjects []string, reason string) (bool, time.Time, error) {
 	var projects []string
 	for project, state := range facts.states {

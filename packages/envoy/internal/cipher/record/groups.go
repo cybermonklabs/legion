@@ -12,8 +12,6 @@ import (
 // read (Groups).
 const GroupPrefix = "group:"
 
-// GroupOf answers the bare address of a group approver, group:<address>, and false for any other
-// approver: a person, AnyoneApprover, or the prefix with no address after it.
 func GroupOf(approver string) (address string, ok bool) {
 	address, ok = strings.CutPrefix(approver, GroupPrefix)
 	if !ok || address == "" {
@@ -64,9 +62,6 @@ func GroupStanding(groups Groups, approver, login string) (group string, listed,
 	return group, listed && login != "", fresh, true
 }
 
-// GroupAdmits reports whether groups admits login to the group approver names (group:<address>)
-// now: the group's last good read lists login and is fresh (GroupStanding, which lists no empty
-// login). An approver that is no group and a nil groups admit nobody.
 func GroupAdmits(groups Groups, approver, login string) bool {
 	_, listed, fresh, ok := GroupStanding(groups, approver, login)
 	return ok && listed && fresh
@@ -128,7 +123,6 @@ func (e ApproverNotAdmittedError) Error() string {
 	return fmt.Sprintf("decided by %q as a member of %s, whose members were not read in the last two hours", e.Login, e.Group)
 }
 
-// Is matches ErrApproverNotAdmittedNow for a group that is not fresh.
 func (e ApproverNotAdmittedError) Is(target error) bool {
 	return target == ErrApproverNotAdmittedNow && !e.Fresh
 }

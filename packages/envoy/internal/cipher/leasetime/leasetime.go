@@ -27,19 +27,11 @@ const (
 	// serving, which the broker gives back to every lease that was running when it began.
 	NotServingSweeps = 3
 
-	// RenewDivisor is the share of a lease both renewers let pass before they renew: a third.
-	// RenewAfter and HelperRenewAfter are the two steps that divide by it, and both renewers
-	// call them.
 	RenewDivisor = 3
 
-	// RenewBackoffInitial and RenewBackoffMax are agent-secrets renew's wait after a failed
-	// renewal: two seconds, doubling to a ten-second cap. NextBackoff is that step, and
-	// cmd/cipher/main.go's renewLoop calls it.
 	RenewBackoffInitial = 2 * time.Second
 	RenewBackoffMax     = 10 * time.Second
 
-	// HelperMinRenew is the floor under agent-secrets-helper's renew cadence, the MinRenew its
-	// Server runs with (cmd/cipher-helper/main.go sets it).
 	HelperMinRenew = 30 * time.Second
 
 	// RenewClientTimeout is how long one renewal that the outage black-holes — a connection a
@@ -54,26 +46,14 @@ const (
 	maxSearchedLease = 3600
 )
 
-// RenewAfter is how long agent-secrets renew waits after a renewal that answered with leaseLeft
-// of lease left: a third of it, with no floor (cmd/cipher/main.go, renewLoop). It is the
-// same arithmetic at a scaled second, since it divides whatever it is given.
 func RenewAfter(leaseLeft time.Duration) time.Duration { return leaseLeft / RenewDivisor }
 
-// NextBackoff is agent-secrets renew's wait after one more failed renewal: the first is
-// RenewBackoffInitial and each after it doubles, to RenewBackoffMax
-// (cmd/cipher/main.go, renewLoop). Model.NextBackoff is the same step at a model's own
-// second, which a scaled model needs and this one cannot give.
 func NextBackoff(current time.Duration) time.Duration { return Production().NextBackoff(current) }
 
-// HelperRenewAfter is agent-secrets-helper's own interval, kept after a renewal and after a
-// failed one alike: a third of the lease left, never below minRenew, which is HelperMinRenew in
-// production (internal/cipher/helper/server.go, renewLoop). minRenew carries the second, so
-// this is the arithmetic at any of them.
 func HelperRenewAfter(leaseLeft, minRenew time.Duration) time.Duration {
 	return max(minRenew, leaseLeft/RenewDivisor)
 }
 
-// Renewer names one of the two loops that renew an enrollment lease.
 type Renewer string
 
 const (
@@ -87,7 +67,6 @@ const (
 	RenewerHelper Renewer = "agent-secrets-helper"
 )
 
-// Renewers are the two renewers, in the order Survives walks them.
 func Renewers() []Renewer { return []Renewer{RenewerAgentSecrets, RenewerHelper} }
 
 // Model is the four waits that decide how long a renewal takes, and the length of the second
@@ -96,7 +75,6 @@ func Renewers() []Renewer { return []Renewer{RenewerAgentSecrets, RenewerHelper}
 // whole outage in a few hundred milliseconds and hold this model's shape. Every wait of a
 // model is positive: a renewer that waited nothing would walk an outage forever.
 type Model struct {
-	// BackoffInitial and BackoffMax are agent-secrets renew's wait after a failed renewal.
 	BackoffInitial, BackoffMax time.Duration
 	// HelperMinRenew is the floor under the helper's renew cadence.
 	HelperMinRenew time.Duration
@@ -106,7 +84,6 @@ type Model struct {
 	Unit time.Duration
 }
 
-// Production is the model of the two renewers as they run.
 func Production() Model {
 	return Model{
 		BackoffInitial: RenewBackoffInitial,
@@ -131,8 +108,6 @@ func (m Model) Scale(unit time.Duration) Model {
 	}
 }
 
-// NextBackoff is agent-secrets renew's wait after one more failed renewal, at this model's
-// second; current is zero before the first failure.
 func (m Model) NextBackoff(current time.Duration) time.Duration {
 	if current <= 0 {
 		return m.BackoffInitial
@@ -148,14 +123,9 @@ type Attempt struct {
 	Failed time.Duration
 }
 
-// Refused answers whether this renewal is one the outage refused rather than the one that got
-// through, and Delay how long it took to fail.
 func (a Attempt) Refused() bool        { return a.Failed != 0 }
 func (a Attempt) Delay() time.Duration { return a.Failed - a.At }
 
-// Phase is one renewer's walk through one outage, measured from the renewal that granted the
-// lease: the broker stops serving at GapStart and serves again at GapEnd, the renewer launches
-// a renewal at each of Attempts, and the last of those, Renewed, is the one that succeeds.
 type Phase struct {
 	Renewer          Renewer
 	Lease            time.Duration
@@ -168,8 +138,6 @@ type Phase struct {
 // out the enrollment is no longer live, so the renewal has to be strictly before it.
 func (p Phase) Survived() bool { return p.Renewed < p.Lease }
 
-// Survives answers whether a lease outlives every outage of NotServingSweeps sweeps, whatever
-// instant one begins at and whatever each renewal in it meets, for both renewers.
 func (m Model) Survives(lease, sweep time.Duration) bool {
 	for _, r := range Renewers() {
 		if renewed, _ := m.worstRenewal(r, lease, NotServingSweeps*sweep); renewed >= lease {
@@ -260,15 +228,11 @@ func (m Model) worstDelays(r Renewer, lease, gap time.Duration, refusals int) []
 	return append(m.spend(r, lease, refusals, lo).delays, m.ClientTimeout)
 }
 
-// spent is one laying of a delay budget over a walk: the delay of each renewal before the last
-// one the outage refuses, and the instant that last one then goes out at.
 type spent struct {
 	delays []time.Duration
 	at     time.Duration
 }
 
-// spend lays budget over the delays of the refusals-1 renewals before the last one, latest
-// first, and walks them.
 func (m Model) spend(r Renewer, lease time.Duration, refusals int, budget time.Duration) spent {
 	s := spent{delays: make([]time.Duration, refusals-1)}
 	for i := len(s.delays) - 1; i >= 0 && budget > 0; i-- {
@@ -294,9 +258,6 @@ func (m Model) step(r Renewer, lease, at, previous, delay time.Duration) (failed
 	return failed, failed + kept, kept
 }
 
-// Walk answers what one renewer does when the broker stops serving gapStart after the renewal
-// that granted the lease, serves again gap later, and each renewal it refuses takes the delay
-// at that renewal's own place in delays to fail, failing at once once they run out.
 func (m Model) Walk(r Renewer, lease, gap, gapStart time.Duration, delays ...time.Duration) Phase {
 	p := Phase{Renewer: r, Lease: lease, GapStart: gapStart, GapEnd: gapStart + gap}
 	at, wait := m.firstWait(r, lease), time.Duration(0)
@@ -341,7 +302,6 @@ func (m Model) shortest(survives func(lease time.Duration) bool) time.Duration {
 	return 0
 }
 
-// firstWait is how long the renewer waits after a renewal that answered with lease left.
 func (m Model) firstWait(r Renewer, lease time.Duration) time.Duration {
 	if r == RenewerHelper {
 		return HelperRenewAfter(lease, m.HelperMinRenew)

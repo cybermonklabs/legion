@@ -24,10 +24,6 @@ const resultGrantMaxLifetime = 15 * time.Minute
 // value is released under (requests.SlotValue): the placeholder stands for the whole token.
 const resultValueSlot = "value"
 
-// AirlockSettings is what a result entry's run is handed beside its placeholder: where the
-// broker's airlock proxy is, the roots to trust it by, and the hosts the proxy block of the
-// results profile DISPATCH_RESULTS_TOKEN binds, which the command keeps off its NO_PROXY; and the
-// results entry the run's grant is made under, which the grant records.
 type AirlockSettings struct {
 	// ProxyURL is BROKER_AIRLOCK_PROXY_URL.
 	ProxyURL string
@@ -63,9 +59,6 @@ func (s *AirlockSettings) proxyRoots() string {
 	return s.ProxyRoots()
 }
 
-// asksForPlaceholder reports whether form asks for the proxy placeholder, the one type a trade
-// for a capability the broker mints and holds asks for: a result entry's run's and a person's
-// approve trade alike (oauthwire.TokenTypeProxyPlaceholder).
 func asksForPlaceholder(form url.Values) bool {
 	return form.Get(formRequestedTokenType) == oauthwire.TokenTypeProxyPlaceholder
 }
@@ -84,8 +77,6 @@ func placeholderDecision(form url.Values, claims exchange.Claims) error {
 	return nil
 }
 
-// resultTrade reports whether session is a result entry's run: the project scope decide wrote for
-// it is results.
 func resultTrade(session *oauthstore.ExchangeSession) bool {
 	word, _ := session.Extra[ClaimProjectScope].(string)
 	return word == oauthwire.ProjectScopeResults

@@ -48,7 +48,6 @@ func enrollmentResp(e record.Enrollment) wire.RecordEnrollmentResp {
 // oauthwire.Introspection (handlers_introspect.go).
 type recordResponse = wire.RecordResponse
 
-// buildRecordResponse builds the record shape POST /v1/machine-logins/lookup answers.
 func buildRecordResponse(detail requests.RecordDetail) recordResponse {
 	resp := recordResponse{
 		RecordID: detail.RecordID, Kind: detail.Kind, State: detail.State, Approver: detail.Approver,
@@ -278,7 +277,6 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 		writeError(w, http.StatusBadRequest, "DISPATCH_SIGNIN_OFF", refusal.Message)
 		return
 	case errors.As(err, &refusal) && refusal.Code == "SCOPE_NOT_CONSENTABLE":
-		// An approval naming a scope no sign-in may hold (machine.scopeNotConsentable).
 		writeError(w, http.StatusBadRequest, "SCOPE_NOT_CONSENTABLE", refusal.Message)
 		return
 	case errors.Is(err, machine.ErrScopesRequired):
@@ -318,8 +316,6 @@ type dismissBody struct {
 	Approver string `json:"approver"`
 }
 
-// dismissResponse is what a dismissal answers: wire.DismissResponse itself, named here for the
-// same reason recordResponse is.
 type dismissResponse = wire.DismissResponse
 
 // dismissRecord takes an expired credential-request record off every approver's list for good,

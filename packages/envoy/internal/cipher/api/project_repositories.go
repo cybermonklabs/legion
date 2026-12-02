@@ -31,8 +31,6 @@ type ProjectRepositoriesReader interface {
 // edge listener hold 16 × N calls on Dispatch.
 const maxRepositoryCallsInFlight = 16
 
-// projectRepositoriesResponse is GET /v1/project-repositories's answer: Dispatch's, relayed as it
-// came.
 type projectRepositoriesResponse struct {
 	// The project asked about.
 	Project string `json:"project"`
@@ -76,8 +74,6 @@ func (s *server) projectRepositories(w http.ResponseWriter, r *http.Request, edg
 	writeJSON(w, http.StatusOK, projectRepositoriesResponse{Project: project, Repositories: repositories})
 }
 
-// callsInFlight counts each caller's calls still waiting on a dependency, and refuses one past the
-// bound.
 type callsInFlight struct {
 	mu    sync.Mutex
 	limit int
@@ -88,8 +84,6 @@ func newCallsInFlight(limit int) *callsInFlight {
 	return &callsInFlight{limit: limit, calls: map[string]int{}}
 }
 
-// enter counts one more call of caller's, or reports false, counting nothing, when caller already
-// has limit in flight.
 func (c *callsInFlight) enter(caller string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -100,7 +94,6 @@ func (c *callsInFlight) enter(caller string) bool {
 	return true
 }
 
-// leave counts one of caller's calls answered.
 func (c *callsInFlight) leave(caller string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

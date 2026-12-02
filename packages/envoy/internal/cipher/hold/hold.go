@@ -42,9 +42,6 @@ import (
 // errHeld is a person whose credentials Dispatch holds until they sign in again.
 var errHeld = errors.New("hold: Dispatch holds this person's credentials until they sign in again")
 
-// errUncheckable is a person whose standing the gate cannot decide: Dispatch refused the broker's
-// own account (dispatchread.ErrBrokerRefused), Dispatch could not be asked and person_standing
-// could not be read, or a held answer could not be kept.
 var errUncheckable = errors.New("hold: whether Dispatch holds this person cannot be read")
 
 // errDeadlinePassed is a person whose last not-held answer from Dispatch has passed the deadline
@@ -55,9 +52,6 @@ var errUncheckable = errors.New("hold: whether Dispatch holds this person cannot
 // every new request is refused then.
 var errDeadlinePassed = errors.New("hold: the answer that the person is not held has passed its deadline")
 
-// The other ways a deadline decides nothing, each errUncheckable beside it and named by the
-// verdict's fixed words: under RequireDeadline, a not-held answer naming no deadline; and, under
-// RequireDeadline, a person of whom the broker keeps no answer while Dispatch cannot be asked.
 var (
 	errNoDeadline = errors.New("hold: the answer that the person is not held names no deadline, which this broker requires")
 	errNoAnswer   = errors.New("hold: no answer is kept for the person, which this broker requires while Dispatch cannot be asked")
@@ -74,21 +68,12 @@ const askTimeout = 3 * time.Second
 // alone would end only as the decision did, and the kept answer could no longer be read.
 const readReserve = 500 * time.Millisecond
 
-// errNoTimeToAsk is the cause of a check whose caller had no more time than readReserve left and
-// whose person the client holds no young answer for: it asks Dispatch nothing and answers from the
-// kept row.
 var errNoTimeToAsk = errors.New("hold: the caller had no time left to ask Dispatch")
 
-// logEvery is how often the gate logs the same thing about one person while it goes on: a person
-// it serves while Dispatch cannot be asked, and, for every person at once, Dispatch refusing the
-// broker's own account and Dispatch answering with no held field.
 const logEvery = time.Minute
 
-// maxRemembered bounds the gate's per-person WARN memory before it sweeps the entries whose time
-// has passed.
 const maxRemembered = 4096
 
-// Config is what a Gate is built from.
 type Config struct {
 	// Access asks Dispatch's person route (BROKER_PROJECT_ACCESS_URL): the client the token
 	// exchange asks too, so the two share one cache of person answers and one call per person.
@@ -229,8 +214,6 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		g.logRefusal(person, err)
 		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, err)
 	case errors.Is(err, projectaccess.ErrNoHeldField):
-		// Dispatch answered, and its answer says nothing of a hold: the deployment's state, logged
-		// once a minute for everyone, and answered below as a failure to ask is.
 		g.logNoHeld(person, err)
 	}
 	// Every failure to ask is answered from the kept row. A hang is no special case: the client
@@ -271,10 +254,6 @@ func (g *Gate) answered(person string, answer projectaccess.PersonAnswer) (time.
 	return time.Time{}, fmt.Errorf("%w: %s", errHeld, person)
 }
 
-// unasked is the check answered while Dispatch cannot be asked (cause): from the later, by as_of,
-// of the row person_standing keeps and a held answer the client could not keep
-// (projectaccess.Client.KeptHold). A kept not-held answer is judged by its kept deadline as a
-// fresh one is, and under RequireDeadline a person of whom no answer is kept is not served.
 func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Time, error) {
 	kept, found, readErr := g.access.KeptHold(ctx, person)
 	switch {
@@ -298,7 +277,6 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 		}
 	}
 	if errors.Is(cause, projectaccess.ErrNoHeldField) {
-		// logNoHeld says this once a minute for every person at once.
 		return until, nil
 	}
 	lastAnswer := "none"
@@ -349,8 +327,6 @@ func (g *Gate) logNoHeld(person string, err error) {
 	}
 }
 
-// due says whether a line last logged at last is due again. It stamps last with now when it is. The
-// gate holds g.mu, which serializes every caller's one-minute decision and stamp.
 func (g *Gate) due(last *time.Time, now time.Time) bool {
 	if !last.IsZero() && now.Sub(*last) < logEvery {
 		return false
@@ -359,16 +335,12 @@ func (g *Gate) due(last *time.Time, now time.Time) bool {
 	return true
 }
 
-// heldUnwritten is a held answer for person that no write has kept yet, for cause:
-// errUncheckable and errHeld at once.
 func heldUnwritten(person string, cause error) error {
 	return errors.Join(
 		fmt.Errorf("%w: %s: Dispatch's answer that holds them could not be kept: %w", errUncheckable, person, cause),
 		fmt.Errorf("%w: %s", errHeld, person))
 }
 
-// sweepLocked forgets the warnings whose time has passed once the gate remembers maxRemembered of
-// them. g.mu is held.
 func (g *Gate) sweepLocked(now time.Time) {
 	if len(g.warned) < maxRemembered {
 		return

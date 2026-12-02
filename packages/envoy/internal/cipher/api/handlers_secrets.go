@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
-// settingsResponse is GET /v1/settings's answer: the store the agent secrets live in, its prefix
-// and, per store, where (Fields).
 type settingsResponse struct {
 	// Which secret store holds the agent secrets, by its registry name (BROKER_SECRETS_STORE):
 	// aws-secrets-manager, gcp-secret-manager or memory. A broker from before this field
@@ -63,8 +61,6 @@ type settingsResponse struct {
 	Fields map[string]string `json:"-" refgen:"store-settings"`
 }
 
-// fixedSettingsFields are the JSON names of settingsResponse's own fields, read from its tags as
-// encoding/json reads them, which no store's field may take (Register refuses one that does).
 var fixedSettingsFields = func() []string {
 	t := reflect.TypeFor[settingsResponse]()
 	var names []string
@@ -76,7 +72,6 @@ var fixedSettingsFields = func() []string {
 	return names
 }()
 
-// MarshalJSON writes r's fields, and then the store's own Fields, as one object.
 func (r settingsResponse) MarshalJSON() ([]byte, error) {
 	type fixed settingsResponse
 	body, err := json.Marshal(fixed(r))
@@ -90,7 +85,6 @@ func (r settingsResponse) MarshalJSON() ([]byte, error) {
 	return append(append(body[:len(body)-1], ','), fields[1:]...), nil
 }
 
-// judgeKey is one key in settingsResponse.JudgeKeys.
 type judgeKey struct {
 	// Seconds is the longest grant the judge makes of the key, its default lifetime too.
 	Seconds int64 `json:"seconds"`
@@ -233,8 +227,6 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 		s.rereadAfterAnswer(r.Context(), name)
 		return
 	}
-	// Until the proof verifies, the record names the caller unauthenticated, as a session
-	// route's refusal raised in authentication does.
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
 	who, ok := s.sessionCaller(w, r, "PROOF_INVALID", "proof invalid: not live")
 	if !ok {

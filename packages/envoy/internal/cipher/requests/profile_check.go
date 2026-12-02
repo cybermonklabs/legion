@@ -351,9 +351,6 @@ func (m *Machine) narrowingCause(ctx context.Context, mint Minter, name string, 
 // exists to prevent.
 const narrowingCauseProbes = 5
 
-// narrowingRepositoryRefusal is the refusal of a profile naming a repository the App's
-// installation on the account does not reach: the one the verdict mint answered for a scope of a
-// single repository, and the one a probe answered for a scope of more.
 func narrowingRepositoryRefusal(name, repository, account string) error {
 	return fmt.Errorf("%w: %s: the profile names the repository %s, which the App's installation on %s does not reach", secrets.ErrMintNarrowingRefused, name, repository, account)
 }

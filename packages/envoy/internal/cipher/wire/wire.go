@@ -113,7 +113,6 @@ type PendingEntry struct {
 	Reason string `json:"reason"`
 }
 
-// PendingResponse is GET /v1/pending's answer.
 type PendingResponse struct {
 	// The undecided records the named person decides. With no ?state=, every record still
 	// pending by what is stored, newest first, an overdue one included until the expiry sweep
@@ -168,7 +167,6 @@ type ApproverGrantResp struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ApproverGrantsResponse is GET /v1/grants's answer.
 type ApproverGrantsResponse struct {
 	// The live grants of the named person's sessions, and those the person approved, newest first.
 	Grants []ApproverGrantResp `json:"grants"`
@@ -253,7 +251,6 @@ type PersonSignInsResponse struct {
 	SignIns []PersonSignInResp `json:"signins"`
 }
 
-// PersonSignInRevokedResponse is POST /v1/person-signins/{id}/revoke's answer.
 type PersonSignInRevokedResponse struct {
 	// Always "revoked": the sign-in no longer trades, whether this call ended it or an earlier
 	// one did.
@@ -315,7 +312,6 @@ type PersonSubjectRevokedResponse struct {
 	ApprovalSessions int `json:"approval_sessions"`
 }
 
-// The states PersonSubjectRevokedResponse.State answers.
 const (
 	PersonSubjectRevoked    = "revoked"
 	PersonSubjectSuperseded = "superseded"
@@ -423,7 +419,6 @@ type DecisionResponse struct {
 	State string `json:"state" enum:"approved"`
 }
 
-// StateResponse is what a denial, a cancel or a revoke answers.
 type StateResponse struct {
 	// The state the call left the request, record or grant in: "denied", "cancelled" or
 	// "revoked". Every writer of this body states one of the three as a literal (a denial, a

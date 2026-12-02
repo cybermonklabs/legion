@@ -94,10 +94,6 @@ func machineClient() *oauth2.DefaultRegisteredClient {
 	}
 }
 
-// ExchangeTypes sets the token types the exchange client may present: subject as a subject token
-// beside the broker's own access token, and actor as an actor token. The provider calls it with
-// every type its identity providers register (identity.Registry.TokenTypeNames) before it serves
-// the token-exchange grant.
 func (s *Store) ExchangeTypes(subject, actor []string) {
 	s.exchangeSubjectTypes = append(slices.Clone(subject), oauthwire.SubjectTokenTypeAccessToken)
 	s.exchangeActorTypes = slices.Clone(actor)
@@ -167,13 +163,10 @@ func (s *Store) SetClientAssertionJWT(context.Context, string, time.Time) error 
 	return oauth2.ErrNotFound
 }
 
-// CreateClient is oauth2.ErrNotFound: the provider registers no clients.
 func (s *Store) CreateClient(context.Context, oauth2.Client) error { return oauth2.ErrNotFound }
 
-// UpdateClient is oauth2.ErrNotFound: the provider registers no clients.
 func (s *Store) UpdateClient(context.Context, string, oauth2.Client) error {
 	return oauth2.ErrNotFound
 }
 
-// DeleteClient is oauth2.ErrNotFound: the provider registers no clients.
 func (s *Store) DeleteClient(context.Context, string) error { return oauth2.ErrNotFound }

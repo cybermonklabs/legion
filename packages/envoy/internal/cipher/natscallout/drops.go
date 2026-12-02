@@ -9,15 +9,11 @@ import (
 // broker_nats_callout_dropped_total. The hub refuses the client of each at its own authorization
 // timeout.
 const (
-	// dropPastBounds: the request reached a replica already holding maxWaiting requests waiting
-	// for a decision slot and maxRefusing being refused (deliver).
 	dropPastBounds = iota
 	// dropHubGaveUp: the hub had already given up on the request when the replica read it, by the
 	// hub's own clock (hubClock).
 	dropHubGaveUp
-	// dropUnopened: the request did not open with the service's curve key.
 	dropUnopened
-	// dropUnreadable: the opened request is no authorization request JWT.
 	dropUnreadable
 	// dropPendingLimit: nats.go dropped the request on arrival, past the subscription's pending
 	// limits (start), before deliver saw it; the counter reads these from Subscription.Dropped.
@@ -25,10 +21,8 @@ const (
 	dropReasons
 )
 
-// dropLabels are the reason labels, by reason.
 var dropLabels = [dropReasons]string{"past_bounds", "hub_gave_up", "unopened", "not_a_request", "pending_limit"}
 
-// pastBoundsDetail is the first-drop detail of a drop past both bounds.
 const pastBoundsDetail = "past both bounds of this replica"
 
 // drops is the lock-free hand-off of the requests the service drops unanswered, from deliver and
@@ -39,7 +33,6 @@ const pastBoundsDetail = "past both bounds of this replica"
 // detail noted after the counter took its reason's count waits for that reason's next count, and
 // is not logged if none comes before Close.
 type drops struct {
-	// pending counts each reason's drops since the counter last ran.
 	pending [dropReasons]atomic.Int64
 	// first is the detail of each reason's first drop since the counter last took one.
 	first [dropReasons]atomic.Pointer[string]
@@ -57,7 +50,6 @@ func (d *drops) add(reason int) bool {
 	return d.first[reason].Load() == nil
 }
 
-// note keeps detail as reason's first drop's, unless one is kept already.
 func (d *drops) note(reason int, detail string) {
 	d.first[reason].CompareAndSwap(nil, &detail)
 }

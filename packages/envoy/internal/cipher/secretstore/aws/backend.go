@@ -15,14 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// Backend is the AWS store's registry entry.
 type Backend struct{}
 
 func (Backend) Name() string { return Name }
 func (Backend) ID() string   { return "aws" }
 
-// ServiceSDKs are the AWS SDK's service packages this store alone imports: Secrets Manager and
-// KMS, which hold and encrypt the secrets, and STS, SSO and SSO OIDC, the writer's sign-in.
 func (Backend) ServiceSDKs() []string {
 	return []string{
 		"github.com/aws/aws-sdk-go-v2/service/secretsmanager",
@@ -58,12 +55,8 @@ func storeOn(awsCfg sdkaws.Config, keyARN string) Store {
 	}
 }
 
-// Kind is the store's kind as the CLI's lines name it.
 func (Backend) Kind() string { return "AWS Secrets Manager" }
 
-// Place is the account and region the broker's settings put the agent secrets in, as a line names
-// them after Kind: "account <id> in <region>", "account <id>" or "in <region>", "" where they
-// name neither; each as the broker's address lets its answer print (Settings.Words).
 func (Backend) Place(s secretstore.Settings) string {
 	settings := settingsOf(s)
 	var place []string
@@ -97,7 +90,6 @@ func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secr
 	return newWriter(settings, sm, st, sources, opts.CallDeadline), nil
 }
 
-// HelpRows are the AWS variables of the CLI's environment table.
 func (Backend) HelpRows() []secretstore.HelpRow {
 	return []secretstore.HelpRow{
 		{Variable: "AWS_PROFILE", Lines: []string{
@@ -116,7 +108,6 @@ func (Backend) HelpRows() []secretstore.HelpRow {
 	}
 }
 
-// ProfileHint is the AWS clause of the CLI's --profile refusal.
 func (Backend) ProfileHint() (secretstore.ProfileHint, bool) {
 	return secretstore.ProfileHint{Rank: 20, Clause: "on AWS set AWS_PROFILE, which access keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and AWS_WEB_IDENTITY_TOKEN_FILE, outrank when set, as in the AWS CLI"}, true
 }

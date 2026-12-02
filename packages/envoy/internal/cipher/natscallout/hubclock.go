@@ -51,8 +51,6 @@ type hubReading struct {
 	at     time.Time
 }
 
-// hubReadingWindow is how long a reading of a server's clock is kept before the next request from
-// that server replaces it, whatever it reads.
 const hubReadingWindow = time.Minute
 
 // hubWholeSeconds is how far past a request's expiry the server's clock must read before the
@@ -71,10 +69,6 @@ func newHubClock() *hubClock {
 	return &hubClock{readings: make(map[string]hubReading)}
 }
 
-// gaveUp reports whether server has certainly given up on a request it issued at issued and
-// expires at expires, both in Unix seconds on its own clock, which reached this replica at
-// received and is read at now. It records the request's own reading of the server's clock first,
-// and keeps it when it is the best the clock has.
 func (h *hubClock) gaveUp(server string, issued, expires int64, received, now time.Time) bool {
 	own := hubReading{issued: issued, at: received}
 	h.mu.Lock()
@@ -91,8 +85,6 @@ func (h *hubClock) gaveUp(server string, issued, expires int64, received, now ti
 	return serverNow >= float64(expires+hubWholeSeconds)
 }
 
-// later reports whether r reads the server's clock later than other does, both carried to the same
-// moment on this replica's clock.
 func (r hubReading) later(other hubReading) bool {
 	return float64(r.issued-other.issued) > r.at.Sub(other.at).Seconds()
 }

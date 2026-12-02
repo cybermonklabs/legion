@@ -1,7 +1,3 @@
-// revoke_approver.go is a person's revoke of a grant (RevokeByApprover): who may end it
-// (mayRevoke), the transaction that ends it on the grant the person rule judged (revokeJudged),
-// and the operator's withhold from every box of the grant's session (lockSessionEnrollments,
-// withholdOnSession, withhold). The person rule it reads first is hide.go's.
 package requests
 
 import (
@@ -94,9 +90,6 @@ func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor st
 	}
 }
 
-// errGrantMovedSinceJudged is revokeJudged's answer for a grant its transaction reads as held by
-// another enrollment, or as naming another approver, than the person rule judged it by
-// (grantJudged): an adoption moved it between the two reads. It writes nothing.
 var errGrantMovedSinceJudged = errors.New("the grant moved to another box after the person rule judged it")
 
 // ErrGrantMoving is RevokeByApprover's answer for a grant that moved to another box between the
@@ -214,8 +207,6 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 		kind = "grant.withheld"
 	}
 	if ended && standing.unchecked && !asOperator {
-		// The grant's named approver ended it with their member kind unread, since Dispatch did
-		// not answer (revokeApproves): the row says so, as the log line does.
 		detail["member_kind_unchecked"] = true
 	}
 	if err := audit(ctx, tx, kind, session, requestID, &grantID, actor, detail); err != nil {
@@ -305,24 +296,17 @@ func lockSessionEnrollments(ctx context.Context, tx pgx.Tx, holder string) ([]en
 	return boxes, nil
 }
 
-// sessionWithhold is what withholdOnSession wrote: the names it newly withheld, sorted and each
-// once; the boxes it wrote them on other than the grant's holder, for the audit row's
-// withheld_on; and each grant it ended, with the box it hung off, for its log line.
 type sessionWithhold struct {
 	names []string
 	on    []string
 	ended []endedOn
 }
 
-// endedOn is a grant a withhold ended, with the enrollment it hung off.
 type endedOn struct {
 	enr   enrollmentRow
 	grant endedGrant
 }
 
-// withholdOnSession withholds the names request requestID got automatically on each of boxes,
-// the grant's holder first, as lockSessionEnrollments answers them locked: withhold on each, with
-// set, the live policy, deciding which names share a source.
 func withholdOnSession(ctx context.Context, tx pgx.Tx, set *policy.Set, boxes []enrollmentRow, requestID, actor string) (sessionWithhold, error) {
 	var w sessionWithhold
 	for i, enr := range boxes {
@@ -527,12 +511,6 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 // member_kind_unchecked: true, which no other revoke's row carries.
 const RevokeUncheckedMessage = "broker: a revoke as the grant's approver goes ahead though Dispatch could not say whether the person is a restricted member; a revoke only takes access away"
 
-// namedOnGrant answers whether login is a person a grant names, and whether as the operator of
-// the enrollment that holds it, which is read first: that operator, or the grant's approver, each
-// compared through record.CanonicalLogin. Neither an empty login nor the sentinel
-// record.AnyoneApprover is a person, so a grant whose approver is that sentinel names no approver.
-// mayRevoke lets the people it names end the grant, and the person rule asks Dispatch nothing for
-// them (hideUnseenGrant).
 func namedOnGrant(login string, approver, operator *string) (named, asOperator bool) {
 	login = record.CanonicalLogin(login)
 	switch {

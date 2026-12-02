@@ -91,18 +91,6 @@ const KeptAnswerTTL = time.Hour
 // takes a read it cut short as one Dispatch did not answer.
 const RelayedReadBound = 2 * time.Second
 
-// ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of
-// internal/cipher/wire: ReleaseDeadline, RelayedDeadline, OAuthDeadline), when what the request
-// does after the read needs time of its own: the answer kept while Dispatch cannot be asked, and
-// the step that rests on it, a transaction most often. It ends limit after now, or reserve before
-// ctx's own deadline, whichever comes first (ReadDeadline): a zero limit ends it at the reserve
-// alone, and a ctx with no deadline gets the limit alone, or is answered as it is for a zero limit.
-// A ctx with no more time left than reserve is answered a context that has already ended, so the
-// read answers at once. A read it ends is one Dispatch did not answer (Unanswered), which a Client
-// given a Keeper answers from what it kept, as it does during an outage, and the request goes on
-// with reserve left. The caller calls the CancelFunc once the read returns. The token exchange's
-// reads run under it (internal/cipher/oauth's exchangeReadLimit and exchangeReadReserve, whose
-// doc says why their values fit its route's bound).
 func ReadContext(ctx context.Context, limit, reserve time.Duration) (context.Context, context.CancelFunc) {
 	deadline, ok := ReadDeadline(ctx, limit, reserve)
 	if !ok {
@@ -252,7 +240,6 @@ func NoApprover(refusal error, of string) error {
 	return &restrictedRefusal{why: "a person Dispatch calls a restricted member is no approver of " + of, refusal: refusal}
 }
 
-// restrictedRefusal is NoApprover's refusal.
 type restrictedRefusal struct {
 	why     string
 	refusal error
@@ -260,12 +247,8 @@ type restrictedRefusal struct {
 
 func (e *restrictedRefusal) Error() string { return e.why }
 
-// Unwrap is the caller's own refusal.
 func (e *restrictedRefusal) Unwrap() error { return e.refusal }
 
-// NotVisibleError is Visible's refusal: the first project of a list its person may not see, or
-// that Dispatch does not hold. It is ErrNotVisible (errors.Is), and its Project is what a caller
-// names in its own refusal; its text is the same whichever of the two it was.
 type NotVisibleError struct{ Project string }
 
 func (e *NotVisibleError) Error() string { return ErrNotVisible.Error() + ": " + e.Project }
@@ -294,8 +277,6 @@ func (e *MemberKindUncheckable) Error() string {
 	return "whether Dispatch calls " + e.Person + " a restricted member cannot be read: " + uncheckableReason(e.Err)
 }
 
-// Unwrap is the failure, so errors.Is reads dispatchread.ErrBrokerRefused and ErrUnknownMemberKind
-// through it.
 func (e *MemberKindUncheckable) Unwrap() error { return e.Err }
 
 // CallerEnded reports whether the read failed because the caller gave up (its context was
@@ -340,9 +321,6 @@ func Restricted(ctx context.Context, a Access, person string) (bool, error) {
 	return restricted, nil
 }
 
-// restrictedKind is the one reading of a member kind Dispatch answered for person: MemberRestricted
-// is a restricted member, MemberFull and MemberNone are not, and any other kind, an empty one
-// included, is ErrUnknownMemberKind naming it. Restricted and ListAllowed both decide by it.
 func restrictedKind(kind, person string) (bool, error) {
 	switch kind {
 	case MemberFull, MemberNone:
@@ -364,12 +342,9 @@ type ProjectNotFoundError struct {
 
 func (e *ProjectNotFoundError) Error() string { return ErrProjectNotFound.Error() + ": " + e.Project }
 
-// Unwrap is ErrProjectNotFound.
 func (e *ProjectNotFoundError) Unwrap() error { return ErrProjectNotFound }
 
-// Answer is Dispatch's answer for one project and one person.
 type Answer struct {
-	// Project is the project's key.
 	Project string `json:"project"`
 	// Visibility is VisibilityPublic or VisibilityPrivate: *Client answers ErrUnknownVisibility
 	// for any other, and never an Answer.
@@ -407,19 +382,14 @@ const (
 	VisibilityPrivate = "private"
 )
 
-// Private reports whether the project is private.
 func (a Answer) Private() bool { return a.Visibility == VisibilityPrivate }
 
 // Public reports whether the project is public. A project is public only when Dispatch says so:
 // a caller reads no other visibility, an empty one included, as public.
 func (a Answer) Public() bool { return a.Visibility == VisibilityPublic }
 
-// Access is every question a broker reader asks Dispatch; *Client answers all three.
 type Access interface {
-	// Access is Dispatch's answer for project and person; ErrProjectNotFound for a project it
-	// does not hold.
 	Access(ctx context.Context, project, person string) (Answer, error)
-	// MemberKind is the person's member kind.
 	MemberKind(ctx context.Context, person string) (string, error)
 	// States answers one Answer per key, for the caller that must resolve every answer before it
 	// opens a transaction: Missing for a project Dispatch does not hold. Each answer was asked
@@ -452,9 +422,6 @@ type Client struct {
 	// test's signal that the read waits on that call rather than making its own.
 	joined func()
 
-	// kept, when set (Keep), is what the client keeps of Dispatch's answers in the broker's
-	// database and how it answers from them while Dispatch cannot be asked; nil for a client that
-	// keeps nothing.
 	kept *keeping
 }
 
@@ -503,7 +470,6 @@ func Fresh(ctx context.Context) context.Context {
 	return context.WithValue(ctx, freshKey{}, true)
 }
 
-// fresh reports whether ctx is one Fresh made, or derived from one.
 func fresh(ctx context.Context) bool {
 	marked, _ := ctx.Value(freshKey{}).(bool)
 	return marked
@@ -516,13 +482,10 @@ func fresh(ctx context.Context) bool {
 // method, so an Access that hands the context on, a wrapper included, keeps the rule.
 type askedNowKey struct{}
 
-// AskedNow is ctx for a member-kind read that is asked of Dispatch itself whenever the cache
-// holds no young answer (askedNowKey).
 func AskedNow(ctx context.Context) context.Context {
 	return context.WithValue(ctx, askedNowKey{}, true)
 }
 
-// isAskedNow reports whether ctx is one AskedNow or Fresh made, or derived from one.
 func isAskedNow(ctx context.Context) bool {
 	marked, _ := ctx.Value(askedNowKey{}).(bool)
 	return marked || fresh(ctx)
@@ -648,8 +611,6 @@ func (c *Client) keepAnswer(key accessKey, answer cachedAnswer) {
 	}
 }
 
-// sweepLocked drops every answer older than CacheTTL and every failure older than failureTTL. c.mu
-// is held.
 func (c *Client) sweepLocked() {
 	now := c.now()
 	for key, cached := range c.answers {
@@ -763,8 +724,6 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 	return oldest, nil
 }
 
-// maxRecheckPasses bounds how many times Visible and States go over a list for answers that aged
-// out while it was read.
 const maxRecheckPasses = 3
 
 // Stale reports whether an answer to a question asked at asked is too old for a decision to rest
@@ -783,8 +742,6 @@ func Stale(a Access, asked time.Time) bool {
 	return now.Sub(asked) >= CacheTTL
 }
 
-// Oldest is the earlier of two ask times, a zero one standing for none: the age of a decision
-// resting on both answers.
 func Oldest(a, b time.Time) time.Time {
 	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
 		return b

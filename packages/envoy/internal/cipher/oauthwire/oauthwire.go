@@ -215,9 +215,6 @@ const (
 	// block, of kind dpop, binds Dispatch's public host, and the variable the command finds the
 	// placeholder in.
 	AirlockResultsName = "DISPATCH_RESULTS_TOKEN"
-	// AirlockResultsWord is the results capability's word (requests.MintedKind.Word): a result
-	// grant's placeholder opens with placeholder.MintedPrefix of it, and the id it is named by on
-	// the wire and in the proxy's lines is it, a colon and the grant's uuid.
 	AirlockResultsWord = "result"
 	// ExtraGrantID is the placeholder answer's field naming the grant: its kind's word, a colon
 	// and its uuid.
@@ -247,7 +244,6 @@ type AirlockRelease struct {
 	Names map[string]AirlockName `json:"names"`
 }
 
-// AirlockName is one name the airlock holds back.
 type AirlockName struct {
 	// What the command's environment variable of that name holds: the released shape of the
 	// secret with a placeholder wherever its value would be.
@@ -346,7 +342,6 @@ const (
 // tokens (ciphertoken's shapeOf) and the clients and page that ask for them hold one list.
 var ConsentableScopes = contracts.DispatchSignInScopes
 
-// Consentable reports whether word is one of ConsentableScopes.
 func Consentable(word string) bool {
 	return slices.Contains(ConsentableScopes, word)
 }
@@ -365,11 +360,6 @@ func ConsentedPrincipal(person, signIn string) string {
 	return "consented:" + person + ":" + signIn
 }
 
-// DeviceScope reads raw, the scope parameter of a device login as it was sent: exactly one word,
-// Scope (a machine login) or ScopeDispatch (a Dispatch sign-in), answered with true. Anything
-// else, no word, several words or another word, answers "" and false. It is the one reading of a
-// device login's scope: the broker's device route and its edge, the device route's preflight, and
-// the decision of a stored device authorization all read a scope through it.
 func DeviceScope(raw string) (string, bool) {
 	words := strings.Fields(raw)
 	if len(words) != 1 || (words[0] != Scope && words[0] != ScopeDispatch) {
@@ -544,7 +534,6 @@ func ParseCIRun(run CIRun) (Run, error) {
 	return read, nil
 }
 
-// isCommit reports whether text is a commit as a run names it: 40 lowercase hex digits.
 func isCommit(text string) bool {
 	if len(text) != 40 {
 		return false
@@ -557,8 +546,6 @@ func isCommit(text string) bool {
 	return true
 }
 
-// positiveDecimal is text read as a positive decimal number with no sign and no leading zero,
-// and whether it is one that a signed 64-bit integer holds.
 func positiveDecimal(text string) (int64, bool) {
 	if text == "" || text[0] < '1' || text[0] > '9' {
 		return 0, false
@@ -677,8 +664,6 @@ func ValidProjects(projects []string) error {
 	return nil
 }
 
-// JoinProjects is a list in its stored and wire spelling: the keys separated by one space, and
-// the empty string for none. ParseProjects reads it back to the same list.
 func JoinProjects(projects []string) string { return strings.Join(projects, " ") }
 
 // NotHeldUntilPassed is Introspection.NotHeldUntil for a person whose not-held answer the broker's

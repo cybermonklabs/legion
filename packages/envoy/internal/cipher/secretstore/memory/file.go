@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// file is the shape of the memory secrets file BROKER_MEMORY_SECRETS_FILE names:
-// {"secrets": [Secret, ...]}.
 type file struct {
 	Secrets []fileSecret `json:"secrets"`
 }
@@ -35,7 +33,6 @@ type fileSecret struct {
 // secret value reaches an error message, local development included.
 func Open(path string) (*Store, error) { return openShown(path, path) }
 
-// openShown is Open of path whose errors, then and on each later read, name the file as shown.
 func openShown(path, shown string) (*Store, error) {
 	data, err := readFile(path, shown)
 	if err != nil {
@@ -88,7 +85,6 @@ func fileFailure(op, shown string, err error) error {
 	return fmt.Errorf("%s %s: %w", op, shown, redact.File(err))
 }
 
-// parseFile reads data as a memory secrets file, whose errors name the file as shown.
 func parseFile(shown string, data []byte) ([]Secret, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

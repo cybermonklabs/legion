@@ -45,8 +45,6 @@ func thumbprintOf(jwk jose.JSONWebKey) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sum), nil
 }
 
-// sign signs c over method, url and now, filling in jti/iat/htm/htu; the caller has already set
-// c's eid or lid.
 func sign(key *ecdsa.PrivateKey, method, url string, now time.Time, c claims) (string, error) {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
 		EmbedJWK:     true,

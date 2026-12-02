@@ -68,12 +68,6 @@ func (s *server) deviceAuthorization(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// deviceLoginCanOpen reports whether form is a device authorization the provider can open a login
-// for: the device login's own client, and a person's machine login that passes
-// machine.Service.CheckPersonLogin, the device login's own checks short of the jti, none of which
-// reads the database. What its answer spends is deviceAuthorization's.
-// A Dispatch sign-in takes the same preflight with its dispatch scope, read by the device route's
-// own rule (machine.DeviceScope).
 func (s *server) deviceLoginCanOpen(form url.Values) bool {
 	if form.Get("client_id") != oauthwire.ClientID {
 		return false
@@ -85,9 +79,6 @@ func (s *server) deviceLoginCanOpen(form url.Values) bool {
 	return s.deps.MachineLogin.CheckPersonLogin(form.Get("request"), form.Get("dpop_jkt"), scope, time.Now()) == nil
 }
 
-// spendDeviceLoginBucket spends one request of the bucket of the person form's request object
-// names, which Deps.DeviceLogin has verified (deviceLoginKey), and is a RATE_LIMITED refusal when
-// that bucket is empty.
 func (s *server) spendDeviceLoginBucket(r *http.Request, form url.Values) error {
 	obj, err := record.VerifyRequestObject(form.Get("request"), s.deps.MachineLogin.Audience, s.deps.MachineLogin.Skew, time.Now())
 	if err != nil {
@@ -135,8 +126,6 @@ func deviceLoginRefusal(err error) error {
 	}
 }
 
-// rateLimitedRefusal is a device login's 429 RATE_LIMITED refusal from a bucket refilling one
-// request every every.
 func rateLimitedRefusal(every time.Duration) *oauth.Refusal {
 	return &oauth.Refusal{
 		Status: http.StatusTooManyRequests, Code: "RATE_LIMITED",
@@ -189,10 +178,6 @@ func readOAuthForm(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// atPublicURL is r as if it had reached Deps.PublicURL directly, which is BROKER_PUBLIC_URL, or
-// BROKER_EDGE_URL on the edge listener (RegisterEdge): its URL's scheme and host and its Host are
-// that URL's, it carries TLS state exactly when that URL is https, and it has no
-// X-Forwarded-Proto or X-Forwarded-Host.
 func (s *server) atPublicURL(r *http.Request) *http.Request {
 	public, err := url.Parse(s.deps.PublicURL)
 	if err != nil {

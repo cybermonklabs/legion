@@ -94,9 +94,6 @@ func why(h string) string {
 	return noDNSName
 }
 
-// shapeReason names why proxyrules.HostShapeOK refuses h, written in lower case and holding no
-// scheme and no IP address (why), or "" for a refusal no rule here names, which why gives as no
-// DNS name.
 func shapeReason(h string) string {
 	switch {
 	case h == "":
@@ -124,9 +121,6 @@ func shapeReason(h string) string {
 	return ""
 }
 
-// labelReason is why one label, in lower case, breaks proxyrules.HostShapeOK's label rule, or "" for
-// one that keeps it. The first character outside a-z, 0-9 and a hyphen decides the reason, which
-// names that character's kind and never the character.
 func labelReason(label string) string {
 	if label == "" {
 		return "has an empty label, from a leading or doubled dot, so no request names it and the host binds nothing"
@@ -182,7 +176,6 @@ func beyondShape(h string) string {
 	return ""
 }
 
-// numberReason is the refusal of a host whose last label is a number, and of a wildcard over one.
 func numberReason(wildcard bool) string {
 	if wildcard {
 		return "is a wildcard whose last label is a number, which no host name has, so airlock.HostBound would match it against addresses by their text"
@@ -242,7 +235,6 @@ func resolverReads(name string) bool {
 	return nonNumeric
 }
 
-// isASCII reports whether s holds only ASCII bytes.
 func isASCII(s string) bool {
 	for i := range len(s) {
 		if s[i] >= 0x80 {
@@ -252,8 +244,6 @@ func isASCII(s string) bool {
 	return true
 }
 
-// ipLiteral is the address h writes in any spelling netip or the proxy reads one in: with a port,
-// in brackets, after a trailing dot, with a zone, or IPv4-mapped.
 func ipLiteral(h string) (netip.Addr, bool) {
 	s := h
 	if host, _, err := net.SplitHostPort(s); err == nil {
@@ -290,10 +280,6 @@ func ipHostRefusal(h string, addr netip.Addr) string {
 	return written + "this spelling is no CONNECT's host, since the proxy reads the address a CONNECT names in its canonical form, so it binds nothing and a CONNECT to the address is tunnelled unread: the entry carries no secret there" + rename
 }
 
-// canonicalForm is the spelling of h the grammar reads, when h is that host written another way:
-// with one trailing dot, or as a Unicode name the IDNA lookup profile converts to its punycode,
-// in lower case either way; "" when there is no such spelling. It names only a host the grammar
-// reads, so the only text of h it can repeat is a host name's letters, digits, hyphens and dots.
 func canonicalForm(h string) string {
 	prefix, name := "", h
 	if rest, ok := strings.CutPrefix(h, "*."); ok {

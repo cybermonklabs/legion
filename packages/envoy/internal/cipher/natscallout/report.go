@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// logInterval is the least time between two log lines of one kind while the replica runs: the
-// first event after a quiet interval is logged at the reporter's next tick, and those that follow
-// it inside the interval are counted and wait for the next line. A closing replica's last line
-// comes whenever Close does (report's final).
 const logInterval = time.Minute
 
 // tally counts events by key between two log lines, and keeps the detail of each key's first. It
@@ -26,8 +22,6 @@ type tally struct {
 	logged time.Time
 }
 
-// add counts one event under key, and keeps detail's string when it is key's first since the last
-// line; detail is called only then.
 func (t *tally) add(key string, detail func() string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -38,8 +32,6 @@ func (t *tally) add(key string, detail func() string) {
 	t.counts[key]++
 }
 
-// addCount counts n events under key, and keeps detail as key's first when key has none kept since
-// the last line and detail is not empty.
 func (t *tally) addCount(key string, n int64, detail string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -56,9 +48,6 @@ func (t *tally) init() {
 	}
 }
 
-// take returns the counts since the last line and each key's first detail, and starts the next,
-// when any are counted and logInterval has passed since the last line, or final is set; otherwise
-// nothing.
 func (t *tally) take(final bool) (map[string]int64, map[string]string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -98,7 +87,6 @@ func (s *Service) reportWhileRunning() {
 	}
 }
 
-// report writes what each tally holds, when its interval allows or final is set.
 func (s *Service) report(final bool) {
 	if counts, first, ok := s.answer.dropped.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: dropped authorization requests unanswered; the hub refuses each client at its authorization timeout",
@@ -108,8 +96,6 @@ func (s *Service) report(final bool) {
 		level := slog.LevelWarn
 		message := "natscallout: refused NATS connections"
 		if counts[labelUnsealed] > 0 {
-			// A request in the clear means the hub's callout lost its curve key and every token
-			// and proof is crossing the wire unencrypted: said loudly.
 			level = slog.LevelError
 			message = "natscallout: refused NATS connections, among them requests that arrived in the clear: the hub's auth_callout names no xkey, so every token and proof crosses the wire unencrypted"
 		}
@@ -120,8 +106,6 @@ func (s *Service) report(final bool) {
 	}
 }
 
-// countFields is a tally's counts as log fields: their total, then, in the keys' order, each key's
-// count and its first event's detail (key_first) when one was kept.
 func countFields(counts map[string]int64, first map[string]string) []any {
 	keys := make([]string, 0, len(counts))
 	total := int64(0)

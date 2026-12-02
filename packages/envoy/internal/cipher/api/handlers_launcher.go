@@ -18,7 +18,6 @@ func launcherLoginKey(obj record.RequestObject) string {
 	return "person:" + record.CanonicalLogin(obj.LoginHint)
 }
 
-// tokenLoginBody is POST /v1/launcher-credentials/token's exact shape.
 type tokenLoginBody struct {
 	// The service's projected Kubernetes ServiceAccount token, whose audience is one the broker
 	// takes (BROKER_K8S_OIDC_AUDIENCE lists it) and whose account BROKER_SERVICE_LOGINS names.
@@ -28,7 +27,6 @@ type tokenLoginBody struct {
 	Request string `json:"request"`
 }
 
-// tokenLoginResponse is POST /v1/launcher-credentials/token's answer.
 type tokenLoginResponse struct {
 	// The launcher credential's id, which every launcher proof the key signs names.
 	CredentialID string `json:"credential_id"`

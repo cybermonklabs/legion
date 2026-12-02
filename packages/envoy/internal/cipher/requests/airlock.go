@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/requests/airlock.go
-// airlock.go is the placeholder side of the airlock: the strings a release hands a session in
-// place of a secret the rules file names, the table those strings live in
-// (airlock_placeholders, migration 0029), the shape each type of secret is released in once its
-// values are taken out of it, and the two reads the broker's proxy port makes — one per
-// connection (AirlockConnection) and one per grant per pod (AirlockValues). The proxy itself,
-// which decides and rewrites each request, is internal/cipher/proxyrules.
 package requests
 
 import (
@@ -170,7 +163,6 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 // (deleteSpentPlaceholders), and AirlockConnection answers it among the name's slots.
 func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
 	if _, _, minted := m.mintedKindOfGrant(grantID); minted {
-		// A minted grant holds its kind's one slot, and no exchange is ever made for it.
 		return "", ErrGrantNotLive
 	}
 	if !strings.HasPrefix(slot, SlotAzureAccessPrefix) {
@@ -194,18 +186,12 @@ func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, name, s
 	return placeholder, nil
 }
 
-// deleteSpentPlaceholders deletes the placeholders of every grant that is revoked or has expired,
-// answering how many rows went. The sweeper calls it each tick; see its comment for why a grant's
-// rows may go the moment the grant ends.
 func (m *Machine) deleteSpentPlaceholders(ctx context.Context) (int64, error) {
 	tag, err := m.Store.Pool.Exec(ctx, `delete from airlock_placeholders p using grants g
 		where g.id = p.grant_id and (g.revoked_at is not null or (g.expires_at is not null and g.expires_at <= now()))`)
 	return tag.RowsAffected(), err
 }
 
-// AirlockRelease is how a release tells a session to reach the values it did not hand over: the
-// proxy that holds them, the roots to trust it by, the password every connection to it opens
-// with, and each name the airlock holds back.
 type AirlockRelease struct {
 	ProxyURL string
 	// CACertificate is every root the session trusts the proxy by, PEM blocks one after the
@@ -300,7 +286,6 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 	return split, nil
 }
 
-// valueSplit is the split of a value that is one string: the value slot, holding the whole of it.
 func valueSplit(value string) airlockSplit {
 	return airlockSplit{
 		values: map[string]string{SlotValue: value},
@@ -308,10 +293,6 @@ func valueSplit(value string) airlockSplit {
 	}
 }
 
-// objectSplit is the split of a JSON object whose fields hold the secrets: required names every
-// field that must be a string, optional every field that is one when it is there, each against
-// the slot that stands for it. Each such field's own string is what its slot holds, and every
-// other field of the object is released as it was.
 func objectSplit(value string, required, optional map[string]string) (airlockSplit, error) {
 	doc, err := jsonObject(value)
 	if err != nil {
@@ -371,8 +352,6 @@ func azureLoginSplit(value string) (airlockSplit, error) {
 	return split, nil
 }
 
-// azureIDOf is one id field of an azure-login document. The refusal names the field and never
-// what the document holds there.
 func azureIDOf(doc map[string]json.RawMessage, field string) (string, error) {
 	id, ok := jsonString(doc[field])
 	if !ok || id == "" {
@@ -381,11 +360,6 @@ func azureIDOf(doc map[string]json.RawMessage, field string) (string, error) {
 	return id, nil
 }
 
-// githubAppSplit is the split of a github-app secret's minted installations: one slot per
-// installation, holding that installation's own token, and a shape with each token replaced by
-// the placeholder of its owner's slot, every other field of the document and of
-// each installation as the minter wrote it. The slot lower-cases the owner (GitHubSlot), where the
-// document keeps the key GitHub answered with.
 func githubAppSplit(value string) (airlockSplit, error) {
 	doc, err := jsonObject(value)
 	if err != nil {
@@ -435,8 +409,6 @@ func jsonObject(value string) (map[string]json.RawMessage, error) {
 	return doc, nil
 }
 
-// jsonString reads a field that must be a JSON string, answering false for a field that is
-// missing or is anything else.
 func jsonString(raw json.RawMessage) (string, bool) {
 	var s string
 	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
@@ -557,8 +529,6 @@ type AirlockConnection struct {
 	Operator string
 }
 
-// AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
-// the type that says what those slots are.
 type AirlockGrantName struct {
 	Slots map[string]string // slot -> placeholder
 	Type  string            // the policy type: "", "github-app", "google-login", "azure-login"
@@ -658,7 +628,6 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	return conn, nil
 }
 
-// withheldOf is every name the operator of enrollment enrollmentID withheld from it.
 func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string, error) {
 	rows, err := m.Store.Pool.Query(ctx, `select name from withheld_secrets where enrollment_id=$1`, enrollmentID)
 	if err != nil {
@@ -667,11 +636,6 @@ func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// proxyNamesOf is the names a connection of grant grantID may carry, from held, its placeholders
-// by name and slot: each of them, less the names the enrollment's operator withheld when nobody
-// decided the grant (decidedBy empty), read as policy.Set.Withholds reads them, and each with the
-// type the policy snapshot in memory gives it. It applies the project rule to what is left
-// (airlockProjectRule), which ends the grant for good when a name breaks it.
 func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
 	set := m.Policy.Get()
 	requester := policy.Requester{Withheld: withheld}
@@ -735,7 +699,6 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		return nil, err
 	}
 	defer rows.Close()
-	// One row per placeholder, a grant's rows together since they are in grant id order.
 	type liveGrant struct {
 		conn              AirlockConnection
 		reason, decidedBy string
@@ -826,10 +789,6 @@ func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (
 	return grantID, err
 }
 
-// airlockProjectRule is AirlockConnection's project rule over names, the airlock names a
-// connection may carry: a name tagged with a private project the credential no longer names, or
-// with a project Dispatch does not hold, ends the grant for good (projectNotNamed). A grant
-// holding no tagged name asks Dispatch nothing.
 func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr enrollmentRow, names []string, set *policy.Set) error {
 	facts, err := m.projectFacts(ctx, enr, names, set)
 	if err != nil || facts.states == nil {

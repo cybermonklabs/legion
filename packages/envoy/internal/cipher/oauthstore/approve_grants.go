@@ -46,14 +46,10 @@ func (s *Store) CreateApproveGrant(ctx context.Context, grant MintedGrant, crede
 	return grant, nil
 }
 
-// MintedByPlaceholder is the live approve grant whose placeholder hashes to sha256Hex, or
-// ErrMintedGrantNotLive.
 func (g ApproveGrants) MintedByPlaceholder(ctx context.Context, sha256Hex string) (MintedGrant, error) {
 	return g.live(ctx, `a.placeholder_sha256 = $1`, sha256Hex)
 }
 
-// MintedByID is the live approve grant id names, or ErrMintedGrantNotLive, an id that is no uuid
-// included.
 func (g ApproveGrants) MintedByID(ctx context.Context, id string) (MintedGrant, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return MintedGrant{}, ErrMintedGrantNotLive
@@ -61,8 +57,6 @@ func (g ApproveGrants) MintedByID(ctx context.Context, id string) (MintedGrant, 
 	return g.live(ctx, `a.id = $1`, id)
 }
 
-// live reads the one grant where names, if its end is after the database's now() and its sign-in's
-// credential is live.
 func (g ApproveGrants) live(ctx context.Context, where, arg string) (MintedGrant, error) {
 	var grant MintedGrant
 	var extra []byte

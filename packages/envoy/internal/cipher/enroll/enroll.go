@@ -656,8 +656,6 @@ func perPodLogins(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return !legacy, nil
 }
 
-// NewChainVerifier builds the record.ChainVerifier AuthenticateLauncher's issuance-chain
-// re-verification uses, scoped to launcher_credential records.
 func NewChainVerifier(st *store.Store, audience string, skew time.Duration) *record.ChainVerifier {
 	return st.ChainVerifier(record.KindLauncherCredential, audience, skew)
 }
@@ -886,9 +884,6 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if len(in.Projects) == 0 {
 		in.Projects = nil
 	}
-	// The list's own shape is refused before Dispatch is asked anything (checkProjectList); then
-	// the person's member kind (checkMember), and then the list against that person
-	// (checkProjects).
 	if err := checkProjectList(in); err != nil {
 		return Enrollment{}, err
 	}
@@ -958,10 +953,6 @@ func (s *Service) checkMember(ctx context.Context, cred Credential, in Enrollmen
 	return nil
 }
 
-// checkProjectList is Create's rule for the shape of the list a session names, which asks Dispatch
-// nothing and so runs before any question: the list must be a credential's list
-// (ErrProjectsInvalid), and only an enrollment acting for a person names one
-// (ErrProjectsNeedAPerson).
 func checkProjectList(in Enrollment) error {
 	if err := oauthwire.ValidProjects(in.Projects); err != nil {
 		return fmt.Errorf("%w: %v", ErrProjectsInvalid, err)
@@ -1300,12 +1291,6 @@ func (s *Service) ownerKey(cred Credential, in Enrollment) *string {
 const holdsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()))
 				or exists (select 1 from requests r where r.enrollment_id=e.id and r.state='pending')`
 
-// carriesForItsSession is "the carry left something on enrollment e for its session": it still
-// holds a live grant or a pending request (holdsForItsSession) and no end has revoked them — it
-// is live, or it is dormant, which is the end of a box that left what it held standing
-// (endEnrollment). adopt reads it twice in one statement: as the first part of its predecessor
-// rule, and as the flag saying whether that predecessor's grants and requests move beside its
-// withheld names.
 const carriesForItsSession = `(e.revoked_at is null or e.dormant_since is not null) and (` + holdsForItsSession + `)`
 
 // adopt moves what every predecessor of this enrollment's session name holds to the enrollment
@@ -1447,13 +1432,6 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 			return err
 		}
 	}
-	// The spellings the session rule matches. carries is the pair a grant follows: the
-	// enrollment's own and, for a pod, each paired account's launched by the same login
-	// (exchange.LaunchedBy). legacy is a pod's account alone, its own and each paired account's, as
-	// an older broker wrote a row a login of the same account enrolled, and launcher is that
-	// login's account. A null array matches no row: an enrollment that carries nothing sends no
-	// carries, and legacy and launcher are nil off a pod, where the legacy arm of ofThisSession
-	// matches nothing.
 	var carries, legacy []string
 	var launcher *string
 	if in.carry != nil {
@@ -1498,15 +1476,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	type predecessor struct {
 		ID      uuid.UUID
 		Dormant bool
-		// Session is the session rule: the row is of this enrollment's session under a spelling
-		// ofThisSession matches, its own account's or a paired account's. False is a row the claim
-		// rule alone found, a dormant enrollment of the same claim, which gives up its grants and
-		// requests and keeps its withheld names.
 		Session bool
-		// Carries is the session rule's first part: the carry left a live grant or a pending
-		// request on this row, so its grants and requests move beside its withheld names. False on
-		// a session-rule row is one matched by the withheld clause alone, which gives up its names
-		// and keeps the rest.
 		Carries bool
 	}
 	predecessors, err := pgx.CollectRows(rows, pgx.RowToStructByPos[predecessor])
@@ -1583,9 +1553,6 @@ func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, 
 	return movedGrants.RowsAffected(), movedRequests.RowsAffected(), nil
 }
 
-// auditAdoption writes the enrollment.adopted row on enrollment to: the predecessor it took from,
-// whether that predecessor was dormant, the rule it moved by (session or claim) and how many
-// grants, requests and withheld names moved.
 func auditAdoption(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, dormant bool, rule string, grants, requests, withheld int64) error {
 	_, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail) values ('enrollment.adopted',$1,$2,
 		jsonb_build_object('from',$3::uuid,'to',$1::uuid,'dormant',$4::boolean,'rule',$8::text,
@@ -1657,21 +1624,9 @@ const (
 	// (packages/daemon/internal/supervise/secrets.go, RevokeEnrollment). A box is replaced far
 	// more often than the session it runs, so none of these says the session is over.
 	endMayCarry endMode = iota
-	// endTerminal revokes the grants and cancels the pending requests, as every end did before
-	// the carry. These are the ends that mean every secret this enrollment reached: a
-	// machine-login revoke (endCredential, reached from RevokeCredential, RevokeOwnCredential and
-	// RevokeReusedCredential), a person's revoke of their sign-in on a box (RevokePersonSignIn,
-	// which ends that sign-in's credential the same way), and the carry sweep itself
-	// (EndCarried), which is the end a dormant enrollment is waiting for. An operator's or an
-	// approver's revoke of a grant is terminal too and never reaches here: it revokes the grant
-	// itself (requests.Machine).
 	endTerminal
 )
 
-// endedEnrollment is what one end did to what its enrollment held: how many live grants it
-// revoked, how many pending requests it cancelled, and whether it left both where they were
-// instead, the enrollment dormant, or handed both to a live pod of its claim (HandedTo, the id of
-// that pod's enrollment).
 type endedEnrollment struct {
 	GrantsRevoked     int64
 	RequestsCancelled int
@@ -1855,7 +1810,6 @@ func endLapsed(ctx context.Context, tx pgx.Tx, id string) (endedEnrollment, erro
 	return endEnrollment(ctx, tx, id, "broker", "enrollment.expired", "its lease lapsed", endMayCarry)
 }
 
-// LapsedEnrollment is one enrollment EndLapsed ended.
 type LapsedEnrollment struct {
 	ID                string
 	Kind              string
@@ -1873,7 +1827,6 @@ type LapsedEnrollment struct {
 	HandedTo string
 }
 
-// lapsedBatch is how many lapsed enrollments EndLapsed ends in one transaction.
 const lapsedBatch = 100
 
 // EndLapsed ends every enrollment whose lease has lapsed and that nothing has ended yet: a pod that
@@ -1938,7 +1891,6 @@ func (s *Service) endLapsedBatch(ctx context.Context) ([]LapsedEnrollment, error
 	return batch, nil
 }
 
-// DormantEnrollment is one dormant enrollment EndCarried ended for good.
 type DormantEnrollment struct {
 	ID                string
 	Kind              string
@@ -1950,7 +1902,6 @@ type DormantEnrollment struct {
 	RequestsCancelled int
 }
 
-// carriedBatch is how many dormant enrollments EndCarried ends in one transaction.
 const carriedBatch = 100
 
 // EndCarried ends, for good, every dormant enrollment that has been dormant for s.Carry or
@@ -2216,12 +2167,6 @@ func (s *Service) livePersonPodLogin(cred Credential) bool {
 	return owner != "" && owner == *cred.Operator
 }
 
-// PodOperator answers the person that BROKER_POD_OPERATORS maps subject to now, in
-// record.CanonicalLogin's form. It answers "" for no subject and for a subject that the setting
-// does not map. A caller that compares the answer with an operator tests for "" first.
-// liveCredentials compares it with a person only after it refuses an empty person. So an
-// unmapped subject never matches an operator or a person. machine.Service reads it as the person
-// of a token login (ServiceAccount.Person), where "" is no person.
 func (s *Service) PodOperator(subject *string) string {
 	if subject == nil {
 		return ""
@@ -2370,11 +2315,6 @@ func PodService(servicesByAccount map[string]string, enrollers map[string][]stri
 	return bound, true
 }
 
-// ownPod reports whether podAccount, the ServiceAccount a pod runs as, is cred's own login
-// subject: a pod of the login's own account, which is a pod enrolling itself rather than one a
-// launcher enrols. The one comparison, read by podUnderTokenLogin at Create and by Revoke's
-// own-account branch, so no other rule has to tell a pod that enrolled itself from a pod a
-// launcher enrolled.
 func ownPod(cred Credential, podAccount string) bool {
 	return cred.Subject != nil && *cred.Subject == podAccount
 }
@@ -2633,11 +2573,6 @@ func (s *Service) podAccounts(person string) (mine, mapped []string) {
 	return mine, mapped
 }
 
-// liveCredentials is LiveCredentials, every service's login among them only when services is set.
-// It gives the statement two arrays: the subjects that BROKER_POD_OPERATORS maps to person ($3),
-// and every subject that the setting maps ($4) (podAccounts). So one statement holds the whole
-// rule. A credential with no subject matches neither array, and the rule of an unmapped credential
-// decides it.
 func (s *Service) liveCredentials(ctx context.Context, person string, services bool) ([]LiveCredential, error) {
 	person = record.CanonicalLogin(person)
 	if person == "" || person == record.AnyoneApprover {
@@ -2764,15 +2699,10 @@ func (s *Service) RevokeCredential(ctx context.Context, id, person, actor string
 	return s.revokeCredential(ctx, id, person, actor, true)
 }
 
-// RevokeOwnCredential is RevokeCredential for the logins OwnLiveCredentials lists: a service's
-// login is ErrNoCredential, as an unknown id is, and ends nothing. A token login whose subject
-// BROKER_POD_OPERATORS maps is its person's own login and no service's, so this revokes it as
-// RevokeCredential does.
 func (s *Service) RevokeOwnCredential(ctx context.Context, id, person, actor string) error {
 	return s.revokeCredential(ctx, id, person, actor, false)
 }
 
-// revokeCredential is RevokeCredential, a service's login revocable only when services is set.
 func (s *Service) revokeCredential(ctx context.Context, id, person, actor string, services bool) error {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -2923,11 +2853,6 @@ func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor stri
 	return ended, tx.Commit(ctx)
 }
 
-// endSignIn ends sign-in id of person in tx and everything it holds, as RevokePersonSignIn
-// describes, writing actor and reason on every row it writes. It answers whether this call
-// ended it (false for a sign-in already revoked, which changes nothing) and how many live access
-// tokens ended with it: those its trades minted, and any other naming the credential it held.
-// An id no sign-in of that person has is store.ErrNoSignIn.
 func endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {
 	thumbprint, ended, err := store.RevokePersonSignInTx(ctx, tx, id, person)
 	if err != nil || thumbprint == "" {
@@ -3026,7 +2951,6 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 	if _, err := tx.Exec(ctx, `update launcher_credentials set revoked_at=now() where id=$1`, id); err != nil {
 		return 0, err
 	}
-	// A device login's tokens name the credential, so its next refresh is refused too.
 	tokens, err := oauthstore.EndCredential(ctx, tx, id)
 	if err != nil {
 		return 0, err

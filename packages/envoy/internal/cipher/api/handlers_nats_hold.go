@@ -30,7 +30,6 @@ import (
 // (envoy-infra hold, through internal/holdrecord) call them, and the auth service reads the hold
 // row they write at every decision while BROKER_NATS_HOLD_READ is true.
 type NATSHold struct {
-	// Pool is the broker's Postgres pool, whose schema holds the hold's tables.
 	Pool *pgxpool.Pool
 	// Schema is the schema the hold's tables are in, which every statement names them by: the one
 	// the broker's migrations ran in, public in a deployment, and a test's own in a test.
@@ -117,7 +116,6 @@ type holdRow struct {
 	Sig string `json:"sig"`
 }
 
-// holdRowAnswer is row as the routes answer it.
 func holdRowAnswer(row natshold.Row) holdRow {
 	return holdRow{
 		Gen: int64(row.Gen), Phase: row.Phase, HoldID: row.HoldID, Reason: row.Reason,
@@ -274,7 +272,6 @@ func (s *server) readNATSHold(w http.ResponseWriter, r *http.Request, _ string) 
 	}
 }
 
-// holdRowLines are row's signed lines (signedrecord.HoldRow).
 func holdRowLines(row natshold.Row) []string {
 	return signedrecord.HoldRow(row.Gen, row.Phase, row.HoldID, row.SignedAt)
 }
@@ -305,7 +302,6 @@ func (s *server) acceptWritten(row natshold.Row) error {
 	return s.holdRowFloor.Accept(row.Gen, row.SignedAt, holdRowLines(row))
 }
 
-// holdMoveBody is PUT /v1/nats-hold's body.
 type holdMoveBody struct {
 	// The gen the row holds, which the move stores one above.
 	ExpectedGen int64 `json:"expected_gen"`
@@ -358,19 +354,12 @@ func (s *server) rowSignedAtAdmitted(gen uint64, signedAt time.Time, log []natsh
 	return nil
 }
 
-// verifiedLogEntry reports whether a key of BROKER_NATS_HOLD_SIGNING_KEYS signed e, the row a log
-// entry carries.
 func (s *server) verifiedLogEntry(e natshold.LogEntry) bool { return s.logEntryVerified(e) == nil }
 
-// logEntryVerified is signedrecord.Verify's answer for e, the row a log entry carries, against
-// BROKER_NATS_HOLD_SIGNING_KEYS: nil when a listed key signed it.
 func (s *server) logEntryVerified(e natshold.LogEntry) error {
 	return signedrecord.Verify(s.deps.NATSHold.Keys, e.Sig, signedrecord.HoldRow(e.Gen, e.Phase, e.HoldID, e.SignedAt))
 }
 
-// latestSigned is the log entry with the latest signing time among those that verify, and false
-// when none does. It verifies the entries from the latest signing time down, so it stops at the
-// first that verifies.
 func (s *server) latestSigned(log []natshold.LogEntry) (natshold.LogEntry, bool) {
 	bySignedAt := slices.Clone(log)
 	slices.SortFunc(bySignedAt, func(a, b natshold.LogEntry) int { return b.SignedAt.Compare(a.SignedAt) })
@@ -457,7 +446,6 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 	writeJSON(w, http.StatusOK, holdRowAnswer(row))
 }
 
-// holdRecordBody is PUT /v1/nats-hold/records' body.
 type holdRecordBody struct {
 	// The hold the record is of, which must be the hold row's.
 	HoldID string `json:"hold_id"`
@@ -474,7 +462,6 @@ type holdRecordBody struct {
 	Sig string `json:"sig"`
 }
 
-// holdRecord is a record as PUT /v1/nats-hold/records answers the one it stored.
 type holdRecord struct {
 	// The hold the record is of.
 	HoldID string `json:"hold_id"`
@@ -550,7 +537,6 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 	})
 }
 
-// holdRecordEntry is one record GET /v1/nats-hold/records lists, of the hold and kind it named.
 type holdRecordEntry struct {
 	// The record's key within its hold and kind.
 	Key string `json:"key"`
@@ -564,7 +550,6 @@ type holdRecordEntry struct {
 	Sig string `json:"sig"`
 }
 
-// holdRecords is GET /v1/nats-hold/records' answer.
 type holdRecords struct {
 	// Every record of the hold and kind the query named, by key; empty when there is none.
 	Records []holdRecordEntry `json:"records"`
@@ -617,10 +602,6 @@ func (s *server) readNATSHoldRecords(w http.ResponseWriter, r *http.Request, _ s
 	writeJSON(w, http.StatusOK, answer)
 }
 
-// errJournalUnknown is a cohort delete on a released row whose hold's done record this broker's
-// floor of that record reads as unknown: gone, where the floor saw it present (a journal a database
-// writer deleted, not one never written), or at a gen below the floor (an older signed version put
-// back).
 var errJournalUnknown = errors.New("the hold's done record is gone, or older than one this broker wrote or served")
 
 // holdJournalKey is the done record's one key (natshold's journalKey, internal/holdrecord's
@@ -695,7 +676,6 @@ func (s *server) deleteNATSHoldCohort(w http.ResponseWriter, r *http.Request, _ 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// holdCutoverBody is PUT /v1/nats-hold/cutover's body.
 type holdCutoverBody struct {
 	// The family: session, dispatch, or daemon/<project key>.
 	Family string `json:"family"`
@@ -727,7 +707,6 @@ type holdCutover struct {
 	Sig string `json:"sig"`
 }
 
-// holdCutoverAnswer is c as the routes answer it.
 func holdCutoverAnswer(c natshold.Cutover) holdCutover {
 	return holdCutover{
 		Family: c.Family, State: c.State, HoldID: c.HoldID, HoldGen: int64(c.HoldGen),
@@ -735,7 +714,6 @@ func holdCutoverAnswer(c natshold.Cutover) holdCutover {
 	}
 }
 
-// holdCutoverFamily reports whether family names a family a hold converts.
 func holdCutoverFamily(family string) bool {
 	switch family {
 	case "session", "dispatch":
@@ -745,8 +723,6 @@ func holdCutoverFamily(family string) bool {
 	return daemon && key != ""
 }
 
-// putNATSHoldCutover writes one family's cutover row while the hold row is held with the body's
-// hold id, once its signature verifies over that row's current gen.
 func (s *server) putNATSHoldCutover(w http.ResponseWriter, r *http.Request, operator string) {
 	var body holdCutoverBody
 	if !readHoldBody(w, r, &body) {
@@ -780,8 +756,6 @@ func (s *server) putNATSHoldCutover(w http.ResponseWriter, r *http.Request, oper
 	writeJSON(w, http.StatusOK, holdCutoverAnswer(stored))
 }
 
-// isSignatureRefusal reports whether err is signedrecord's refusal of a signature or of the
-// fields it covers.
 func isSignatureRefusal(err error) bool {
 	return errors.Is(err, signedrecord.ErrNoSignature) || errors.Is(err, signedrecord.ErrBadSignature) || errors.Is(err, signedrecord.ErrBadField)
 }
@@ -792,7 +766,6 @@ type holdCutovers struct {
 	Families []holdCutover `json:"families"`
 }
 
-// readNATSHoldCutovers lists every family's cutover row.
 func (s *server) readNATSHoldCutovers(w http.ResponseWriter, r *http.Request, _ string) {
 	cutovers, err := s.holdStore().Cutovers(r.Context())
 	if err != nil {

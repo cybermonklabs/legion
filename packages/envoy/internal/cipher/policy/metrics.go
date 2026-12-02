@@ -2,10 +2,7 @@ package policy
 
 import "github.com/sjawhar/envoy/internal/metrics"
 
-// The read label of broker_policy_store_reads_total: what one call the policy made to the store
-// was.
 var (
-	// readList is one Store.List, the whole-namespace listing a Load takes.
 	readList = [2]string{"read", "list"}
 	// readDescribe is one Store.Describe, the single-name read a LoadOne takes.
 	readDescribe = [2]string{"read", "describe"}

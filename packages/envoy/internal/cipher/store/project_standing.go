@@ -32,7 +32,6 @@ import (
 // asked.
 const MaxKeptMissingProjects = 10_000
 
-// keepProjectStandingSQL writes an answer unless the row holds one asked later.
 const keepProjectStandingSQL = `insert into project_standing (person, project, visibility, visible, asked_at) values ($1, $2, nullif($3, ''), $4, $5)
 	on conflict (person, project) do update set visibility = excluded.visibility, visible = excluded.visible, asked_at = excluded.asked_at
 	where project_standing.asked_at < excluded.asked_at`
@@ -82,11 +81,8 @@ func (s *Store) KeepProjectStanding(ctx context.Context, person, project string,
 	})
 }
 
-// keepMissingProjectLock names the transaction lock every write of an answer that Dispatch holds no
-// such project takes first (KeepProjectStanding).
 const keepMissingProjectLock = "project-standing:missing"
 
-// ProjectStanding is one answer of Dispatch's project route as the broker keeps it.
 type ProjectStanding struct {
 	// Visibility is "public" or "private" as Dispatch answered it, or "" for an answer that
 	// Dispatch holds no such project.

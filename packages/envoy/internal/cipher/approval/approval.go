@@ -46,7 +46,6 @@ const (
 	// provider and its callback, so no row is written for a visitor who never signs in and any
 	// broker replica can finish any sign-in.
 	signInCookie = "__Host-broker-signin"
-	// signInMaxAge is how long a sign-in in progress may take at the provider.
 	signInMaxAge = 10 * time.Minute
 	// secretBytes is the length of a session secret, and of a sign-in's state and nonce.
 	secretBytes = 32
@@ -75,7 +74,6 @@ func mustRead(name string) []byte {
 // beside the page it configures, because config reads the broker's caller table from
 // internal/cipher/api, whose route rows name this package's methods.
 type SignIn struct {
-	// Issuer is the provider's issuer URL, whose discovery document the sign-in reads.
 	Issuer string
 	// ClientID is the broker's client at Issuer.
 	ClientID string
@@ -88,10 +86,7 @@ type SignIn struct {
 	SessionLifetime time.Duration
 }
 
-// Config is what the page is built from.
 type Config struct {
-	// SignIn is the broker's own OpenID Connect client (BROKER_SIGNIN_*), which config.Load
-	// requires, so a page is never built without one.
 	SignIn SignIn
 	// PublicURL is BROKER_PUBLIC_URL as the broker resolved it: the one origin every POST must
 	// come from, and the base of the sign-in's redirect URI, <PublicURL>/signin/callback.
@@ -132,9 +127,6 @@ type Page struct {
 	signIn *oidc.CodeFlow
 }
 
-// New builds the page from cfg, refusing a public URL that is not an absolute http(s) URL. It
-// reads nothing: the sign-in's code flow reads the provider's discovery document when the first
-// sign-in needs it.
 func New(cfg Config) (*Page, error) {
 	u, err := url.Parse(cfg.PublicURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
@@ -153,9 +145,6 @@ func New(cfg Config) (*Page, error) {
 	}, nil
 }
 
-// pageClock is Config.Clock, or the wall clock when it is nil: what the page bounds its
-// member-kind read on (mayShowRecords, restrictedDecider). The sign-in takes Config.Clock in New,
-// and keeps the wall clock of its own when it is nil.
 func (p *Page) pageClock() clock.Clock {
 	if p.cfg.Clock == nil {
 		return clock.Real()
@@ -176,7 +165,6 @@ func originOf(u *url.URL) string {
 	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
-// Session is the live broker sign-in a request's session cookie names; the zero Session is none.
 type Session struct {
 	// Login is the signed-in person's canonical login, the lowercased email of their account.
 	Login string
@@ -206,8 +194,6 @@ func (p *Page) Authenticate(w http.ResponseWriter, r *http.Request) (Session, bo
 	return Session{Login: login, secret: secret}, true
 }
 
-// sessionSecret is the session secret r's session cookie carries, when it carries one of the
-// right shape.
 func sessionSecret(r *http.Request) ([]byte, bool) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
@@ -238,14 +224,12 @@ func clearCookie(w http.ResponseWriter, name string) {
 	setCookie(w, name, "", -time.Second)
 }
 
-// randomBytes is secretBytes bytes from crypto/rand.
 func randomBytes() []byte {
 	b := make([]byte, secretBytes)
 	_, _ = rand.Read(b) // crypto/rand.Read never fails.
 	return b
 }
 
-// randomValue is secretBytes random bytes, base64url without padding.
 func randomValue() string {
 	return base64.RawURLEncoding.EncodeToString(randomBytes())
 }
@@ -265,7 +249,6 @@ func (p *Page) sameOrigin(r *http.Request) bool {
 	return false
 }
 
-// refuseOrigin answers a POST sameOrigin refuses, having written nothing.
 func refuseOrigin(w http.ResponseWriter) {
 	writeMessage(w, http.StatusForbidden, codeOriginRefused, say("Refused",
 		"This request did not come from the secrets broker's own page, so nothing was changed."))
@@ -302,25 +285,20 @@ func setHeaders(h http.Header) {
 	h.Set("X-Content-Type-Options", "nosniff")
 }
 
-// redirect answers status with location and no body.
 func redirect(w http.ResponseWriter, status int, location string) {
 	setHeaders(w.Header())
 	w.Header().Set("Location", location)
 	w.WriteHeader(status)
 }
 
-// chrome is what every page's header prints: its title, and, for a signed-in person, their login,
-// the switch-account link to the record the page is about, and a sign-out button returning there.
 type chrome struct {
 	Title string
 	// Login and Record are empty when the page does not know them.
 	Login, Record string
 }
 
-// link is a page's link onward.
 type link struct{ Href, Text string }
 
-// message is a page that says one thing: a refusal, an error, or that the person signed out.
 type message struct {
 	chrome
 	Lines []string
@@ -331,7 +309,6 @@ type message struct {
 	AnswerID string
 }
 
-// say is a message page with title and lines and nothing else.
 func say(title string, lines ...string) message {
 	return message{chrome: chrome{Title: title}, Lines: lines}
 }
@@ -340,7 +317,6 @@ func say(title string, lines ...string) message {
 // (answer.Recorder.NoteCode) as it writes the page: the page is HTML, so the record cannot read a
 // code from its body as it does from the API's.
 const (
-	// A GET /approve/{record} whose id is no record id.
 	codeRecordIDInput = "RECORD_ID_INPUT"
 	// A signed-in person's GET /approve/{record} of a record the broker does not have.
 	codeRecordNotFound = "NOT_FOUND"
@@ -399,7 +375,6 @@ func writeMessage(w http.ResponseWriter, status int, code string, m message) {
 	writePage(w, status, "message.html", m)
 }
 
-// writeUnavailable logs a dependency that could not answer and answers 503 saying so.
 func writeUnavailable(w http.ResponseWriter, op string, err error) {
 	slog.Error("approval page: "+op, "error", err)
 	writeMessage(w, http.StatusServiceUnavailable, "", say("Unavailable",

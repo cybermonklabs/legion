@@ -103,13 +103,8 @@ type GoogleServiceAccount struct {
 	// account a broker with Token Creator on it impersonates.
 	Accounts map[string]string
 
-	// Retry is the policy the generateAccessToken call is retried under, and the process-wide
-	// budget it draws from, as GitHubApp's is; nil makes one attempt. The broker's own
-	// credential's token (Source) is not this minter's call and is not retried here.
 	Retry *Retry
 
-	// own is the application default credentials, found by the first mint that needs them and
-	// kept for the rest (OwnGoogleCredential), when Source is nil.
 	own OwnGoogleCredential
 }
 
@@ -162,9 +157,6 @@ func (c *OwnGoogleCredential) Token() (*oauth2.Token, error) {
 	return token, nil
 }
 
-// ownSource is the broker's own credential for one mint: Source whenever a caller set one, and
-// otherwise the application default credentials (OwnGoogleCredential). Its refusal is
-// ErrMintUpstream.
 func (m *GoogleServiceAccount) ownSource(ctx context.Context) (oauth2.TokenSource, error) {
 	if m.Source != nil {
 		return m.Source, nil
@@ -176,8 +168,6 @@ func (m *GoogleServiceAccount) ownSource(ctx context.Context) (oauth2.TokenSourc
 	return source, nil
 }
 
-// GenerateAccessTokenAnswer is IAM's generateAccessToken answer, which this minter and the group
-// reader both read.
 type GenerateAccessTokenAnswer struct {
 	AccessToken string `json:"accessToken"`
 	// ExpireTime is RFC 3339, as Google's generateAccessToken answers it.

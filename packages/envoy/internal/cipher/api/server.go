@@ -1,5 +1,3 @@
-// Package api is the broker's HTTP surface: routes_table.go lists every route with the
-// authentication it needs, and this file authenticates callers and writes responses.
 package api
 
 import (
@@ -129,7 +127,6 @@ type Deps struct {
 	// builds one, so no broker a deployment runs is without it. A test that wants rates that
 	// never move passes none and pins the two limits above, or takes their defaults.
 	RereadRate *RereadRate
-	// TokenLimit bounds POST /v1/oauth/token per source address; nil means DefaultTokenLimit.
 	TokenLimit *ratelimit.Limit
 	// AccountLimit bounds every route accountAuth authenticates per source address, in one bucket
 	// the whole class shares and spent before the caller's token is verified, and with it the
@@ -211,7 +208,6 @@ type Deps struct {
 	Clock clock.Clock
 }
 
-// pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.
 func (d Deps) pingDatabase(ctx context.Context) error {
 	if d.DatabasePing != nil {
 		return d.DatabasePing(ctx)
@@ -219,7 +215,6 @@ func (d Deps) pingDatabase(ctx context.Context) error {
 	return d.Enroll.Store.Pool.Ping(ctx)
 }
 
-// timers is Clock, or clock.Real() when it names none.
 func (d Deps) timers() clock.Clock {
 	if d.Clock == nil {
 		return clock.Real()
@@ -314,10 +309,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.RereadOverallLimit != nil {
 			rereadOverall = *deps.RereadOverallLimit
 		}
-		// Derived from the shared bucket resolved just above, and only when the caller named no
-		// bucket of its own: a caller that passes one - the rows that drive the per-address
-		// bucket on its own - keeps what it passed, exactly as every other optional dep here is
-		// defaulted rather than overridden.
 		reread := RereadLimitFor(rereadOverall)
 		if deps.RereadLimit != nil {
 			reread = *deps.RereadLimit
@@ -390,7 +381,6 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 		recorder := answer.FromContext(r.Context())
 		who, ok := s.authenticate(w, r, route)
 		if !ok {
-			// A refusal raised in authentication names no caller, none having been established.
 			recorder.NoteCaller(answer.CallerUnauthenticated, "")
 			return
 		}
@@ -533,10 +523,6 @@ func serviceIdentity(account machine.ServiceAccount) string {
 	return account.Service + "@" + account.Host
 }
 
-// refuseWithoutPower writes 403 ACCOUNT_LACKS_POWER and reports true when the listed caller who
-// does not hold needs, the power route declares ("POST /v1/oauth/revoke", the method and the
-// pattern the broker mounted). authenticate calls it for every accountAuth row before the
-// handler runs.
 func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route string) bool {
 	if who.may(needs) {
 		return false
@@ -545,8 +531,6 @@ func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route s
 	return true
 }
 
-// launcherCaller authenticates a launcher proof for authenticate, answering the machine login's
-// credential the proof's key holds: what launcherAuth's and launcherEndAuth's routes take.
 func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	subject, err := s.proofSubject(r)
 	switch {
@@ -607,13 +591,10 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 	return caller{enrollment: subject.EnrollmentID}, true
 }
 
-// refuseHeldLauncher is launcherAuth's hold step: refuseHeld of the person the machine login's
-// credential names as its operator, none for a service's login.
 func (s *server) refuseHeldLauncher(w http.ResponseWriter, r *http.Request, who caller) bool {
 	return s.refuseHeld(w, r, derefOr(who.launcher.Operator, ""))
 }
 
-// refuseHeldProof is sessionAuth's hold step: refuseHeldSession of the session's enrollment.
 func (s *server) refuseHeldProof(w http.ResponseWriter, r *http.Request, who caller) bool {
 	return s.refuseHeldSession(w, r, who.enrollment)
 }
@@ -895,9 +876,6 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	json.NewEncoder(w).Encode(map[string]string{"code": code, "error": msg})
 }
 
-// pageRefusal is the body of a refusal that names the approval page where a person decides the
-// record instead, beside the code and error every refusal carries. On a broker with
-// BROKER_SIGNIN=off, which serves no page, it names none and says why.
 type pageRefusal struct {
 	// The refusal's code.
 	Code string `json:"code"`
@@ -909,9 +887,6 @@ type pageRefusal struct {
 	ApproveURL string `json:"approve_url,omitempty"`
 }
 
-// writePageRefusal is writeError for a refusal naming the record's approval page, approveURL,
-// which its body carries as approve_url (pageRefusal) for a caller to link; an empty approveURL,
-// a broker that serves no page, leaves approve_url out.
 func writePageRefusal(w http.ResponseWriter, status int, code, msg, approveURL string) {
 	writeJSON(w, status, pageRefusal{Code: code, Error: msg, ApproveURL: approveURL})
 }
@@ -946,15 +921,11 @@ func writeInternal(w http.ResponseWriter, op string, err error) {
 	writeError(w, http.StatusInternalServerError, "INTERNAL", op+" failed")
 }
 
-// writeUnavailable logs a dependency that could not answer (logUnavailable) and answers 503 with
-// code naming it (answerUnavailable).
 func writeUnavailable(w http.ResponseWriter, code, op string, err error) {
 	logUnavailable(op, err)
 	answerUnavailable(w, code, op)
 }
 
-// logUnavailable writes the ERROR line of a dependency op could not reach: "broker: <op> failed",
-// with err and any attrs after it.
 func logUnavailable(op string, err error, attrs ...any) {
 	slog.Error("broker: "+op+" failed", append([]any{"error", err}, attrs...)...)
 }
@@ -1065,7 +1036,6 @@ const healthPingTimeout = 2 * time.Second
 type cachedPing struct {
 	ping func(context.Context) error
 	now  func() time.Time
-	// port is the value of the port field the line of a failed ping names (answer.PortEdge).
 	port string
 	// timeout bounds one ping; zero means healthPingTimeout.
 	timeout time.Duration
@@ -1077,9 +1047,6 @@ type cachedPing struct {
 	running chan struct{}
 }
 
-// result is the last ping's result while it is under healthCacheFor old, and otherwise the result
-// of a ping it runs (run) or waits for. A waiter whose request ends first answers its own
-// context's error; the ping goes on, and its result is kept for the next caller.
 func (c *cachedPing) result(ctx context.Context) error {
 	for {
 		c.mu.Lock()
@@ -1188,7 +1155,6 @@ func (s *server) approvalStylesheet(w http.ResponseWriter, r *http.Request) {
 	approval.ServeStylesheet(w, r)
 }
 
-// strPtr is nil for "" and &s otherwise, for an optional wire field that is null rather than "".
 func strPtr(s string) *string {
 	if s == "" {
 		return nil

@@ -194,7 +194,6 @@ type Rig struct {
 	providerOptions []ProviderOption
 }
 
-// Option changes how NewRig wires its broker.
 type Option func(*rigConfig)
 
 type rigConfig struct {
@@ -217,8 +216,6 @@ type rigConfig struct {
 	// edgeDeviceLimit is the edge's bucket every caller of a device authorization shares
 	// (api.Edge.DeviceLimit); nil is api.DefaultEdgeDeviceLimit.
 	edgeDeviceLimit *ratelimit.Limit
-	// edgeDeviceLogin wraps the edge's device login (api.Edge.DeviceLogin); nil is the login as
-	// it is.
 	edgeDeviceLogin func(api.DeviceLoginFunc) api.DeviceLoginFunc
 	// dispatchSignInOff is a broker started with BROKER_DISPATCH_SIGNIN unset; a Rig serves the
 	// Dispatch sign-in by default (WithoutDispatchSignIn).
@@ -239,11 +236,6 @@ const (
 	EdgeWorkspaceDomain = "second.example"
 )
 
-// WithEdge gives the broker its edge, as BROKER_EDGE_LISTEN_ADDR does: api.RegisterEdge on an
-// httptest.Server of its own at Rig.EdgeURL, over the same Deps the Rig's own address serves,
-// sending a person to EdgeMachineLoginURL and refusing a login on SignInDomain or
-// EdgeWorkspaceDomain. The Rig's machine-login service, request machine and launcher credentials'
-// chain each take EdgeURL as their EdgeAudience, as cmd/cipherd wires them.
 func WithEdge() Option {
 	return func(c *rigConfig) { c.edge = true }
 }
@@ -317,10 +309,6 @@ func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() 
 	}
 }
 
-// WithProjectAccess gives the broker's token exchange access as its check of what Dispatch says
-// each person sees and what kind of member they are, as BROKER_PROJECT_ACCESS_URL does; none by
-// default, which is a broker that checks no project. It builds no hold gate: for a broker that
-// holds people too, WithDispatchAccess.
 func WithProjectAccess(access projectaccess.Access) Option {
 	return func(c *rigConfig) { c.projects = access }
 }
@@ -337,8 +325,6 @@ func WithHoldRequiresDeadline() Option {
 	return func(c *rigConfig) { c.holdRequiresDeadline = true }
 }
 
-// WithAccessLifetime makes every access token the broker issues live d, a machine login's and an
-// exchanged one's alike, as BROKER_ACCESS_TOKEN_SECONDS sets it; fifteen minutes by default.
 func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
 }
@@ -411,7 +397,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		policytest.Secret("TEST_SECRET", operator, policy.TierHuman, "test-secret-v1"),
 		policytest.Secret("TEST_AUTO_SECRET", operator, policy.TierAgent, "test-auto-secret-v1"),
 	}
-	// The broker's store: WithSecretStore's, or a memory store holding the two fixtures.
 	var local *memory.Store
 	secretStore, storeName, storeFields := config.secretStore, config.storeName, config.storeFields
 	if secretStore == nil {
@@ -424,8 +409,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// whether that project is private, as main's does (policy.Loader.ProjectChecks).
 	// Its profiles are WithProfiles's file, or none.
 	registry := metrics.New()
-	// The Dispatch client keeps each person answer in this rig's store and counts on its registry,
-	// as main's does, before anything is built on it.
 	if config.projectAccess != nil {
 		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
@@ -530,8 +513,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		})
 	}
 	if config.projects != nil {
-		// WithProjectAccess: the token exchange's own check of projects and member kinds, and no
-		// hold gate.
 		providerOptions = append(providerOptions, func(c *providerConfig) { c.projectAccess = config.projects })
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
@@ -642,24 +623,16 @@ func Identities(t testing.TB) *identity.Registry {
 	return identities.Registry
 }
 
-// ClusterCallers is what the identity registry hands the broker's API for a cluster whose
-// projected tokens issuer signs, held to audience: the kubernetes provider's API verifier, built
-// through identity/boot as cmd/cipherd builds it (BROKER_K8S_OIDC_ISSUER and
-// BROKER_K8S_OIDC_AUDIENCE), so a rig of another package needs no provider package of its own.
 func ClusterCallers(t testing.TB, issuer, audience string) []identity.CallerVerifier {
 	t.Helper()
 	return clusterBoot(t, issuer, audience).Registry.Callers(identity.UseAPI)
 }
 
-// ClusterPods is the same cluster's pod verifier at audience, which an enroll.Service of another
-// package's rig verifies a pod's enrollment token with (Pod).
 func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 	t.Helper()
 	return clusterBoot(t, issuer, audience).Pods
 }
 
-// clusterBoot is the identity registry of a broker told about one cluster, whose projected tokens
-// issuer signs, held to audience.
 func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	t.Helper()
 	b, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
@@ -671,8 +644,6 @@ func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	return b
 }
 
-// identitySettings is every identity provider's settings read from env, as the broker reads them
-// from its environment (identity/boot's Load); a variable env does not name is unset.
 func identitySettings(t testing.TB, env map[string]string) identityboot.Settings {
 	t.Helper()
 	settings, err := identityboot.Load(func(name string) string { return env[name] })
@@ -682,8 +653,6 @@ func identitySettings(t testing.TB, env map[string]string) identityboot.Settings
 	return settings
 }
 
-// ClusterAccount is the Kubernetes service account subject names, as BROKER_API_ACCOUNTS lists
-// one (config.ParseAccount): the key api.Deps.APIAccounts holds a cluster caller under.
 func ClusterAccount(t testing.TB, subject string) identity.Account {
 	t.Helper()
 	account, err := identityboot.ParseAccount("BROKER_API_ACCOUNTS", subject, subject)
@@ -835,24 +804,15 @@ func (r *Rig) Introspect(t *testing.T, token string) oauthwire.Introspection {
 	return read
 }
 
-// NewSession inserts a live session enrollment of operator's, under a launcher credential of its
-// own, straight into the Rig's store (InsertSession), and answers it with its key: a session for a
-// row that needs a session's proof and not the enrollment route that makes one.
 func (r *Rig) NewSession(t *testing.T, operator string) (enrollmentID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	return InsertSession(t, r.Store.Pool, operator)
 }
 
-// Execer is what InsertSession writes through: a *pgxpool.Pool or a *pgx.Conn on a broker's own
-// database.
 type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// InsertSession writes a live session enrollment of operator's, under a launcher credential of its
-// own, through db, and answers it with its key: the one session insert for a row that needs a
-// session's proof, on a Rig (NewSession) or on a real broker binary's database, and not the
-// enrollment route that makes one.
 func InsertSession(t *testing.T, db Execer, operator string) (enrollmentID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	key = NewSigningKey(t)
@@ -940,9 +900,6 @@ func decideMachineLogin(t *testing.T, ui uiCall, approver, code string, approve 
 	return *decided.CredentialID
 }
 
-// Decide decides the pending secret request recordID as Operator on the broker's own approval
-// page, as the operator does: signed in at the Rig's provider, from the record's page
-// (ciphertest.Decide).
 func (r *Rig) Decide(t *testing.T, recordID string, approve bool) {
 	t.Helper()
 	Decide(t, r.URL, r.podIssuer, r.Operator, recordID, approve)

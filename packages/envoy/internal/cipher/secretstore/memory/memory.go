@@ -20,16 +20,13 @@ import (
 // Name is BROKER_SECRETS_STORE's value for the memory store.
 const Name = "memory"
 
-// sourcePrefix opens every source the memory store answers.
 const sourcePrefix = "memory:"
 
 // maxNameLength is the longest full name a memory secret may carry, the longest Secrets Manager
 // gives one, so a name that serves locally is one AWS could hold.
 const maxNameLength = 512
 
-// Secret is one secret the memory store holds, and one entry of its file.
 type Secret struct {
-	// Name is the secret's full name, the prefix included.
 	Name string            `json:"name"`
 	Tags map[string]string `json:"tags"`
 	// Value is its current value; "" is a secret with no value.
@@ -38,12 +35,9 @@ type Secret struct {
 	OffKey bool `json:"off_key,omitempty"`
 	// CreatedAt is when it was created, unset where nobody says.
 	CreatedAt *time.Time `json:"created_at,omitempty"`
-	// DeletedAt, when set, is when it was scheduled for deletion: List leaves it out and Describe
-	// and Read answer ErrNotFound, unless a read asks for deleted secrets.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 }
 
-// Store is the memory store: safe for concurrent use, and, from Open, its file.
 type Store struct {
 	mu      sync.Mutex
 	secrets map[string]Secret
@@ -64,7 +58,6 @@ type Store struct {
 	calls      map[string]int
 }
 
-// New holds secrets.
 func New(secrets ...Secret) *Store {
 	s := &Store{secrets: map[string]Secret{}, version: map[string]uint64{}, next: map[string]error{}, held: map[string]error{}, calls: map[string]int{}}
 	for _, secret := range secrets {
@@ -73,20 +66,14 @@ func New(secrets ...Secret) *Store {
 	return s
 }
 
-// Source is the source the memory store answers for the secret whose full name is id.
 func Source(id string) string { return sourcePrefix + id }
 
-// Put holds secret, or replaces the one of its name; a value of other bytes than the one it
-// replaces gets a new Version.
 func (s *Store) Put(secret Secret) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hold(secret)
 }
 
-// Get answers the secret held at the full name id, with tags of its own, and false for a name the
-// store does not hold: what the last Put held, or an Open store's file as its last call read it.
-// A test that retags a secret reads it here and Puts it back.
 func (s *Store) Get(id string) (Secret, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -95,7 +82,6 @@ func (s *Store) Get(id string) (Secret, bool) {
 	return secret, ok
 }
 
-// Delete removes the secret whose full name is id outright.
 func (s *Store) Delete(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -103,14 +89,12 @@ func (s *Store) Delete(id string) {
 	delete(s.version, id)
 }
 
-// FailNext makes the next call of kind call - "list", "describe" or "read" - answer err.
 func (s *Store) FailNext(call string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.next[call] = err
 }
 
-// Fail makes every later call of kind call answer err, until Fail(call, nil).
 func (s *Store) Fail(call string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -121,8 +105,6 @@ func (s *Store) Fail(call string, err error) {
 	s.held[call] = err
 }
 
-// Calls is how many calls of kind call the store has been asked so far, refused ones included; ""
-// counts every call.
 func (s *Store) Calls(call string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -136,8 +118,6 @@ func (s *Store) Calls(call string) int {
 	return total
 }
 
-// begin counts one call of kind call and answers the error FailNext or Fail set for it, or the
-// followed file's failure, or nil. The caller holds s.mu.
 func (s *Store) begin(call string) error {
 	s.calls[call]++
 	if err, ok := s.next[call]; ok {
@@ -150,8 +130,6 @@ func (s *Store) begin(call string) error {
 	return s.follow()
 }
 
-// hold makes secret the one of its name, numbering its value against the one that name held. The
-// caller holds s.mu, or is building s.
 func (s *Store) hold(secret Secret) {
 	held, had := s.secrets[secret.Name]
 	if _, numbered := s.version[secret.Name]; !had || !numbered || held.Value != secret.Value {
@@ -191,8 +169,6 @@ func (s *Store) listing(id string, opts secretstore.ReadOptions) secretstore.Lis
 	return ls
 }
 
-// List answers every secret whose full name starts with prefix, leaving out one scheduled for
-// deletion unless opts.IncludeDeleted asks for it.
 func (s *Store) List(_ context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -209,8 +185,6 @@ func (s *Store) List(_ context.Context, prefix string, opts secretstore.ReadOpti
 	return listings, nil
 }
 
-// Describe answers the secret whose full name is id, or ErrNotFound for one the store does not
-// hold and, unless opts.IncludeDeleted asks for it, one scheduled for deletion.
 func (s *Store) Describe(_ context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -224,8 +198,6 @@ func (s *Store) Describe(_ context.Context, id string, opts secretstore.ReadOpti
 	return s.listing(id, opts), nil
 }
 
-// Read answers the value of the secret source names: ErrNotFound for a source no memory secret has,
-// one with no value and, unless opts.IncludeDeleted asks for it, one scheduled for deletion.
 func (s *Store) Read(_ context.Context, source string, opts secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -243,10 +215,8 @@ func (s *Store) Read(_ context.Context, source string, opts secretstore.ReadOpti
 	return secret.Value, nil
 }
 
-// errNameRule is ValidName's refusal.
 var errNameRule = errors.New("a memory secret's name is 1 to 512 printable ASCII bytes with no space")
 
-// ValidName refuses a full name of no bytes or more than 512, or with a byte outside 0x21-0x7e.
 func (s *Store) ValidName(id string) error {
 	if len(id) == 0 || len(id) > maxNameLength {
 		return fmt.Errorf("under the prefix it makes a %d-byte name: %w", len(id), errNameRule)
@@ -259,5 +229,4 @@ func (s *Store) ValidName(id string) error {
 	return nil
 }
 
-// ListLag is none: the store answers each write at once.
 func (s *Store) ListLag() time.Duration { return 0 }

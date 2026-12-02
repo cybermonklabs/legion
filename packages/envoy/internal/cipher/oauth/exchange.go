@@ -42,8 +42,6 @@ const tokenTypeAccessToken = oauthwire.SubjectTokenTypeAccessToken
 // oauthwire.FormAsOf, the broker's own four parameters, which the clients that send them read
 // from that same declaration.
 const (
-	// FormSubjectTokenType is the request's subject_token_type, which says which kind of
-	// identity the caller is presenting and so which decision the exchange makes.
 	FormSubjectTokenType = "subject_token_type"
 )
 
@@ -51,7 +49,6 @@ const (
 // from: this provider's access tokens are opaque, so the claims live on the stored session rather
 // than in the token's own bytes.
 const (
-	// ClaimSession is the session the token's writes are recorded as.
 	ClaimSession = "session"
 	// ClaimPerson is the person the session acts for.
 	ClaimPerson = "person"
@@ -241,14 +238,9 @@ type MachineCredential struct {
 	Expires time.Time
 }
 
-// MachineCredentials creates or re-uses the credential cred describes, in the transaction ctx
-// carries, and answers its id.
 type MachineCredentials func(ctx context.Context, cred MachineCredential) (string, error)
 
-// PersonSignIn is one person's sign-in on one machine as the exchange decided it. The broker's
-// wiring turns it into a row; nothing here is the provider's to decide.
 type PersonSignIn struct {
-	// Person is the login the person's own Google identity token names, the token's person.
 	Person string
 	// Thumbprint is the RFC 7638 thumbprint of the box key the request's DPoP proof presented:
 	// the key `agent-secrets login` made at the sign-in and keeps with Google's refresh token,
@@ -623,8 +615,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		// The result grant is written in this transaction.
 		placeholderAnswer, err = p.grantResult(txCtx, request, session)
 	case placeholderTrade:
-		// A person's sign-in alone, on a broker that serves the capability: the grant is written
-		// in this transaction, and the library mints nothing.
 		placeholderAnswer, err = p.grantApprove(txCtx, session, subjectTokenType, credentialID)
 	default:
 		if holder != "" {
@@ -695,15 +685,9 @@ func SessionDispatchScopes(extra map[string]any) (*[]string, error) {
 	return &scopes, nil
 }
 
-// logSessionTaken writes the warning for a session name claimSession took from another principal
-// (taken, "" for none), once the claim has committed: the two ways a principal loses a name it used
-// within the retention. exchangeGrant writes it for each of its answers, the access token and
-// the proxy placeholder of a result grant or of the approve capability, since each claims the
-// name the same way.
 func logSessionTaken(session *oauthstore.ExchangeSession, taken string, fixed bool) {
 	switch {
 	case taken != "" && fixed:
-		// The configuration now fixes the name for an entry.
 		slog.Warn("broker: the token exchange took a session name the configuration fixes from its holder",
 			"session", session.Extra[ClaimSession], "from", taken, "to", session.Principal)
 	case taken != "":
@@ -736,13 +720,8 @@ func (p *Provider) subjectBound(ctx context.Context, request oauth2.Requester, s
 	}
 }
 
-// holderProofRefused is the refusal of a DPoP-Holder header that holds more than one proof, or a
-// proof that does not verify.
 const holderProofRefused = "The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before."
 
-// placeholderReadRefused is the refusal of a trade that asks for the approve capability's proxy
-// placeholder and for the scope read (its verb is the scope): such a trade is narrowed to reading,
-// and a session narrowed to reading approves nothing.
 const placeholderReadRefused = "A trade for the approve capability's proxy placeholder asks for the scope %s, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof."
 
 // signIn is whether a trade of this subject token type mints a person's sign-in credential, which
@@ -977,8 +956,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	return claims.Principal, nil
 }
 
-// cutLayout is how a cut is stored and answered: in UTC, to the microsecond, every digit written
-// (oauthwire.Introspection.AsOf).
 const cutLayout = "2006-01-02T15:04:05.000000Z"
 
 // cutForm is the one form a cut takes on the wire: an RFC 3339 time, a T between its date and its
@@ -987,16 +964,8 @@ const cutLayout = "2006-01-02T15:04:05.000000Z"
 // rather than cut short.
 var cutForm = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
 
-// cutFormRefused is the refusal of a cut in any form but cutForm, or one naming no real time; its
-// verb is the parameter's name.
 const cutFormRefused = "The '%s' parameter is not an RFC 3339 time with at most six fractional digits."
 
-// readCut reads the trade's cut (oauthwire.FormAsOf): the zero time when the form names none.
-// Each refusal is invalid_request naming the parameter: a cut on a trade that does not ask for
-// oauthwire.ScopeRead, a cut in any form but cutForm or naming no real time, the zero time, which
-// decide and every reader of the claim take for no cut (ciphertoken's cutOf refuses it too), and
-// a cut later than the trade's own time, now (the library's time for the request, or the clock's
-// when it set none). A narrowed token reads as of a time that has passed.
 func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 	raw, named := form[oauthwire.FormAsOf]
 	if !named {
@@ -1190,13 +1159,6 @@ func personOf(session *oauthstore.ExchangeSession) string {
 	return person
 }
 
-// heldRefusal is the token endpoint's answer for a credential of person, whose hold the gate
-// (ExchangeConfig.Hold) is asked here and the caller applies once the credential's own checks have
-// passed, by the gate's Verdict: nil for a person the gate serves, for no person and on a broker
-// with no gate; membership_held, naming the person in the gate's words, for hold.Held; and for
-// every kind that decides nothing, a held answer the gate could not keep among them, server_error
-// saying why in fixed words (hold.Verdict.Words), or refusedByDispatch when Dispatch refused the
-// broker's own account. The gate's own error goes to the log alone.
 func (p *Provider) heldRefusal(ctx context.Context, person string) error {
 	if person == "" {
 		return nil
@@ -1469,8 +1431,6 @@ func (p *Provider) approverAccount(ctx context.Context, session *oauthstore.Exch
 	return nil
 }
 
-// recordCredentialCreatedAt writes onto session when the credential behind the token it mints was
-// made, as Unix seconds (ClaimCredentialCreatedAt), and nothing for the zero time.
 func recordCredentialCreatedAt(session *oauthstore.ExchangeSession, createdAt time.Time) {
 	if !createdAt.IsZero() {
 		session.Extra[ClaimCredentialCreatedAt] = createdAt.Unix()
@@ -1780,8 +1740,6 @@ func (p *Provider) personCredential(ctx context.Context, r *http.Request, subjec
 	return id, cred, nil
 }
 
-// launcher is the launcher credential a trade of subjectTokenType mints: none for the broker's own
-// access token and for any type no provider registers.
 func (p *Provider) launcher(subjectTokenType string) identity.Launcher {
 	tt, _, _ := p.exchange.Registry.TokenType(subjectTokenType)
 	return tt.Launcher

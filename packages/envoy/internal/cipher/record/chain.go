@@ -8,14 +8,8 @@ import (
 	"time"
 )
 
-// ErrChainBroken is every reason ChainVerifier.Verify refuses: the record does not exist, its
-// stored body does not reproduce its own id, its embedded request object does not verify, or it
-// does not carry exactly one terminal decision that is an approval by its approver. A caller that
-// only cares "does this still authenticate" collapses every case with errors.Is(err,
-// ErrChainBroken); one that needs the reason keeps the wrapped detail.
 var ErrChainBroken = errors.New("credential request chain does not verify")
 
-// ErrNotApprover is a decision on a record by a login other than the approver the record names.
 var ErrNotApprover = errors.New("only the record's approver may decide it")
 
 // TerminalEvent is one terminal decision event a record carries — approved, denied, expired or
@@ -57,9 +51,6 @@ func TerminalEventNames() []string {
 // chain check each use, by record kind, through these narrow func fields, so this package needs no
 // store access of its own.
 type ChainVerifier struct {
-	// Kind is the kind of record FetchRecord serves (KindAgentSecret or KindLauncherCredential),
-	// which, with the service its request object names, decides who may have approved it
-	// (MayDecide).
 	Kind string
 
 	// Audience and Skew re-verify the embedded request object as VerifyStoredRequestObject reads

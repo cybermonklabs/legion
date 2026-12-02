@@ -26,12 +26,10 @@ import (
 )
 
 const (
-	// tokenLifetime is how long a rendered page's decision forms stay good.
 	tokenLifetime = time.Hour
 	// maxRecords bounds the records one page prints with a button, and so the records one POST
 	// may name and the outcomes one page reports.
 	maxRecords = 100
-	// timeLayout is how the page prints an instant.
 	timeLayout = "2006-01-02 15:04:05 UTC"
 )
 
@@ -99,8 +97,6 @@ type recordView struct {
 	Unanswered string
 }
 
-// unansweredText is what the page says of a request Dispatch could not answer for, after "the
-// secrets broker": in that request's own box and in its outcome line alike.
 const unansweredText = "could not ask Dispatch whether you may see this request, so it shows nothing of it and cannot decide it until Dispatch answers. Try again shortly."
 
 // unansweredView is record id as the page prints it when Dispatch could not say whether the
@@ -116,7 +112,6 @@ func unansweredOutcome(id string) string {
 	return id + ": unavailable: the secrets broker " + unansweredText
 }
 
-// projectRow is one tagged secret of a record as the page prints it.
 type projectRow struct {
 	Secret, Project string
 	Private, Named  bool
@@ -204,11 +199,6 @@ func hostsWords(p requests.RecordProfile) string {
 	return strings.Join(p.Hosts, ", ")
 }
 
-// tokenFields are the hidden fields every decision form carries: the records the page printed with
-// a button, the token binding them to the session, its expiry, and the fingerprint of each
-// profile, and of each stored secret behind a kind, those records ask for as the page printed it
-// (profileDigestFields), which an approval is refused against when the live one is another
-// (profilesMoved).
 type tokenFields struct {
 	Printed  []string
 	Token    string
@@ -229,15 +219,12 @@ func profileDigestFields(d requests.RecordDetail) []string {
 	return fields
 }
 
-// pageView is the record page.
 type pageView struct {
 	chrome
-	// Outcomes are the lines a decision's redirect reports, one per record it decided.
 	Outcomes []string
 	// Records are the record the URL names, first, and then the other pending agent_secret
 	// records the person may decide.
 	Records []recordView
-	// Unshown counts the pending records left off the page for maxRecords.
 	Unshown int
 	// Form is the decision forms' hidden fields; ApproveAll is every record Form.Printed names,
 	// in page order, for the one "Approve all N shown" form, offered when there are two or more.
@@ -439,7 +426,6 @@ func approverHint(approver string) string {
 	return approver
 }
 
-// recordView is detail as the page prints it to login at now.
 func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) recordView {
 	v := recordView{
 		ID: d.RecordID, MachineLogin: d.Kind == record.KindLauncherCredential,
@@ -517,7 +503,6 @@ func decidedBy(d requests.RecordDecision) (name string, judge bool) {
 	return d.Login, false
 }
 
-// approverText is who a record's approver field says may decide it.
 func approverText(approver string) string {
 	if approver == record.AnyoneApprover {
 		return "anyone signed in to this broker"
@@ -638,13 +623,10 @@ func pageMAC(secret []byte, expires int64, printed []string) []byte {
 	return mac.Sum(nil)
 }
 
-// pageToken is pageMAC hex-encoded, as a page's decision forms carry it.
 func pageToken(secret []byte, expires int64, printed []string) string {
 	return hex.EncodeToString(pageMAC(secret, expires, printed))
 }
 
-// recordIDs reads a form's record ids, in order and each once, refusing any that is not a record
-// id and more than maxRecords.
 func recordIDs(values []string) ([]string, bool) {
 	var ids []string
 	for _, id := range values {
@@ -783,8 +765,6 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 		slog.Info("approval page decision", "login", sess.Login, "record", id, "decision", form.Get("decision"),
 			"outcome", outcome)
 		if ended {
-			// The session ended after the route read it, so nothing after this record is
-			// decided either; what this POST did decide before it is recorded below all the same.
 			break
 		}
 	}
@@ -842,10 +822,6 @@ func writeSignedOut(w http.ResponseWriter, records []string) {
 	writeMessage(w, http.StatusOK, "", m)
 }
 
-// profileDigests reads a decision form's profile_digest fields (profileDigestFields) as each
-// record's profiles and the fingerprint the page printed for each. A field that is not three
-// words is left out, so the profile it would have named reads as one the page printed no
-// fingerprint for.
 func profileDigests(values []string) map[string]map[string]string {
 	digests := map[string]map[string]string{}
 	for _, value := range values {
@@ -914,7 +890,6 @@ var refusalSentences = map[string]string{
 	refusedRestricted:  "still pending; it was not decided: Dispatch called you a restricted member, who decides no secret request.",
 }
 
-// The codes refusalSentences maps, which decide answers.
 const (
 	refusedPolicy      = "policy"
 	refusedChain       = "chain"

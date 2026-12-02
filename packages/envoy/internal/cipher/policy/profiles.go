@@ -103,8 +103,6 @@ type Profile struct {
 	block     *ProxyBlock
 }
 
-// GitHubBlock is a GitHub App profile's scope: the installations its token is minted on, the
-// repositories it is cut to, and the permissions it asks GitHub for.
 type GitHubBlock struct {
 	// Accounts are GitHub logins, lowercased, as GitHub compares them, and sorted.
 	Accounts []string `json:"accounts"`
@@ -157,9 +155,6 @@ type proxyEntry struct {
 	Guidance json.RawMessage `json:"guidance"`
 }
 
-// profileEntry is one profile as the file writes it, which Profile is but for maxGrant, a Go
-// duration in the file and a time.Duration once read, and for proxy, whose two forms Profile reads
-// into Proxy and ProxyKind. The other fields' tags are Profile's.
 type profileEntry struct {
 	Name       string             `json:"name"`
 	Source     string             `json:"source"`
@@ -337,8 +332,6 @@ func (b *GitHubBlock) read() *GitHubBlock {
 	return read
 }
 
-// loginOrAsWritten is ParseGitHubLogin's lowercased login, or the text as written when it is no
-// login.
 func loginOrAsWritten(raw string) string {
 	if login, err := ParseGitHubLogin(raw); err == nil {
 		return login
@@ -346,7 +339,6 @@ func loginOrAsWritten(raw string) string {
 	return raw
 }
 
-// read is a google block with its scopes sorted.
 func (b *GoogleBlock) read() *GoogleBlock {
 	if b == nil {
 		return nil
@@ -356,7 +348,6 @@ func (b *GoogleBlock) read() *GoogleBlock {
 	return &GoogleBlock{Scopes: scopes}
 }
 
-// sortedOnce is values sorted and each once, nil for nil.
 func sortedOnce(values []string) []string {
 	if values == nil {
 		return nil
@@ -366,15 +357,10 @@ func sortedOnce(values []string) []string {
 	return slices.Compact(sorted)
 }
 
-// refusal is ParseProfiles' refusal of one field of the profile at index i: the profile by its
-// index and name, the field, and why.
 func refusal(i int, name, field, why string) error {
 	return fmt.Errorf("profiles[%d] %q: %s %s", i, name, field, why)
 }
 
-// check holds the entry at index i to the file's shape (ParseProfiles), with seen the index of
-// each name an earlier entry holds and kinds the file's kinds, which a proxy string names one of.
-// It reads the fields in the file's order and answers the first refusal.
 func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind) error {
 	refuse := func(field, why string) error { return refusal(i, e.Name, field, why) }
 	switch _, err := NameToSlug(e.Name); {
@@ -417,13 +403,6 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	return e.checkProxy(kinds, refuse)
 }
 
-// checkKinds holds the file's kinds to what the proxy serves, each refusal naming the kind by its
-// index and name: each host in the one grammar a rules host is written in (rulehost.Refusal), whose
-// refusal names the host's reason; then the kinds together to proxyrules.Validate, the Lean model's
-// validate (a name repeated or not one lowercase word, a kind of no host); then each kind's fields
-// the decision does not read to proxyrules.CheckKind (its ways, a row that names a host, max_grant,
-// variables). The grammar serves a host only where Validate's proxyrules.HostShapeOK accepts it,
-// so Validate refuses no host the grammar served.
 func checkKinds(kinds []proxyrules.Kind) error {
 	for i, k := range kinds {
 		for j, host := range k.Hosts {
@@ -529,9 +508,6 @@ func (e profileEntry) checkMinted(refuse func(field, why string) error) error {
 	return nil
 }
 
-// judgeFields refuses a dpop block that sets judge or guidance, a JSON null among them: a block of
-// kind dpop is made from no stored secret and its kind decides its grant (checkMinted), so it has
-// no judge, and its refusal names no tag to set.
 func (e *proxyEntry) judgeFields(refuse func(field, why string) error) error {
 	const minted = "is no field of a proxy block, and a profile of kind dpop has no judge: the broker mints and holds its capability, and its kind decides its grant"
 	switch {
@@ -543,9 +519,6 @@ func (e *proxyEntry) judgeFields(refuse func(field, why string) error) error {
 	return nil
 }
 
-// checkRequesters holds the requesters list to a requesters tag's shape (ParseRequesterShapes),
-// one entry per person, group or service, and refuses an empty list, which would serve the profile
-// to nobody where leaving it out takes the source's.
 func (e profileEntry) checkRequesters(refuse func(field, why string) error) error {
 	if e.Requesters == nil {
 		return nil
@@ -661,8 +634,6 @@ func checkRepositories(repositories, accounts []string, refuse func(field, why s
 	return nil
 }
 
-// check holds a google block to its shape: at least one scope, each a scopes tag's entry
-// (ParseScopes), each once.
 func (b *GoogleBlock) check(refuse func(field, why string) error) error {
 	if b == nil {
 		return nil
@@ -712,9 +683,6 @@ func (b *ProxyBlock) check(name string, refuse func(field, why string) error) er
 	return nil
 }
 
-// binding is this dpop block as the airlock reads it: an inline binding of the profile's name,
-// whose rule is the block's hosts, headers and allow under the one way dpop. The kind it holds is
-// the block's own and names no kind of the file.
 func (b *ProxyBlock) binding(name string) proxyrules.Binding {
 	return proxyrules.Binding{Name: name, Way: proxyrules.WayDPoP, Inline: &proxyrules.Kind{
 		Hosts: b.Hosts, Headers: b.Headers, Allow: b.Allow, Ways: []string{proxyrules.WayDPoP},
@@ -747,9 +715,6 @@ var blockWays = map[string][]string{
 	"azure": {proxyrules.WayExchange},
 }
 
-// kindOf is this block, of a kind the kinds replaced, as the kind of name it is served behind in a
-// file that declares no kinds (readsBlocks): the block's hosts, headers and allow, and the ways of
-// its kind (blockWays).
 func (b *ProxyBlock) kindOf(name string) proxyrules.Kind {
 	return proxyrules.Kind{Name: name, Hosts: b.Hosts, Headers: b.Headers, Allow: b.Allow, Ways: blockWays[b.Kind]}
 }
@@ -801,8 +766,6 @@ func (p Profiles) CheckRequesters(services []string) error {
 	return nil
 }
 
-// Lookup finds the profile a caller asks for by name, or nil. The profile points into p, so
-// every Lookup of one name answers the one profile the file was read into.
 func (p Profiles) Lookup(name string) *Profile {
 	if i, held := p.index[name]; held {
 		return &p.list[i]
@@ -823,11 +786,6 @@ func (p Profiles) SourceOf(name string) (string, bool) {
 	return name, false
 }
 
-// Of is the names of the profiles of other names made from source, in the file's order, whether
-// the broker serves or refuses them, and nil for a source no profile of another name uses: a
-// source only a profile of its own name uses, a profile's name, which is never a source, and a
-// name p holds nothing of. Such a source is served only through them (Set.ProfilesOf). The answer
-// is p's own and is never changed.
 func (p Profiles) Of(source string) []string {
 	return p.of[source]
 }
@@ -973,9 +931,6 @@ func allowForm(allow []proxyrules.Allow) string {
 	return string(encoded)
 }
 
-// kindAllowForm is the allow of rules' kind of name in its one written form (allowForm), read
-// once as the file was (kindAllow) where p is the file rules came from, and "" for a kind with
-// none or no kind of that name.
 func (p Profiles) kindAllowForm(name string) string {
 	return p.kindAllow[name]
 }

@@ -8,19 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PendingScope selects the pending requests EndPendingRequests ends, by comparing one column with
-// its argument.
 type PendingScope int
 
 const (
-	// RequestByID is the one request whose id is the argument.
 	RequestByID PendingScope = iota
-	// RequestsOfEnrollment is every request of the enrollment whose id is the argument.
 	RequestsOfEnrollment
-	// RequestsPastDeadline is every request whose pending_expires_at is before the argument, a
-	// time.Time.
 	RequestsPastDeadline
-	// RequestsByIDs is every request whose id is in the argument, a []string of request ids.
 	RequestsByIDs
 )
 
@@ -31,16 +24,13 @@ var pendingScopeWhere = [...]string{
 	RequestsByIDs:        "id = any($1::uuid[])",
 }
 
-// RequestEnd is how EndPendingRequests ends each request it selects.
 type RequestEnd struct {
 	// State is "cancelled", "expired" or "denied": the request's new state, its record's event,
 	// and its audit row's kind, request.<State>.
 	State string
-	// Actor names who ended the request, on its audit row and its record's event.
 	Actor string
 	// DecidedBy is the request's decided_by; nil leaves it null.
 	DecidedBy *string
-	// DecidedAt is the request's decided_at; nil is Postgres's now().
 	DecidedAt *time.Time
 	// Detail is the request's decision_detail and its record event's detail.
 	Detail string
@@ -48,7 +38,6 @@ type RequestEnd struct {
 	AuditDetail map[string]any
 }
 
-// EndedRequest is one request EndPendingRequests ended.
 type EndedRequest struct {
 	ID           string
 	EnrollmentID string

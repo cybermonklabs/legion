@@ -1,14 +1,3 @@
-// Package oauth is the broker's OAuth 2.0 provider (authelia.com/provider/oauth2) for a machine
-// login: a device authorization grant (RFC 8628) whose tokens are DPoP-bound (RFC 9449) to the
-// machine's key, with rotating refresh tokens. A machine asks for a device code and the user code
-// a person types into Dispatch, Dispatch's approval calls ApproveDevice, and the machine polls the
-// token endpoint for its token pair, then refreshes it. Its storage is oauthstore.
-//
-// The same token endpoint runs the RFC 8693 token exchange: a pod, a continuous-integration
-// workflow run or a dev box session presents the identity its platform already gave it and is
-// answered a short-lived Dispatch access token, bound to its own key, saying which session is
-// writing, which person it acts for and which project it names. Those tokens stay opaque, so
-// Dispatch reads one back through Introspect, the RFC 7662 answer.
 package oauth
 
 import (
@@ -40,7 +29,6 @@ import (
 
 // Config is what the provider is built with.
 type Config struct {
-	// Secret is the HMAC secret (oauthstore.Store.Secret) every code and token is signed with.
 	Secret []byte
 	// DeviceLifetime is how long a device code and its user code wait for a person's decision.
 	DeviceLifetime time.Duration
@@ -69,9 +57,6 @@ type Config struct {
 	// for a broker whose proxy binds no DISPATCH_RESULTS_TOKEN: such a broker answers no run a
 	// placeholder, and config.Load refuses a start that lists a result entry without one.
 	Airlock *AirlockSettings
-	// Approve is the approve capability a person's sign-in is traded for (ApproveSettings), nil for
-	// a broker that serves none: such a broker refuses every approve trade that asks for a
-	// placeholder.
 	Approve *ApproveSettings
 	// DispatchSignIn is BROKER_DISPATCH_SIGNIN: whether this provider serves a Dispatch sign-in,
 	// a device login whose scope is oauthwire.ScopeDispatch. It needs the device grant
@@ -80,13 +65,10 @@ type Config struct {
 	DispatchSignIn bool
 }
 
-// Provider runs the machine login's device authorization and token endpoints, and the token
-// exchange that mints a Dispatch access token from a caller's platform identity.
 type Provider struct {
 	oauth    oauth2.Provider
 	store    *oauthstore.Store
 	strategy *codeStrategy
-	// exchange is Config.Exchange, which the exchange's own step decides by.
 	exchange ExchangeConfig
 	// airlock is Config.Airlock and approve Config.Approve, and accessLifetime
 	// Config.AccessLifetime, which a result grant's and an approve grant's lifetimes are bounded by
@@ -111,11 +93,6 @@ type Provider struct {
 	// reservations are the session names the exchange's entries fix, each mapped to the
 	// principal it belongs to, which reserveSessions holds before this provider's first exchange.
 	reservations map[string]string
-	// holderProofs checks a read trade's DPoP-Holder proof (oauthwire.HeaderDPoPHolder) with the
-	// library's own DPoP strategy on the provider's configuration and store: the DPoP skew and
-	// lifespan the token endpoint's own proof check uses, and the same replay table
-	// (oauth_dpop_proofs). holderNonce is whether that configuration asks a proof for the
-	// server's nonce.
 	holderProofs *rfc9449.DefaultStrategy
 	holderNonce  bool
 	// reserved says reserveSessions has held them; reserving serializes the first exchanges
@@ -124,19 +101,10 @@ type Provider struct {
 	reserving sync.Mutex
 }
 
-// DeviceGrant reports whether this provider serves the device authorization grant (RFC 8628),
-// which it does only when it was built with a verification URL. The broker mounts POST
-// /v1/oauth/device_authorization only when it does.
 func (p *Provider) DeviceGrant() bool { return p.verificationURL != "" }
 
-// ServesDispatchSignIn reports whether this provider serves a Dispatch sign-in
-// (oauthwire.ScopeDispatch): it was built with Config.DispatchSignIn, which New allows only beside
-// the device grant. Every step of a sign-in on a provider that does not answers DispatchSignInOff.
 func (p *Provider) ServesDispatchSignIn() bool { return p.dispatchSignIn }
 
-// DeviceScopes is every scope a device login may ask this provider for, as the broker's metadata
-// names them in scopes_supported: oauthwire.Scope, and oauthwire.ScopeDispatch beside it while the
-// provider serves a Dispatch sign-in. A provider that serves no device grant answers nil.
 func (p *Provider) DeviceScopes() []string {
 	switch {
 	case !p.DeviceGrant():
@@ -147,13 +115,8 @@ func (p *Provider) DeviceScopes() []string {
 	return []string{oauthwire.Scope}
 }
 
-// VerificationURL is the page this provider was built to send a person to (Config.VerificationURL),
-// "" for one that serves no device grant: the verification_uri a device authorization on the
-// broker's own address answers (DeviceAuthorize).
 func (p *Provider) VerificationURL() string { return p.verificationURL }
 
-// GrantTypes is every grant type this provider serves, as RFC 8414's grant_types_supported
-// lists them, read off the factories New composed.
 func (p *Provider) GrantTypes() []string { return slices.Clone(p.grantTypes) }
 
 // SubjectTokenTypes is every token type this provider's RFC 8693 exchange takes as a subject
@@ -434,9 +397,6 @@ func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, verif
 // own token held for.
 const extraOperator = "operator"
 
-// requestedDeviceScope reports the one device scope a stored authorization requested, read as
-// the device route read it when the login was opened (oauthwire.DeviceScope), so a decision
-// grants the scope its request actually named.
 func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, error) {
 	scope, ok := oauthwire.DeviceScope(strings.Join(request.GetRequestedScopes(), " "))
 	if !ok {
@@ -445,12 +405,6 @@ func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, erro
 	return scope, nil
 }
 
-// ApproveDevice records a person's decision on the device login userCode names (as typed:
-// NormalizeUserCode applies), in the transaction ctx carries when it carries one. An approval
-// grants the requested device scope and gives the login's session extra, whose "operator" is its
-// subject and which every token the login is issued carries. A code no device login waits on
-// (none was issued, or its machine already holds its tokens) is oauth2.ErrNotFound; one already
-// decided or expired is oauth2.ErrInvalidGrant.
 func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, extra map[string]any) error {
 	code := NormalizeUserCode(userCode)
 	signature, err := p.strategy.RFC8628UserCodeSignature(ctx, code)

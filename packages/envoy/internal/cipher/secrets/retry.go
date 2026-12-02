@@ -88,15 +88,11 @@ type Retry struct {
 	budget *rate.Limiter
 }
 
-// NewRetry is the broker's Retry, counting its attempts on r as broker_mint_attempts_total.
 func NewRetry(r *metrics.Registry) *Retry {
 	return &Retry{attempts: r.NewCounter("broker_mint_attempts_total",
 		"Attempts of the calls the minters make upstream, by the secret's type, the outcome (ok, upstream, rate_limited, refused, cancelled) and the attempt's number (1 to 3).")}
 }
 
-// MintAttempts is the attempts the upstream call a mint failed at made, which the broker's
-// failure line names, and 0 for a mint that failed before or after any call failed (a stored
-// value it refused, an answer it could not decode).
 func MintAttempts(err error) int {
 	var attempts *attemptsError
 	if errors.As(err, &attempts) {
@@ -105,8 +101,6 @@ func MintAttempts(err error) int {
 	return 0
 }
 
-// attemptsError is the error of a call that failed, carrying how many attempts it made. It says
-// what the last attempt's error says and unwraps to it.
 type attemptsError struct {
 	err      error
 	attempts int
@@ -157,19 +151,11 @@ func (r *Retry) draw(ceiling time.Duration) time.Duration {
 	return min(max(r.Draw(ceiling), 0), ceiling)
 }
 
-// take draws one retry from the process-wide budget, and reports false, drawing nothing, when it
-// is spent. The budget is a token bucket on the Retry's clock: it starts full, at
-// retryBudgetSize, gains one each retryBudgetRefill up to that size, and banks nothing while it
-// is full.
 func (r *Retry) take() bool {
 	r.once.Do(func() { r.budget = rate.NewLimiter(rate.Every(retryBudgetRefill), retryBudgetSize) })
 	return r.budget.AllowN(r.now(), 1)
 }
 
-// mintRetry is one mint's share of its minter's Retry: the type its attempts are counted under,
-// what is left of the mint's mintWaitBudget, which every call the mint makes waits from, and
-// whether it makes one attempt of each call and no retry (startOnce). A share of a nil Retry makes
-// one attempt of each call.
 type mintRetry struct {
 	retry      *Retry
 	secretType string
@@ -177,7 +163,6 @@ type mintRetry struct {
 	once       bool
 }
 
-// start is the share a Mint of type begins with: the whole of mintWaitBudget.
 func (r *Retry) start(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, waitLeft: mintWaitBudget}
 }
@@ -191,7 +176,6 @@ func (r *Retry) startOnce(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, once: true}
 }
 
-// count counts one attempt of a call in broker_mint_attempts_total.
 func (m *mintRetry) count(outcome string, attempt int) {
 	if m.retry == nil {
 		return

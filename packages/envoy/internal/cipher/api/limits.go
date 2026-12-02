@@ -267,14 +267,6 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // read it waits for the next token.
 var DefaultRereadOverallLimit = RereadOverallFor(secretstore.DefaultRereadBudget, MinReplicas)
 
-// RereadRate derives this process's two reread buckets from the replica count it can see, and
-// moves them whenever that count changes. The count comes from the serving clock, which counts
-// the broker_serving rows that are beating at each of its own beats
-// (enroll.ServingClock.OnReplicas); the rates come from the fleet budget of the store this
-// process mounts.
-//
-// cmd/cipherd builds one and passes it as Deps.RereadRate. A test that wants rates that never
-// move passes none and pins Deps.RereadLimit and Deps.RereadOverallLimit instead.
 type RereadRate struct {
 	budget ratelimit.Limit
 	log    *slog.Logger
@@ -292,10 +284,6 @@ type RereadRate struct {
 	replicas int
 }
 
-// NewRereadRate is the reread rate of a process whose store's whole fleet budget is budget
-// (its store's registry entry's RereadBudget). Its two buckets are built here at
-// MinReplicas, which is the sizing the process serves at until its first beat counts the fleet.
-// It logs each rate it derives to log, which is required.
 func NewRereadRate(budget ratelimit.Limit, log *slog.Logger) *RereadRate {
 	overall := RereadOverallFor(budget, MinReplicas)
 	return &RereadRate{
@@ -306,10 +294,6 @@ func NewRereadRate(budget ratelimit.Limit, log *slog.Logger) *RereadRate {
 	}
 }
 
-// Buckets are the two live buckets POST /v1/secrets/{name}/reread is served from: one per
-// source address and one every caller shares. Register serves that route from this pair for a
-// Deps that carries a rate, so a change of the replica count moves the rates the route really
-// runs at rather than only the log line.
 func (r *RereadRate) Buckets() (perAddress *ratelimit.Keyed, shared *ratelimit.Bucket) {
 	return r.perAddress, r.shared
 }
@@ -346,9 +330,6 @@ type launcherLimiter struct {
 	// caller's address by (clientAddress on the broker's own address, edgeClientAddress at its
 	// edge).
 	address func(*http.Request) string
-	// overall is the one bucket every caller of a device authorization shares beside its own
-	// address's (DefaultEdgeDeviceLimit), at the edge alone, under the one key overallKey; nil on
-	// the broker's own address. Who spends it, and when, is deviceAuthorization's.
 	overall *ratelimit.Keyed
 }
 
@@ -360,7 +341,6 @@ func newLauncherLimiter(limits LauncherLimits, address func(*http.Request) strin
 	}
 }
 
-// overallKey is the one key of launcherLimiter.overall.
 const overallKey = "edge"
 
 // DefaultEdgeDeviceLimit bounds the device authorizations the broker's edge takes from every
@@ -493,27 +473,18 @@ func (l *launcherLimiter) refuseAccount(w http.ResponseWriter, subject string) (
 	return nil, true
 }
 
-// addressAllows spends one request of r's source address's bucket, reporting whether it had one.
 func (l *launcherLimiter) addressAllows(r *http.Request) bool {
 	return l.perAddress.AllowAt(l.address(r), time.Now())
 }
 
-// overallAllows spends one request of the bucket every caller shares (overall), reporting whether
-// it had one; true where there is none (the broker's own address).
 func (l *launcherLimiter) overallAllows() bool {
 	return l.overall == nil || l.overall.AllowAt(overallKey, time.Now())
 }
 
-// tokenAllows spends one request of r's source address's token-endpoint bucket, reporting
-// whether it had one.
 func (s *server) tokenAllows(r *http.Request) bool {
 	return s.tokenLimiter.AllowAt(s.address(r), time.Now())
 }
 
-// accountAddressAllows spends one request of r's source address's bucket, the one the routes a
-// ServiceAccount token authenticates, the approval page's routes and GET /signin/status all
-// share (DefaultAccountLimit), reporting whether it had one. The spend is here and the refusal
-// is each caller's own, so the three classes answer one bucket's refusal in three shapes.
 func (s *server) accountAddressAllows(r *http.Request) bool {
 	return s.accountLimiter.AllowAt(s.address(r), time.Now())
 }
@@ -548,9 +519,6 @@ func (s *server) refuseReread(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// refuseWithRetryAfter answers 429 RATE_LIMITED with the Retry-After a bucket refilled one every
-// every names (ratelimit.RetryAfterSeconds, the one rounding every bucket of that package's
-// refusals carries).
 func refuseWithRetryAfter(w http.ResponseWriter, every time.Duration, msg string) {
 	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(every)))
 	writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", msg)

@@ -1,10 +1,3 @@
-// kept.go is what a Client keeps of Dispatch's answers in the broker's database (Keep), and how it
-// answers from them while Dispatch cannot be asked: a person's member kind (MemberKind, from
-// person_member_kind), whether Dispatch holds a person (KeptHold, from person_standing, for the
-// hold gate) and whether a person may see a project (Access under OrKept, from project_standing).
-// The call that fetches a person answer writes its kind and, where it names held, its standing.
-// A held answer the broker could not write is written again by each read that rests on it
-// (keepHeldAgain).
 package projectaccess
 
 import (
@@ -29,41 +22,18 @@ const (
 	keptReadTimeout = time.Second
 )
 
-// keptLogEvery is how often a read answered from what was kept while Dispatch could not be asked
-// is counted, per person or per person and project, and logged where it was served
-// (KeptFullMessage, KeptProjectMessage) or refused as older than KeptAnswerTTL (KeptStaleMessage,
-// KeptStaleProjectMessage).
 const keptLogEvery = time.Minute
 
-// KeptFullMessage is logged at WARN, at most once a minute per person, when MemberKind answers a
-// person full from the member kind kept for them because Dispatch could not be asked, followed by
-// person=<the canonical login>, as_of=<the time the kept answer rests on> and error=<why Dispatch
-// could not be asked>.
 const KeptFullMessage = "broker: Dispatch could not be asked what kind of member a person is; serving them as the full member Dispatch last answered"
 
-// KeptStaleMessage is logged at WARN, at most once a minute per person, when a member-kind read is
-// refused because the kept answer is older than KeptAnswerTTL, followed by person=<the canonical
-// login>, as_of=<the time the kept answer rests on>, age=<how long before now that was, to the
-// second> and error=<why Dispatch could not be asked>.
 const KeptStaleMessage = "broker: the member kind Dispatch last answered is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
-// KeptStaleProjectMessage is logged at WARN, at most once a minute per person and project, when a
-// project read under OrKept is refused because the kept answer is older than KeptAnswerTTL,
-// followed by person=<the canonical login, empty for a read naming no person>, project=<the key>,
-// asked_at=<when the kept answer was asked>, age=<how long before now that was, to the second> and
-// error=<why Dispatch could not be asked>.
 const KeptStaleProjectMessage = "broker: the project answer Dispatch last gave is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
-// keepFailedMessage is logged at WARN when an answer of the person route could not be kept: while
-// Dispatch cannot be asked the person is answered from the answer kept before it, and refused
-// where this one named a kind other than full or held them (keeping.unkept, keeping.unkeptHeld).
 const keepFailedMessage = "broker: Dispatch's answer for a person could not be kept; while Dispatch cannot be asked they are answered from the answer kept before it, and refused where this one is not full or holds them"
 
-// errKeepsNothing is KeptHold's failure, and a held answer's Unkept, on a client never given a
-// keeper (Keep): it keeps no answer to serve while Dispatch cannot be asked.
 var errKeepsNothing = errors.New("projectaccess: this client keeps no answer of Dispatch's (Keep)")
 
-// errNotKeptYet is a held answer's Unkept while no write has kept it and none was tried since.
 var errNotKeptYet = errors.New("projectaccess: no write has kept Dispatch's answer that holds the person yet")
 
 // Keeper is where a Client keeps each answer of Dispatch it fetches, and reads back the last one,
@@ -73,20 +43,10 @@ var errNotKeptYet = errors.New("projectaccess: no write has kept Dispatch's answ
 // clock (as_of), a project answer asked later, since Dispatch's project answer names no time of its
 // own. So every broker process and a restart read the same answer.
 type Keeper interface {
-	// KeepPersonAnswer writes one answer of Dispatch's person route for person, as of asOf, in one
-	// transaction: the member kind memberKind it named ("" for none), and, where held is not nil,
-	// whether Dispatch holds the person, with the deadline notHeldUntil (nil for none); each
-	// unless its row holds an answer Dispatch gave later.
 	KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error
-	// KeptMemberKind is the member kind kept for person. found is false when no kind is kept.
 	KeptMemberKind(ctx context.Context, person string) (member store.MemberKind, found bool, err error)
-	// PersonStanding is the last answer kept of whether Dispatch holds person; found is false
-	// when none is kept.
 	PersonStanding(ctx context.Context, person string) (standing store.Standing, found bool, err error)
-	// KeepProjectStanding writes standing, Dispatch's answer for person and project.
 	KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding) error
-	// KeptProjectStanding is the last answer kept for person and project, as KeepProjectStanding
-	// wrote it, and when it was asked; found is false when no answer is kept.
 	KeptProjectStanding(ctx context.Context, person, project string) (standing store.ProjectStanding, found bool, err error)
 }
 
@@ -136,13 +96,11 @@ type keeping struct {
 	projectNoted map[accessKey]keptNote
 }
 
-// unkeptKind is an answer's member kind that no write has kept, and the as_of it rests on.
 type unkeptKind struct {
 	kind string
 	asOf time.Time
 }
 
-// keptNote is one count of a read answered from what was kept: its label and when.
 type keptNote struct {
 	kept string
 	at   time.Time
@@ -179,10 +137,6 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 	c.kept = kept
 }
 
-// noted reports whether a read of key answered from what was kept, under the label kept, is due
-// to be counted, and logged where it is served, and records it when it is: the first such read of
-// key, one whose label changed, and one keptLogEvery after the last counted. Once notes holds
-// maxCached reads, it first forgets those counted keptLogEvery ago or more. It takes c.mu.
 func noted[K comparable](c *Client, notes map[K]keptNote, key K, kept string) bool {
 	now := c.now()
 	c.mu.Lock()
@@ -201,8 +155,6 @@ func noted[K comparable](c *Client, notes map[K]keptNote, key K, kept string) bo
 	return true
 }
 
-// The labels of broker_member_kind_unchecked_total: the kind kept for a person whose member-kind
-// read Dispatch did not answer. keptFull is served; every other is refused.
 const (
 	keptFull       = MemberFull
 	keptRestricted = MemberRestricted
@@ -315,9 +267,6 @@ func (c *Client) writePerson(ctx context.Context, person string, answer cachedPe
 	return err
 }
 
-// deadline is the deadline answer keeps beside it: its not_held_until where it says Dispatch does
-// not hold the person and names one, and none otherwise, so a held answer keeps no deadline
-// whatever it carried.
 func deadline(answer cachedPerson) *time.Time {
 	if answer.held == nil || *answer.held || answer.until.IsZero() {
 		return nil
@@ -350,10 +299,6 @@ func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
 	}
 }
 
-// keepHeldAgain writes again the held answer for person that no write has kept (keeping.unkeptHeld),
-// where c remembers one, and answers why none is kept yet: nil where c remembers none, or once this
-// write takes it; this write's failure otherwise; and errKeepsNothing for a client never given a
-// keeper.
 func (c *Client) keepHeldAgain(ctx context.Context, person string) error {
 	if c.kept == nil {
 		return errKeepsNothing
@@ -367,12 +312,8 @@ func (c *Client) keepHeldAgain(ctx context.Context, person string) error {
 	return c.writePerson(ctx, person, answer)
 }
 
-// KeptStanding is an answer of whether Dispatch holds a person, as the client keeps it (KeptHold):
-// the Keeper's row, or a held answer this client read and no write has kept.
 type KeptStanding struct {
 	store.Standing
-	// Unkept is, for a held answer this client read and no write has kept, why: the failure of
-	// the last write of it. It is nil for an answer the Keeper keeps.
 	Unkept error
 }
 
@@ -412,9 +353,6 @@ func (c *Client) KeptHold(ctx context.Context, person string) (standing KeptStan
 // asked_at=<when the kept answer was asked> and error=<why Dispatch could not be asked>.
 const KeptProjectMessage = "broker: Dispatch could not be asked whether a person may see a project; serving on the answer it last gave"
 
-// keepProjectFailedMessage is logged at WARN when an answer of the project route could not be
-// kept: while Dispatch cannot be asked the person and project are answered from the answer kept
-// before it, and refused where this one hides the project (keeping.unkeptProjects).
 const keepProjectFailedMessage = "broker: Dispatch's answer of whether a person may see a project could not be kept; while Dispatch cannot be asked it is answered from the answer kept before it, and refused where this one hides the project"
 
 // The labels of broker_project_visibility_unchecked_total beside keptNone, keptUnreadable and
@@ -422,19 +360,15 @@ const keepProjectFailedMessage = "broker: Dispatch's answer of whether a person 
 // keptPublic, keptVisible and keptMissing are served while they are within KeptAnswerTTL;
 // keptNotVisible, keptNone, keptUnreadable and keptStale are refused.
 const (
-	// keptPublic is a public project the person may see.
 	keptPublic = VisibilityPublic
 	// keptVisible is a private project whose list names the person.
 	keptVisible = "visible"
-	// keptMissing is a key Dispatch holds no project for, which hides nothing.
 	keptMissing = "missing"
 	// keptNotVisible is a project the person may not see: a private project whose list does not
 	// name them, or a public one Dispatch hides from a restricted member.
 	keptNotVisible = "not_visible"
 )
 
-// orKeptKey marks a context whose project reads are answered from the kept answer while Dispatch
-// does not answer (OrKept).
 type orKeptKey struct{}
 
 // OrKept is ctx for project reads (Access) that, where Dispatch does not answer (Unanswered), a
@@ -457,7 +391,6 @@ func OrKept(ctx context.Context) context.Context {
 	return context.WithValue(ctx, orKeptKey{}, true)
 }
 
-// orKept reports whether ctx is one OrKept made, or derived from one.
 func orKept(ctx context.Context) bool {
 	marked, _ := ctx.Value(orKeptKey{}).(bool)
 	return marked

@@ -52,9 +52,7 @@ func CheckCarriedCaller(cred Credential) error {
 // MaxCarriedSessionIDBytes, so the text cannot drift from the bounds.
 var ErrInvalidSessionIDs = errors.New("session_ids must name 1 to 4096 session ids, each 1 to 255 bytes of text")
 
-// CarriedEnrollment is one enrollment Carried answers.
 type CarriedEnrollment struct {
-	// SessionID is the session id the enrollment names.
 	SessionID    string
 	EnrollmentID uuid.UUID
 	// State is "live", an enrollment no end has reached, or "dormant", one a box's end left

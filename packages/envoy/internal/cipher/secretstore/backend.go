@@ -8,16 +8,9 @@ import (
 
 // Config is one store's configuration, as its Backend parsed it from the broker's environment.
 type Config interface {
-	// Store is the store's name, BROKER_SECRETS_STORE's value (Backend.Name).
 	Store() string
-	// Prefix is BROKER_SECRETS_PREFIX, the namespace every agent secret's name starts with.
 	Prefix() string
-	// Settings is the store's own fields of GET /v1/settings, by JSON name, each "" left out:
-	// settingsfields.Of of the store's SettingsFields struct.
 	Settings() map[string]string
-	// SecondPrefix is BROKER_SECRETS_SECOND_PREFIX as the store read it (SecondPrefixVariable),
-	// "" for none: the prefix a move of the store leaves or reaches, which config.Load holds to
-	// what any two prefixes keep. A store that refuses the variable answers "".
 	SecondPrefix() string
 	// SourcePrefixes are the prefixes every source the store answers (Listing.Source) begins with
 	// for a secret under Prefix and for one under SecondPrefix, second "" when SecondPrefix is:
@@ -53,20 +46,12 @@ type Opened struct {
 	Close       func() error
 }
 
-// HelpRow is one variable of the agent-secrets CLI's environment table: its name, and its
-// description as lines broken where the store chooses, which the CLI indents under the table's
-// description column.
 type HelpRow struct {
 	Variable string
 	Lines    []string
 }
 
-// Backend is a store's entry in the registry (secretstore/backends): what cipherd and the
-// agent-secrets CLI know of a store beyond its Store. No package outside the store's own, the
-// registry and the test-support packages names a store (TestEachStoreStaysInItsPackage); each
-// reads it through this.
 type Backend interface {
-	// Name is the store's BROKER_SECRETS_STORE value and the store field of GET /v1/settings.
 	Name() string
 	// ID is the store's short name: its package's and its registry file's name, the suffix of the
 	// build tag that leaves it out (cipher_no_<id>), and the subtest name of every test that runs
@@ -83,8 +68,6 @@ type Backend interface {
 	// RereadBudget is the whole fleet's budget of rereads on this store (DefaultRereadBudget, or a
 	// budget the store's own quota sets).
 	RereadBudget() ratelimit.Limit
-	// Variables are the BROKER_* variables only this store reads; config.Load refuses each with
-	// another store.
 	Variables() []string
 	// ParseConfig reads the store's configuration from getenv, prefix being
 	// BROKER_SECRETS_PREFIX, and refuses one the store cannot read with, naming the variable. It
@@ -100,11 +83,7 @@ type Backend interface {
 	// Place is where the broker's settings s put the agent secrets, as a line names it after
 	// Kind ("account <id> in <region>"), "" where they name nowhere.
 	Place(s Settings) string
-	// OpenWriter checks s, then signs in as the CLI's caller and opens the store's writer.
 	OpenWriter(ctx context.Context, s Settings, opts WriterOptions) (Writer, error)
-	// HelpRows are this store's rows of the CLI's environment table, none for a store that reads
-	// no variable of the CLI's; the CLI lays the table out.
 	HelpRows() []HelpRow
-	// ProfileHint is this store's clause of the CLI's --profile refusal; false for none.
 	ProfileHint() (ProfileHint, bool)
 }

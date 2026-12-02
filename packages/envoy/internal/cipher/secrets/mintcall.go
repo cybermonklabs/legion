@@ -66,9 +66,6 @@ func (e *mintStatusError) refused() bool {
 	return oauthrefusal.Refuses(e.code) && !e.rateLimited
 }
 
-// mintTransportError is an attempt that got no answer it could read: the call failed, or the
-// read of its body did. It is named by its class alone (TransportFailure) and wraps
-// ErrMintUpstream.
 type mintTransportError struct {
 	what, who, class string
 	// read is a failure reading the body of an answer that had begun.
@@ -95,8 +92,6 @@ func (e *mintTransportError) Error() string {
 
 func (e *mintTransportError) Unwrap() error { return ErrMintUpstream }
 
-// mintOversizeError is an answer past the call's cap, with the status it came with
-// (answeredStatus). It wraps ErrMintUpstream and is never retried (classify).
 type mintOversizeError struct {
 	what, who string
 	limit     int64
@@ -261,7 +256,6 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 // itself, a connection it already holds included.
 var ownTransport = newOwnTransport()
 
-// ownClient sends through ownTransport.
 var ownClient = &http.Client{Transport: ownTransport}
 
 // newOwnTransport builds a transport with the settings net/http documents for
@@ -320,7 +314,6 @@ func classify(ctx context.Context, err error) (outcome string, retry bool) {
 		case status.rateLimited:
 			return attemptRateLimited, true
 		case oauthrefusal.Outage(status.code):
-			// Every 429 is rateLimited (rateLimited), so this is a 5xx or a 408.
 			return attemptUpstream, true
 		case status.refused():
 			return attemptRefused, false

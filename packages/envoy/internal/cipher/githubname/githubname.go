@@ -28,8 +28,6 @@ const (
 // read names the token.
 const MaxNarrowedRepositories = 100
 
-// Entry is one repository as the profiles file, a minter's scope and a target's locations write
-// it: its account and its own name, account/name. Every join of the two is this one.
 func Entry(account, name string) string {
 	return account + "/" + name
 }
@@ -48,8 +46,6 @@ func SplitEntry(entry string) (account, name string, ok bool) {
 // ("Permissions required for GitHub Apps") needs read.
 const MetadataPermission = "metadata"
 
-// LevelRank orders the levels GitHub gives a permission: read 1, write 2, admin 3. Every other
-// word, "" among them, ranks 0, below read, so it holds nothing and is no level GitHub gives.
 func LevelRank(level string) int {
 	switch level {
 	case "read":
@@ -63,11 +59,8 @@ func LevelRank(level string) int {
 	}
 }
 
-// permissionName is what a GitHub App permission's name is: lowercase letters and underscores
-// (contents, pull_requests, organization_administration).
 var permissionName = regexp.MustCompile(`^[a-z_]+$`)
 
-// ValidPermissionName reports whether name can be a GitHub App permission's name.
 func ValidPermissionName(name string) bool {
 	return permissionName.MatchString(name)
 }
@@ -102,12 +95,8 @@ func ValidLogin(login string) bool {
 	return len(login) <= maxGitHubLogin && gitHubLogin.MatchString(login)
 }
 
-// gitHubRepositoryName is what a repository name GitHub creates can be: ASCII letters, digits,
-// '.', '-' and '_', at most 100 of them.
 var gitHubRepositoryName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
-// ValidRepositoryName reports whether name can be a GitHub repository's own name, without its
-// owner: gitHubRepositoryName, and neither . nor .., which name no repository in a path.
 func ValidRepositoryName(name string) bool {
 	return gitHubRepositoryName.MatchString(name) && name != "." && name != ".."
 }

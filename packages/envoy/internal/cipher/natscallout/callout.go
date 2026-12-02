@@ -67,8 +67,6 @@ var maxWaiting = 1024
 // (queue_test.go).
 var maxRefusing = 1024
 
-// waitingRefusal is what a request that arrives with bound others already waiting is refused with.
-// Its label in the decision counter is labelWaitingBound.
 func waitingRefusal(bound int) *Refusal {
 	return refuse(labelWaitingBound, fmt.Sprintf("%d requests already wait for a decision slot on this replica, the most it holds", bound))
 }
@@ -122,9 +120,7 @@ const minimumDecision = 100 * time.Millisecond
 // started has closed, when no delivery is left to read it (holdDeliveries).
 var holdDelivery func(s *Service)
 
-// Settings is where the service connects and the keys it holds.
 type Settings struct {
-	// URLs are the hub's NATS servers.
 	URLs []string
 	// SeedFile holds the service's own NATS user seed, a user the hub lists as an auth user, so
 	// it is never sent to itself; IssuerSeedFile the account seed that signs every answer and
@@ -140,8 +136,6 @@ type Settings struct {
 	Account string
 }
 
-// Service is the running auth service: one connection to the hub, subscribed to the authorization
-// subject in the replicas' queue group.
 type Service struct {
 	conn   *nats.Conn
 	sub    *nats.Subscription
@@ -177,7 +171,6 @@ type Service struct {
 	settings replicaSettings
 }
 
-// replicaSettings are the settings a replica reads once, as it starts.
 type replicaSettings struct {
 	tick, bound, budget     time.Duration
 	maxWaiting, maxRefusing int
@@ -240,8 +233,6 @@ func Livez(service func() *Service) http.Handler {
 	})
 }
 
-// decideFunc is how the service decides a request: Decide, unless a test replaces it to hand the
-// answer a grant of its own.
 type decideFunc func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error)
 
 // Start connects to the hub as the service's own user and answers every authorization request it
@@ -462,8 +453,6 @@ func (s *Service) close() {
 	s.conn.Close()
 }
 
-// awaitDelivered waits, for drainBound at most, for the subscription's delivery goroutine to end
-// (delivered), which it does once the subscription has ended and its last callback has returned.
 func (s *Service) awaitDelivered() {
 	select {
 	case <-s.delivered:
@@ -471,8 +460,6 @@ func (s *Service) awaitDelivered() {
 	}
 }
 
-// readyPoll is how often Ready asks whether the service's subscription has reached the hub, and
-// readyFlush how long one ask waits for the hub's answer.
 const (
 	readyPoll  = 50 * time.Millisecond
 	readyFlush = time.Second
@@ -495,7 +482,6 @@ func (s *Service) Ready(ctx context.Context) error {
 	}
 }
 
-// answerer answers one authorization request.
 type answerer struct {
 	issuer, xkey nkeys.KeyPair
 	// account is the hub account every user it admits is placed in (Settings.Account), as
@@ -545,7 +531,6 @@ func (a *answerer) decideWithin(ctx context.Context) settle {
 	}
 }
 
-// refuseWith settles a request with refused, and decides nothing.
 func refuseWith(refused *Refusal) settle {
 	return func(Request) (Decision, *Refusal) { return Decision{}, refused }
 }
@@ -559,8 +544,6 @@ func refuseWith(refused *Refusal) settle {
 // fleet, and is answered under its budget like any other until then.
 const issuelessAllowance = ciphertoken.ProofClockSkew
 
-// hubGaveUp reports whether the hub that sent claims, which reached the subscription at received,
-// has certainly given up on it. A request that names no expiry is not one it can have.
 func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received time.Time) bool {
 	switch {
 	case claims.Expires <= 0:
@@ -680,8 +663,6 @@ func (a *answerer) logAt(level slog.Level, message string, args ...any) {
 	}
 }
 
-// asRefusal is err as the refusal it answers: itself when it is one, and a refusal naming the
-// service's own failure, with err as its cause, when it is not.
 func asRefusal(err error) *Refusal {
 	if err == nil {
 		return nil
@@ -717,8 +698,6 @@ func admit(account string, req Request, decision Decision, refused *Refusal) (*j
 	return user, nil
 }
 
-// sign is the authorization response for req, signed by issuer: user, signed by issuer for req's
-// user key, or, when refused is not nil, refused's one line as the response's error.
 func sign(issuer nkeys.KeyPair, req Request, user *jwt.UserClaims, refused *Refusal) (string, error) {
 	response := jwt.NewAuthorizationResponseClaims(req.UserNkey)
 	if response == nil {

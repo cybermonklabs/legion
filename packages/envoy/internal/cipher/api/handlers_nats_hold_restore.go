@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// holdRestoreBody is POST /v1/nats-hold/restore's body.
 type holdRestoreBody struct {
 	// The gen to restore at: one above every gen nats_hold_log holds, 1 for an empty log.
 	Gen int64 `json:"gen"`
@@ -31,12 +30,6 @@ type holdRestoreBody struct {
 	Sig string `json:"sig"`
 }
 
-// errHoldLogUnknown is a restore refused because a record it judges by reads as unknown: the log's
-// latest entry does not verify, or the log is empty under a row this broker served, read or wrote
-// (restoreTrusted); or a hold's done record, which heldByRecord judges, is below this broker's
-// record floor, does not verify, or holds an entry whose hold row the verified log does not hold,
-// whose log entry does not verify, or that names none (boundToLog). It is answered 409
-// below_floor, naming the entry or the record, and nothing is stored.
 var errHoldLogUnknown = errors.New("a record the restore judges by reads as unknown")
 
 // handRepair is what a restore refusal names when no route can clear it: a database writer added
@@ -50,12 +43,6 @@ var errHoldLogUnknown = errors.New("a record the restore judges by reads as unkn
 // (infra/README.md's cases that still store).
 const handRepair = `no route can clear this, so a database admin deletes or restores the rows named here (infra/README.md, "Restoring a lost hold row")`
 
-// restoreNATSHold writes the hold row while there is none, once its signature verifies, judging
-// from the log's latest entry, which must verify (restoreTrusted), whether the row may be restored
-// after it (restoreAdmitted). A latest entry that does not verify, or that this broker's floor of
-// the row reads as a replay or a fork (a restore at or below the floor), is 409 below_floor and
-// stores nothing. The row's signed_at is judged before the write (rowSignedAtAdmitted): one outside
-// the allowance is 409 clock_skew, and nothing is stored.
 func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operator string) {
 	var body holdRestoreBody
 	if !readHoldBody(w, r, &body) {
@@ -269,8 +256,6 @@ func (s *server) heldByRecord(log []natshold.LogEntry, latest *natshold.LogEntry
 	return nil
 }
 
-// setState says where d's hold set stands short of done: its intent pending, stopped, or not
-// begun.
 func setState(d holdrecord.Done) string {
 	e, ok := d.Latest(holdrecord.CommandSet)
 	switch {
@@ -345,17 +330,10 @@ func boundToLog(holdID string, d holdrecord.Done, ix logIndex) error {
 	return nil
 }
 
-// unknownJournal is heldByRecord's refusal of holdID's done record, which err says does not
-// verify, with the repair keyRepair names.
 func unknownJournal(holdID string, err error) error {
 	return fmt.Errorf("%w: hold %q's done record does not verify: %v; %s", errHoldLogUnknown, holdID, err, keyRepair(err))
 }
 
-// keyRepair is the repair a restore refusal names for a record or log entry that err says does
-// not verify. One signed by a key no longer listed names that key's id: the log and the journals
-// are kept, so a retired key stays listed, verify-only, until the hand repair deletes what it
-// signed. Every refusal names the hand repair, the only one for a record a database writer added
-// or broke, or one a leaked key signed.
 func keyRepair(err error) string {
 	var unlisted *signedrecord.UnlistedKeyError
 	if errors.As(err, &unlisted) {
@@ -377,7 +355,6 @@ type logIndex struct {
 	held       map[string]uint64
 }
 
-// indexLog is log's logIndex: only the entries that verify count as rows, ends and held entries.
 func (s *server) indexLog(log []natshold.LogEntry) logIndex {
 	ix := logIndex{rows: map[uint64]time.Time{}, unverified: map[uint64]error{}, released: map[string]uint64{}, held: map[string]uint64{}}
 	for _, e := range log {
@@ -399,7 +376,6 @@ func (s *server) indexLog(log []natshold.LogEntry) logIndex {
 	return ix
 }
 
-// journalOf is holdID's done record among journals, nil when there is none.
 func journalOf(journals []natshold.Record, holdID string) *natshold.Record {
 	for i := range journals {
 		if journals[i].HoldID == holdID {
@@ -409,8 +385,6 @@ func journalOf(journals []natshold.Record, holdID string) *natshold.Record {
 	return nil
 }
 
-// holdEnded reports whether journal, holdID's done record, verifies and shows the hold ended
-// (journalEnded).
 func (s *server) holdEnded(holdID string, journal *natshold.Record) bool {
 	d, err := s.journalDone(holdID, journal)
 	return err == nil && journalEnded(d)

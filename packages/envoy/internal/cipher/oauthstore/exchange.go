@@ -68,9 +68,6 @@ const SessionRetention = 90 * 24 * time.Hour
 // registration is renewed by writing it again.
 const PodSessionRetention = 24 * time.Hour
 
-// heldByConfiguration is the expires_at of a session name an entry fixes, which ReserveSessions
-// and a fixed entry's own BindSession write and nothing lets lapse: the name is its entry's for as
-// long as the configuration says so, and Sweep's expires_at <= now() never selects it.
 const heldByConfiguration = "'infinity'::timestamptz"
 
 // claimActor is the RFC 8693 Section 4.1 'act' claim, which names the party acting for the
@@ -89,9 +86,6 @@ const claimActor = "act"
 type ExchangeSession struct {
 	*oauth2.DefaultSession
 
-	// SubjectToken is the verified claims of the subject token the exchange was made against: a
-	// pod's service-account token, a workflow run's GitHub token, a machine's Google identity
-	// token, a person's own Google identity token, or a machine access token.
 	SubjectToken map[string]any `json:"subject_token,omitempty"`
 
 	// ActorToken is the verified claims of the actor token of a delegation: the Google identity
@@ -153,8 +147,6 @@ type ExchangeSession struct {
 	SubjectExpiresAt time.Time `json:"-"`
 }
 
-// NewExchangeSession is an empty exchange session with its extra claims ready to be written, the
-// shape the provider's session factory hands every request.
 func NewExchangeSession() *ExchangeSession {
 	return &ExchangeSession{DefaultSession: &oauth2.DefaultSession{Extra: map[string]any{}}}
 }
@@ -190,16 +182,12 @@ func (s *ExchangeSession) SetExpiresAt(key oauth2.TokenType, exp time.Time) {
 	s.DefaultSession.SetExpiresAt(key, exp)
 }
 
-// SetSubjectToken records the subject token's verified claims.
 func (s *ExchangeSession) SetSubjectToken(token map[string]any) { s.SubjectToken = token }
 
-// GetSubjectToken is the subject token's verified claims, nil when none were set.
 func (s *ExchangeSession) GetSubjectToken() map[string]any { return s.SubjectToken }
 
-// SetActorToken records the actor token's verified claims.
 func (s *ExchangeSession) SetActorToken(token map[string]any) { s.ActorToken = token }
 
-// GetActorToken is the actor token's verified claims, nil when none were set.
 func (s *ExchangeSession) GetActorToken() map[string]any { return s.ActorToken }
 
 // SetClaimActor records the 'act' claim of a delegation among the session's extra claims, which
@@ -214,9 +202,6 @@ func (s *ExchangeSession) SetClaimActor(act map[string]any) {
 	s.Extra[claimActor] = act
 }
 
-// AccessTokenClaimsMap is what an exchanged access token says about itself: its subject, its
-// username and every extra claim the exchange wrote, which is what an introspection answer is
-// built from.
 func (s *ExchangeSession) AccessTokenClaimsMap() map[string]any {
 	claims := map[string]any{"sub": s.GetSubject(), "username": s.GetUsername()}
 	if s.DefaultSession != nil {
@@ -312,11 +297,8 @@ func (s *Store) BindSession(ctx context.Context, session, principal string, fixe
 	return taken, nil
 }
 
-// bindSession is BindSession's claim, made in the transaction ctx carries.
 func (s *Store) bindSession(ctx context.Context, session, principal string, fixed bool, expires time.Time) (string, error) {
 	db, until := s.db(ctx), expires.Add(SessionRetention)
-	// holder and live are the name's row as its lock read it: the principal holding it, and
-	// whether that hold had not run out.
 	var holder string
 	var live bool
 	for {
@@ -328,9 +310,6 @@ func (s *Store) bindSession(ctx context.Context, session, principal string, fixe
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return "", fmt.Errorf("bind session name: %w", err)
 		}
-		// No row: this is the name's first claim, unless another claim inserted the row since
-		// the select read, in which case the insert writes nothing and the next pass locks and
-		// reads that claim's row.
 		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at)
 			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end)
 			on conflict (session) do nothing`, session, principal, until, fixed)
@@ -435,26 +414,16 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 	return left, nil
 }
 
-// ErrPodSessionBoundToAnotherKey is what PodSessionRegistered's refusal (*PodSessionBoundError)
-// is: a live registration of the pod and session that is bound to a key other than the one the
-// exchange's proof presented.
 var ErrPodSessionBoundToAnotherKey = errors.New("the pod's registration for this session is bound to another key")
 
-// PodSessionBoundError is PodSessionRegistered's refusal of a key other than the one the pod's
-// live registration for the session is bound to. It is ErrPodSessionBoundToAnotherKey
-// (errors.Is), and Bound is the thumbprint of the key the registration is bound to, which the
-// exchange logs beside the one the refused trade proved.
 type PodSessionBoundError struct{ Bound string }
 
 func (e *PodSessionBoundError) Error() string {
 	return ErrPodSessionBoundToAnotherKey.Error() + ": " + e.Bound
 }
 
-// Unwrap is ErrPodSessionBoundToAnotherKey.
 func (e *PodSessionBoundError) Unwrap() error { return ErrPodSessionBoundToAnotherKey }
 
-// ErrPodSessionReleased is what PodSessionRegistered's refusal (*PodSessionReleasedError) is: the
-// pod's live registration for the session is one its registrar released.
 var ErrPodSessionReleased = errors.New("the pod's registration for this session is released")
 
 // PodSessionReleasedError is PodSessionRegistered's refusal of a live registration its registrar
@@ -486,12 +455,8 @@ func (e *PodSessionHeldError) Error() string {
 	return fmt.Sprintf("%s: %s holds %s", ErrPodSessionHeld, e.Holder, e.Session)
 }
 
-// Unwrap is ErrPodSessionHeld.
 func (e *PodSessionHeldError) Unwrap() error { return ErrPodSessionHeld }
 
-// ErrPodSessionNotThisRegistrars is what PodSessionRegistered's refusal
-// (*PodSessionNotThisRegistrarsError) is: the pod's live registration for the session was written
-// by a registrar other than the one the session name is bound to.
 var ErrPodSessionNotThisRegistrars = errors.New("the pod's registration for this session is not the registrar's the name is bound to")
 
 // PodSessionNotThisRegistrarsError is PodSessionRegistered's refusal of a live registration whose
@@ -510,13 +475,9 @@ func (e *PodSessionNotThisRegistrarsError) Error() string {
 	return fmt.Sprintf("%s: %s wrote it, and %s is bound to %s", ErrPodSessionNotThisRegistrars, e.Registrar, e.Session, holder)
 }
 
-// Unwrap is ErrPodSessionNotThisRegistrars.
 func (e *PodSessionNotThisRegistrarsError) Unwrap() error { return ErrPodSessionNotThisRegistrars }
 
-// PodSessionRegistration is one pod's registration for one session name as the broker holds it
-// after a write (RegisterPodSession), and what that write did to it.
 type PodSessionRegistration struct {
-	// When the broker stops honouring it unless it is written again.
 	ExpiresAt time.Time
 	// The thumbprint of the key it is bound to; empty for one bound to the pod alone.
 	JKT string
@@ -684,7 +645,6 @@ func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session,
 		case !errors.Is(err, pgx.ErrNoRows):
 			return PodSessionRegistration{}, err
 		}
-		// Another write inserted the row after the read above began.
 		if locked, found, err = s.lockPodSession(ctx, podUID, session); err != nil {
 			return PodSessionRegistration{}, err
 		}
@@ -695,16 +655,12 @@ func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session,
 	var row pgx.Row
 	switch {
 	case locked.released || locked.registrar != registrar:
-		// A release ended the row's registration, or it is another registrar's or no registrar's
-		// (RegisterPodSession says where a row of none comes from): nothing of it carries over, so
-		// the write sets it as a first write would.
 		row = s.db(ctx).QueryRow(ctx, `update oauth_pod_sessions
 			set registrar = $3, expires_at = $4, jkt = nullif($5, ''), generation = $6, released_at = null
 			where pod_uid = $1 and session = $2
 			returning expires_at, coalesce(jkt, ''), generation`,
 			podUID, session, registrar, expires, jkt, generation)
 	case generation < locked.Generation:
-		// The row's generation is higher, so the write changes nothing: answer the row as it is.
 		return locked.PodSessionRegistration, nil
 	default:
 		row = s.db(ctx).QueryRow(ctx, `update oauth_pod_sessions
@@ -723,9 +679,6 @@ func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session,
 	return stored, nil
 }
 
-// lockedPodSession is a pod's registration for a session as writePodSession locked it: the
-// registration, the registrar that wrote it ("" for a row that names none), and whether that
-// registrar released it.
 type lockedPodSession struct {
 	PodSessionRegistration
 	registrar string
@@ -804,18 +757,12 @@ func (s *Store) CredentialApprover(ctx context.Context, credentialID string) (Cr
 		from launcher_credentials where id = $1::uuid`, credentialID)
 }
 
-// SignInCreatedAt is when the live sign-in of person on the box key thumbprint was made (the
-// person_signins row's created_at), read in the trade's own transaction just after the trade wrote
-// it (oauth.Provider.personSignIn), so a token the trade mints records it. The zero time for no
-// live row.
 func (s *Store) SignInCreatedAt(ctx context.Context, person, thumbprint string) (time.Time, error) {
 	read, err := s.credentialAccount(ctx, `select '', '', created_at from person_signins
 		where person = $1 and thumbprint = $2 and revoked_at is null`, person, thumbprint)
 	return read.CreatedAt, err
 }
 
-// credentialAccount reads the one row query selects, issuer, subject and created_at, answering the
-// zero CredentialAccount for no row.
 func (s *Store) credentialAccount(ctx context.Context, query string, args ...any) (CredentialAccount, error) {
 	var read CredentialAccount
 	err := s.db(ctx).QueryRow(ctx, query, args...).Scan(&read.Issuer, &read.Subject, &read.CreatedAt)

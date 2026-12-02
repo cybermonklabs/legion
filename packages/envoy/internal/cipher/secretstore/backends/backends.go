@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// registry is every store this build holds, by name.
 var registry = map[string]secretstore.Backend{}
 
 // register adds b to the registry; each store's file calls it once, as var _ = register(...). A
@@ -38,7 +37,6 @@ func register(b secretstore.Backend) struct{} {
 	return struct{}{}
 }
 
-// All is every store this build holds, sorted by name.
 func All() []secretstore.Backend {
 	all := make([]secretstore.Backend, 0, len(registry))
 	for _, b := range registry {
@@ -48,7 +46,6 @@ func All() []secretstore.Backend {
 	return all
 }
 
-// Lookup answers the store named name, or an error naming every store this build holds.
 func Lookup(name string) (secretstore.Backend, error) {
 	if b, ok := registry[name]; ok {
 		return b, nil

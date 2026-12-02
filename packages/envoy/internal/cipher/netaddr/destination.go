@@ -31,9 +31,6 @@ var metadataServers = []netip.Addr{netip.MustParseAddr("fd20:ce::254"), netip.Mu
 // netip has no predicate of its own for it: it is only not global unicast.
 var ipv4Broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 
-// outsideTheRanges is DestinationRefusal's answer for an address no fixed rule refuses and no
-// range of the destination's holds. Every such address is one DialRefusal takes, so the proxy
-// would tunnel to it for a command (TestEveryAddressOutsideTheRangesIsOneTheProxyDials).
 const outsideTheRanges = "an address outside the private ranges and BROKER_AIRLOCK_CLUSTER_RANGES, which this proxy would also tunnel to: list its range in BROKER_AIRLOCK_CLUSTER_RANGES"
 
 // DestinationNever answers why addr can be the private destination's on no broker, whatever its

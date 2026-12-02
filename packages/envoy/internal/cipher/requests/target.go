@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/target.go
-// A request's target (record.Target) against the GitHub profile it narrows: the scope a release
-// of the profile mints for it (gitHubScope), the refusal Create and an approval make of a target
-// the profile cannot serve (checkTarget), and the words such a refusal names the profile in
-// (profileWords). The release (machine_read.go), Create and an approval (machine_state.go) and
-// Create's check mint (profile_check.go) all read a target through these.
 package requests
 
 import (
@@ -66,8 +60,6 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 		scope.Repositories = block.Repositories
 		return scope, nil
 	}
-	// The profile's repositories of the target's account, or nil for a profile that names none
-	// and so reaches every repository its installations do.
 	var reached []string
 	for _, repository := range block.Repositories {
 		if owner, _, _ := githubname.SplitEntry(repository); owner == target.Account {
@@ -131,9 +123,6 @@ func checkTarget(set *policy.Set, names []string, target record.Target) error {
 	return nil
 }
 
-// profileWords is a GitHub profile's scope as a refusal of a target names it, so the caller reads
-// what a target may name: its accounts, and its repositories or every repository its
-// installations reach. It holds nothing but the profiles file's own words.
 func profileWords(block *policy.GitHubBlock) string {
 	words := "the accounts " + strings.Join(block.Accounts, ", ")
 	if len(block.Accounts) == 1 {

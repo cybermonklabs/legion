@@ -1,20 +1,3 @@
-// Package machine implements machine logins. A person's machine (an operator's box) logs in
-// through an OAuth device grant (LoginDevice) whose typed-code approval mints a key-bound launcher
-// credential: it signs a credential-request object carrying a single launcher_credential
-// authorization detail, naming the operator it logs in as in its login_hint, and that person
-// approves the user code the device authorization minted. Machine-login records are decided here,
-// not in requests.Machine: ApplyDecision takes the deciding human's Dispatch login and the typed
-// code and, on approval, mints the credential directly — there is no Dispatch ask anywhere in this
-// flow, and no bearer token in any response. A service (the Legion daemon, whose pods it
-// enrolls) logs in with its own projected Kubernetes ServiceAccount token instead (TokenLogin),
-// and no person approves it. A machine holding a Google identity token logs in nowhere here: the
-// RFC 8693 token exchange mints its launcher credential when it trades that token.
-//
-// A Dispatch sign-in is a device login of its own scope, which its person approves for Dispatch
-// alone: this file holds the login, and dispatch_signin.go the scope rules it reads — what scope
-// a device login may name (DeviceScope), which of them this broker serves (servedScope), the
-// refusal of a word no sign-in may hold (scopeNotConsentable), and what a decision's scopes are
-// read against (decisionScopes).
 package machine
 
 import (
@@ -44,8 +27,6 @@ import (
 )
 
 var (
-	// ErrNotFound is returned by ApplyDecision and LookupByCode when no record matches the given
-	// record id or code.
 	ErrNotFound = errors.New("machine login not found")
 	// ErrCodeMismatch is ApplyDecision's refusal when the caller's code does not match the
 	// record's own: the human is deciding a different login than the one their terminal or
@@ -157,12 +138,6 @@ var (
 // applyDecision, their APPROVAL-DECIDED-IN lines).
 const ApprovalInFlightWindow = 50 * time.Second
 
-// NewApprovalsWithoutGeneration registers broker_machine_login_approvals_without_generation_total
-// on r and answers it, for Service.ApprovalsWithoutGeneration: each machine-login approve that
-// carries no approver_session_generation, which only ApprovalInFlightWindow decides against a
-// replacement. Dispatch in this tree sends no approver fields, so every approve it relays is
-// counted; once a Dispatch that sends them is deployed everywhere and the counter stays at zero,
-// the fallback can come out.
 func NewApprovalsWithoutGeneration(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_machine_login_approvals_without_generation_total",
 		"Machine-login approves that carried no approver_session_generation, from a Dispatch that sends no approver fields; the no-generation fallback (machine.ApprovalInFlightWindow) comes out once it stays at zero.")
@@ -171,7 +146,6 @@ func NewApprovalsWithoutGeneration(r *metrics.Registry) *metrics.Counter {
 type Service struct {
 	Store  *store.Store
 	Enroll *enroll.Service
-	// Policy is the secret policy, whose version a machine-login record carries.
 	Policy *policy.Current
 
 	// Audience is what a new login's request object must name as its aud exactly
@@ -212,13 +186,9 @@ type Service struct {
 	// operator.
 	Replay func(ctx context.Context, jti string, expires time.Time) (fresh bool, err error)
 
-	// ApprovalsWithoutGeneration counts each approve ApplyDecision is handed that carries no
-	// session generation (NewApprovalsWithoutGeneration); nil counts nothing.
 	ApprovalsWithoutGeneration *metrics.Counter
 }
 
-// jtiRetentionMargin is how long past a request object's expiry its jti is remembered, mirroring
-// proof.Verifier's and requests.Machine's own retention margin.
 const jtiRetentionMargin = time.Minute
 
 // embeddedJWK extracts the raw JWK embedded in a request object's JWS header. It is called only
@@ -254,9 +224,6 @@ func (s *Service) AtEdge() *Service {
 	return &edge
 }
 
-// verifyLauncherRequest verifies a machine request object for a launcher credential at now
-// (checkLauncherRequest), then its jti, which it records, so a replayed request is refused. Every
-// refusal but check's own is record.ErrRequestInvalid.
 func (s *Service) verifyLauncherRequest(ctx context.Context, compact string, now time.Time, check func(record.RequestObject) error) (record.RequestObject, error) {
 	obj, err := s.checkLauncherRequest(compact, now, check)
 	if err != nil {
@@ -272,11 +239,6 @@ func (s *Service) verifyLauncherRequest(ctx context.Context, compact string, now
 	return obj, nil
 }
 
-// checkLauncherRequest is verifyLauncherRequest short of its jti: the object's signature and
-// freshness (record.VerifyRequestObject), exactly one launcher_credential detail, on a broker that
-// holds a project-access client (the enrollment's Projects) a reason naming no more projects than
-// a new request may (record.CheckReasonProjects), then the caller's own check. It reads and writes
-// nothing. A broker with no project-access client takes any reason, as before that bound (R9).
 func (s *Service) checkLauncherRequest(compact string, now time.Time, check func(record.RequestObject) error) (record.RequestObject, error) {
 	obj, err := record.VerifyRequestObject(compact, s.Audience, s.Skew, now)
 	if err != nil {
@@ -373,21 +335,10 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 	return err
 }
 
-// verifyPersonLogin verifies a person's machine login request object at now (verifyLauncherRequest)
-// and answers it; its login_hint names the approver. A request naming a service is
-// ErrServiceLogsInWithToken, and one naming no person, or record.AnyoneApprover, or whose key
-// thumbprint is not dpopJKT, is record.ErrRequestInvalid, and one whose actions its scope does not
-// take is refused (personLoginCheck), each checked before the jti is recorded.
 func (s *Service) verifyPersonLogin(ctx context.Context, compact string, now time.Time, dpopJKT, scope string) (record.RequestObject, error) {
 	return s.verifyLauncherRequest(ctx, compact, now, personLoginCheck(dpopJKT, scope))
 }
 
-// personLoginCheck is the check of a person's machine login request object: no service, a login_hint
-// naming a person other than record.AnyoneApprover, and a key thumbprint that is dpopJKT. scope,
-// which servedScope has read, decides its launcher_credential detail's actions: a machine login's
-// detail carries no actions member at all, not even an empty list (ACTIONS_ON_MACHINE_LOGIN), and
-// each action of a Dispatch sign-in's is consentable (SCOPE_NOT_CONSENTABLE). Any other scope is
-// SCOPE_INVALID, never read as either.
 func personLoginCheck(dpopJKT, scope string) func(record.RequestObject) error {
 	return func(obj record.RequestObject) error {
 		if obj.Service() != "" {
@@ -650,9 +601,6 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 // NOT_APPROVER with these words (projectaccess.NoApprover).
 var errRestrictedDenier = projectaccess.NoApprover(record.ErrNotApprover, "a secret or of a service's machine login, so they deny no service's machine login")
 
-// serviceDenier is what a deny reads of its deciding person before ApplyDecision's transaction,
-// for a service's login (readServiceDenier): whether Dispatch calls the person a restricted member,
-// or why that could not be read. Its zero value asks nothing of the transaction.
 type serviceDenier struct {
 	restricted bool
 	err        error
@@ -799,14 +747,6 @@ func tokenTx(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
-// TokenHooks are the device login's token hooks, run in the token request's transaction: a
-// refresh moves its credential's expiry first (Refreshed), the device code grant locks the
-// credential's row as it is (Live), and either is refused when the credential has ended; every
-// answer carries credential_id and credential_expires_at (RFC 3339) as the credential's row holds
-// it in that transaction: the minted expiry on the device code grant, the one Refreshed moved it
-// to on a refresh. Either grant of a Dispatch sign-in, a login whose session names its approved
-// scopes (oauth.SessionDispatchScopes), is refused oauth.DispatchSignInOff before anything else
-// on a broker that serves no Dispatch sign-in.
 func (s *Service) TokenHooks() oauth.TokenHooks {
 	var hooks oauth.TokenHooks
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
@@ -854,8 +794,6 @@ func (s *Service) TokenHooks() oauth.TokenHooks {
 	return hooks
 }
 
-// credentialOf is the launcher credential a device login's session extra names. A session naming
-// none has no login to refresh, so it is an oauth.ErrLoginEnded.
 func credentialOf(extra map[string]any) (string, error) {
 	id, ok := extra[oauthwire.ExtraCredentialID].(string)
 	if !ok || id == "" {
@@ -864,8 +802,6 @@ func credentialOf(extra map[string]any) (string, error) {
 	return id, nil
 }
 
-// recordState answers a record's current state ("pending" absent any terminal event, else the
-// event's own name) and, once issued, its minted credential's id.
 func (s *Service) recordState(ctx context.Context, recordID string) (state, credentialID string, err error) {
 	var event string
 	var credID *string

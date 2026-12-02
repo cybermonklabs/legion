@@ -110,10 +110,6 @@ func (s *server) machineLoginsOwnOnly(r *http.Request, person, route string) boo
 	return restricted
 }
 
-// MachineLoginsOwnOnlyMessage is logged, at WARN, when a machine-login list or revoke held the
-// person to their own logins because Dispatch could not say whether they are a restricted member
-// (machineLoginsOwnOnly), at most once per person per ownOnlyLogEvery, followed by route=<list or
-// revoke>, person=<the canonical login> and error=<why it could not ask>.
 const MachineLoginsOwnOnlyMessage = "broker: a machine-login route holds the person to their own logins, since Dispatch could not say whether the person is a restricted member"
 
 // ownOnlyLogEvery is how often MachineLoginsOwnOnlyMessage may name one person: Dispatch's page

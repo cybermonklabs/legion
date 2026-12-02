@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// ReasonRequesterNotListed is the Reason of a Deny the requesters tag decided: neither the
-// person the asking session is signed in as nor the service the asking pod proves is on the
-// secret's list, so it is refused whatever its owner and tier would have given them.
 const ReasonRequesterNotListed = "requester-not-listed"
 
 // ReasonRequesterGroupUnread is the Reason of a Deny the requesters tag decided while it cannot
@@ -23,9 +20,6 @@ const ReasonRequesterNotListed = "requester-not-listed"
 // person; and no approval of a pending request is recorded while it stands.
 const ReasonRequesterGroupUnread = "requester-group-unread"
 
-// requesterNames is Requesters as a list of the emails, groups and service names it holds, nil
-// when it is "". It is unexported because lists, just below, is its one caller: nothing outside
-// this package reads a secret's requesters as a list.
 func (secret Secret) requesterNames() []string {
 	if secret.Requesters == "" {
 		return nil
@@ -81,7 +75,6 @@ func (secret Secret) lists(r Requester, groups record.Groups) (listed, unread bo
 type RequesterFault int
 
 const (
-	// RequesterFaultNone is a tag set no requesters condition refuses.
 	RequesterFaultNone RequesterFault = iota
 	// RequesterFaultOwnerNotPerson is a google-service-account secret whose owner is neither a
 	// person (ValidPersonOwner) nor a group (ValidGroupOwner). The token it mints acts as a
@@ -193,14 +186,6 @@ func ParseRequesterShapes(raw string) (string, error) {
 	return parseRequesters(raw, nil, false)
 }
 
-// SplitGuards answers raw, a requesters tag as the store holds it, without the two rollback guard
-// entries, and whether it held each: the project tags' (RequestersRollbackGuard) and the kinds'
-// (KindsRollbackGuard), each wherever it stands. The rest is answered single-spaced when raw held
-// either guard, and raw unchanged when it held neither, so a tag no guard was written into reaches
-// ParseRequesters exactly as the store holds it. An entry is a run of characters between white
-// space, as ParseRequesters reads it, so a guard joined to another entry by a comma is no guard,
-// and ParseRequesters refuses that tag for its comma. It is the one reader of the guards: the
-// policy load reads the list through it, and so does `agent-secrets secret`.
 func SplitGuards(raw string) (rest string, project, kinds bool) {
 	fields := strings.Fields(raw)
 	kept := fields[:0]
@@ -239,8 +224,6 @@ func WithGuards(list string, project, kinds bool) string {
 	return strings.Join(entries, " ")
 }
 
-// parseRequesters is the one reading behind both exported functions. registered says which check
-// a service entry gets: membership of services, or a service name's shape alone.
 func parseRequesters(raw string, services []string, registered bool) (string, error) {
 	if strings.Contains(raw, ",") {
 		return "", ErrRequestersComma
@@ -298,9 +281,6 @@ func SplitRequesters(requesters string) (people, services, groups []string) {
 	return people, services, groups
 }
 
-// groupEntry reports whether entry names a group (record.GroupOf): an entry that opens with the
-// group form and names no address after it is no group's, and the service branch refuses it as no
-// registered service and no service name's shape.
 func groupEntry(entry string) bool {
 	_, ok := record.GroupOf(entry)
 	return ok

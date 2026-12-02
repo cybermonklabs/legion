@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/machine_read.go
-// machine_read.go holds requests.Machine's read-model methods: queries the API's GET handlers
-// and the value-release path use, as opposed to machine_state.go's write/decision/transition
-// methods.
 package requests
 
 import (
@@ -176,10 +172,6 @@ type Release struct {
 	Locations []string
 }
 
-// grantRelease is a live grant as checkRelease found it: the enrollment that holds it, the
-// request it came of and the reason that request gave, when it expires, the names it was
-// granted, and the policy snapshot its re-checks were made against, which the reads that follow
-// mint from.
 type grantRelease struct {
 	enrollmentID, requestID, reason string
 	expires                         *time.Time
@@ -536,10 +528,6 @@ func grantLocations(granted []requestedSecret) []string {
 	return nil
 }
 
-// readValue is one granted name's value and, for a minted type, when that value stops working and
-// what it was minted from (mintedFrom), with the refusals every release answers: a name the store
-// no longer holds (ErrSecretNotInStore), a profile's scope the minter refused, which is logged as
-// a refused scope and handed back as it is, and any other failure named with the secret.
 func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, error) {
 	minted, from, err := m.release(ctx, g, served)
 	if errors.Is(err, secretstore.ErrNotFound) {
@@ -594,18 +582,8 @@ func sourceMoved(name string) error {
 	return fmt.Errorf("%w: %w: %s is now served from another source than this grant's", ErrGrantNotLive, errSourceMoved, name)
 }
 
-// sourceRule is the one rule of whether a grant's frozen source, the source its request froze
-// for a name (requestedSecret.source), counts as the source the policy serves that name from now
-// (policy.Secret.Source). Every compare of the two calls counts: the re-check of a release and of
-// Create's reuse of a live grant (stillAllowed), the re-check after a release's reads
-// (recheckStoredSources), and the release's read itself (readSource). prefix and second are the
-// prefixes every source of the store begins with under BROKER_SECRETS_PREFIX and under
-// BROKER_SECRETS_SECOND_PREFIX (Machine.SourcePrefix and Machine.SecondSourcePrefix, which the
-// store answers: secretstore.Config.SourcePrefixes); with second empty the rule counts equal
-// sources alone, which is every broker that does not set it.
 type sourceRule struct{ prefix, second string }
 
-// sourceRule is the rule this machine holds a frozen source to.
 func (m *Machine) sourceRule() sourceRule {
 	return sourceRule{prefix: m.SourcePrefix, second: m.SecondSourcePrefix}
 }
@@ -722,29 +700,18 @@ func profileChanged(set *policy.Set, name, decidedBy string) error {
 	return fmt.Errorf(changed+": its entry in the profiles file, or the %s tag of its source key %s", ErrGrantNotLive, name, strings.Join(tags, " or "), served.Profile.Source)
 }
 
-// requesterNotListed is the refusal of a granted name whose requesters tag no longer names the
-// session's person or its pod's service, which ends the grant for good (errRequesterNotListed).
 func requesterNotListed(name string) error {
 	return fmt.Errorf("%w: %w: %s no longer lists this requester", ErrGrantNotLive, errRequesterNotListed, name)
 }
 
-// restrictedMember is the refusal of a whole grant to a session whose person Dispatch calls a
-// restricted member, which ends the grant for good (errRestrictedMember) before any of its names
-// is re-checked: a release (checkRelease), a reuse (reuseLiveGrant) and an airlock connection
-// (AirlockConnection) alike.
 func restrictedMember() error {
 	return fmt.Errorf("%w: %w: this grant is released to no restricted member's session", ErrGrantNotLive, errRestrictedMember)
 }
 
-// judgedAdminSecret is the refusal of a granted name the live policy tags as an administrator's
-// (policy.TagAdmin) on a grant the model judge decided, which ends the grant for good
-// (errJudgedAdminSecret).
 func judgedAdminSecret(name string) error {
 	return fmt.Errorf("%w: %w: %s is an administrator's secret or an Anthropic federation secret, and a person approves every release of one", ErrGrantNotLive, errJudgedAdminSecret, name)
 }
 
-// GrantEndedActor is what a grant the broker itself ended at release records as having ended it,
-// as revoked_by and as its grant.revoked audit row's actor.
 const GrantEndedActor = "broker:release-recheck"
 
 // endGrant ends grantID for good in one transaction, revoking it and writing a grant.revoked audit
@@ -907,8 +874,6 @@ func (m *Machine) noteLeftOut(name string, scope *secrets.GitHubScope, token sec
 	if len(token.LeftOut) == 0 && len(logged) == 0 {
 		return
 	}
-	// The profile's own permissions are read once, and only for a logged entry the release no
-	// longer names and did not ask for.
 	var profile map[string]string
 	profileRead := false
 	for _, account := range token.Accounts {
@@ -1045,10 +1010,6 @@ type requestedSecret struct {
 	gitHubAppReadOnly *bool
 }
 
-// requestedSecrets reads request requestID's names that the policy did not deny, in name order:
-// what a granted request's grant releases (Values, reuseLiveGrant), and what a pending request
-// waits to have approved (currentPolicyAdmits, and Create's join of a pending request), since one
-// denied name denies the whole request.
 func requestedSecrets(ctx context.Context, q querier, requestID string) ([]requestedSecret, error) {
 	rows, err := q.Query(ctx, `select name, source, decision, airlock_digest, airlock_kind, coalesce(target_account, ''), target_repositories, github_app_field, github_app_read_only
 		from request_secrets where request_id=$1 and decision <> 'deny' order by name`, requestID)
@@ -1392,15 +1353,10 @@ func (m *Machine) EnrollmentOwner(ctx context.Context, enrollmentID string) (str
 	return m.scanOwner(m.Store.Pool.QueryRow(ctx, `select `+ownerColumns("e")+` from enrollments e where e.id=$1`, enrollmentID))
 }
 
-// ownerColumns is the one SQL text of the columns of the enrollment aliased alias that
-// Machine.owner reads: the owner it records, its id, kind, operator and subject. OwnerAndState,
-// EnrollmentOwner and Cancel select these columns first, and scanOwner reads them.
 func ownerColumns(alias string) string {
 	return alias + `.owner, ` + alias + `.id::text, ` + alias + `.kind, ` + alias + `.operator, ` + alias + `.subject`
 }
 
-// scanOwner scans row, whose first columns are ownerColumns, and answers the owner that
-// Machine.owner computes from them. It scans the columns after them into rest.
 func (m *Machine) scanOwner(row pgx.Row, rest ...any) (string, error) {
 	var recorded *string
 	var enr enrollmentRow
@@ -1446,8 +1402,6 @@ func (m *Machine) SessionID(ctx context.Context, id string) (string, error) {
 	return *sessionID, nil
 }
 
-// Grant is a live grant's public summary, for GET /v1/enrollments/self. It follows the same query
-// pattern as OwnerAndState and enrollment above.
 type Grant struct {
 	// The grant's id, which the values and revoke routes take.
 	ID string `json:"grant_id"`
@@ -1482,22 +1436,14 @@ func (m *Machine) LiveGrants(ctx context.Context, enrollmentID string) ([]Grant,
 	return grants, rows.Err()
 }
 
-// grantUnexpired is the SQL predicate that grant alias's expiry has not passed: true for a grant
-// with no expiry, which lasts until its session ends. Every read and state transition that asks
-// whether a grant is live uses it beside revoked_at is null.
 func grantUnexpired(alias string) string {
 	return "(" + alias + ".expires_at is null or " + alias + ".expires_at > now())"
 }
 
-// grantAndEnrollmentLive is the SQL predicate that grant alias g and its enrollment alias e are
-// both live: the grant not revoked and unexpired (grantUnexpired), and the enrollment not revoked
-// and its lease not lapsed. A grant's release and every read of the proxy port ask it alike.
 func grantAndEnrollmentLive(g, e string) string {
 	return g + ".revoked_at is null and " + grantUnexpired(g) + " and " + e + ".revoked_at is null and enrollment_lease_live(" + e + ".lease_expires_at)"
 }
 
-// insertGrant writes a grant that lasts lifetimeSeconds from now, or, when nil, until its session
-// ends: a null expires_at, which endEnrollment's revoke alone ends.
 func insertGrant(ctx context.Context, tx pgx.Tx, requestID, enrollmentID, approver string, lifetimeSeconds *int) (string, error) {
 	id := uuid.NewString()
 	_, err := tx.Exec(ctx, `insert into grants (id, request_id, enrollment_id, approver, expires_at)
@@ -1565,9 +1511,6 @@ func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted
 	})
 }
 
-// joins answers whether a request asking for lifetime joins this pending request: the same
-// lifetime, or, for a request asking for none, one written before migration 0013, which asked for
-// none and recorded the release's fixed lifetime.
 func (p pendingRequestRow) joins(lifetime *int) bool {
 	return sameLifetime(p.Lifetime, lifetime) || (lifetime == nil && p.Legacy)
 }
@@ -1596,13 +1539,10 @@ func (m *Machine) signedForAnotherBroker(p pendingRequestRow) bool {
 	return errors.Is(err, record.ErrAudienceMismatch)
 }
 
-// querier is what a read takes to run inside a transaction or straight on the pool.
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// liveMatch is one row matchingRequests answers: a request whose names are exactly the ones asked
-// for, and the live grant the row named beside it.
 type liveMatch struct {
 	requestID, grantID string
 }
@@ -1877,11 +1817,7 @@ type PendingSummary struct {
 // records of that state alone, as a two-field struct so that no caller can ask for a state that
 // does not exist.
 type PendingStates struct {
-	// Pending lists every record a decision may still settle: nobody has decided it, and its
-	// deadline has not passed.
 	Pending bool
-	// Expired lists every record whose deadline passed before anybody decided it and that nobody
-	// has dismissed (Dismiss), before the expiry sweep ends it and after.
 	Expired bool
 }
 
@@ -2298,32 +2234,21 @@ const listOwnRowsBound = 3 * time.Second
 // clock left for its questions.
 const listRowsAtOnce = 64
 
-// rowVerdict is what a list read of one row: whether its reader may see it, or why that could not
-// be told.
 type rowVerdict struct {
 	listed bool
 	err    error
 }
 
-// readRow is read's answer for one row of a list, into verdict. A panic in read is the row's error
-// (recoverRead), so the row fails closed, left off and logged as one Dispatch did not answer for,
-// and the list goes on.
 func (m *Machine) readRow(verdict *rowVerdict, read func() (bool, error)) {
 	defer recoverRead(m.logger(), &verdict.err)
 	verdict.listed, verdict.err = read()
 }
 
-// readListRow is readRow for list's row, into verdict, followed by the report that its read has
-// ended (rowRead).
 func (m *Machine) readListRow(list, row string, verdict *rowVerdict, read func() (bool, error)) {
 	m.readRow(verdict, read)
 	m.rowRead(list, row, verdict.listed, verdict.err)
 }
 
-// readOwnRow reads, on judging, list's row as one of its reader's own: read's answer, whether the
-// reader may see the row (maySeeRecord, asked on the list's clock for those rows), into verdict
-// (readListRow). The read takes one of judging's listRowsAtOnce places, and where none is free it
-// says so (rowWaits) and waits for one.
 func (m *Machine) readOwnRow(judging *errgroup.Group, verdict *rowVerdict, list, row string, read func() (bool, error)) {
 	task := func() error {
 		m.readListRow(list, row, verdict, read)
@@ -2335,8 +2260,6 @@ func (m *Machine) readOwnRow(judging *errgroup.Group, verdict *rowVerdict, list,
 	}
 }
 
-// rowWaits runs testRowWaits, where a test set it, for list's row whose read must wait for one of
-// the list's listRowsAtOnce places.
 func (m *Machine) rowWaits(list, row string) {
 	if m.testRowWaits != nil {
 		m.testRowWaits(list, row)
@@ -2419,11 +2342,6 @@ func (m *Machine) requestedIdentifiers(canonical string, createdAt time.Time) (i
 	return identifiers, obj.Reason, obj.Service(), nil
 }
 
-// verifiedRequest parses the record whose canonical body is canonical and verifies the request
-// object it embeds for this broker: its audience, an address of this broker for its kind
-// (record.VerifyStoredRequestObject: BROKER_PUBLIC_URL, or the edge's for a machine login alone),
-// its signature and its time against createdAt, when the record was written.
-// requestedIdentifiers, ReadRecord and RecordProfiles read through it.
 func (m *Machine) verifiedRequest(canonical string, createdAt time.Time) (record.Body, record.RequestObject, error) {
 	body, err := record.ParseBody(canonical)
 	if err != nil {
@@ -2578,11 +2496,6 @@ func (m *Machine) ReadRecord(ctx context.Context, recordID string) (RecordDetail
 	return m.readRecord(ctx, recordID, nil)
 }
 
-// readRecord is ReadRecord, and, where shown is not nil, ReadRecordFor: its one statement reads,
-// beside the record, everything the person rule reads of it, the very column list readRowFacts
-// reads under recordKey for HideUnseen (rowFactsColumns), and hands those facts to shown before
-// anything else of the record is read or verified. An error shown answers is readRecord's; the
-// projects it answers are the record's SecretProjects, in the order its request names its secrets.
 func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(rowFacts) ([]SecretProject, error)) (RecordDetail, error) {
 	var canonical, requestSession, enrollmentSession, state string
 	var createdAt, expiresAt time.Time
@@ -2916,9 +2829,6 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		return nil, err
 	}
 	rows.Close()
-	// A person Dispatch calls a restricted member lists no grant of a session that does not act for
-	// them, and nor does a person Dispatch could not answer for (listApprovesSecrets), asked once
-	// the rows are closed and only when the list holds such a grant.
 	approves := true
 	if slices.ContainsFunc(reads, func(s seen) bool { return s.notOwn }) {
 		approves = m.listApprovesSecrets(ctx, login, "grants")

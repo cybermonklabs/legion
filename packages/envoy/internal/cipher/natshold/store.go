@@ -14,9 +14,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The refusals of a write, each the Err of the Conflict a write answers.
 var (
-	// ErrNoRow is a move of a hold row that is not there: deleted, or never restored.
 	ErrNoRow = errors.New("natshold: there is no hold row; the operator restores it")
 	// ErrGenMismatch is a write naming a gen the row or record no longer holds, or a restore
 	// naming a gen other than the one above every logged gen.
@@ -35,10 +33,6 @@ var (
 	ErrGenLogged = errors.New("natshold: the log already holds the gen the write would store")
 )
 
-// Conflict is a write a store refused for what the tables held: Err is which refusal, Current the
-// hold row as the write read it (nil when there is none), RestoreGen, for a restore's
-// ErrGenMismatch, the gen a restore must carry now, and HoldID, for ErrHoldMismatch, the hold id the
-// hold row or log names, which the write must name instead.
 type Conflict struct {
 	Err        error
 	Current    *Row
@@ -49,7 +43,6 @@ type Conflict struct {
 func (c *Conflict) Error() string { return c.Err.Error() }
 func (c *Conflict) Unwrap() error { return c.Err }
 
-// Row is the hold row as the routes write and answer it: every column of nats_hold but its id.
 type Row struct {
 	Gen       uint64
 	Phase     string
@@ -70,7 +63,6 @@ const (
 	KindSelection = "selection"
 )
 
-// RecordKind reports whether kind is one of the four kinds of hold record.
 func RecordKind(kind string) bool {
 	switch kind {
 	case KindCohort, KindConvert, KindDone, KindSelection:
@@ -79,14 +71,11 @@ func RecordKind(kind string) bool {
 	return false
 }
 
-// The states of a family's cutover row: converted by the hold's conversion, or restored by its
-// rollback.
 const (
 	CutoverDone       = "done"
 	CutoverRolledBack = "rolled_back"
 )
 
-// Record is one hold record, keyed by its hold id, kind and key.
 type Record struct {
 	HoldID, Kind, Key string
 	Value             json.RawMessage
@@ -106,8 +95,6 @@ type Deletion struct {
 	Sig               string
 }
 
-// Cutover is one family's cutover row: its state, and the hold id and hold row gen it was written
-// under.
 type Cutover struct {
 	Family, State, HoldID string
 	HoldGen               uint64
@@ -127,17 +114,14 @@ type Store struct {
 	Schema string
 }
 
-// The columns a hold row is read and answered by, in Row's order.
 const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig`
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
-// in runs fn in one transaction under the hold's search path, committing when fn answers nil.
 func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) error) error {
 	return s.inTx(ctx, pgx.TxOptions{AccessMode: access}, fn)
 }
 
-// inTx is in with the transaction's options whole, its isolation level among them.
 func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) error {
 	tx, err := s.Pool.BeginTx(ctx, options)
 	if err != nil {
@@ -166,8 +150,6 @@ func scanRow(row pgx.Row) (Row, error) {
 	return out, nil
 }
 
-// currentRow reads the hold row inside tx, taking lock on it ("for update", "for share", or ""
-// for none), and answers found false for no row.
 func (s Store) currentRow(ctx context.Context, tx pgx.Tx, lock string) (Row, bool, error) {
 	row, err := scanRow(tx.QueryRow(ctx, `select `+rowColumns+` from `+s.table("nats_hold")+` where id = 1 `+lock))
 	switch {
@@ -179,7 +161,6 @@ func (s Store) currentRow(ctx context.Context, tx pgx.Tx, lock string) (Row, boo
 	return row, true, nil
 }
 
-// Row reads the hold row whole, answering found false for no row.
 func (s Store) Row(ctx context.Context) (Row, bool, error) {
 	var row Row
 	var found bool
@@ -278,8 +259,6 @@ func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept fu
 	return moved, err
 }
 
-// LogEntry is one nats_hold_log row: the row a write stored, as the operator signed it, with its
-// signing time and signature, which a reader verifies over signedrecord.HoldRow.
 type LogEntry struct {
 	Gen      uint64
 	Phase    string
@@ -303,7 +282,6 @@ type RestoreJudge struct {
 // journalKey is the done record's one key, the hold's journal (internal/holdrecord's).
 const journalKey = "hold"
 
-// journalIn reads holdID's done record inside tx, nil when there is none.
 func (s Store) journalIn(ctx context.Context, tx pgx.Tx, holdID string) (*Record, error) {
 	rec, err := scanRecord(tx.QueryRow(ctx, `select `+recordColumns+` from `+s.table("nats_hold_records")+` where hold_id = $1 and kind = $2 and key = $3`,
 		holdID, KindDone, journalKey), holdID, KindDone)
@@ -316,7 +294,6 @@ func (s Store) journalIn(ctx context.Context, tx pgx.Tx, holdID string) (*Record
 	return nil, fmt.Errorf("natshold: read the journal of hold %s: %w", holdID, err)
 }
 
-// journalsIn reads every hold's done record inside tx, by hold id.
 func (s Store) journalsIn(ctx context.Context, tx pgx.Tx) ([]Record, error) {
 	rows, err := tx.Query(ctx, `select hold_id, `+recordColumns+` from `+s.table("nats_hold_records")+` where kind = $1 and key = $2 order by hold_id`,
 		KindDone, journalKey)
@@ -417,7 +394,6 @@ func (s Store) Restore(ctx context.Context, next Row, judge RestoreJudge) (Row, 
 	return restored, err
 }
 
-// logIn reads every log entry inside tx, by gen, the latest last; empty for an empty log.
 func (s Store) logIn(ctx context.Context, tx pgx.Tx) ([]LogEntry, error) {
 	rows, err := tx.Query(ctx, `select gen, phase, hold_id, signed_at, sig from `+s.table("nats_hold_log")+` order by gen`)
 	if err != nil {
@@ -457,7 +433,6 @@ func (s Store) heldBy(ctx context.Context, tx pgx.Tx, holdID, phase string) (Row
 	return current, nil
 }
 
-// The columns a record is read by, after its hold id and kind, in Record's order.
 const recordColumns = `key, value::text, gen, written_at, sig`
 
 func scanRecord(row pgx.Row, holdID, kind string) (Record, error) {
@@ -612,7 +587,6 @@ func (s Store) DeleteCohort(ctx context.Context, holdID, key string, gen uint64,
 	})
 }
 
-// The columns a cutover row is read by, in Cutover's order.
 const cutoverColumns = `family, state, hold_id, hold_gen, written_at, written_by, sig`
 
 func scanCutover(row pgx.Row) (Cutover, error) {
@@ -628,10 +602,6 @@ func scanCutover(row pgx.Row) (Cutover, error) {
 	return out, nil
 }
 
-// PutCutover writes c's family's cutover row, its state, hold id, writer and signature, with
-// hold_gen the hold row's current gen, and answers the row it stored. It writes only while the
-// hold row is held with c.HoldID (ErrHoldMismatch otherwise), holding the row until it commits,
-// and only once verify accepts the signature over that gen, whose error it answers as it is.
 func (s Store) PutCutover(ctx context.Context, c Cutover, verify func(holdGen uint64) error) (Cutover, error) {
 	var stored Cutover
 	err := s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
@@ -652,7 +622,6 @@ func (s Store) PutCutover(ctx context.Context, c Cutover, verify func(holdGen ui
 	return stored, err
 }
 
-// Cutovers reads every family's cutover row, by family.
 func (s Store) Cutovers(ctx context.Context) ([]Cutover, error) {
 	var out []Cutover
 	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {

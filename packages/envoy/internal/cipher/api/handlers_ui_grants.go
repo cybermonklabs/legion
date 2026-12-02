@@ -24,7 +24,6 @@ import (
 // (handlers_introspect.go).
 type approverGrantsResponse = wire.ApproverGrantsResponse
 
-// listGrantsForApprover lists the live grants of the person ?approver= names (writeApproverGrants).
 func (s *server) listGrantsForApprover(w http.ResponseWriter, r *http.Request, _ string) {
 	approver := r.URL.Query().Get("approver")
 	if !requireApprover(w, approver) {
@@ -122,10 +121,8 @@ func (s *server) revokeGrantAs(w http.ResponseWriter, r *http.Request, id, login
 	writeJSON(w, http.StatusOK, stateResponse{State: "revoked"})
 }
 
-// grantMoving is the one sentence a 409 GRANT_MOVING answers with.
 const grantMoving = "the grant moved to another box each time this revoke read it, so nothing was revoked; run the same revoke again"
 
-// writeRevokeRefusal answers the error RevokeByApprover refused a revoke with, err not nil.
 func writeRevokeRefusal(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -137,13 +134,7 @@ func writeRevokeRefusal(w http.ResponseWriter, err error) {
 	case errors.Is(err, requests.ErrNotApprover):
 		writeError(w, http.StatusForbidden, "NOT_APPROVER", err.Error())
 	case writeMemberKindUncheckable(w, "the revoke", err):
-		// The grant admits the person only as an approver, and the broker could not read what kind
-		// of member they are: Dispatch answered what the broker cannot read, the caller went away,
-		// or Dispatch did not answer and the grant does not name the person as its approver.
-		// Nothing was revoked.
 	case errors.Is(err, requests.ErrGrantMoving):
-		// Adoptions kept moving the grant between the person rule and the transaction, so the
-		// revoke decided nothing; it succeeds once the grant stays on one session.
 		slog.Warn("broker: revoke grant: the grant kept moving", "error", err)
 		writeError(w, http.StatusConflict, "GRANT_MOVING", grantMoving)
 	case errors.Is(err, context.Canceled):

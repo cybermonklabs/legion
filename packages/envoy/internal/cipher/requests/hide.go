@@ -41,10 +41,6 @@ type rowFacts struct {
 	reason          string
 }
 
-// rowKey is which row a read of rowFacts starts from, and how it reaches the rest: from joins the
-// request (aliased request) and its record (cr), approver is the column naming the row's approver,
-// held the column naming the enrollment that holds the row now, where names the row by $1, and
-// released leaves out each name the request was denied.
 type rowKey struct {
 	from, request, approver, held, where string
 	released                             bool
@@ -70,11 +66,6 @@ var (
 	decisionKey = rowKey{from: requestKey.from, request: `r`, approver: `cr.approver`, held: `r.enrollment_id`, where: `r.record_id = $1`, released: true}
 )
 
-// rowFactsColumns is the select list of everything a private-project rule reads of the row key
-// names, in the order rowFactsRead.dest scans it: the record's kind, the approver, the holder's id,
-// the request's reason, its names (every one it asked for, or, released, each it was not denied,
-// sorted), the credential that asked and the one that holds it, and that one's launcher
-// credential's service. It reads through rowFactsJoins.
 func rowFactsColumns(key rowKey) string {
 	names := `rs.request_id = ` + key.request + `.id`
 	if key.released {
@@ -94,8 +85,6 @@ func rowFactsJoins(key rowKey) string {
 		left join launcher_credentials c on c.id = cur.launcher_credential_id`
 }
 
-// rowFactsRead is one statement's read of rowFactsColumns: dest is where the statement scans
-// them, and done the rowFacts they make once the scan has succeeded.
 type rowFactsRead struct {
 	facts rowFacts
 	asked enrollmentRow
@@ -112,8 +101,6 @@ func (r *rowFactsRead) done(m *Machine) rowFacts {
 	return r.facts
 }
 
-// readRowFacts is the rowFacts of the row key names by id, read on the pool in one statement, or
-// pgx.ErrNoRows when no row has the id.
 func (m *Machine) readRowFacts(ctx context.Context, key rowKey, id string) (rowFacts, error) {
 	var read rowFactsRead
 	if err := m.Store.Pool.QueryRow(ctx, `select `+rowFactsColumns(key)+` from `+key.from+rowFactsJoins(key)+` where `+key.where, id).Scan(read.dest()...); err != nil {
@@ -146,8 +133,6 @@ func (m *Machine) HideUnseen(ctx context.Context, recordID, login string) error 
 	return err
 }
 
-// hideUnseenRecord is HideUnseen, answering beside a nil error the record's facts the rule read,
-// for a caller that reads them on to decide what it does next (Dismiss).
 func (m *Machine) hideUnseenRecord(ctx context.Context, recordID, login string) (rowFacts, error) {
 	facts, err := m.readRowFacts(ctx, recordKey, recordID)
 	if err != nil {
@@ -251,11 +236,6 @@ type grantJudged struct {
 	operator         *string
 }
 
-// operatorOf is the person enrollment enr acts for now: enr's operator, and nil for a person's
-// pod that BROKER_POD_OPERATORS no longer maps (unmappedPersonPod), which acts for no person, as
-// for a service's pod and a machine's own session, which carry none. requester, the person
-// rule's exemption (namedOnGrant), mayRevoke and the grant list read it. The member-kind read
-// does not: restrictedOperator asks about the person enr was made for.
 func (m *Machine) operatorOf(enr enrollmentRow) *string {
 	if m.unmappedPersonPod(enr) {
 		return nil

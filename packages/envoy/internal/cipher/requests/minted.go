@@ -33,7 +33,6 @@ type MintedTokens interface {
 	MintGrantToken(ctx context.Context, grant oauthstore.MintedGrant, jkt string) (string, error)
 }
 
-// MintedKind is one capability the broker mints and holds behind a rules entry of kind dpop.
 type MintedKind struct {
 	// Name is the airlock name its grants hold: the profile whose dpop proxy block binds the
 	// kind's host, and the variable a command finds the placeholder in.
@@ -114,10 +113,6 @@ func (m *Machine) mintedKind(word string) *MintedKind {
 	return nil
 }
 
-// liveMinted is the grant read answered as AirlockConnection and AirlockValues answer it: a grant
-// no row holds, or one whose end has passed, is ErrGrantNotLive; and one made under another entry
-// digest than the kind's on this broker, or any grant of a kind this broker serves under no digest,
-// is grantOfAnotherEntry, before anything is minted for it.
 func (kind *MintedKind) liveMinted(grant oauthstore.MintedGrant, err error) (oauthstore.MintedGrant, error) {
 	if errors.Is(err, oauthstore.ErrMintedGrantNotLive) {
 		return oauthstore.MintedGrant{}, ErrGrantNotLive
@@ -153,10 +148,6 @@ func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presen
 	}, nil
 }
 
-// checkRunOf is the check run of the CI job a minted grant was made for, read from the run the
-// grant carries under oauthwire.ClaimCI by the one decoder introspection reads a token's run with
-// (oauthwire.CIRunOf), and "" for a grant whose run does not read as one, or that carries none: the
-// connection's lines then name no check run, and nothing else of the grant changes.
 func checkRunOf(grant oauthstore.MintedGrant) string {
 	run, err := oauthwire.CIRunOf(grant.Extra[oauthwire.ClaimCI])
 	if err != nil || run == nil {

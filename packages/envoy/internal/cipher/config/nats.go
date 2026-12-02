@@ -31,11 +31,8 @@ const GlobalNATSAccount = "$G"
 // stop.
 const JetStreamNATSAccount = "JETSTREAM"
 
-// maxNATSAccountLength is the longest account NATSAccountVariable may name.
 const maxNATSAccountLength = 64
 
-// natsAccountName is an account NATSAccountVariable may name besides GlobalNATSAccount: one subject
-// token of letters, digits, '_' and '-'.
 var natsAccountName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // ParseNATSAccount is the account BROKER_NATS_ACCOUNT names, raw: the account every client the NATS

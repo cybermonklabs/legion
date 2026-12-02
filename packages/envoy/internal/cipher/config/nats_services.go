@@ -98,8 +98,6 @@ func (s NATSService) User() string {
 	return natscred.ServiceUser
 }
 
-// noMachineID is how an entry writes a kind that takes no machine id, and allProjectsScope and
-// exchangeScope the two scopes an entry of a service takes.
 const (
 	noMachineID      = "-"
 	allProjectsScope = "*"

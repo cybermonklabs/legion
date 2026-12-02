@@ -99,21 +99,14 @@ var sweepStatements = []struct{ what, sql string }{
 		where expires_at <= now() order by expires_at limit $1)`},
 }
 
-// sweepRefreshCandidates reads the next $1 refresh tokens after the cursor ($2, $3) in
-// (expires_at, signature) order, through 0016's oauth_refresh_tokens_sweep index.
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
 	where (expires_at, signature) > ($2, $3) order by expires_at, signature limit $1`
 
-// sweepRefreshDelete deletes those of the candidates $1 that are not redeemable on their own
-// terms (inactive, expired, or past their grace) and whose family (rows sharing request_id) has
-// no redeemable row: active, unexpired, and in its rotation's grace or never rotated.
 const sweepRefreshDelete = `delete from oauth_refresh_tokens t where signature = any($1)
 	and (not t.active or t.expires_at <= now() or t.grace_until < now())
 	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
 		and r.active and r.expires_at > now() and (r.grace_until is null or r.grace_until >= now()))`
 
-// sweepCursor is where the refresh sweep's walk over oauth_refresh_tokens stands: the last
-// (expires_at, signature) it examined. Its zero value sorts before every row.
 type sweepCursor struct {
 	expiresAt time.Time
 	signature string
@@ -182,7 +175,6 @@ func (s *Store) Sweep(ctx context.Context) error {
 // tokens; the library's own statuses (new, approved, denied) are 0 to 2.
 const deviceInvalidated = -1
 
-// Store is the provider's storage on a broker Postgres pool.
 type Store struct {
 	pool *pgxpool.Pool
 
@@ -211,9 +203,6 @@ type Store struct {
 	// production caller sets it.
 	testWriteHook func(ctx context.Context)
 
-	// sessionPairs maps each account principal to every principal it is paired with for session
-	// names, both ways (SetSessionPairs, the one writer, so the map is symmetric). nil pairs
-	// nothing.
 	sessionPairs map[string][]string
 
 	// Reserved maps each session name the configuration fixes to the principal it fixes it for,
@@ -224,7 +213,6 @@ type Store struct {
 	// enrollment or a token exchange.
 	Reserved map[string]string
 
-	// sweepMu serialises Sweep's refresh walk, which reads and advances sweepAt.
 	sweepMu sync.Mutex
 	sweepAt sweepCursor
 }
@@ -234,8 +222,6 @@ func New(db *pgxpool.Pool) *Store {
 	return &Store{pool: db}
 }
 
-// Querier is a transaction or the pool: what the store's statements run on (Store.db), and what
-// the key rule's checks take (KeyHoldsReadToken).
 type Querier interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
@@ -272,9 +258,6 @@ func (s *Store) db(ctx context.Context) Querier {
 	return s.pool
 }
 
-// BeginTX opens a transaction and returns ctx carrying it. When ctx already carries one (from
-// WithTx or an earlier BeginTX), the returned context joins it instead, and its Commit and Rollback
-// leave that transaction to whoever opened it.
 func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
 		return context.WithValue(ctx, txKey{}, txState{tx: state.tx}), nil
@@ -286,7 +269,6 @@ func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true}), nil
 }
 
-// Commit commits the transaction ctx's BeginTX opened; for a transaction it joined it does nothing.
 func (s *Store) Commit(ctx context.Context) error {
 	state, err := txOf(ctx)
 	if err != nil || !state.owned {
@@ -295,8 +277,6 @@ func (s *Store) Commit(ctx context.Context) error {
 	return state.tx.Commit(ctx)
 }
 
-// Rollback rolls back the transaction ctx's BeginTX opened; for a transaction it joined it does
-// nothing.
 func (s *Store) Rollback(ctx context.Context) error {
 	state, err := txOf(ctx)
 	if err != nil || !state.owned {
@@ -353,8 +333,6 @@ func sessionOf(request oauth2.Requester) (*oauth2.DefaultSession, error) {
 // written.
 var ErrUnstorableText = errors.New("oauthstore: the request holds a control character, or a DPoP proof whose jti and target URI are too long together, which the store does not keep")
 
-// holdsControl reports whether s holds a control character (unicode.IsControl: Cc, U+0000 among
-// them).
 func holdsControl(s string) bool {
 	return strings.IndexFunc(s, unicode.IsControl) >= 0
 }
@@ -442,7 +420,6 @@ func credentialOf(request oauth2.Requester, session *oauth2.DefaultSession) (str
 	return "", fmt.Errorf("oauthstore: a machine login's token session has %s %#v, want a credential id", oauthwire.ExtraCredentialID, session.Extra[oauthwire.ExtraCredentialID])
 }
 
-// expiry is the session's expiry for kind; a token with none (zero) never expires.
 func expiry(session *oauth2.DefaultSession, kind oauth2.TokenType) pgtype.Timestamptz {
 	at := session.GetExpiresAt(kind)
 	if at.IsZero() {
@@ -451,7 +428,6 @@ func expiry(session *oauth2.DefaultSession, kind oauth2.TokenType) pgtype.Timest
 	return pgtype.Timestamptz{Time: at, Valid: true}
 }
 
-// CreateDeviceCodeSession stores a new device code under its device and user code signatures.
 func (s *Store) CreateDeviceCodeSession(ctx context.Context, signature string, request oauth2.DeviceAuthorizeRequester) error {
 	raw, session, err := deviceJSON(request)
 	if err != nil {
@@ -511,12 +487,10 @@ func deviceJSON(request oauth2.DeviceAuthorizeRequester) ([]byte, *oauth2.Defaul
 	return raw, session, nil
 }
 
-// GetDeviceCodeSession reads a device code by its device code signature.
 func (s *Store) GetDeviceCodeSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.DeviceAuthorizeRequester, error) {
 	return s.getDevice(ctx, `where signature = $1`, signature, session)
 }
 
-// GetDeviceCodeSessionByUserCode reads a device code by its user code signature.
 func (s *Store) GetDeviceCodeSessionByUserCode(ctx context.Context, signature string, session oauth2.Session) (oauth2.DeviceAuthorizeRequester, error) {
 	return s.getDevice(ctx, `where user_code_signature = $1`, signature, session)
 }
@@ -554,9 +528,6 @@ func (s *Store) getDevice(ctx context.Context, where, signature string, session 
 	return request, nil
 }
 
-// InvalidateDeviceCodeSession marks a device code exchanged. Only one exchange wins: a code already
-// invalidated answers oauth2.ErrInvalidatedDeviceCode, so a second token request racing the first
-// is refused.
 func (s *Store) InvalidateDeviceCodeSession(ctx context.Context, signature string) error {
 	db := s.db(ctx)
 	tag, err := db.Exec(ctx, `update oauth_device_codes set status = $2 where signature = $1 and status <> $2`, signature, deviceInvalidated)
@@ -582,19 +553,14 @@ func (s *Store) CreateAuthorizeCodeSession(context.Context, string, oauth2.Reque
 	return oauth2.ErrInvalidRequest.WithHint("This provider issues no authorization codes.")
 }
 
-// GetAuthorizeCodeSession is oauth2.ErrNotFound: no authorization code is ever stored.
 func (s *Store) GetAuthorizeCodeSession(context.Context, string, oauth2.Session) (oauth2.Requester, error) {
 	return nil, oauth2.ErrNotFound
 }
 
-// InvalidateAuthorizeCodeSession is oauth2.ErrNotFound: no authorization code is ever stored.
 func (s *Store) InvalidateAuthorizeCodeSession(context.Context, string) error {
 	return oauth2.ErrNotFound
 }
 
-// sessionJSON is the row a token session is stored as: its JSON, the *oauth2.DefaultSession its
-// expiry is read from, and the launcher credential its row names, which is nil for a token that
-// follows no machine login.
 func sessionJSON(request oauth2.Requester) ([]byte, *oauth2.DefaultSession, any, error) {
 	session, err := sessionOf(request)
 	if err != nil {
@@ -691,10 +657,6 @@ func NarrowedRequest(request oauth2.Requester) bool {
 	return request.GetRequestedScopes().Has(oauthwire.ScopeRead)
 }
 
-// launcherKeyRefusal is the refusal of a read token whose key a live launcher credential is bound
-// to. A narrowed trade binds its token to a holder key instead, which a read trade proves in the
-// DPoP-Holder header. A read entry's trade that asked for no scope may send no holder proof, so
-// it asks for read with one or trades with a key that holds no launcher credential.
 func launcherKeyRefusal(narrowed bool) error {
 	if narrowed {
 		return oauth2.ErrInvalidRequest.WithHint("The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.")
@@ -702,7 +664,6 @@ func launcherKeyRefusal(narrowed bool) error {
 	return oauth2.ErrInvalidRequest.WithHint("The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.")
 }
 
-// insertAccessToken writes request's session into oauth_access_tokens.
 func (s *Store) insertAccessToken(ctx context.Context, signature string, request oauth2.Requester) error {
 	raw, session, credential, err := sessionJSON(request)
 	if err != nil {
@@ -716,9 +677,6 @@ func (s *Store) insertAccessToken(ctx context.Context, signature string, request
 	return nil
 }
 
-// insertNarrowedToken writes a narrowed token's session into oauth_narrowed_access_tokens, with
-// its expiry clamped (clampNarrowed), the key it is bound to, and the machine login's access
-// token it was traded from, where it was.
 func (s *Store) insertNarrowedToken(ctx context.Context, signature string, request oauth2.Requester, session *oauth2.DefaultSession) error {
 	credential, err := credentialOf(request, session)
 	if err != nil {
@@ -806,8 +764,6 @@ func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, ses
 		select n.request, `+NarrowedLive+` from oauth_narrowed_access_tokens n where n.signature = $1`, signature, session)
 }
 
-// DeleteAccessTokenSession removes an access token's session from either table, in one statement;
-// an unknown signature is no error.
 func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) error {
 	if _, err := s.db(ctx).Exec(ctx, `with plain as (delete from oauth_access_tokens where signature = $1)
 		delete from oauth_narrowed_access_tokens where signature = $1`, signature); err != nil {
@@ -816,8 +772,6 @@ func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) 
 	return nil
 }
 
-// RevokeAccessToken deactivates every access token issued for the request, in either table, in one
-// statement.
 func (s *Store) RevokeAccessToken(ctx context.Context, requestID string) error {
 	if _, err := s.db(ctx).Exec(ctx, `with plain as (update oauth_access_tokens set active = false where request_id = $1 and active)
 		update oauth_narrowed_access_tokens set active = false where request_id = $1 and active`, requestID); err != nil {
@@ -826,8 +780,6 @@ func (s *Store) RevokeAccessToken(ctx context.Context, requestID string) error {
 	return nil
 }
 
-// CreateRefreshTokenSession stores a refresh token's session alongside the access token issued
-// with it.
 func (s *Store) CreateRefreshTokenSession(ctx context.Context, signature string, accessSignature string, request oauth2.Requester) error {
 	raw, session, credential, err := sessionJSON(request)
 	if err != nil {
@@ -845,8 +797,6 @@ func (s *Store) CreateRefreshTokenSession(ctx context.Context, signature string,
 	return nil
 }
 
-// GetRefreshTokenSession reads a refresh token's session: oauth2.ErrNotFound for none, and the
-// request with oauth2.ErrInactiveToken once it is revoked or its rotation's grace has passed.
 func (s *Store) GetRefreshTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getToken(ctx, `select request, active and (grace_until is null or grace_until >= now())
 		from oauth_refresh_tokens where signature = $1`, signature, session)
@@ -874,7 +824,6 @@ func (s *Store) getToken(ctx context.Context, query, signature string, session o
 	return request, nil
 }
 
-// DeleteRefreshTokenSession removes a refresh token's session; an unknown signature is no error.
 func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
 	if _, err := s.db(ctx).Exec(ctx, `delete from oauth_refresh_tokens where signature = $1`, signature); err != nil {
 		return fmt.Errorf("delete refresh token: %w", err)
@@ -946,8 +895,6 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, requestID string) error 
 	return nil
 }
 
-// ErrCredentialEnded is a launcher credential LockCredential found revoked, past its expiry, or
-// not there at all: there is no login left for a token to follow.
 var ErrCredentialEnded = errors.New("oauthstore: the launcher credential is revoked or past its expiry")
 
 // LockCredential holds launcher credential id's row lock until the transaction ctx carries ends,
@@ -978,8 +925,6 @@ func LockCredential(ctx context.Context, credentialID string) error {
 	return nil
 }
 
-// ErrNoCredentialHeld is a subject that holds no unrevoked launcher credential at all:
-// LockHeldCredential found none to name.
 var ErrNoCredentialHeld = errors.New("oauthstore: the subject holds no launcher credential")
 
 // LockHeldCredential finds the one unrevoked launcher credential subject holds, bound to no pod,
@@ -1026,8 +971,6 @@ func lockKey(ctx context.Context, db Querier, thumbprint string) error {
 	return nil
 }
 
-// keyHoldsLauncherCredential takes the key's lock (lockKey) and reports whether a live launcher
-// credential, one neither revoked nor expired, is bound to thumbprint.
 func keyHoldsLauncherCredential(ctx context.Context, db Querier, thumbprint string) (bool, error) {
 	if err := lockKey(ctx, db, thumbprint); err != nil {
 		return false, err
@@ -1069,9 +1012,6 @@ func KeyHoldsReadToken(ctx context.Context, db Querier, thumbprint string) (bool
 	return held, nil
 }
 
-// EndCredential deactivates, in tx, every access and refresh token whose session names the
-// launcher credential, so revoking the credential also ends the machine login's tokens. It
-// answers how many live access tokens it ended.
 func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, error) {
 	if _, err := tx.Exec(ctx, `update oauth_refresh_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
 		return 0, fmt.Errorf("end the credential's refresh tokens: %w", err)
@@ -1132,7 +1072,6 @@ func (s *Store) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu 
 	return false, nil
 }
 
-// CreateDPoPNonce stores a nonce the provider issued, valid until exp; Sweep deletes expired ones.
 func (s *Store) CreateDPoPNonce(ctx context.Context, nonce string, exp time.Time) error {
 	if _, err := s.db(ctx).Exec(ctx, `insert into oauth_dpop_nonces (nonce, expires_at) values ($1, $2)
 		on conflict (nonce) do update set expires_at = excluded.expires_at`, nonce, exp); err != nil {
@@ -1141,7 +1080,6 @@ func (s *Store) CreateDPoPNonce(ctx context.Context, nonce string, exp time.Time
 	return nil
 }
 
-// IsDPoPNonceValid reports whether the provider issued nonce and it has not expired.
 func (s *Store) IsDPoPNonceValid(ctx context.Context, nonce string) (bool, error) {
 	var valid bool
 	err := s.db(ctx).QueryRow(ctx, `select expires_at > now() from oauth_dpop_nonces where nonce = $1`, nonce).Scan(&valid)

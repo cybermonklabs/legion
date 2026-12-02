@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// kindReach is the hosts a name's kind lets its credential go to and the headers the credential
-// travels in (proxyrules.Kind.HeaderNames, so a kind that names none travels in Authorization), as
-// a request records them, each as the profiles file writes it.
 type kindReach struct {
 	Hosts   []string `json:"hosts"`
 	Headers []string `json:"headers"`
@@ -38,8 +35,6 @@ func reachOf(set *policy.Set, name string) *kindReach {
 	return &kindReach{Hosts: kind.Hosts, Headers: kind.HeaderNames()}
 }
 
-// boundKind is the kind name is behind in rules, nil for a name behind no kind or bound by an
-// inline rule alone.
 func boundKind(rules proxyrules.Rules, name string) *proxyrules.Kind {
 	binding := rules.Lookup(name)
 	if binding == nil || binding.Kind == "" {
@@ -48,7 +43,6 @@ func boundKind(rules proxyrules.Rules, name string) *proxyrules.Kind {
 	return rules.Kind(binding.Kind)
 }
 
-// column is r as request_secrets.airlock_kind holds it: its JSON, and NULL for nil.
 func (r *kindReach) column() *string {
 	if r == nil {
 		return nil
@@ -99,7 +93,6 @@ func kindLost(rules proxyrules.Rules, name string, recorded *kindReach) []string
 	return lost
 }
 
-// holdsFolded reports whether list holds word, compared after ASCII case folding.
 func holdsFolded(list []string, word string) bool {
 	folded := fold.ASCII(word)
 	return slices.ContainsFunc(list, func(held string) bool { return fold.ASCII(held) == folded })

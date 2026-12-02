@@ -31,10 +31,6 @@ const (
 	ApproveWord = "approve"
 )
 
-// ApproveSettings is the approve capability (requests.MintedKind ApproveName) as the token exchange
-// grants it: the digest of the dpop block and private destination every grant is made under
-// (config.MintedEntryDigest), and what the session is handed beside its placeholder - where
-// Cipher's proxy is, the roots to trust it by, and the one host the capability's dpop block binds.
 type ApproveSettings struct {
 	EntryDigest string
 	ProxyURL    string
@@ -46,7 +42,6 @@ type ApproveSettings struct {
 	Host       string
 }
 
-// proxyRoots is the roots a trade hands the session now.
 func (s *ApproveSettings) proxyRoots() string {
 	if s.ProxyRoots == nil {
 		return ""

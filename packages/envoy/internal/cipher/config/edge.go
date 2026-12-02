@@ -18,15 +18,8 @@ import (
 // that names them names them in this order.
 var EdgeSettings = []string{"BROKER_EDGE_LISTEN_ADDR", "BROKER_EDGE_URL", "BROKER_EDGE_MACHINE_LOGIN_URL"}
 
-// workspaceDomainsSetting is the setting that names the Workspace's other domains.
 const workspaceDomainsSetting = "BROKER_SIGNIN_WORKSPACE_DOMAINS"
 
-// loadEdge holds cfg's edge settings, which Load has read into it, to what the edge needs:
-// all three or none; a listen address of host:port whose port is a number and not the port of
-// the broker's other three listeners; an edge URL of BROKER_PUBLIC_URL's form whose origin is not
-// BROKER_PUBLIC_URL's; a page that is an absolute http(s) URL; and the two settings the edge's
-// routes stand on, the device grant's page and the sign-in domain. With none of the three set it
-// holds nothing, and the broker has no edge.
 func loadEdge(cfg *Config) error {
 	values := []string{cfg.EdgeListenAddr, cfg.EdgeURL, cfg.EdgeMachineLoginURL}
 	var missing []string
@@ -102,11 +95,6 @@ func listenPort(addr string) (int, bool) {
 	return n, err == nil
 }
 
-// parseWorkspaceDomains reads BROKER_SIGNIN_WORKSPACE_DOMAINS, raw: a list separated by commas,
-// each entry trimmed, and each as oidc.WorkspaceDomainALabel writes it, the A-label form the edge
-// compares an address's domain in. A value blank once trimmed lists none. An entry that is empty,
-// or one oidc.WorkspaceDomainALabel does not take, refuses, named by its position and never
-// quoted (oidc.DomainNameRefusal).
 func parseWorkspaceDomains(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

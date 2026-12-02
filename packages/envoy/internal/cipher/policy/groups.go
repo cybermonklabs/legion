@@ -13,9 +13,6 @@ func (s *Set) GroupOwned(name string) bool {
 	return s.Secrets[name].ownership == ownerGroup
 }
 
-// GroupNames is every group a served secret names, as its owner or in its requesters, by bare
-// address, each once and sorted: what a full load hands the group reader to read (Current's
-// reload).
 func (s *Set) GroupNames() []string {
 	var names []string
 	for _, secret := range s.Secrets {
@@ -33,8 +30,6 @@ func (s *Set) GroupNames() []string {
 	return slices.Compact(names)
 }
 
-// Groups answers the group reader the set's decisions ask (Loader.Groups), and nil for a set no
-// Current published, which admits nobody to a group.
 func (s *Set) Groups() record.Groups {
 	return s.groups
 }

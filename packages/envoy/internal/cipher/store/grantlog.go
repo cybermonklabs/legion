@@ -111,8 +111,6 @@ type GrantLogEvent struct {
 	Raw json.RawMessage `json:"raw,omitzero"`
 }
 
-// GrantLogQuery is one page of the grant log: the closed period to read, where to resume and how
-// many rows to answer.
 type GrantLogQuery struct {
 	// Since and Until bound the period, half-open: at >= Since and at < Until. A review reads a
 	// closed quarter, so the period's end is never now.
@@ -196,7 +194,6 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 		return nil, err
 	}
 	defer rows.Close()
-	// A page the SQL's limit allows is read into one allocation, up to the cap above.
 	events := make([]GrantLogEvent, 0, min(q.Limit, MaxGrantLogPage))
 	for rows.Next() {
 		var ev GrantLogEvent

@@ -141,8 +141,6 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 		}
 		return a.assignee
 	case <-bounded.Done():
-		// The bound, and not the caller, ended the read when the caller's own context is
-		// still live.
 		return unread(bounded.Err(), ctx.Err() == nil)
 	}
 }

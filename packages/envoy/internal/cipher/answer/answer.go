@@ -106,12 +106,7 @@ var invalidUTF8Bytes = func() int {
 	return len(written) - len(`""`)
 }()
 
-// The caller classes a line and the counter name: how the broker established who sent the
-// request, which a handler notes once it knows (NoteCaller).
 const (
-	// CallerPublic is a request to a route that takes no credential, and a request no route
-	// took at all (the mux's 404 and 405). It is the class a request has until a handler notes
-	// another.
 	CallerPublic = "public"
 	// CallerUnauthenticated is a request to a route that takes a credential, refused before the
 	// credential established a caller: a refusal raised in authentication.
@@ -136,7 +131,6 @@ const (
 	CallerAirlock = "airlock"
 )
 
-// The outcome label of broker_answers_total: what the answer was.
 const (
 	outcomeServed      = "served"
 	outcomeRefused     = "refused"
@@ -201,7 +195,6 @@ type Recorder struct {
 	// quiet is whether this answer is counted and writes no refusal line (NoteQuiet).
 	quiet bool
 
-	// status is the answer's status, 0 until the handler has set one.
 	status int
 	// holding is whether body is a refusal held back from the server's writer, written on when
 	// the handler returns; body keeps a refusal's bytes either way, for the code.
@@ -271,8 +264,6 @@ func middleware(next http.Handler, answers *metrics.Counter, port string, clk cl
 	})
 }
 
-// FromContext is the Recorder of the request ctx belongs to, and nil for one Middleware does not
-// record. Every method of Recorder takes a nil one and does nothing.
 func FromContext(ctx context.Context) *Recorder {
 	rec, _ := ctx.Value(recorderKey{}).(*Recorder)
 	return rec
@@ -326,8 +317,6 @@ func (rec *Recorder) NoteCaller(class, id string) {
 	rec.mu.Unlock()
 }
 
-// NoteSecrets adds names to the secret names the request named, which a refusal's line lists
-// (SecretNames).
 func (rec *Recorder) NoteSecrets(names ...string) {
 	if rec == nil {
 		return
@@ -360,14 +349,12 @@ func (rec *Recorder) NoteQuiet() {
 // name its call was handled for, so every port's lines list names by this one rule. The zero
 // value has noted none.
 type SecretNames struct {
-	// listed is the names the line lists, and bytes what the line writes for them.
 	listed []string
 	bytes  int
 	// omitted counts the names noted once the list had ended.
 	omitted int
 }
 
-// Note adds names to those the request named, in its order.
 func (n *SecretNames) Note(names ...string) {
 	for _, name := range names {
 		if n.omitted == 0 {
@@ -418,9 +405,6 @@ func listedBytes(name string) int {
 	return written
 }
 
-// AppendFields appends to fields, a line's attributes as slog takes them, the attributes that
-// name the noted names: secrets, the names listed (an empty list for none); secrets_count, how many
-// were noted; and secrets_omitted, how many the list left out, only when it left any out.
 func (n *SecretNames) AppendFields(fields []any) []any {
 	listed := n.listed
 	if listed == nil {
@@ -445,7 +429,6 @@ type RefusalLine struct {
 	// Status is the answer's status, and Code the code it names.
 	Status int
 	Code   string
-	// Method is the request's method, which the line cuts as it cuts every text field (Fields).
 	Method string
 	// Route is the pattern of the route the mux of the API port or the edge matched, and empty
 	// for none.
@@ -531,9 +514,6 @@ func (rec *Recorder) NoteCallerEnded() {
 	rec.mu.Unlock()
 }
 
-// WriteHeader records the answer's status and sets its id header. A refusal's status is held back
-// with its body until the handler returns; any other goes on at once. A 1xx informational answer
-// goes on as it is, and the final status still follows it.
 func (rec *Recorder) WriteHeader(status int) {
 	switch {
 	case rec.status != 0:
@@ -580,7 +560,6 @@ func (rec *Recorder) ReadFrom(body io.Reader) (int64, error) {
 	return from.ReadFrom(body)
 }
 
-// writerOnly hides every method of its writer but Write.
 type writerOnly struct{ io.Writer }
 
 // Flush sends on what the handler has written, a held refusal included: a handler that flushes is
@@ -615,8 +594,6 @@ func (rec *Recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // Unwrap gives http.ResponseController the server's own writer.
 func (rec *Recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 
-// release sends a held refusal on as it stands, its status and what the handler has written of
-// its body, and holds nothing more.
 func (rec *Recorder) release() {
 	if !rec.holding {
 		return
@@ -738,8 +715,6 @@ func CountCallerEnded(answers *metrics.Counter, status int, answerCode, class st
 	answers.Inc(outcome(outcomeCancelled), code(countedCode(status, answerCode)), callerClass(class))
 }
 
-// countedCode is the code label an answer of status naming answerCode is counted under:
-// answerCode, or HTTP_<status> when it names none codePattern accepts.
 func countedCode(status int, answerCode string) string {
 	if !codePattern.MatchString(answerCode) {
 		return httpCode(status)
@@ -754,18 +729,12 @@ func code(value string) [2]string        { return [2]string{"code", value} }
 func callerClass(value string) [2]string { return [2]string{"caller_class", value} }
 func portLabel(value string) [2]string   { return [2]string{"port", value} }
 
-// refusal reports whether status is a refusal's: 400 to 499.
 func refusal(status int) bool { return status >= 400 && status < 500 }
 
-// Refused reports whether an answer of status naming answerCode is a refusal that writes its
-// line under RefusalMessage: a status from 400 to 499 but a 429 and the device grant's slow_down
-// and authorization_pending, which are counted and not logged (outcomeOf). The airlock's proxy
-// port writes its refusal line by it, and the approval page prints the answer id by it.
 func Refused(status int, answerCode string) bool {
 	return outcomeOf(status, answerCode) == outcomeRefused
 }
 
-// outcomeOf is the outcome label of an answer of status naming answerCode.
 func outcomeOf(status int, answerCode string) string {
 	switch {
 	case status == http.StatusTooManyRequests, refusal(status) && answerCode == oauthSlowDown:
@@ -798,11 +767,8 @@ func refusalCode(status int, fields map[string]json.RawMessage, noted string) st
 	return answerCode
 }
 
-// httpCode is the code of an answer that names none.
 func httpCode(status int) string { return "HTTP_" + strconv.Itoa(status) }
 
-// jsonObject is body's members when header says it is JSON and it is one JSON object, and nil
-// otherwise.
 func jsonObject(header http.Header, body []byte) map[string]json.RawMessage {
 	media, _, err := mime.ParseMediaType(header.Get("Content-Type"))
 	if err != nil || (media != "application/json" && !strings.HasSuffix(media, "+json")) {
@@ -815,7 +781,6 @@ func jsonObject(header http.Header, body []byte) map[string]json.RawMessage {
 	return fields
 }
 
-// stringMember is the string fields holds under name, and "" for none or for another JSON value.
 func stringMember(fields map[string]json.RawMessage, name string) string {
 	var value string
 	if raw, ok := fields[name]; !ok || json.Unmarshal(raw, &value) != nil {
@@ -841,17 +806,12 @@ func withAnswerID(body []byte, id string) []byte {
 	return append(out, body[end:]...)
 }
 
-// NewID is a fresh answer id: 16 random bytes, in hex. Middleware mints one for each answer it
-// records, and the airlock's proxy port one for each of its own.
 func NewID() string {
 	var id [16]byte
 	_, _ = rand.Read(id[:])
 	return hex.EncodeToString(id[:])
 }
 
-// CorrelationID is the caller's X-Correlation-Id as a refusal's line keeps it: its printable
-// ASCII, at most FieldBytes of it. Middleware reads it for the API port and the edge, and the
-// airlock's proxy port for its own refusals.
 func CorrelationID(r *http.Request) string {
 	sent := r.Header.Get(correlationHeader)
 	kept := make([]byte, 0, min(len(sent), FieldBytes))
@@ -863,11 +823,6 @@ func CorrelationID(r *http.Request) string {
 	return string(kept)
 }
 
-// Clip keeps caller-written text of at most FieldBytes as it came, and cuts longer text to its
-// first FieldBytes, dropping every invalid UTF-8 run in the bytes it keeps (strings.ToValidUTF8),
-// a rune the cut splits among them: what a line written for an answer keeps of each text field
-// (ClipFields), a refusal's line of each secret name (SecretNames), and the broker's standard
-// logger of the first line of each write to it (logmask.StandardLog).
 func Clip(text string) string {
 	if len(text) <= FieldBytes {
 		return text

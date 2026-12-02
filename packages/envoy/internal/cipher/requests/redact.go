@@ -55,9 +55,6 @@ var credentialTokens = []credentialToken{
 // argument first, to the argument's end, so it needs no form of its own at the cut.
 const pemPrivateKey = `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`
 
-// knownCredential matches each whole credential of a known shape. knownCredentialAtCut matches
-// the start of a token shape running to an argument's end, which is what a cut leaves of a token
-// that crossed it: too short for the token's own length, and still its first bytes.
 var knownCredential, knownCredentialAtCut = credentialPatterns()
 
 func credentialPatterns() (whole, atCut *regexp.Regexp) {
@@ -197,8 +194,6 @@ func (r releasedName) secretParts() []string {
 	return parts
 }
 
-// jsonStrings is every string at any depth of value read as JSON, keys left out: nil for a value
-// that is not JSON.
 func jsonStrings(value string) []string {
 	var doc any
 	if json.Unmarshal([]byte(value), &doc) != nil {

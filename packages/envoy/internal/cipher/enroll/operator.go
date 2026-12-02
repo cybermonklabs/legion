@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrNoEnrollment is an enrollment id no row has, such as one gone since a proof naming it
-// verified.
 var ErrNoEnrollment = errors.New("no such enrollment")
 
 // EnrollmentOperator is the person enrollment id acts for, its operator column, and the empty

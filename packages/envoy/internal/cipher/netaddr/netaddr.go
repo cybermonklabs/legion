@@ -22,10 +22,6 @@ import (
 	"strings"
 )
 
-// Canonical is addr as every address check reads it and as the proxy dials it: an IPv4-mapped
-// address is the IPv4 address it holds, and a zone is dropped. A zoned link-local or loopback
-// address is still link-local or loopback without its zone, so every rule that refuses one still
-// refuses it.
 func Canonical(addr netip.Addr) netip.Addr {
 	return addr.Unmap().WithZone("")
 }
@@ -124,7 +120,6 @@ func CarriedIPv4(addr netip.Addr) (held [3]Carried, n int) {
 	return held, n
 }
 
-// The ways a request carries no client address a load balancer forwarded (ForwardedClient).
 var (
 	ErrForwardedLines   = errors.New("the request carries other than one X-Forwarded-For line")
 	ErrForwardedEntries = errors.New("its X-Forwarded-For line holds fewer than two entries")
@@ -164,7 +159,6 @@ func ForwardedClient(lines []string) (string, error) {
 	return addr.String(), nil
 }
 
-// The ways a CIDR is no range of trusted proxies (TrustedRange).
 var (
 	ErrRangeNotCIDR    = errors.New("not a CIDR")
 	ErrRangeMapped     = errors.New("an IPv4-mapped IPv6 prefix")

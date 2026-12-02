@@ -49,8 +49,6 @@ func (s *Service) RevokeDispatchSignIns(ctx context.Context) (int, error) {
 	return ended, nil
 }
 
-// revokeDispatchSignIn ends Dispatch sign-in id in a transaction of its own (RevokeDispatchSignIns),
-// answering false, and ending nothing, for one a revoke ended before its row's lock was taken.
 func (s *Service) revokeDispatchSignIn(ctx context.Context, id string) (bool, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {

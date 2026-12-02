@@ -32,15 +32,12 @@ func (d *Detached) start() bool {
 	return true
 }
 
-// done ends one piece of detached work start counted.
 func (d *Detached) done() {
 	if d != nil {
 		d.running.Done()
 	}
 }
 
-// Wait waits until no detached work is left, and answers nil; or until ctx ends first, and answers
-// ctx's error, the work still running.
 func (d *Detached) Wait(ctx context.Context) error {
 	if d == nil {
 		return nil

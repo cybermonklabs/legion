@@ -35,7 +35,6 @@ const authMethodNone = "none"
 // id presenting nothing, this client on any other grant, this client presenting a credential of
 // any kind, right or wrong — goes to the library and is answered as it always was.
 type exchangeClientAuth struct {
-	// store answers the exchange client when this strategy accepts a credential-less exchange.
 	store *oauthstore.Store
 	// delegate is the library's own strategy, which answers every other request.
 	delegate oauth2.ClientAuthenticationStrategy
@@ -50,9 +49,6 @@ func newExchangeClientAuth(store *oauthstore.Store, config *oauth2.Config) *exch
 	}
 }
 
-// AuthenticateClient answers the exchange client for a credential-less token exchange and for a
-// credential-less revocation of one of its own tokens, and hands every other request to the
-// library.
 func (s *exchangeClientAuth) AuthenticateClient(ctx context.Context, r *http.Request, form url.Values, strategy oauth2.EndpointClientAuthStrategy) (oauth2.Client, string, error) {
 	if !credentialLessExchange(r, form) && !credentialLessRevocation(r, form, strategy) {
 		return s.delegate.AuthenticateClient(ctx, r, form, strategy)
@@ -64,8 +60,6 @@ func (s *exchangeClientAuth) AuthenticateClient(ctx context.Context, r *http.Req
 	return client, authMethodNone, nil
 }
 
-// credentialLessExchange reports whether this is the one token request the broker authenticates
-// itself: the exchange client, exactly the token-exchange grant, and no credential of any kind.
 func credentialLessExchange(r *http.Request, form url.Values) bool {
 	return form.Get("grant_type") == string(oauth2.GrantTypeTokenExchange) && namesTheExchangeClientWithoutCredential(r, form)
 }

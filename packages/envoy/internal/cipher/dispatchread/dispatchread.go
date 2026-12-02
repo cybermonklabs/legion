@@ -77,8 +77,6 @@ func NewOn(clk clock.Timeouts, program, baseURL string, account ciphertoken.Acco
 	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, clock: clk, timeout: timeout, limit: limit}
 }
 
-// timeouts is the clock each call's timeout is armed on: the one NewOn was given, or clock.Real()
-// when it was given none, as a zero Reader was.
 func (r Reader) timeouts() clock.Timeouts {
 	if r.clock == nil {
 		return clock.Real()
@@ -181,8 +179,6 @@ func RefusalCode(body []byte) string {
 // key or a value as long as the answer itself is never logged whole.
 const MaxQuoted = 64
 
-// Clip is text, or its first MaxQuoted bytes when it is longer: the most of a string from
-// Dispatch's answer that an error of the broker's quotes.
 func Clip(text string) string {
 	if len(text) > MaxQuoted {
 		return text[:MaxQuoted]

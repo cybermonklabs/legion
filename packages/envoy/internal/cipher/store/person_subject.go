@@ -35,7 +35,6 @@ type IssuerSubject struct {
 	Subject string
 }
 
-// Recorded reports whether the pair names an account at all.
 func (a IssuerSubject) Recorded() bool { return a.Subject != "" }
 
 // LockPerson takes, in tx and until it ends, the lock that serializes everything that writes
@@ -57,11 +56,6 @@ func LockPerson(ctx context.Context, tx pgx.Tx, person string) error {
 	return err
 }
 
-// ErrSubjectReplaced is a sign-in trade (RecordPersonSignIn), an approval-page sign-in
-// (Store.CreateBrowserSession) or a machine login's approval (machine.Service.ApplyDecision) by an
-// account a revoke recorded as one that no longer holds the person's address
-// (RecordReplacedSubjectTx): the broker refuses that account every new credential and session
-// there.
 var ErrSubjectReplaced = errors.New("store: another account holds this person's address now")
 
 // LockPersonAs takes LockPerson for person in tx and then answers ErrSubjectReplaced when account
@@ -87,10 +81,6 @@ func LockPersonAs(ctx context.Context, tx pgx.Tx, person string, account IssuerS
 	return nil
 }
 
-// SubjectReplacedWithin reports whether Dispatch has named any account replaced at person's
-// address within the last window, as the broker's own clock reads it in tx (a revoke's
-// replaced_at against the reading transaction's now()). The caller holds LockPerson, so a revoke
-// that committed while it waited is read.
 func SubjectReplacedWithin(ctx context.Context, tx pgx.Tx, person string, window time.Duration) (bool, error) {
 	var replaced bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from replaced_person_subjects
@@ -110,7 +100,6 @@ func SubjectReplacedAfter(ctx context.Context, tx pgx.Tx, person string, generat
 	return replaced, err
 }
 
-// ErrSubjectIsHolder is a revoke naming one account as both the replaced one and the holder.
 var ErrSubjectIsHolder = errors.New("store: the replaced account and the holder are one account")
 
 // ReplacedSubjectDeleteSetting is the setting a delete from replaced_person_subjects must name its
@@ -122,8 +111,6 @@ var ErrSubjectIsHolder = errors.New("store: the replaced account and the holder 
 // where fields joined by a separator could name two.
 const ReplacedSubjectDeleteSetting = "broker.replaced_subject_delete"
 
-// replacedSubjectDeleteMarkSQL names the row of person $2, issuer $3 and account $4 in
-// ReplacedSubjectDeleteSetting ($1) for the rest of the transaction it runs in.
 const replacedSubjectDeleteMarkSQL = `select set_config($1, jsonb_build_array(pg_current_xact_id()::text, $2::text, $3::text, $4::text)::text, true)`
 
 // RecordReplacedSubjectTx records, in tx, that the account subject of issuer no longer holds

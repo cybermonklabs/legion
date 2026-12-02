@@ -154,11 +154,8 @@ func IsRefusal(err error) bool {
 	return false
 }
 
-// maxSessionIDLength bounds the request body's session_id override; see ErrSessionIDInvalid.
 const maxSessionIDLength = 128
 
-// validSessionID reports whether sessionID is acceptable to store: empty (unset) or at most
-// maxSessionIDLength runes with no whitespace or control character.
 func validSessionID(sessionID string) bool {
 	if utf8.RuneCountInString(sessionID) > maxSessionIDLength {
 		return false
@@ -183,7 +180,6 @@ const jtiRetentionMargin = time.Minute
 // pods, a store read's worth of state in Postgres on every miss, buys nothing an operator needs.
 var DefaultMissRereads = ratelimit.Limit{Every: 10 * time.Second, Burst: 10}
 
-// SecretDecision is how the policy decided one name of a request.
 type SecretDecision struct {
 	// The secret's name.
 	Name string `json:"name"`
@@ -269,8 +265,6 @@ type GiveBack func(ctx context.Context, name, value, form string)
 // broker's main wires up and never a call this package makes into that one, so the judge names
 // this machine's type and this package names no judge.
 type PendingRequest struct {
-	// RecordID is the credential-request record a decision is written against, and
-	// RequestID the request row it belongs to.
 	RecordID, RequestID string
 	// EnrollmentID is the enrollment that asked, which the policy is re-read for, and
 	// SessionID the Envoy session that enrollment recorded, empty for one that names none.
@@ -528,8 +522,6 @@ func (m *Machine) logger() *slog.Logger {
 	return m.Log
 }
 
-// clock is Clock, or the wall clock when that is nil: every bound Machine.Clock names runs on it,
-// and Create stamps a pending request's deadline from it.
 func (m *Machine) clock() clock.Clock {
 	if m.Clock == nil {
 		return clock.Real()
@@ -545,10 +537,6 @@ func (m *Machine) missRereadLimiter() *ratelimit.Keyed {
 	return m.missRereads
 }
 
-// limitOr is what a limiter field of this Machine bounds its load at: the limit the field names,
-// or fallback, the package's default, for the nil field every caller that sets none leaves. Each
-// limiter keeps its own sync.Once and its own buckets; this is the one rule they share
-// (missRereadLimiter above, narrowingCheckLimiter in profile_check.go).
 func limitOr(limit *ratelimit.Limit, fallback ratelimit.Limit) ratelimit.Limit {
 	if limit != nil {
 		return *limit
@@ -821,7 +809,6 @@ func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sess
 	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil)
 }
 
-// create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go).
 func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing *GitHubAppNarrowing) (Request, error) {
 	if !validSessionID(sessionID) {
 		return Request{}, ErrSessionIDInvalid
@@ -913,9 +900,6 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			return Request{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
 		}
 	}
-	// The target the request's signed locations name, which only a request for one name carries
-	// (record.VerifyRequestObject). It is held to the name's profile once the policy has decided
-	// the name (checkTarget, below).
 	target := obj.Details[0].Target()
 	lifetime := defaultLifetime(set, names, obj.LifetimeSeconds)
 	// A key the judge decides grants at most its own judge seconds, but only when the judge
@@ -1031,8 +1015,6 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if err := checkTarget(set, allowed, target); err != nil {
 		return Request{}, err
 	}
-	// A target narrows the request's one name, so every decision of it carries the target, which
-	// insertRequest records beside it.
 	for i := range e.decisions {
 		e.decisions[i].Target = target
 	}
@@ -1098,8 +1080,6 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if e.state == "pending" && e.approver == record.AnyoneApprover {
 		r.notify = m.responsiblePerson(enr, requester, assignee)
 	}
-	// Both branches end the same way — commit, then the one grant-log line for the request.created
-	// audit row insertRequest wrote — so only how req is produced differs between them.
 	var req Request
 	if e.state != "pending" {
 		req = Request{ID: r.id, State: r.state, Secrets: r.decisions, LifetimeSeconds: r.lifetime, Detail: nullable(r.decisionDetail())}
@@ -1320,9 +1300,6 @@ func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names 
 	return set, nil
 }
 
-// DefaultGrantLifetime is how long a grant lasts when its request names no lifetime, unless every
-// name it grants carries default-grant=session (policy.TagDefaultGrant), or one of them is human
-// tier (DefaultHumanGrantLifetime).
 const DefaultGrantLifetime = 12 * time.Hour
 
 // DefaultHumanGrantLifetime is how long a grant lasts when its request names no lifetime and any
@@ -1334,11 +1311,6 @@ const DefaultGrantLifetime = 12 * time.Hour
 // the approver reads on the card.
 const DefaultHumanGrantLifetime = 15 * time.Minute
 
-// defaultLifetime is the lifetime a request's grant lasts: the one it signed, else nil (until its
-// session ends) when every name opts out with default-grant=session, else
-// DefaultHumanGrantLifetime when any name is human tier, else DefaultGrantLifetime. A name the set
-// does not serve (a malformed tag among them) keeps the 12-hour default, so it never yields a
-// session-long grant; its tier is unknown, so it never shortens one either.
 func defaultLifetime(set *policy.Set, names []string, signed *int) *int {
 	if signed != nil {
 		return signed
@@ -1360,10 +1332,6 @@ func defaultLifetime(set *policy.Set, names []string, signed *int) *int {
 	return &seconds
 }
 
-// overMaxGrant reports whether a request signing lifetime (nil: until its session ends) asks for
-// longer than name's max-grant tag allows, and that bound as a --ttl the CLI accepts. A name with
-// no max-grant, or one the set does not serve (left to evaluate, which refuses it as unknown), is
-// never over.
 func overMaxGrant(set *policy.Set, name string, lifetime *int) (string, bool) {
 	maxGrant := set.Secrets[name].MaxGrant
 	if maxGrant == 0 || (lifetime != nil && time.Duration(*lifetime)*time.Second <= maxGrant) {
@@ -1406,11 +1374,6 @@ type evaluation struct {
 	projectMissing []string
 }
 
-// denial is one denied name of a request and the rule behind the deny (policy.Decision.Reason,
-// or policy.ReasonSignInOff or policy.ReasonNoReason for a name this pass denied in place of
-// putting it to a person).
-// A deny the policy cannot name a reason for makes no denial at all, since there is nothing to
-// tell the session beyond the refusal itself; it sets evaluation.unexplained instead.
 type denial struct{ name, reason string }
 
 // evaluate is the policy's answer for each of names to requester, read against the request's own
@@ -1470,8 +1433,6 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 	return e, nil
 }
 
-// newRequest is one request row as Create writes it. lifetime is the seconds its grant lasts, nil
-// for a grant that lasts until its session ends.
 type newRequest struct {
 	id, enrollmentID, reason, state, approver, rulesVersion, sessionID, recordID string
 	lifetime                                                                     *int
@@ -1585,8 +1546,6 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEven
 	return ev
 }
 
-// insertRequest writes the request row, its per-secret decisions, and its request.created audit
-// row. A pending row's record_id is filled in by createPending in the same transaction.
 func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) error {
 	var pendingExpires *time.Time
 	var holdSeconds *int
@@ -1613,8 +1572,6 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) er
 	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, r.auditDetail())
 }
 
-// createPending writes, in Create's transaction, a pending request and its credential-request
-// record, with the person the record is listed for (r.notify, NULL for everyone).
 func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRow, r newRequest, obj record.RequestObject) (Request, error) {
 	body := record.Body{
 		Request:         obj.Compact,
@@ -1715,10 +1672,6 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string) error {
 	return nil
 }
 
-// DismissedMessage is logged, at INFO, once for each call of Dismiss that dismissed a record or
-// found it dismissed already, followed by record_id=<the record>, kind=<agent_secret or
-// launcher_credential>, login=<the canonical login that asked> and wrote=<whether this call wrote
-// the dismissal, false when an earlier one had>. A refused dismissal logs nothing.
 const DismissedMessage = "broker: an expired credential request was dismissed"
 
 // Dismissal is the one dismissal of an expired credential-request record: the record, who
@@ -1892,8 +1845,6 @@ func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFa
 	return approvesAsReadBy(approves), nil
 }
 
-// ExpirePending expires every pending request past its deadline, writing the state transition,
-// its audit row, and its record's expired event together.
 func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error) {
 	expired, err := m.expirePending(ctx, now)
 	return len(expired), err
@@ -1964,8 +1915,6 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]store.E
 	})
 }
 
-// pendingRecordsQuery is every pending agent_secret request with its record's canonical body and
-// the time the record was written, which is what requestedIdentifiers verifies a record against.
 const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requests r
 	join credential_requests cr on cr.id = r.record_id where r.state = 'pending'`
 
@@ -2074,10 +2023,8 @@ func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID stri
 // person's, on their list.
 const JudgeHold = 2 * time.Minute
 
-// ErrJudgeHolds is a person's decision refused while the model judge holds the request.
 var ErrJudgeHolds = errors.New("the model judge is deciding this request; it goes to its person if the judge cannot decide it")
 
-// ErrJudgeHoldEnded is the judge's own write refused on a request it does not hold.
 var ErrJudgeHoldEnded = errors.New("the model judge no longer holds this request")
 
 // ErrRequestersGroupUnread is a decision refused because a name's requesters tag names a Google
@@ -2099,10 +2046,6 @@ func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judg
 	return m.applyDecision(ctx, recordID, false, who)
 }
 
-// judgeKey reports whether the model judge decides a request for name, and for how long: its
-// judge tag gives the judge seconds of it (policy.Set.JudgeSeconds), and it is no secret a person
-// approves every release of — one tagged admin, or an anthropic-federation secret
-// (policy.Secret.PersonApprovesEveryRelease) — whatever the judge tag says.
 func (m *Machine) judgeKey(set *policy.Set, name string) (uint32, bool) {
 	seconds, judged := set.JudgeSeconds(name)
 	if !judged || set.Secrets[name].PersonApprovesEveryRelease() {
@@ -2111,8 +2054,6 @@ func (m *Machine) judgeKey(set *policy.Set, name string) (uint32, bool) {
 	return seconds, true
 }
 
-// namesAJudgeKey reports whether any of names is a judge key (judgeKey): the requests that may be
-// the judge's at all, and the only ones Create evaluates before its transaction.
 func (m *Machine) namesAJudgeKey(set *policy.Set, names []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool {
 		_, judged := m.judgeKey(set, name)
@@ -2120,8 +2061,6 @@ func (m *Machine) namesAJudgeKey(set *policy.Set, names []string) bool {
 	})
 }
 
-// judgeDecides reports whether the model judge decides a pending request: every key in it that
-// needs a decision is a judge key. A request with any key a person decides is that person's whole.
 func (m *Machine) judgeDecides(set *policy.Set, decisions []SecretDecision) bool {
 	needs := 0
 	for _, d := range decisions {
@@ -2136,11 +2075,6 @@ func (m *Machine) judgeDecides(set *policy.Set, decisions []SecretDecision) bool
 	return needs > 0
 }
 
-// judgeLifetime bounds a request's lifetime by the judge seconds of each of names, the keys the
-// judge decides, as a max-grant tag bounds it: a request that named no lifetime gets the shortest
-// of them, when it is shorter than lifetime, the default it would otherwise get, and one that
-// asked for longer is refused, naming the --ttl that would do. Create calls it with the keys that
-// need a decision alone (decidedNames), before the max-grant tags are read.
 func (m *Machine) judgeLifetime(set *policy.Set, names []string, signed, lifetime *int) (*int, error) {
 	bound, bounding := 0, ""
 	for _, name := range names {
@@ -2161,8 +2095,6 @@ func (m *Machine) judgeLifetime(set *policy.Set, names []string, signed, lifetim
 	return lifetime, nil
 }
 
-// applyDecision is the retry loop both entry points share: one attempt, made again when the
-// request moves to another enrollment under it (applyDecisionAttempt's moved).
 func (m *Machine) applyDecision(ctx context.Context, recordID string, approve bool, who decider) (Decision, error) {
 	const maxAttempts = 3
 	for range maxAttempts {
@@ -2354,11 +2286,9 @@ type JudgedLog struct {
 	Verdict string
 }
 
-// JudgedWrite is what LogJudged did with the row it was given.
 type JudgedWrite string
 
 const (
-	// JudgedWritten is a row written as it was given.
 	JudgedWritten JudgedWrite = "written"
 	// JudgedAlreadyApplied is nothing written: the row said an approval was not applied, and
 	// that approval's own request.judged row is there, so its COMMIT applied and only the
@@ -2418,9 +2348,6 @@ type decider struct {
 	refusal string
 }
 
-// bySession is the decider of a decision a person made on the broker's own approval page under
-// session: the login that session is signed in as, which the record's approver rule then
-// canonicalizes (record.Body.ApproverLogin).
 func bySession(session store.BrowserSessionRef) decider {
 	return decider{login: session.Login, session: session}
 }
@@ -2456,10 +2383,8 @@ func (d decider) judgedRow(next string) auditDetail {
 	return row
 }
 
-// isJudge reports whether this decider is the model judge rather than a person.
 func (d decider) isJudge() bool { return d.modelID != "" }
 
-// actor is the audit actor of what this decider writes: "human:<login>" or "judge:<model id>".
 func (d decider) actor() string {
 	if d.isJudge() {
 		return record.JudgeActor(d.modelID)
@@ -2697,15 +2622,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if holder != enr.ID || enr.ID != pre.holder.ID {
 		return Decision{}, true, nil
 	}
-	// The answer asked of Dispatch before the transaction is this enrollment's: the check above
-	// makes another attempt when the request moved since.
 	enr.Restricted = restricted
 	parsed, err := verifyRecordBody(recordID, body)
 	if err != nil {
 		return Decision{}, false, err
 	}
-	// obj is the record's embedded request object, verified once per attempt through
-	// verifyObject, by whichever of the two readers below comes first.
 	var obj record.RequestObject
 	objVerified := false
 	verifyObject := func() error {
@@ -2772,9 +2693,6 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			return Decision{}, false, err
 		}
 	}
-	// A record that names no lifetime gets the default the current policy gives its names: a
-	// request pending from before the 12-hour default, or one whose names were all
-	// default-grant=session when it was made, is held to the policy as it stands at approval.
 	lifetime := parsed.LifetimeSeconds
 	if approve && lifetime == nil {
 		names := make([]string, len(requested))
@@ -2815,9 +2733,6 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := verifyObject(); err != nil {
 		return Decision{}, false, err
 	}
-	// Who may decide a pending request is its hold's to say: while the judge holds it, the judge
-	// alone, and no person from any page or route; once the hold has ended — handed over, or run
-	// out — its person alone, and nothing the judge writes late.
 	switch {
 	case who.isJudge() && !held:
 		return Decision{}, false, fmt.Errorf("decide record %s: %w", recordID, ErrJudgeHoldEnded)
@@ -2842,9 +2757,6 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 
 	event, by := "denied", who.actor()
 	next, detail := "denied", who.refusal
-	// decidedBy is what the requests row records as having decided it: the deciding login, the
-	// judge's actor for the judge (D1), except where the policy rather than that decider made
-	// the answer (PolicyDeniedActor).
 	decidedBy := who.decidedBy()
 	if approve {
 		event = "approved"
@@ -2872,7 +2784,6 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if err := decidedUnder(ctx, tx, requestID, requested, set); err != nil {
 			return Decision{}, false, err
 		}
-		// The grant lasts the lifetime the approved record names, or the default above.
 		if grantID, err = insertGrant(ctx, tx, requestID, enr.ID, who.grantApprover(parsed.Approver), lifetime); err != nil {
 			return Decision{}, false, err
 		}
@@ -3287,7 +3198,6 @@ func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	return mapped == "" || mapped != record.CanonicalLogin(*enr.Operator)
 }
 
-// auditDetail is an audit row's non-secret detail object; audit writes it as JSON.
 type auditDetail map[string]any
 
 func audit(ctx context.Context, tx pgx.Tx, kind, enrollmentID, requestID string, grantID *string, actor string, detail auditDetail) error {

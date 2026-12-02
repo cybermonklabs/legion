@@ -37,8 +37,6 @@ const (
 	grantLogSettleTime = time.Hour
 )
 
-// grantLogResponse is GET /v1/grant-log's answer: one page of the period's audit rows, and the
-// cursor the next page resumes after.
 type grantLogResponse struct {
 	// The period's audit rows this page holds, oldest first (audit id order, which is write
 	// order), each as store.GrantLogEvent's own JSON tags name it; an empty array when the page
@@ -92,9 +90,6 @@ func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) 
 	if limit == 0 || limit > grantLogLimit {
 		limit = grantLogLimit
 	}
-	// The audit table is the request machine's own store, and this route only reads it, so it
-	// reaches it through the machine the broker already wires rather than through a dependency
-	// of its own.
 	events, err := store.ReadGrantLog(r.Context(), s.deps.Machine.Store.Pool, store.GrantLogQuery{
 		Since: since, Until: until, After: after, Limit: int(limit),
 	})

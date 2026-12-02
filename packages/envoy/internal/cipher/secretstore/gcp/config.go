@@ -16,7 +16,6 @@ import (
 // is refused.
 const keyVariable = "BROKER_SECRETS_KMS_KEY_NAME"
 
-// SettingsFields is the GCP store's own fields of GET /v1/settings.
 type SettingsFields struct {
 	// With gcp-secret-manager, the resource name of the agent-secrets Cloud KMS key, which every
 	// agent secret must be encrypted with; absent otherwise.
@@ -38,7 +37,6 @@ func (c config) SecondPrefix() string { return c.second }
 // resource name, which its prefix opens.
 func (c config) SourcePrefixes() (prefix, second string) { return c.prefix, c.second }
 
-// Settings are the key's name and the project the prefix names.
 func (c config) Settings() map[string]string {
 	return settingsfields.Of(SettingsFields{KMSKeyName: c.keyName, GCPProject: Project(c.prefix)})
 }

@@ -28,12 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// ErrGitHubAppFieldRefused is the refusal of a github_app field the broker does not answer: every
-// one with BROKER_GITHUB_APP_FIELD=off, and one it cannot serve, whose refusal names why after
-// this text (gitHubAppFieldRefused). The API answers it 400 GITHUB_APP_FIELD_REMOVED.
 var ErrGitHubAppFieldRefused = errors.New("github_app was removed: name a profile and narrow it with --target ACCOUNT[/REPOSITORY]")
 
-// gitHubAppFieldRefused is ErrGitHubAppFieldRefused naming why this field was not answered.
 func gitHubAppFieldRefused(why string) error {
 	return fmt.Errorf("%w (%s)", ErrGitHubAppFieldRefused, why)
 }
@@ -55,7 +51,6 @@ type GitHubAppNarrowing struct {
 	ReadOnly     bool
 }
 
-// target is the narrowing as a request's target, the form a profile's scope is cut by.
 func (n GitHubAppNarrowing) target() record.Target {
 	return record.Target{Account: n.Owner, Repositories: n.Repositories}
 }
@@ -67,10 +62,6 @@ func (n GitHubAppNarrowing) target() record.Target {
 // out every one the profile does not, as v33.7.0 left out what the installation did not hold.
 var readOnlyPermissions = []string{"actions", "checks", "contents", "metadata", "pull_requests", "statuses"}
 
-// GitHubAppNarrowing reads raw, a body's github_app field, as the narrowing a released client
-// sends: {"owner", "repositories", "read_only"}, a GitHub login, from 1 to
-// githubname.MaxNarrowedRepositories repository names where it names any, and nothing else. Every
-// refusal is ErrGitHubAppFieldRefused, which with BROKER_GITHUB_APP_FIELD=off is the whole answer.
 func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, error) {
 	if m.GitHubAppFieldOff {
 		return GitHubAppNarrowing{}, ErrGitHubAppFieldRefused
@@ -118,8 +109,6 @@ func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactReque
 	return m.create(ctx, enrollmentID, compactRequest, sessionID, &narrowing)
 }
 
-// checkNarrowedObject refuses a request object a github_app field cannot narrow: one naming other
-// than one secret, or signing locations of its own.
 func checkNarrowedObject(obj record.RequestObject, names []string) error {
 	if len(names) != 1 || len(obj.Details) != 1 {
 		return gitHubAppFieldRefused(fmt.Sprintf("the field narrows a request of one secret, and this one names %d", len(obj.Details)))
@@ -253,10 +242,6 @@ func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *
 			}
 			all += githubname.LevelRank(level)
 		}
-		// The score is the count of permissions above read, then the sum of every permission's
-		// level (githubname.LevelRank). Only a strictly higher score replaces the best so far,
-		// and the stored secret's own name is read first, so it wins a tie before every profile
-		// of it and each profile before the ones after it in the file.
 		if writes > bestWrites || writes == bestWrites && all > bestAll {
 			best, bestWrites, bestAll = candidate, writes, all
 		}
@@ -295,11 +280,6 @@ func narrowedServed(served policy.Secret, narrowing GitHubAppNarrowing) policy.S
 	return served
 }
 
-// ValuesNarrowed is Values for a release body that carries a github_app field, narrowing: the
-// grant's one name, a github-app profile whose recorded target is narrowing's, is minted as
-// narrowedServed hands it over and answered under the name of its source, the stored secret the
-// client asked for. A grant of another shape, or of another target, is refused
-// ErrGitHubAppFieldRefused and releases nothing.
 func (m *Machine) ValuesNarrowed(ctx context.Context, grantID, enrollmentID string, call ReleaseCall, narrowing GitHubAppNarrowing) (Release, error) {
 	if m.GitHubAppFieldOff {
 		return Release{}, ErrGitHubAppFieldRefused

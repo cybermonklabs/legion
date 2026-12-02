@@ -40,7 +40,6 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 	}
 }
 
-// dropped counts n drops for reason, one of the drop reason labels (dropLabels).
 func (m *Metrics) dropped(reason string, n int64) {
 	if m == nil {
 		return
@@ -48,7 +47,6 @@ func (m *Metrics) dropped(reason string, n int64) {
 	m.drops.Add(n, [2]string{"reason", reason})
 }
 
-// holdReading records whether the last reading of the writer hold's row was unknown.
 func (m *Metrics) holdReading(unknown bool) {
 	if m == nil {
 		return

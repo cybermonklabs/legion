@@ -63,16 +63,11 @@ func NewHoldView(read func(ctx context.Context) (natshold.Reading, bool, error),
 // first signed row yet, or a database writer deleted it.
 var errNoHoldRow = errors.New("natscallout: the writer hold has no row")
 
-// State is the hold row's phase, read now, and whether it is known: false, with no phase, for every
-// reading phase refuses.
 func (v *HoldView) State(ctx context.Context) (natsgrant.OperatorPhase, bool) {
 	phase, err := v.phase(ctx)
 	return phase, err == nil
 }
 
-// phase is the hold row's phase, read now, or why the reading is unknown. The nil view, the
-// setting off, answers released and reads nothing. Every reading of a view sets
-// broker_nats_callout_hold_unknown.
 func (v *HoldView) phase(ctx context.Context) (natsgrant.OperatorPhase, error) {
 	if v == nil {
 		return natsgrant.OperatorPhaseReleased, nil

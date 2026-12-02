@@ -8,16 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// SubjectReplacedActor is the actor every row RevokePersonSubject writes records: the broker,
-// ending what an account holds once another account holds its address.
 const SubjectReplacedActor = "broker:person-subject-replaced"
 
-// subjectReplacedReason is what each enrollment the revoke ends records as the reason.
 const subjectReplacedReason = "another account holds its person's address now"
 
-// SubjectRevoked is what one RevokePersonSubject ended.
 type SubjectRevoked struct {
-	// SignIns is how many of the account's sign-ins on a machine it ended.
 	SignIns int
 	// MachineLogins is how many of the account's own machines' logins it ended.
 	MachineLogins int
@@ -133,7 +128,6 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 	return revoked, tx.Commit(ctx)
 }
 
-// subjectLogin is one machine login subjectMachineLogins holds.
 type subjectLogin struct{ id, host string }
 
 // subjectMachineLogins takes, in tx, the row of every unrevoked login of person's own machines

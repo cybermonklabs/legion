@@ -1,6 +1,3 @@
-// Package gcp is the secret store over Google Cloud Secret Manager, with the agent-secrets key in
-// Cloud KMS: Store, the broker's reads, and Backend, its registry entry. Its fake Secret Manager
-// is gcptest.FakeSecretManager.
 package gcp
 
 import (
@@ -46,8 +43,6 @@ var (
 	gcpKeyVersionSuffix = regexp.MustCompile(`/cryptoKeyVersions/[0-9]+$`)
 )
 
-// ValidPrefix refuses a BROKER_SECRETS_PREFIX the GCP store cannot list under:
-// projects/<project number>/secrets/<secret-id prefix>-, the project by its number.
 func ValidPrefix(prefix string) error {
 	if !gcpPrefixPattern.MatchString(prefix) {
 		return fmt.Errorf("a Google Secret Manager prefix is projects/<project number>/secrets/<secret-id prefix>-, such as projects/000000000000/secrets/agent-secrets-, got %q (a project id in place of the number is refused: Secret Manager answers every resource name with the number; gcloud projects describe <id> --format='value(projectNumber)' finds it)", prefix)
@@ -55,7 +50,6 @@ func ValidPrefix(prefix string) error {
 	return nil
 }
 
-// Project answers the project number a prefix ValidPrefix accepts names.
 func Project(prefix string) string {
 	return gcpPrefixPattern.FindStringSubmatch(prefix)[1]
 }
@@ -70,10 +64,7 @@ func ValidKeyName(name string) error {
 	return nil
 }
 
-// Store is the store over Google Cloud Secret Manager. Build it with New.
 type Store struct {
-	// Client reads the secrets: Secret Manager's own client, which the tests dial to a fake
-	// Secret Manager over gRPC.
 	Client *secretmanager.Client
 	// KeyName is the agent-secrets key's resource name (BROKER_SECRETS_KMS_KEY_NAME); a secret
 	// whose current version is encrypted with any other key, Google's default one included, is
@@ -89,7 +80,6 @@ type Store struct {
 	Words secretstore.Words
 }
 
-// words is g.Words, or the broker's where it is unset.
 func (g Store) words() secretstore.Words {
 	if g.Words == nil {
 		return secretstore.BrokerWords{Reduce: gcpErr}
@@ -102,7 +92,6 @@ func (g Store) words() secretstore.Words {
 // after Secret Manager's own metadata shows it (which Google documents as eventually consistent).
 const gcpHeldFor = 30 * time.Second
 
-// heldCache is each source's last metadata verdict, with one check at a time per source.
 type heldCache struct {
 	mu      sync.Mutex
 	entries map[string]*heldEntry
@@ -118,14 +107,10 @@ type heldEntry struct {
 	err   error
 }
 
-// New is the Store over client, on the agent-secrets key keyName.
 func New(client *secretmanager.Client, keyName string) Store {
 	return Store{Client: client, KeyName: keyName, held: &heldCache{entries: map[string]*heldEntry{}, now: time.Now}}
 }
 
-// verdict answers source's metadata verdict, from the cache while it is younger than gcpHeldFor
-// and otherwise from look, whose answer it caches unless look failed for another reason.
-// Concurrent callers for one source wait for one look.
 func (h *heldCache) verdict(source string, look func() error) error {
 	h.mu.Lock()
 	now := h.now()
@@ -186,7 +171,6 @@ func NewClient(ctx context.Context, opts ...option.ClientOption) (*secretmanager
 // returned: the AWS SDK's standard retryer's three.
 const gcpMetadataAttempts = 3
 
-// boundedRetryer is inner with at most left retries.
 type boundedRetryer struct {
 	inner gax.Retryer
 	left  int
@@ -209,11 +193,8 @@ func (b *boundedRetryer) Retry(err error) (time.Duration, bool) {
 // ListSecrets and GetSecret alike; six hours covers that bound.
 const gcpListLag = 6 * time.Hour
 
-// ListLag is Secret Manager's documented convergence bound for its metadata, six hours.
 func (Store) ListLag() time.Duration { return gcpListLag }
 
-// ValidName refuses a full name whose secret id (the segment after secrets/) is not 1 to 255 of
-// letters, digits, hyphens and underscores, the only ids Secret Manager gives a secret.
 func (g Store) ValidName(id string) error {
 	_, secretID, ok := strings.Cut(id, "/secrets/")
 	if !ok || !gcpSecretIDPattern.MatchString(secretID) {
@@ -272,11 +253,6 @@ func (g Store) Describe(ctx context.Context, id string, opts secretstore.ReadOpt
 	return g.listing(ctx, secret, opts)
 }
 
-// listing is the Listing of one Secret the API answered, with its latest version read: its state
-// and key, and, when it is ENABLED, its number (the last segment of the version's resource name,
-// which GetSecretVersion answers for the latest one), the Listing's Version. Its expire_time, the
-// moment Secret Manager deletes it, is its Deleted; with opts.Versions its versions are listed,
-// each number to its state.
 func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	name := secret.GetName()
 	ls := secretstore.Listing{ID: name, Source: name, Tags: secret.GetAnnotations()}
@@ -320,9 +296,6 @@ func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret, opts
 	return ls, nil
 }
 
-// versionStates maps each of the secret name's version numbers to its one-element state (ENABLED,
-// DISABLED, DESTROYED), the GCP counterpart of AWS's version-to-stages map: what a listing with
-// ReadOptions.Versions holds, and what the writer counts a create's versions from.
 func (g Store) versionStates(ctx context.Context, name string) (map[string][]string, error) {
 	versions := map[string][]string{}
 	for v, err := range g.Client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: name}).All() {

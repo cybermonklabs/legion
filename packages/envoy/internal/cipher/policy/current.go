@@ -68,10 +68,7 @@ type Current struct {
 // retag changes and leaves the version as it was.
 type valueKey struct{ version, secretType string }
 
-// valueState is what Current knows of one type secret's stored value.
 type valueState struct {
-	// listed is the key the latest load or reread listed: what a read of the value decodes under
-	// now.
 	listed valueKey
 	// decoded is the key the value was last read and decoded under, the zero key before any read
 	// succeeded. A secret whose listed key is not its decoded one is read at the next load or
@@ -90,16 +87,11 @@ type valueState struct {
 	failing bool
 }
 
-// valueRead is one value read a load or reread hands readValues: the secret's Name, its store
-// source (Secret.Source without the type TypeSource froze into it) and the key its value is
-// decoded under.
 type valueRead struct {
 	name, source string
 	key          valueKey
 }
 
-// valueOutcome is what one valueRead came to: the read's error, or whether the decoder refused the
-// value it read, and its words of why.
 type valueOutcome struct {
 	valueRead
 	err     error
@@ -122,10 +114,6 @@ func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Curre
 	return NewCurrentOn(ctx, loader, every, clock.Real())
 }
 
-// NewCurrentOn is NewCurrent with its reload ticker and each reload's bound on clk: clock.Real
-// from NewCurrent, and a test's clocktest.Fake, on which the policy reloads only where the test
-// moves it. A nil clk is clock.Real. The ticker is clock.Ticker, whose ticks fall on a grid one
-// interval apart and which arms the next of them once a reload has returned.
 func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk clock.Clock) (*Current, error) {
 	if clk == nil {
 		clk = clock.Real()
@@ -167,7 +155,6 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	return c, nil
 }
 
-// lock takes the writer lock, or answers ctx's error, holding nothing, once ctx has ended first.
 func (c *Current) lock(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -180,7 +167,6 @@ func (c *Current) lock(ctx context.Context) error {
 	}
 }
 
-// unlock releases the writer lock lock took.
 func (c *Current) unlock() { <-c.mu }
 
 // Refresh loads the policy now and, when the load succeeds, makes it the live one (publish, which
@@ -205,9 +191,6 @@ func (c *Current) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// reload is Refresh up to its value reads, under the writer lock: the load, the rereads of what
-// recent anchors, and the publish of the set they leave. It answers the value reads that set calls
-// for (list), and whether it was the pod's first load.
 func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, err error) {
 	if err := c.lock(ctx); err != nil {
 		return nil, false, err
@@ -413,9 +396,6 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 	return names
 }
 
-// reread is RefreshOne up to its value read, under the writer lock: the reread, its merge into
-// base and the publish of a change, answering the reread's Lookup and the value read it calls for
-// (listOne), if any.
 func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead, error) {
 	if err := c.lock(ctx); err != nil {
 		return Lookup{}, nil, err
@@ -451,8 +431,6 @@ func (c *Current) CheckName(name string) error {
 	return err
 }
 
-// storeID is the whole name in the store of the secret a session asks for as name, a name
-// CheckName passed: the key its refusal has in Set.Refused.
 func (c *Current) storeID(name string) string { return c.loader.Prefix + slugOf(name) }
 
 // PendingValue reports whether set holds the secret a session asks for as name waiting for its
@@ -469,10 +447,6 @@ func (c *Current) PendingValue(set *Set, name string) bool {
 	return ok && pendingAt(waiting.Created, c.now())
 }
 
-// merge sets name, whose whole name in the store is id, in set's maps as lk found it: the served
-// secret or no entry in Secrets, its value's version or no entry in versions, its refusal or no
-// entry in Refused, and its wait for a value or no entry in Pending. set's Version is not
-// recomputed.
 func merge(set *Set, name, id string, lk Lookup) {
 	if lk.Served {
 		set.Secrets[name] = lk.Secret
@@ -499,18 +473,11 @@ func merge(set *Set, name, id string, lk Lookup) {
 	}
 }
 
-// answers reports whether set already answers name, whose whole name in the store is id, as lk
-// does: the same secret served at the same value version, the same refusal, the same wait for a
-// value, or none of them.
 func answers(set *Set, name, id string, lk Lookup) bool {
 	secret, served := set.Secrets[name]
 	return served == lk.Served && secret == lk.Secret && set.versions[name] == lk.version && set.Refused[id] == lk.refusal() && set.Pending[id] == lk.pending()
 }
 
-// list records, for each type secret base serves, the key a read of its value decodes under now
-// (listOne), forgets every name base does not serve, with any refusal of its value, and answers
-// a read for each secret whose value this pod has not decoded under that key, in name order. The
-// caller holds mu.
 func (c *Current) list() []valueRead {
 	for name := range c.values {
 		if _, served := c.base.Secrets[name]; !served {
@@ -527,10 +494,6 @@ func (c *Current) list() []valueRead {
 	return reads
 }
 
-// listOne is list for name alone: it records the version and type base lists for it as
-// the key a read of its value decodes under, or forgets it when base serves it as no type secret
-// or not at all, and answers the read of its value, with true, when this pod has not decoded the
-// value under that key. The caller holds mu.
 func (c *Current) listOne(name string) (valueRead, bool) {
 	secret, served := c.base.Secrets[name]
 	secretType, source, minted, err := ParseTypeSource(secret.Source)
@@ -785,8 +748,6 @@ func (c *Current) publish(next *Set, first bool) {
 	c.set.Store(next)
 }
 
-// refusedAttrs are RefusedMessage's fields for the refusal of id: name, reason, owner, first_load,
-// was where the reason before it is not "", and detail where the refusal carries one.
 func refusedAttrs(id string, refusal Refusal, first bool, was string) []any {
 	attrs := []any{"name", id, "reason", refusal.Reason, "owner", refusal.Owner, "first_load", first}
 	if was != "" {
@@ -798,8 +759,6 @@ func refusedAttrs(id string, refusal Refusal, first bool, was string) []any {
 	return attrs
 }
 
-// profilesApplied writes ProfilesAppliedMessage for next, the first set c makes live: how many
-// of the profiles file's entries it serves and how many it refuses, and the file's digest.
 func (c *Current) profilesApplied(next *Set) {
 	served, refused := 0, 0
 	for _, name := range c.loader.Profiles.Names() {

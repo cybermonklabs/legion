@@ -100,16 +100,11 @@ func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 // (writeProjectAccessUnavailable).
 const projectAccessUnavailable = "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers"
 
-// writeProjectAccessUnavailable logs err, which names the project Dispatch was asked about, and
-// answers the session 503 PROJECT_ACCESS_UNAVAILABLE with projectAccessUnavailable alone.
 func writeProjectAccessUnavailable(w http.ResponseWriter, op string, err error) {
 	slog.Warn("broker: "+op+": Dispatch could not be asked about a project", "error", err)
 	writeError(w, http.StatusServiceUnavailable, "PROJECT_ACCESS_UNAVAILABLE", projectAccessUnavailable)
 }
 
-// createRequestBody is POST /v1/requests's exact shape: a signed request object plus one optional,
-// unsigned field, session_id (wake-only). The v8 "secrets"/"reason"/"issue" top-level fields are
-// gone — they now live inside the signed request object itself.
 type createRequestBody struct {
 	// The session's signed request: a compact ES256 JWS, signed with the session's key and
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
@@ -203,7 +198,6 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
 		return
 	case errors.Is(err, requests.ErrGrantRequiresLifetime):
-		// A secret's max-grant tag bounds the lifetime its request may sign.
 		writeError(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error())
 		return
 	case errors.Is(err, requests.ErrRequestPending):
@@ -220,9 +214,6 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeError(w, http.StatusForbidden, "SERVED_ONLY_AS_PROFILES", err.Error())
 		return
 	case errors.Is(err, policy.ErrProfileRefused):
-		// A profile the policy refuses against its source, or a github-app secret no profile
-		// names: the message gives the reason and its detail, which the profiles file or the
-		// source's tags fix.
 		writeError(w, http.StatusForbidden, "PROFILE_REFUSED", err.Error())
 		return
 	case errors.Is(err, policy.ErrUnknownSecret):
@@ -267,8 +258,6 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	})
 }
 
-// requestDecision is GET /v1/requests/{id}'s nested "decision" object: who decided the request
-// and when.
 type requestDecision struct {
 	// Who decided it: the approver's login, "session:<enrollment id>" (the session cancelled it),
 	// "launcher:<credential id>" (its launcher ended the session, or its operator ended its machine
@@ -278,9 +267,6 @@ type requestDecision struct {
 	At time.Time `json:"at"`
 }
 
-// requestStatusResponse is GET /v1/requests/{id}'s answer: state, grant_id, record_id, approver,
-// lifetime_seconds, decided_at, decision, detail and, while it is pending, approve_url — nothing
-// else.
 type requestStatusResponse struct {
 	// "pending", "granted", "denied", "expired" or "cancelled".
 	State string `json:"state"`
@@ -345,7 +331,6 @@ type grantValuesBody struct {
 	GitHubApp json.RawMessage `json:"github_app"`
 }
 
-// grantValuesResponse is POST /v1/grants/{id}/values's answer.
 type grantValuesResponse struct {
 	// When the grant expires; the session can read the values again until then. Null for a grant
 	// that lasts until the session ends.
@@ -374,7 +359,6 @@ type grantValuesResponse struct {
 	GitHubApp *gitHubAppAnswer `json:"github_app,omitempty"`
 }
 
-// requestWaitStep is how often a held read reads its request again.
 const requestWaitStep = 500 * time.Millisecond
 
 // readRequest answers one request to any enrollment of the principal that made it: the same
@@ -451,8 +435,6 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// requestWait reads GET /v1/requests/{id}'s ?wait: 0 for none, else the wait it names, refusing
-// anything but a whole number of seconds from 1 to record.MaxRequestWaitSeconds.
 func requestWait(w http.ResponseWriter, raw string) (time.Duration, bool) {
 	if raw == "" {
 		return 0, true
@@ -620,8 +602,6 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		writeProjectAccessUnavailable(w, "read grant values", err)
 		return
 	case writeMemberKindUncheckable(w, "the release", err):
-		// As the request route answers it: nothing is released while the broker cannot learn
-		// whether the session's person is a restricted member.
 		return
 	case err != nil:
 		writeInternal(w, "read grant values", err)
@@ -672,8 +652,6 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	writeJSON(w, http.StatusOK, stateResponse{State: "revoked"})
 }
 
-// airlockReleaseOf is a release's airlock in its wire shape, nil for a release that holds no name
-// back.
 func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockRelease {
 	if release == nil {
 		return nil

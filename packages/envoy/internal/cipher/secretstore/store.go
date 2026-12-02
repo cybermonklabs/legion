@@ -1,8 +1,3 @@
-// Package secretstore is the one seam between the broker and the store that holds the agent
-// secrets: Store, the interface the policy lists and describes them through and a grant's value
-// is read through, and Backend, a store's entry in the registry (secretstore/backends), which
-// cipherd opens its store from. Each store is one package under this one (aws, gcp, memory), and
-// secretstoretest holds the contract each of them runs.
 package secretstore
 
 import (
@@ -13,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// ErrNotFound is a secret the store does not hold: Describe's answer for a name no secret carries,
-// and Read's for a source the store no longer holds or that has no current value.
 var ErrNotFound = errors.New("secret not found in the store")
 
 // NotFound is err, a client's failure that says the store holds no such secret, as a store
@@ -35,8 +28,6 @@ func (n notFound) Is(target error) bool { return target == ErrNotFound }
 // decoder refuses (policy.ReasonValueMalformed), rather than reading it again at every load.
 var ErrValueNotText = errors.New("value is not a non-empty UTF-8 string")
 
-// NotText is ErrValueNotText as a store answers it where its client words its own failures (the
-// agent-secrets CLI's do): it prints words, the client's own, and matches ErrValueNotText.
 func NotText(words string) error { return notText(words) }
 
 type notText string
@@ -44,9 +35,6 @@ type notText string
 func (n notText) Error() string        { return string(n) }
 func (n notText) Is(target error) bool { return target == ErrValueNotText }
 
-// SecretFailure is a List's failure on one secret it lists, as a store answers it where its
-// client words its own failures: ID is that secret's name, so the client can say which read
-// failed, and Err the client's failure, which it prints as and unwraps to.
 type SecretFailure struct {
 	ID  string
 	Err error
@@ -68,12 +56,8 @@ const CreateLabel = "agent-secrets-create"
 // Manager.
 const DefaultName = "aws-secrets-manager"
 
-// DefaultRereadBudget is the whole fleet's budget of POST /v1/secrets/{name}/reread on a store
-// that names none of its own (Backend.RereadBudget): four rereads a second, a burst of ten.
-// internal/cipher/api divides it among the pods (RereadOverallFor), and says why it is this rate.
 var DefaultRereadBudget = ratelimit.Limit{Every: 250 * time.Millisecond, Burst: 10}
 
-// Reader answers a granted secret's value: what releasing a grant needs, and nothing more.
 type Reader interface {
 	// Read answers the current value of the secret source names (Listing.Source): ErrNotFound
 	// for one the store no longer holds, one with no current value and, unless opts.IncludeDeleted
@@ -94,8 +78,6 @@ type ReadOptions struct {
 	Versions bool
 }
 
-// Store is what the broker reads agent secrets with. List and Describe answer the metadata the
-// policy decides from, and Read answers a granted value; nothing here writes a secret.
 type Store interface {
 	Reader
 	// List answers every secret whose full name starts with prefix, byte for byte, in no promised
@@ -116,7 +98,6 @@ type Store interface {
 	ListLag() time.Duration
 }
 
-// Listing is one secret's metadata, the same shape from List and Describe.
 type Listing struct {
 	// ID is the secret's full name under the prefix: its name in the store, the prefix included.
 	ID string

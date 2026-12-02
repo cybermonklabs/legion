@@ -57,8 +57,6 @@ type ServingClock struct {
 // that two brokers coming back at once give it back once. store.Migrate's lock is 8330001.
 const servingLock int64 = 8330019
 
-// servingPrune is how far behind the latest row a row may fall before a beat deletes it: a process
-// that is gone (stopped, crashed, replaced) leaves its row this long at most.
 const servingPrune = time.Hour
 
 // Run beats at once, then at every Interval on its Clock, as a ticker would: a beat that overran
@@ -92,8 +90,6 @@ func (c *ServingClock) Run(ctx context.Context) {
 			return
 		case <-tick.C():
 		}
-		// The next tick is the first moment of the grid, Interval apart from Run's start, past the
-		// moment this one is received.
 		received := timers.Now()
 		next := due.Add(c.Interval)
 		for !next.After(received) {
@@ -115,14 +111,11 @@ func beatTimedOut(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")
 }
 
-// processID answers this clock's process id, drawn once.
 func (c *ServingClock) processID() string {
 	c.processOnce.Do(func() { c.process = uuid.NewString() })
 	return c.process
 }
 
-// timers is the clock Run's ticks and each beat's deadline run on: Clock, or the wall clock when
-// it is nil.
 func (c *ServingClock) timers() clock.Clock {
 	if c.Clock == nil {
 		return clock.Real()

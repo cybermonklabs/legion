@@ -97,16 +97,10 @@ type proxyField struct {
 	block *proxyEntry
 }
 
-// proxyFormError is why a proxy key's value is neither of proxyField's forms. decodeProfiles names
-// the key and the byte it starts at beside it.
 type proxyFormError struct{ why string }
 
 func (e *proxyFormError) Error() string { return e.why }
 
-// UnmarshalJSONFrom reads one of proxyField's forms from dec, under the options of the file's own
-// strict read (decodeProfiles), so a block's unknown member is refused as any other field is. A
-// number, a list, a boolean and an empty string are refused, each named, since none of them names a
-// kind or a block.
 func (f *proxyField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	const takes = ": it takes the name of one of the file's kinds, as a string, or a proxy block of kind dpop"
 	switch kind := dec.PeekKind(); kind {
@@ -151,13 +145,10 @@ func position(data []byte, offset int64) string {
 	return fmt.Sprintf("byte offset %d, line %d, column %d", offset+1, line, column)
 }
 
-// dotted is pointer as the file's refusals name a field, profiles.1.github.accounts.
 func dotted(pointer jsontext.Pointer) string {
 	return strings.Join(slices.Collect(pointer.Tokens()), ".")
 }
 
-// within is " in " and the dotted name of the object a fault is in, and "" for the file's own
-// object.
 func within(pointer jsontext.Pointer) string {
 	if pointer == "" {
 		return ""
@@ -165,8 +156,6 @@ func within(pointer jsontext.Pointer) string {
 	return " in " + dotted(pointer)
 }
 
-// because is ": " and why a value of the right kind is still no value of its field, such as a
-// number past a uint32, and "" where the kind alone was wrong.
 func because(err error) string {
 	if err == nil {
 		return ""
@@ -174,8 +163,6 @@ func because(err error) string {
 	return ": " + err.Error()
 }
 
-// kindWords names the JSON value a file is in place of its one object, or a proxy key is in place
-// of its two forms, as a person calls it.
 func kindWords(kind jsontext.Kind) string {
 	switch kind {
 	case '[':

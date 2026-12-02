@@ -57,11 +57,8 @@ type Store struct {
 	listen *pgxpool.Pool
 }
 
-// TokenMinter mints the password one new connection signs in with, for the host:port it dials
-// and the database user it signs in as.
 type TokenMinter func(ctx context.Context, endpoint, user string) (string, error)
 
-// Option configures the pool Open makes.
 type Option func(*pgxpool.Config)
 
 // WithTokenMinter signs every new connection in with a password mint makes for it, set in the
@@ -82,7 +79,6 @@ func WithTokenMinter(mint TokenMinter) Option {
 	}
 }
 
-// DSNSetting names the setting the broker's DSN comes from, as Open's refusals name it (pgdsn).
 const DSNSetting = "BROKER_DATABASE_URL"
 
 // Open opens the pool databaseURL names, configured by opts, and pings it. A URL holding an "@"
@@ -152,10 +148,8 @@ func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {
 	return conn.Hijack(), nil
 }
 
-// ErrClosed is a listener asked for after the store was closed.
 var ErrClosed = errors.New("store is closed")
 
-// listenerPool opens the listener pool on first use, under mu for the whole check-and-open.
 func (s *Store) listenerPool() (*pgxpool.Pool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -231,7 +225,6 @@ func MigrationsDigest() (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// versionTable is the table this runner records each applied migration in.
 const versionTable = "broker_schema_migrations"
 
 // migrate applies every pending migration of fsys in one transaction, on a connection it takes

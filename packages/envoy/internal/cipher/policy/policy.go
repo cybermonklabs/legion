@@ -40,16 +40,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The tags a namespace secret carries, and their fixed values.
 const (
-	// TagOwner names who owns the secret: OwnerShared, a person's lowercase email, a Google group
-	// as group:<its lowercase email> (ValidGroupOwner), whose members each decide as the one owner
-	// does, or a registered service's name.
 	TagOwner = "owner"
 	// TagTier is TierAgent or TierHuman.
 	TagTier = "tier"
-	// TagType selects the token type a secret mints on release. An absent or empty tag leaves the
-	// secret's stored value unchanged.
 	TagType = "type"
 	// TypeGitHubApp mints one installation token for every installation of the stored GitHub App
 	// on an account its TagGitHubOwners lists.
@@ -245,17 +239,14 @@ const (
 	TierHuman = "human"
 )
 
-// The outcomes Evaluate answers, stored as each requested name's decision.
 const (
 	Automatic = "automatic"
 	Approval  = "approval"
 	Deny      = "deny"
 )
 
-// Types is every value a secret's type tag may name. The broker holds a minter for each.
 var Types = []string{TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation}
 
-// ValidType reports whether type is one of Types.
 func ValidType(secretType string) bool {
 	return slices.Contains(Types, secretType)
 }
@@ -292,7 +283,6 @@ func DecodeValue(secretType, value string) error {
 	return err
 }
 
-// ErrMaxGrantMalformed is a max-grant tag that is not a Go duration of at least one second.
 var ErrMaxGrantMalformed = errors.New("max-grant is a duration of at least 1s")
 
 // ParseMaxGrant reads a max-grant tag: a Go duration (time.ParseDuration) of at least one second,
@@ -315,8 +305,6 @@ const MaxJudgeSeconds = 900
 // rather than read; the key is refused instead, and `agent-secrets secret` refuses the write.
 const MaxGuidanceRunes = 2000
 
-// ErrJudgeOutOfRange is a judge tag that is not a whole number of seconds from 1 to
-// MaxJudgeSeconds.
 var ErrJudgeOutOfRange = fmt.Errorf("judge is a whole number of seconds from 1 to %d", MaxJudgeSeconds)
 
 // ParseJudge reads a judge tag: decimal digits alone, no sign, unit or white space, naming whole
@@ -330,7 +318,6 @@ func ParseJudge(raw string) (uint32, error) {
 	return uint32(seconds), nil
 }
 
-// ErrProjectMalformed is a dispatch-project tag that is not one Dispatch project key.
 var ErrProjectMalformed = errors.New("dispatch-project names one Dispatch project key: " + contracts.ProjectKeyRule)
 
 // projectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern the
@@ -358,15 +345,11 @@ const (
 	// ProjectStateUnknown is the zero value: no state was resolved, and Evaluate answers
 	// ErrNoProjectState for a secret tagged with that project rather than guess.
 	ProjectStateUnknown ProjectState = iota
-	// ProjectPublic is a project every person and credential may see.
 	ProjectPublic
-	// ProjectPrivate is a project only its own people may see.
 	ProjectPrivate
-	// ProjectMissing is a key Dispatch holds no project for.
 	ProjectMissing
 )
 
-// ErrGitHubOwnersMissing is a github-owners tag that names no account.
 var ErrGitHubOwnersMissing = errors.New("github-owners names at least one GitHub account")
 
 // ErrGitHubOwnersComma is a github-owners tag that holds a comma: its logins are separated by
@@ -374,9 +357,6 @@ var ErrGitHubOwnersMissing = errors.New("github-owners names at least one GitHub
 // comma.
 var ErrGitHubOwnersComma = errors.New(`github-owners separates GitHub logins with spaces, not commas ("<login> <login>")`)
 
-// ErrGitHubOwnersLogin is a github-owners entry that cannot be a GitHub login: one that does not
-// start with an ASCII letter or digit, holds anything but ASCII letters, digits, hyphens and
-// underscores, is longer than 39 characters, or is the word none.
 var ErrGitHubOwnersLogin = errors.New("github-owners names GitHub logins: up to 39 ASCII letters, digits, hyphens and underscores, starting with a letter or digit")
 
 // ParseGitHubLogin reads one GitHub account login, as written: up to 39 ASCII letters, digits,
@@ -444,10 +424,6 @@ var ErrScopesEntry = errors.New("scopes names the part of a Google scope after h
 // twice is a mistake rather than a second spelling of the same list.
 var ErrScopesDuplicate = errors.New("scopes names each scope once")
 
-// googleScopeName is what the part of a Google OAuth scope after googleScopePrefix can be: a
-// lowercase ASCII letter or digit, then lowercase ASCII letters, digits, '.', '_' and '-'
-// ("cloud-platform", "devstorage.read_only", "bigquery"). It is matched against the entry as
-// written, so neither a full scope URL (its slashes and colon) nor an upper-case name passes.
 var googleScopeName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
 // googleScopePrefix opens every Google OAuth scope a scopes tag names (Secret.ScopeURLs puts it
@@ -484,14 +460,7 @@ func ParseScopes(raw string) (string, error) {
 	return strings.Join(scopes, " "), nil
 }
 
-// TagSet is one secret's tags as TagRules weighs them: the values the loader read from the store
-// (Loader.secret) or the values `agent-secrets secret create` and `retag` will write, beside the
-// one thing that is no tag at all, BoundAccount.
 type TagSet struct {
-	// Type is the secret's type tag, "" for a stored secret; Owner its owner tag; Tier its tier
-	// tag; Requesters its requesters tag as ParseRequesters or ParseRequesterShapes answered it,
-	// "" for a secret that lists nobody; Scopes its scopes tag as ParseScopes answered it, "" for
-	// a secret that names none.
 	Type, Owner, Tier, Requesters, Scopes string
 	// BoundAccount is the account email the deployment's BROKER_SERVICE_ACCOUNT_SECRETS binds to
 	// this secret, and "" when it binds none. It is "" as well for a caller that does not hold
@@ -505,8 +474,6 @@ type TagSet struct {
 	// MaxGrant is the secret's max-grant tag as ParseMaxGrant answered it, and 0 when it sets
 	// none.
 	MaxGrant time.Duration
-	// Guidance is the secret's guidance tag as written (TagGuidance), "" for a secret carrying
-	// none.
 	Guidance string
 }
 
@@ -603,17 +570,10 @@ func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 	return way, slices.Contains(kind.Ways, way)
 }
 
-// TypeNeedsGitHubOwners reports whether a secret of type must carry a github-owners tag naming at
-// least one account: a secret released as GitHub installation tokens (ServesGitHubTokens), whose
-// tokens are handed over for the accounts the tag lists and no other.
 func TypeNeedsGitHubOwners(secretType string) bool {
 	return ServesGitHubTokens(secretType)
 }
 
-// GitHubOwnersFor is the github-owners rule every reader and writer of a secret's tags applies:
-// the loader, and `agent-secrets secret create` and `retag` before they write. For a type that
-// needs owners (TypeNeedsGitHubOwners) it answers ParseGitHubOwners of raw, with its two errors;
-// for any other type the tag is not read, and it answers "".
 func GitHubOwnersFor(secretType, raw string) (string, error) {
 	if !TypeNeedsGitHubOwners(secretType) {
 		return "", nil
@@ -628,12 +588,8 @@ func TypeSource(secretType, storeSource string) string {
 	return typeSourcePrefix + secretType + ":" + storeSource
 }
 
-// ErrTypeSourceMalformed is a source that opens with typeSourcePrefix but names no type or no
-// store source, which no TypeSource built.
 var ErrTypeSourceMalformed = errors.New("a minted source names no type or no store source")
 
-// ParseTypeSource splits a source TypeSource built into its type and store source. minted is false
-// for a stored secret's source, which it answers whole as storeSource.
 func ParseTypeSource(source string) (secretType, storeSource string, minted bool, err error) {
 	rest, minted := strings.CutPrefix(source, typeSourcePrefix)
 	if !minted {
@@ -646,8 +602,6 @@ func ParseTypeSource(source string) (secretType, storeSource string, minted bool
 	return secretType, storeSource, true, nil
 }
 
-// ErrUnknownSecret is a name no secret the policy serves carries: none exists under the namespace
-// prefix, or the one that does was refused.
 var ErrUnknownSecret = errors.New("no agent secret has this name")
 
 // ErrPendingValue is a name whose secret exists and waits for its first value
@@ -794,8 +748,6 @@ func (secret Secret) ProxyAllow() []proxyrules.Allow {
 	return secret.Profile.Allow
 }
 
-// Type is the type the secret is served as, read back from its Source (TypeSource), or "" for a
-// stored secret.
 func (secret Secret) Type() string {
 	secretType, _, minted, err := ParseTypeSource(secret.Source)
 	if !minted || err != nil {
@@ -837,9 +789,6 @@ func (secret Secret) ScopeURLs() []string {
 	return urls
 }
 
-// approver is who decides an approval request for secret: anyone signed in to Dispatch for a
-// shared secret, its owner otherwise, a group owner as written (group:<address>), whose members
-// each decide it (record.MayDecide).
 func (secret Secret) approver() string {
 	if secret.ownership == ownerShared {
 		return record.AnyoneApprover
@@ -847,7 +796,6 @@ func (secret Secret) approver() string {
 	return secret.Owner
 }
 
-// Set is the policy as one load read it, or as a single name's reread left it (NewSet builds both).
 type Set struct {
 	// Version is the SHA-256 of every served secret's name, owner, tier, source, max-grant,
 	// github-owners, requesters, scopes, admin, project, project-channels and judge, and of the
@@ -910,11 +858,6 @@ type Set struct {
 	redundantProxy []string
 }
 
-// ProfilesOf is the names of the profiles of other names the set's profiles file makes from
-// source, in the file's order, whether they pass or fail (Profiles.Of): such a source is served
-// only through them, so Evaluate refuses its own name (ErrServedOnlyAsProfiles), naming those
-// that pass, unless a profile holds that name too. It is nil for a source no profile of another
-// name uses, and for every name of a set no profiles were applied to (Profiles.apply).
 func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) }
 
 // ProxyRules is the airlock's rules as the set serves them: the profiles file's kinds and its
@@ -946,7 +889,6 @@ func (s *Set) ValueVersion(name string) string { return s.versions[name] }
 
 // Refusal is why the policy refuses to serve one secret under the prefix, as a load found it.
 type Refusal struct {
-	// Reason is one of the Reason* refusal constants.
 	Reason string
 	// Owner is the secret's owner tag as the store holds it, and "" for ReasonOwnerTagMissing and
 	// ReasonOwnerTagMalformed, whose tag is the fault and names nobody the broker knows. A
@@ -966,10 +908,7 @@ type Refusal struct {
 	SupersededBy string
 }
 
-// Pending is one secret under the prefix waiting for its first value (ReasonPendingValue), as a
-// load found it. It is no refusal, and so no Refusal.
 type Pending struct {
-	// Owner is the secret's owner tag as the store holds it.
 	Owner string
 	// Created is when the store created the secret, so a caller can tell the wait has ended
 	// (Current.PendingValue, pendingAt) without a reload.
@@ -1033,8 +972,6 @@ func NewSet(secrets map[string]Secret) *Set {
 		if s.secret.Admin {
 			admin = "\tadmin=true"
 		}
-		// The project and project-channels fields: both are written only by a secret that
-		// carries the tag, project first.
 		projectTags := ""
 		if s.secret.Project != "" {
 			projectTags = "\tproject=" + s.secret.Project

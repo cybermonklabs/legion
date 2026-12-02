@@ -79,13 +79,11 @@ type anthropicExchange struct {
 	WorkspaceID      string `json:"workspace_id,omitempty"`
 }
 
-// anthropicToken is the exchange's answer (RFC 6749 §5.1).
 type anthropicToken struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int64  `json:"expires_in"`
 }
 
-// errNoIdentityReader is a minter built with no IdentityToken.
 var errNoIdentityReader = errors.New("the broker reads no Google identity token for this type")
 
 // federationLifetimeMax bounds a federated token's lifetime, expires_in. A grant of an

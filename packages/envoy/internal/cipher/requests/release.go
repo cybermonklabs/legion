@@ -157,23 +157,17 @@ type ReleaseCall struct {
 	Reason  string
 }
 
-// grantUse is one release as its grant.used row and its ReleasedMessage line record it, beside
-// the reason of the grant's request, which checkRelease read: the names it released and what its
-// caller adds.
 type grantUse struct {
 	names []string
 	// airlock marks the proxy's release (AirlockValues), which starts no command; command and
 	// callReason are the session's release's (Values) alone.
 	airlock bool
-	// command is the argument vector the session's release starts, as loggedCommand records it.
 	command []string
 	// callReason is the reason the session's own call gave, as callReasonOf records it: "" when
 	// it gave none or gave the grant's own.
 	callReason string
 }
 
-// recordedField is one key and value a release records, in its grant.used row's detail and in
-// its ReleasedMessage line alike.
 type recordedField struct {
 	key   string
 	value any
@@ -209,15 +203,12 @@ func callReasonOf(said, granted string) string {
 // granted name; the proxy's asks for the names behind the airlock alone, since the session was
 // handed the rest at its own release.
 type releaseRead struct {
-	// airlockOnly leaves every name the airlock does not hold back out of the read: no value of
-	// it is read, and none is minted.
 	airlockOnly bool
 	// narrowing is a release body's github_app field (ValuesNarrowed), nil for none: each name is
 	// minted as narrowedServed hands it over, and none is held back by the airlock.
 	narrowing *GitHubAppNarrowing
 }
 
-// releasedName is one granted name as a release read it.
 type releasedName struct {
 	name string
 	// value is what the store or the minter answered. It is what the session is handed for a
@@ -248,8 +239,6 @@ type releasedName struct {
 	from mintedFrom
 }
 
-// behindAirlock reports whether the airlock's rules hold this name back, which is what says
-// whether its split was taken.
 func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 
 // readRelease reads every name checked found granted — or, for the proxy, the names behind the
@@ -406,8 +395,6 @@ func heldBack(read []releasedName) []releasedName {
 	return held
 }
 
-// releasedNames is every name a read answered, in the grant's own name order: what the
-// grant.used row records as having left the broker.
 func releasedNames(read []releasedName) []string {
 	names := make([]string, len(read))
 	for i, released := range read {

@@ -59,9 +59,6 @@ type caller struct {
 type power uint
 
 const (
-	// noPower is the empty set, which no caller holds and no route may declare: a row that names
-	// no power reaches nothing (may refuses it), and TestEveryAccountRouteDeclaresItsPower fails
-	// on one.
 	noPower power = 0
 	// readsTokensBack is reading one of the broker's own access tokens back (RFC 7662): whether
 	// it is live and what it carries. A resource server needs this and nothing else.
@@ -121,7 +118,6 @@ func AccountFor(name string) (Account, bool) {
 	return Account{Name: name, powers: powers}, true
 }
 
-// KnownCallers is every caller name the broker knows, sorted, so a refusal can name them all.
 func KnownCallers() []string {
 	return slices.Sorted(maps.Keys(accountPowers))
 }

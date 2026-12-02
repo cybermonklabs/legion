@@ -234,16 +234,11 @@ func exactKeys(value string) string {
 	return walkKeys(json.NewDecoder(strings.NewReader(value)), installationsSecretRule)
 }
 
-// keyRule is what walkKeys holds one JSON value to where it is an object: the keys it may hold
-// (nil for any), and the rule of the value under each key (child; nil, or a nil child, for a value
-// checked for keys held twice alone).
 type keyRule struct {
 	keys  []string
 	child func(key string) *keyRule
 }
 
-// The rules of a stored value's objects: the value itself, its installations, and each
-// installation.
 var (
 	installationsSecretRule = &keyRule{keys: installationsSecretKeys, child: func(key string) *keyRule {
 		if key == "installations" {
@@ -255,9 +250,6 @@ var (
 	storedInstallationRule = &keyRule{keys: storedInstallationKeys}
 )
 
-// walkKeys reads the next JSON value from decoder and says why its keys are refused, "" where they
-// are not: an object, at any depth, holding one key twice, or, where rule names its keys, a key it
-// does not name.
 func walkKeys(decoder *json.Decoder, rule *keyRule) string {
 	const notJSON = "not one JSON object"
 	token, err := decoder.Token()
@@ -332,8 +324,6 @@ func storedRepositories(account string, entry githubStoredInstallation) (reposit
 	return repositories, installationRepositories, ""
 }
 
-// repositoryList reads list, the stored list of account named field: its full names lowercased and
-// sorted, or why it is refused (storedRepositories).
 func repositoryList(account, field string, list []string) ([]string, string) {
 	if len(list) == 0 {
 		return nil, field + " is empty"
@@ -376,8 +366,6 @@ func storedScope(entry githubStoredInstallation) string {
 	return ""
 }
 
-// installationToken reports whether token can be a token: not empty, and printable ASCII with no
-// space.
 func installationToken(token string) bool {
 	return token != "" && !strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r > '~' })
 }
@@ -558,8 +546,6 @@ func repositoriesMismatch(account string, scope *GitHubScope, stored StoredInsta
 	return ""
 }
 
-// widerThan is each of held's permissions past profile's, sorted, as "<permission>:<level>": one
-// profile does not name, or one held at a level above the one profile names.
 func widerThan(profile, held map[string]string) []string {
 	var wider []string
 	for _, permission := range slices.Sorted(maps.Keys(held)) {

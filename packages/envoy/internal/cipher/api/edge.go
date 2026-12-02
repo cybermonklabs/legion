@@ -40,10 +40,6 @@ type Edge struct {
 	// DeviceLimit bounds the device authorizations the edge takes from every caller together, in
 	// one bucket beside each address's own; nil means DefaultEdgeDeviceLimit.
 	DeviceLimit *ratelimit.Limit
-	// DeviceLogin wraps the edge's device login, the machine-login service's LoginDevice at the
-	// edge's address (machine.Service.AtEdge), and answers the one the edge opens logins with; nil
-	// means that login as it is. cmd/cipherd leaves it nil. A test sets it to open a login the
-	// edge's pre-check refused, to hold what deviceAuthorization does with such a login.
 	DeviceLogin func(DeviceLoginFunc) DeviceLoginFunc
 	// Now is the clock the edge's health cache reads (cachedPing); nil means time.Now.
 	// cmd/cipherd leaves it nil. A test sets it to hold the cache's one-second window still.
@@ -164,19 +160,11 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	}
 }
 
-// edgeDeviceGate is what the edge checks of a device authorization before its handler runs, and
-// reports whether the handler may: the caller's address and the body's form (edgeFormGate), and
-// then that the person the request object's login_hint names is no person of the Workspace
-// (refuseWorkspaceLogin). Each refusal comes before any bucket is spent or any row is written.
-// It also requires exactly one device scope, machine or dispatch (edgeDeviceScope).
 func edgeDeviceGate(edge Edge, w http.ResponseWriter, r *http.Request) bool {
 	return edgeFormGate(w, r) && edgeDeviceScope(w, r.PostForm) &&
 		!refuseWorkspaceLogin(w, r.PostForm.Get("request"), edge.WorkspaceDomains)
 }
 
-// edgeDeviceScope reports whether form names one device scope, machine or dispatch, by the one
-// rule the broker's device route reads it with (machine.DeviceScope), and answers its refusal,
-// 400 invalid_scope SCOPE_INVALID in that route's words, when it does not.
 func edgeDeviceScope(w http.ResponseWriter, form url.Values) bool {
 	if _, err := machine.DeviceScope(form); err != nil {
 		var refusal *oauth.Refusal
@@ -230,12 +218,6 @@ func edgeFormGate(w http.ResponseWriter, r *http.Request) bool {
 	return readOAuthForm(w, r)
 }
 
-// edgeGrant reports whether form, a token request's, is one of the grants an agent outside the
-// deployment trades at the edge: one grant_type, which is the device code, a refresh token, or
-// the RFC 8693 trade of one of the broker's own access tokens (subject_token_type
-// urn:ietf:params:oauth:token-type:access_token, given once) with no actor token or actor token
-// type at all. Every other grant, every other subject token type, an actor of any kind and a
-// parameter given twice are refused.
 func edgeGrant(form url.Values) bool {
 	grants := form["grant_type"]
 	if len(grants) != 1 {
@@ -270,10 +252,6 @@ func refuseWorkspaceLogin(w http.ResponseWriter, compact string, domains []strin
 	return true
 }
 
-// outsidePerson reports whether login, a canonical login (record.CanonicalLogin), is a person
-// outside the Workspace: an address whose domain is not one of domains nor a subdomain of one,
-// by the one rule of the Workspace's domains (oidc.OnWorkspaceDomain). A login that is no address
-// at all names no person outside it.
 func outsidePerson(login string, domains []string) bool {
 	at := strings.LastIndexByte(login, '@')
 	return at >= 0 && !oidc.OnWorkspaceDomain(login[at+1:], domains)

@@ -169,7 +169,6 @@ func makeTemplate(raw string) (string, error) {
 		return "", fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
 	}
 	defer conn.Close(ctx)
-	// The login is the one every database made below is owned by, and every copy is made as.
 	var login string
 	if err := conn.QueryRow(ctx, "select current_user").Scan(&login); err != nil {
 		return "", fmt.Errorf("read the login of the template's server: %w", err)
@@ -177,7 +176,6 @@ func makeTemplate(raw string) (string, error) {
 	key := loginKey(login)
 	name := "broker_template_" + digest[:16] + "_" + key
 	builds := "broker_template_build_" + key
-	// find answers name where the template is on the server, and "" where it is not.
 	find := func() (string, error) {
 		var exists bool
 		if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&exists); err != nil {
@@ -281,7 +279,6 @@ func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure er
 	return detail + "; backends still in the build: " + strings.Join(backends, ", ")
 }
 
-// templateLockWait is what takeTemplateLock's wait waits for, as its give-up names it.
 var templateLockWait = fmt.Sprintf("the template lock (session advisory lock hashtext('%s') on the server's %s database)", templateLockKey, lockDatabase)
 
 // takeTemplateLock takes templateLockKey on conn, makeTemplate's connection to the server's
@@ -318,8 +315,6 @@ func takeTemplateLock(conn *pgx.Conn) error {
 	return nil
 }
 
-// migrateTemplate makes testSchema in the database build and migrates it there, closing every
-// connection it opened before it returns.
 func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, build))
 	if err != nil {
@@ -470,8 +465,6 @@ func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	return waiting
 }
 
-// Exec is a tamper that runs statements as a writer other than the broker would: $1 is the
-// record id wherever a statement names it, and an update must change exactly one row.
 func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID string) {
 	return func(t testing.TB, st *store.Store, recordID string) {
 		t.Helper()
@@ -542,8 +535,6 @@ func readRecord(t testing.TB, st *store.Store, recordID string) (record.Body, st
 	return body, kind
 }
 
-// insertApprovedCopy writes body as a record of kind under the id it hashes to, its other columns
-// copied from recordID, with an approved event by the body's approver, and returns the copy's id.
 func insertApprovedCopy(t testing.TB, st *store.Store, recordID string, body record.Body, kind string) string {
 	t.Helper()
 	ctx := context.Background()

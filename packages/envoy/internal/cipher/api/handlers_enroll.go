@@ -67,7 +67,6 @@ type enrollmentResponse struct {
 	Slot *string `json:"slot"`
 }
 
-// leaseResponse is POST /v1/enrollments/{id}/renew's answer.
 type leaseResponse struct {
 	// When the renewed lease lapses.
 	LeaseExpiresAt time.Time `json:"lease_expires_at"`
@@ -82,7 +81,6 @@ type renewEnrollmentBody struct {
 	PodToken *string `json:"pod_token"`
 }
 
-// selfResponse is GET /v1/enrollments/self's answer: the calling session as the broker knows it.
 type selfResponse struct {
 	// The session's enrollment id.
 	EnrollmentID string `json:"enrollment_id"`
@@ -104,11 +102,6 @@ type selfResponse struct {
 	Projects []string `json:"projects"`
 }
 
-// createEnrollment authenticates by launcher proof now (payload carries "lid"), never a bearer
-// token; cred is the launcher credential's own identity, read by server.authenticate from the
-// verified proof's launcher id. A machine's own credential enrols a session that carries no
-// operator and acts for its fleet's service, as a pod's enrolment does for the service its
-// token proves.
 func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
 	var body createEnrollmentBody
 	if !readJSON(w, r, &body, "INVALID_ENROLLMENT") {
@@ -184,8 +177,6 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	case errors.Is(err, enroll.ErrPodSelfEnrollOnly):
 		writeError(w, http.StatusForbidden, "POD_SELF_ENROLL_ONLY", err.Error())
 		return
-	// A pod enrolling itself under a session name (enroll.ErrPodSelfEnrollNoSession, whose own
-	// doc says why a name such a pod picked would be a sibling pod's).
 	case errors.Is(err, enroll.ErrPodSelfEnrollNoSession):
 		writeError(w, http.StatusForbidden, "POD_SELF_ENROLL_NO_SESSION", err.Error())
 		return
@@ -255,14 +246,12 @@ func (s *server) deleteEnrollment(w http.ResponseWriter, r *http.Request, cred e
 // would be refused 413 before it reached Carried.
 const maxCarriedBodyBytes = int64(enroll.MaxCarriedSessionIDs*(6*enroll.MaxCarriedSessionIDBytes+3) + len(`{"session_ids":[]}`))
 
-// carriedBody is POST /v1/enrollments/carried's body, which readCarriedBody decodes.
 type carriedBody struct {
 	// The session ids to ask about: 1 to 4096 of them, each 1 to 255 bytes. An id named twice is
 	// answered once.
 	SessionIDs []string `json:"session_ids"`
 }
 
-// carriedResponse is POST /v1/enrollments/carried's answer.
 type carriedResponse struct {
 	// Every pod enrollment a login of the caller's own account launched that still carries
 	// something for one of the named sessions, sorted by session id and then enrollment id; empty,
@@ -270,7 +259,6 @@ type carriedResponse struct {
 	Carried []carriedEnrollment `json:"carried"`
 }
 
-// carriedEnrollment is one enrollment POST /v1/enrollments/carried answers.
 type carriedEnrollment struct {
 	// The session id the enrollment names.
 	SessionID string `json:"session_id"`
@@ -352,10 +340,6 @@ func readCarriedBody(w http.ResponseWriter, r *http.Request, body *carriedBody) 
 	return false
 }
 
-// decodeCarriedBody decodes one carriedBody from d, a token at a time: an object whose one field
-// is session_ids, a list of strings, and nothing after it. It stops at the list's entry past
-// enroll.MaxCarriedSessionIDs with enroll.ErrInvalidSessionIDs. A body with no list answers no
-// ids, which Carried refuses as naming none.
 func decodeCarriedBody(d *json.Decoder) (carriedBody, error) {
 	var body carriedBody
 	if err := wantDelim(d, '{'); err != nil {
@@ -399,7 +383,6 @@ func decodeCarriedBody(d *json.Decoder) (carriedBody, error) {
 	return body, nil
 }
 
-// wantDelim reads d's next token and fails unless it is delim.
 func wantDelim(d *json.Decoder, delim json.Delim) error {
 	got, err := d.Token()
 	if err != nil {

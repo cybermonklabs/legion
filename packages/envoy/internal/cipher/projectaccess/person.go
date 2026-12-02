@@ -1,6 +1,3 @@
-// person.go is the Client's reader of Dispatch's person route: what kind of member a person is
-// (MemberKind) and whether Dispatch holds them (Person), both read from one cached answer per
-// person, one call in flight per person, and one memory per person of a call that failed.
 package projectaccess
 
 import (
@@ -36,7 +33,6 @@ type cachedPerson struct {
 	at    time.Time
 }
 
-// failedRead is a read of the person route that failed, and when the failure came back.
 type failedRead struct {
 	err error
 	at  time.Time
@@ -53,12 +49,8 @@ type personFlight struct {
 	err       error
 }
 
-// cachedOnlyKey marks a context whose person questions are answered from the cache alone
-// (CachedOnly).
 type cachedOnlyKey struct{}
 
-// ErrNotCached is a question asked under CachedOnly that the cache holds no young answer to: no
-// call to Dispatch was made, and nothing is known of the person.
 var ErrNotCached = errors.New("projectaccess: no young answer is cached")
 
 // CachedOnly is ctx for person questions the cache alone answers: Person and MemberKind under it
@@ -73,7 +65,6 @@ func CachedOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cachedOnlyKey{}, true)
 }
 
-// cachedOnly reports whether ctx is one CachedOnly made, or derived from one.
 func cachedOnly(ctx context.Context) bool {
 	marked, _ := ctx.Value(cachedOnlyKey{}).(bool)
 	return marked
@@ -134,10 +125,7 @@ func knownKind(kind string) bool {
 	return false
 }
 
-// PersonAnswer is Dispatch's answer on its person route for one person, as Person reads it.
 type PersonAnswer struct {
-	// MemberKind is the member kind Dispatch answered, passed on whatever it is: MemberKind is
-	// the check of it.
 	MemberKind string
 	// Held is whether Dispatch holds the person's credentials until they sign in again.
 	Held bool
@@ -291,11 +279,6 @@ func (c *Client) askPerson(ctx context.Context, person string, flight *personFli
 	close(flight.done)
 }
 
-// settleLocked keeps the outcome of a call of the person route for person: an answer is kept,
-// aged from before its question, unless one to a question asked later is already held, and clears
-// a kept failure; a failure is kept failureTTL from when it came back. A caller whose own context
-// ended settles nothing (personAnswerNow), and the shared call runs on no caller's context
-// (askPerson). c.mu is held.
 func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 	if len(c.people) >= maxCached || len(c.failures) >= maxCached {
 		c.sweepLocked()
@@ -312,9 +295,6 @@ func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 	}
 }
 
-// readPerson asks Dispatch's person route about person, a call bounded by requestTimeout, and
-// answers what it said as it said it, stamped asked. A 404, whatever its code, is no answer about
-// a person.
 func (c *Client) readPerson(ctx context.Context, person string, asked time.Time) (cachedPerson, error) {
 	var answer struct {
 		MemberKind   string    `json:"member_kind"`

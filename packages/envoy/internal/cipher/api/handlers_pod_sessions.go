@@ -23,7 +23,6 @@ import (
 // base64url-encoded with no padding.
 var thumbprintShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
-// podSessionBody is POST /v1/oauth/exchange/pod-sessions's exact shape.
 type podSessionBody struct {
 	// The pod's own projected Kubernetes ServiceAccount token, of an audience the broker takes
 	// (one BROKER_K8S_OIDC_AUDIENCE lists), the very token the registrar hands POST
@@ -47,9 +46,6 @@ type podSessionBody struct {
 	Generation int64 `json:"generation,omitempty"`
 }
 
-// podSessionResponse is POST /v1/oauth/exchange/pod-sessions's answer: the registration as it now
-// stands, so a registrar reads back which pod and name it wrote and how long the broker honours
-// it without writing it again (oauthstore.PodSessionRetention past this write).
 type podSessionResponse struct {
 	// The uid of the pod the registration is for, read from the token the body carried.
 	PodUID string `json:"pod_uid"`
@@ -252,7 +248,6 @@ func (s *server) podSessionToken(ctx context.Context, raw string) (identity.Acco
 // them in more than one call.
 const maxReleasedSessions = 4096
 
-// podSessionReleaseBody is POST /v1/oauth/exchange/pod-sessions/release's exact shape.
 type podSessionReleaseBody struct {
 	// The session names whose registrations by the caller's login account the call releases: 1 to
 	// 4096 entries, counted as sent, each a string, so a null entry is refused. Any string is a

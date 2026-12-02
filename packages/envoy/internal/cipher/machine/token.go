@@ -19,13 +19,9 @@ import (
 // expires with that token, never more than this long after the login.
 const MaxTokenLoginLifetime = time.Hour
 
-// ErrServiceLogsInWithToken refuses a device-code machine login that names a service, and a
-// decision on one opened before token logins: a service logs in with its own token.
 var ErrServiceLogsInWithToken = errors.New("a service logs in with its own projected Kubernetes ServiceAccount token at POST /v1/launcher-credentials/token, never through a code a person approves")
 
 var (
-	// ErrTokenLoginsOff is VerifyServiceToken's refusal on a broker that trusts no Kubernetes
-	// token issuer (BROKER_K8S_OIDC_ISSUER unset).
 	ErrTokenLoginsOff = errors.New("this broker trusts no Kubernetes token issuer, so no service logs in with a token")
 	// ErrTokenExpired is VerifyServiceToken's refusal of a token past its expiry: the caller logs in
 	// again with its current token.
@@ -63,7 +59,6 @@ type ServiceAccount struct {
 	Person string
 }
 
-// TokenCredential is what a token login issued: the launcher credential's id and its expiry.
 type TokenCredential struct {
 	ID        string
 	ExpiresAt time.Time

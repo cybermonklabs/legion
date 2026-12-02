@@ -15,8 +15,6 @@ import (
 // of key never meet.
 const profileKeyPrefix = "profile:"
 
-// profileKey is the key a refused profile has in Set.Refused and the name its RefusedMessage line
-// carries: "profile:" and the profile's name.
 func profileKey(name string) string { return profileKeyPrefix + name }
 
 // apply is set, the stored secrets a load or a reread read with the values Current refuses taken
@@ -73,8 +71,6 @@ func (p Profiles) apply(set *Set, prefix string) *Set {
 			if version, listed := set.versions[profile.Source]; listed {
 				versions[profile.Name] = version
 			}
-			// A proxy string its source's tag repeats is one the file can drop. This goes with the
-			// string, once every source a profile names carries its own proxy tag.
 			if profile.ProxyKind != "" && set.Secrets[profile.Source].Proxy == profile.ProxyKind {
 				redundant = append(redundant, profile.Name)
 			}
@@ -194,7 +190,6 @@ func (p Profiles) NarrowedFaults(name string) (ProfileFault, map[string]ProfileF
 	return why, profiles
 }
 
-// servesAny reports whether set serves a secret match holds of.
 func servesAny(set *Set, match func(Secret) bool) bool {
 	for _, secret := range set.Secrets {
 		if match(secret) {
@@ -305,10 +300,6 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 	return secret, Refusal{}
 }
 
-// proxied holds the profile at index i, served from source as secret, to Cipher's proxy
-// (ProxyFaults), refusing it for the first fault, and otherwise writes into secret the kind it is
-// behind, its way, its source's proxy-narrowed tag and its fingerprint (servedDigest), which holds
-// its source's scopes tag where the profile mints at it, having no google block of its own.
 func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail string) {
 	profile := &p.list[i]
 	if faults := p.ProxyFaults(profile, &source); len(faults) > 0 {
@@ -329,8 +320,6 @@ func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail 
 	return "", ""
 }
 
-// ProfileFault is one fault the policy load refuses a profile for at Cipher's proxy: Reason, one
-// of the Reason* constants, and Detail, worded as the load's Refusal words it.
 type ProfileFault struct {
 	Reason string
 	Detail string
@@ -444,13 +433,6 @@ func RowWords(row proxyrules.Allow) string {
 	return row.Method + " " + row.PathPrefix + " on " + row.Host
 }
 
-// sourceMissing is the refusal of profile, whose source set does not serve, with the source's own
-// state as its detail: the reason the policy refuses it and that refusal's own detail where it has
-// one (a value refusal's decoder words, such as the shapeVersion it read), its wait for a value,
-// its being another profile's name, since a profile is never the source of another, or its absence
-// from the store. For a profile whose source is its own name, Lookup of that name finds the profile
-// itself, so its source is absent, not another profile. It carries its source's owner where the
-// store holds it, worded by SourceMissingFault from the source's state in set.
 func (p Profiles) sourceMissing(profile *Profile, set *Set, prefix string) Refusal {
 	source := profile.Source
 	id := prefix + slugOf(source)
@@ -488,8 +470,6 @@ func (p Profiles) SourceMissingFault(profile *Profile, reason, detail string) Pr
 	return ProfileFault{Reason: ReasonProfileSourceMissing, Detail: "source " + source + ": " + why}
 }
 
-// storeHolds reports whether the store holds a secret of name under prefix, as set read it:
-// served, refused or waiting for its value.
 func storeHolds(set *Set, name, prefix string) bool {
 	if _, served := set.Secrets[name]; served {
 		return true
@@ -582,8 +562,6 @@ func looser(profile *Profile, source Secret) string {
 	return ""
 }
 
-// kindOf names a source's type for a refusal's detail: the type, or "stored-value" for a secret
-// of none.
 func kindOf(secretType string) string {
 	return cmp.Or(secretType, "stored-value")
 }

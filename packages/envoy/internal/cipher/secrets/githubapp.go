@@ -51,8 +51,6 @@ type githubInstallation struct {
 	Permissions map[string]string `json:"permissions"`
 }
 
-// githubInstallationToken is GitHub's answer to a token request: the token, its expiry, and what
-// GitHub says the token holds, which Mint checks against the request it sent (heldBy).
 type githubInstallationToken struct {
 	Token               string            `json:"token"`
 	ExpiresAt           time.Time         `json:"expires_at"`
@@ -73,9 +71,6 @@ type githubMintedInstallation struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
-// githubAccessTokensBody is GitHub's POST /app/installations/{id}/access_tokens body for a
-// profile's token: the repositories it reaches, left out where the scope names none, and the
-// permissions it holds, which every request names (cut).
 type githubAccessTokensBody struct {
 	Repositories []string          `json:"repositories,omitempty"`
 	Permissions  map[string]string `json:"permissions,omitempty"`
@@ -118,8 +113,6 @@ func emptyCut(profile, asked map[string]string) bool {
 	return len(asked) == 0 || (kept && len(asked) == 1 && len(profile) > 1)
 }
 
-// lacked is the profile's permissions an empty cut, asked, left out, for its refusal: each
-// permission the profile names that the cut does not keep.
 func lacked(profile, asked map[string]string) map[string]string {
 	left := make(map[string]string, len(profile))
 	for permission, level := range profile {
@@ -157,15 +150,11 @@ func (s *GitHubScope) repositoriesOf(account string) []string {
 	return names
 }
 
-// repositoryOf reads one entry of GitHubScope.Repositories, "account/name", as the name of a
-// repository of account, and false for an entry of any other account.
 func repositoryOf(entry, account string) (string, bool) {
 	owner, name, ok := githubname.SplitEntry(entry)
 	return name, ok && owner == account
 }
 
-// permissionWords is permissions as one phrase of a refusal, "contents: read, issues: write", in
-// sorted order. It holds nothing but the profile's own words.
 func permissionWords(permissions map[string]string) string {
 	words := make([]string, 0, len(permissions))
 	for _, permission := range slices.Sorted(maps.Keys(permissions)) {
@@ -270,12 +259,8 @@ func heldBy(token githubInstallationToken, repositories []string, asked map[stri
 	return nil
 }
 
-// revokeTimeout bounds the revoke of a token Mint minted and will not release.
 const revokeTimeout = 10 * time.Second
 
-// revokedWiderMessage is logged, at WARN, when GitHub does not confirm the revoke of a profile's
-// token it minted wider than asked, followed by app=, installation=, expires_at= (when the token
-// lapses at GitHub without the revoke) and error=, which never holds the token.
 const revokedWiderMessage = "broker: GitHub did not revoke a narrowed token it minted wider than asked; it lapses at its expiry"
 
 // revokedCheckMessage is logged, at WARN, when GitHub does not confirm the revoke of a token a
@@ -301,11 +286,6 @@ const revokedUnusableMessage = "broker: GitHub did not revoke a token it minted 
 // lapses within the hour GitHub gives an installation token.
 const unrevokableMessage = "broker: GitHub minted a token the broker cannot revoke, since the answer it holds does not name it; that token stays live until it lapses at its expiry"
 
-// revokedUnreleasedMessage is logged, at WARN, when a release that minted a token hands it to
-// nobody - because it failed at a later installation (followed by app=), or, through GiveBack
-// (followed by name=), because it failed after that name or holds that name behind the airlock,
-// whose session gets placeholders - and GitHub does not confirm the revoke of that token, followed
-// by installation=, expires_at= and error=, which never holds the token.
 const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a release minted and handed to nobody; it lapses at its expiry"
 
 // revokeInstallationToken asks GitHub to revoke token, as the token itself
@@ -393,7 +373,6 @@ func answeredToken(payload []byte) string {
 	}
 }
 
-// skipJSONValue reads past the one value the decoder is at, however deep it nests.
 func skipJSONValue(decoder *json.Decoder) error {
 	depth := 0
 	for {
@@ -432,12 +411,6 @@ func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID 
 	}
 }
 
-// revokeUnreleased tries to revoke, under the detached bound a release's revoke has, every token
-// in minted, which a release minted and hands to nobody: one that failed at a later installation
-// (Mint), or one whose grant's release failed after this name or holds it behind the airlock
-// (GiveBack). A revoke GitHub does not confirm is logged (revokedUnreleasedMessage) after named,
-// the key and value that say whose token it was. A check holds no token here, having revoked each
-// one at GitHub's answer and blanked it.
 func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted githubMintedInstallations, named ...any) {
 	for _, owner := range slices.Sorted(maps.Keys(minted.Installations)) {
 		installation := minted.Installations[owner]
@@ -476,9 +449,6 @@ func (m GitHubApp) GiveBack(ctx context.Context, name, value, form string) {
 	m.revokeUnreleased(ctx, m.Retry.startOnce(typeGitHubApp), minted, "name", name)
 }
 
-// installationMint is one installation a release mints for: the installation, its account as
-// GitHub names it and as the scope names it (lowercased), the names of the scope's repositories
-// of that account (nil for every repository), and what the cut asks of it and leaves out.
 type installationMint struct {
 	installation   githubInstallation
 	owner, account string
@@ -577,8 +547,6 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 		if installation.SuspendedAt != nil || installation.ID <= 0 {
 			continue
 		}
-		// An account with neither a login nor a slug names nothing a scope can name, so the
-		// accounts filter leaves it out like any account the scope does not name.
 		owner := cmp.Or(installation.Account.Login, installation.Account.Slug)
 		account := strings.ToLower(owner)
 		if !slices.Contains(scope.Accounts, account) {
@@ -692,8 +660,6 @@ func (m GitHubApp) base() string {
 	return cmp.Or(strings.TrimSuffix(m.Base, "/"), githubAPIBase)
 }
 
-// githubRequest is a call to GitHub's API with bearer as its credential (the App's JWT, or an
-// installation token revoking itself), carrying body as JSON when it is not nil.
 func githubRequest(ctx context.Context, method, target, bearer string, body []byte) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {

@@ -24,7 +24,6 @@ import (
 // word outside them is refused by Postgres, so no provider's message can reach a public answer
 // through this row.
 
-// SignInStatus is the signin_status row. Every field is nil for a fact that has never happened.
 type SignInStatus struct {
 	// ClientCheckState is what the last client check found: "ready", "client_rejected" or
 	// "issuer_unreachable" (oidc.ClientCheck's words).
@@ -41,8 +40,6 @@ type SignInStatus struct {
 	LastDecisionAt *time.Time
 }
 
-// SignInStatus reads the whole row. A broker that has written none of these facts yet has no row
-// at all, which is the zero SignInStatus and no error: nothing has happened is what it means.
 func (s *Store) SignInStatus(ctx context.Context) (SignInStatus, error) {
 	var status SignInStatus
 	err := s.Pool.QueryRow(ctx, `select client_check_state, client_checked_at, last_sign_in_at,
@@ -69,7 +66,6 @@ func (s *Store) RecordClientCheck(ctx context.Context, state string, at time.Tim
 	return err
 }
 
-// RecordSignIn writes the time of a sign-in that completed.
 func (s *Store) RecordSignIn(ctx context.Context, at time.Time) error {
 	_, err := s.Pool.Exec(ctx, `insert into signin_status (only_row, last_sign_in_at) values (true, $1)
 		on conflict (only_row) do update set last_sign_in_at = excluded.last_sign_in_at`, at)
@@ -87,7 +83,6 @@ func (s *Store) RecordFailedSignIn(ctx context.Context, reason string, at time.T
 	return err
 }
 
-// RecordDecision writes the time of a decision made on the approval page.
 func (s *Store) RecordDecision(ctx context.Context, at time.Time) error {
 	_, err := s.Pool.Exec(ctx, `insert into signin_status (only_row, last_decision_at) values (true, $1)
 		on conflict (only_row) do update set last_decision_at = excluded.last_decision_at`, at)

@@ -83,7 +83,6 @@ func signInFailureCode(err error) string {
 	return ""
 }
 
-// recordSignIn writes the time of a sign-in that completed.
 func (p *Page) recordSignIn(ctx context.Context) {
 	if err := p.cfg.Store.RecordSignIn(ctx, time.Now()); err != nil {
 		slog.Warn("approval: the sign-in status was not written", "fact", "the last sign-in", "error", err)
@@ -105,7 +104,6 @@ func (p *Page) recordFailedSignIn(ctx context.Context, err error) {
 	}
 }
 
-// recordDecision writes the time of a decision made on the page.
 func (p *Page) recordDecision(ctx context.Context) {
 	if err := p.cfg.Store.RecordDecision(ctx, time.Now()); err != nil {
 		slog.Warn("approval: the sign-in status was not written", "fact", "the last decision", "error", err)

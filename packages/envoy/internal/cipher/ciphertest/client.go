@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/ciphertest/client.go
-
 package ciphertest
 
 import (
@@ -67,8 +65,6 @@ type Client struct {
 	// used needs none; one whose are fails with the name of the field to set.
 	DPoP func(key *ecdsa.PrivateKey, base http.RoundTripper) http.RoundTripper
 
-	// transport dials Addr whatever host a URL names; the DPoP transports an OAuth exchange needs
-	// are layered over this one, so they are pinned to the same process.
 	transport http.RoundTripper
 	http      *http.Client
 }

@@ -18,11 +18,8 @@ var (
 	ErrNotLive = errors.New("proof enrollment not live")
 )
 
-// jtiRetentionMargin is how long past the end of a proof's acceptance window its jti is kept.
 const jtiRetentionMargin = time.Minute
 
-// Subject is who a verified proof authenticates: exactly one of EnrollmentID (an "eid" proof) or
-// LauncherID (an "lid" proof, a key-bound launcher credential authenticating directly) is set.
 type Subject struct {
 	EnrollmentID string
 	LauncherID   string

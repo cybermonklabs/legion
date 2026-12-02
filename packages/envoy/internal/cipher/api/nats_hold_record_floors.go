@@ -50,10 +50,8 @@ type recordFloors struct {
 	gens map[recordFloorKey]recordFloor
 }
 
-// recordFloorKey names one hold record.
 type recordFloorKey struct{ holdID, kind, key string }
 
-// recordFloor is one record's floor: its gen, and whether the routes deleted the record at it.
 type recordFloor struct {
 	gen     uint64
 	deleted bool
@@ -61,15 +59,12 @@ type recordFloor struct {
 
 func newRecordFloors() *recordFloors { return &recordFloors{gens: map[recordFloorKey]recordFloor{}} }
 
-// above answers the record's floor (0 for none), and whether gen, the gen a write would store, is
-// above it.
 func (f *recordFloors) above(k recordFloorKey, gen uint64) (uint64, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.gens[k].gen, gen > f.gens[k].gen
 }
 
-// raise moves the record's floor up to gen, a gen the routes stored, with the record present.
 func (f *recordFloors) raise(k recordFloorKey, gen uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -101,12 +96,6 @@ func (f *recordFloors) below(k recordFloorKey, gen uint64) bool {
 	return gen < f.gens[k].gen
 }
 
-// serve checks the records one read of holdID's kind answered against their floors, and answers
-// why the read reads as unknown, or "" and raises the floor of every record verified accepts to
-// its gen. A delete among deletions that deletedByRoutes verifies, at or above its record's floor,
-// first marks that floor deleted at its gen, as the replica that served the delete marked its own.
-// A read reads as unknown when a record is below its floor, when a record the routes deleted is
-// back, and when a record the floor has seen, and the routes did not delete, is absent.
 func (f *recordFloors) serve(holdID, kind string, records []natshold.Record, deletions []natshold.Deletion,
 	verified func(natshold.Record) bool, deletedByRoutes func(natshold.Deletion) bool) string {
 	f.mu.Lock()

@@ -24,8 +24,6 @@ import (
 // writes two lines for each sweep, not one every BROKER_SWEEP_SECONDS.
 const SweepRecoveredMessage = "broker sweeper: a sweep that failed succeeded again"
 
-// sweep is one of the seven sweeps Tick runs, in Tick's order: an index into sweeps and into
-// Sweeper.failing.
 type sweep int
 
 const (
@@ -38,8 +36,6 @@ const (
 	sweepEndedGrantPlaceholders
 )
 
-// sweeps names each sweep: name is the sweep field of both of its lines, and failed the message
-// of its failure line.
 var sweeps = [...]struct{ name, failed string }{
 	sweepLapsedEnrollments:      {"lapsed-enrollments", "broker sweeper: end lapsed enrollments"},
 	sweepDormantEnrollments:     {"dormant-enrollments", "broker sweeper: end dormant enrollments"},

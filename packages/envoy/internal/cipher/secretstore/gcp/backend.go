@@ -34,13 +34,11 @@ import (
 // holds the traffic down again.
 var RereadBudget = ratelimit.Limit{Every: time.Second, Burst: 10}
 
-// Backend is the GCP store's registry entry.
 type Backend struct{}
 
 func (Backend) Name() string { return Name }
 func (Backend) ID() string   { return "gcp" }
 
-// ServiceSDKs is Secret Manager's client, which this store alone imports.
 func (Backend) ServiceSDKs() []string {
 	return []string{"cloud.google.com/go/secretmanager"}
 }
@@ -59,12 +57,8 @@ func (Backend) OpenStore(ctx context.Context, cfg secretstore.Config) (secretsto
 	return secretstore.Opened{Store: New(client, cfg.(config).keyName), Credentials: "application-default", Close: client.Close}, nil
 }
 
-// Kind is the store's kind as the CLI's lines name it.
 func (Backend) Kind() string { return "GCP Secret Manager" }
 
-// Place is the project the broker's settings put the agent secrets in, as a line names it after
-// Kind: "project <number>", "" where they name none; as the broker's address lets its answer
-// print (Settings.Words).
 func (Backend) Place(s secretstore.Settings) string {
 	settings := settingsOf(s)
 	if settings.GCPProject == "" {
@@ -73,11 +67,6 @@ func (Backend) Place(s secretstore.Settings) string {
 	return "project " + settings.words(settings.GCPProject)
 }
 
-// OpenWriter refuses settings whose prefix, project or key name do not agree
-// (checkSettingsKMSKeyName), then signs in with the first Google credential source present
-// (newWriter), running every gcloud through opts.Run and reaching Google through its own options
-// (Options, from opts; Google itself where they are unset). It refuses options for it that are not
-// an Options.
 func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secretstore.WriterOptions) (secretstore.Writer, error) {
 	own, err := secretstore.OptionsFor[Options](opts)
 	if err != nil {
@@ -94,7 +83,6 @@ func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secr
 	return w, nil
 }
 
-// HelpRows are the Google variables of the CLI's environment table.
 func (Backend) HelpRows() []secretstore.HelpRow {
 	return []secretstore.HelpRow{
 		{Variable: "CLOUDSDK_AUTH_ACCESS_TOKEN", Lines: []string{
@@ -117,7 +105,6 @@ func (Backend) HelpRows() []secretstore.HelpRow {
 	}
 }
 
-// ProfileHint is the Google Cloud clause of the CLI's --profile refusal.
 func (Backend) ProfileHint() (secretstore.ProfileHint, bool) {
 	return secretstore.ProfileHint{Rank: 10, Clause: "on Google Cloud set CLOUDSDK_ACTIVE_CONFIG_NAME (a gcloud configuration) or CLOUDSDK_CORE_ACCOUNT (a gcloud account), which CLOUDSDK_AUTH_ACCESS_TOKEN and GOOGLE_APPLICATION_CREDENTIALS outrank when set"}, true
 }

@@ -18,7 +18,6 @@ var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 // hands out what it holds, so a PrivateProjects copied into several readers answers each of them
 // the same way.
 type PrivateProjects struct {
-	// keys is every key the setting names, sorted, each once; nil for none.
 	keys []string
 }
 

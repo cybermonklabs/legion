@@ -10,7 +10,6 @@ import (
 // LegacyTypeTag is read for one release when TagType is absent. Writers use TagType.
 const LegacyTypeTag = "kind"
 
-// TypeFromTags reads the classifier, with an explicitly empty type taking precedence too.
 func TypeFromTags(tags map[string]string) string {
 	if value, present := tags[TagType]; present {
 		return value
@@ -24,8 +23,6 @@ func TypeFromTags(tags map[string]string) string {
 // changes only with that guide.
 const LegacyTypeTagMessage = "agent secret uses legacy classifier tag; retag it with --type"
 
-// legacyTypesLogged is every secret id this broker process has written LegacyTypeTagMessage for,
-// across loads and rereads, so each secret is reported once per process.
 var legacyTypesLogged sync.Map
 
 func listingType(ls secretstore.Listing) string {

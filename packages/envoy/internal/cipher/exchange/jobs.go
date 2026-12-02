@@ -13,8 +13,6 @@ import (
 // setting the word an introspection answers.
 const jobPublic = oauthwire.ProjectScopePublic
 
-// jobProjectsRule is the one sentence that says what a job entry's projects may be, so each
-// refusal of ParseJobProjects ends in the same words.
 var jobProjectsRule = fmt.Sprintf("a job entry's projects are one project key, or %s followed by ,<key> for each of at most %d private projects", jobPublic, oauthwire.MaxProjects)
 
 // JobProjects is a job entry's list: what the token of an entry that names no person reaches.
@@ -35,11 +33,6 @@ type JobProjects struct {
 	projects string
 }
 
-// ParseJobProjects reads text as a job setting's projects field spells it: one project key, or
-// public followed by ,<key> for each private project, at most oauthwire.MaxProjects of them in
-// any order, public counting toward none. Every other spelling is refused, naming the rule it
-// breaks: no project, a key that is no project key, more than one key without public, public
-// anywhere but first, an empty key, a key named twice and too many keys.
 func ParseJobProjects(text string) (JobProjects, error) {
 	if text == "" {
 		return JobProjects{}, fmt.Errorf("no project is named; %s", jobProjectsRule)
@@ -80,12 +73,8 @@ func ParseJobProjects(text string) (JobProjects, error) {
 	return JobProjects{scope: ProjectScopePublic, projects: oauthwire.JoinProjects(keys)}, nil
 }
 
-// Scope is what the list means: ProjectScopeNamed or ProjectScopePublic, and ProjectScopeUnset
-// for the zero value, which is no job list.
 func (j JobProjects) Scope() ProjectScope { return j.scope }
 
-// Projects is the list: a named list's one key, or a public list's private keys, sorted, each
-// once, and nil for none. The slice is the caller's own.
 func (j JobProjects) Projects() []string {
 	if j.projects == "" {
 		return nil
@@ -93,8 +82,6 @@ func (j JobProjects) Projects() []string {
 	return strings.Fields(j.projects)
 }
 
-// String is the list as a job setting spells it, its keys sorted: ACME, or public,PRIVA,PRIVB.
-// It is empty for the zero value.
 func (j JobProjects) String() string {
 	if j.scope != ProjectScopePublic {
 		return j.projects
@@ -118,12 +105,6 @@ type JobEntry struct {
 	Session, Text string
 }
 
-// ParseJobEntries reads setting's whitespace-separated entries of form, an account, its projects
-// and an optional session, in order. The session is everything after the second "=", so it alone
-// may carry one. It refuses, naming the setting and the entry: one not of that form or with a
-// blank account; an account accountRefusal refuses; projects ParseSettingJobProjects refuses; and
-// an account named twice, since one account writes as one identity. The identity provider whose
-// setting it is passes its own accountRefusal, so each holds the account to its own form.
 func ParseJobEntries(setting, value, form string, accountRefusal func(setting, text, account string) error) ([]JobEntry, error) {
 	var entries []JobEntry
 	seen := map[string]bool{}

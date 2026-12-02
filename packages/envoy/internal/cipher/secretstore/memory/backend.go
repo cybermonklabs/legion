@@ -15,16 +15,12 @@ import (
 // development and tests alone: memory is the one development store.
 const fileVariable = "BROKER_MEMORY_SECRETS_FILE"
 
-// SettingsFields is the memory store's own fields of GET /v1/settings.
 type SettingsFields struct {
 	// With memory, the path of the JSON file BROKER_MEMORY_SECRETS_FILE names, which the broker
 	// follows and agent-secrets writes; absent otherwise.
 	File string `json:"memory_secrets_file,omitempty"`
 }
 
-// Backend is the memory store's registry entry. It is the one development store (Development):
-// cipherd takes its local-only settings with it alone, and the second prefix it reads
-// (ParseConfig) is for local runs and tests too.
 type Backend struct{}
 
 func (Backend) Name() string                  { return Name }
@@ -34,17 +30,12 @@ func (Backend) Development() bool             { return true }
 func (Backend) RereadBudget() ratelimit.Limit { return secretstore.DefaultRereadBudget }
 func (Backend) Variables() []string           { return []string{fileVariable} }
 
-// config is the memory store's configuration: the prefix, the second prefix a rehearsed move
-// leaves or reaches ("" for none), and the file.
 type config struct{ prefix, second, file string }
 
 func (c config) Store() string        { return Name }
 func (c config) Prefix() string       { return c.prefix }
 func (c config) SecondPrefix() string { return c.second }
 
-// SourcePrefixes are the two prefixes behind the store's lead (Source), memory:<prefix>, second ""
-// when no second prefix is read: a memory source's name begins after memory:, whatever a prefix
-// spells.
 func (c config) SourcePrefixes() (prefix, second string) {
 	prefix = Source(c.prefix)
 	if c.second != "" {

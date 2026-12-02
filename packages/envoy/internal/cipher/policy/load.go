@@ -160,7 +160,6 @@ const (
 	// tag holds a comma, its logins being separated by spaces, or an entry that is not a GitHub
 	// login (ParseGitHubOwners).
 	ReasonGitHubOwnersMalformed = "github-owners-malformed"
-	// ReasonDefaultGrantMalformed: default-grant is set to anything but "session".
 	ReasonDefaultGrantMalformed = "default-grant-malformed"
 	// ReasonRequestersMalformed: the requesters tag holds a comma, names nobody, names a person
 	// by anything but their lowercase sign-in email, or names a service the deployment does not
@@ -201,9 +200,6 @@ const (
 	// ReasonGuidanceTooLong: the guidance tag is longer than MaxGuidanceRunes (TagRules). The
 	// judge shows a key's guidance whole to its model, and a cut instruction is not its owner's.
 	ReasonGuidanceTooLong = "guidance-too-long"
-	// ReasonScopesMalformed: the scopes tag holds a comma, names no scope, names one twice, or
-	// holds an entry that is no scope name — a whole https://www.googleapis.com/auth/… URL
-	// included (ParseScopes).
 	ReasonScopesMalformed = "scopes-malformed"
 	// ReasonScopesType: a secret that is not a google-service-account one carries a scopes tag
 	// (TagRules). No other minter reads it, so the tag would narrow nothing while saying it had.
@@ -337,16 +333,11 @@ func ValidPersonOwner(owner string) bool {
 	return emailPattern.MatchString(owner)
 }
 
-// ValidGroupOwner reports whether an owner tag, or a requesters entry, names a Google group:
-// record.GroupPrefix and the group's lowercase email, group:<address>.
 func ValidGroupOwner(owner string) bool {
 	address, ok := strings.CutPrefix(owner, record.GroupPrefix)
 	return ok && emailPattern.MatchString(address)
 }
 
-// Loader reads the policy from the secret store: every secret whose name starts with Prefix, with
-// its owner and tier tags, whether it is on the agent-secrets key, and whether it has a current
-// value.
 type Loader struct {
 	// Store lists, describes and reads the secrets: the store the registry opened for
 	// BROKER_SECRETS_STORE (secretstore/backends), the memory store in local runs and tests. Its
@@ -459,15 +450,10 @@ func refusalOf(ls secretstore.Listing, reason, detail string) Refusal {
 	return Refusal{Reason: reason, Owner: ls.Tags[TagOwner], Detail: detail, SupersededBy: ls.Tags[TagSupersededBy]}
 }
 
-// pendingOf is the Pending of the secret ls lists waiting for its value: its owner tag, when
-// the store created it, and its superseded-by tag.
 func pendingOf(ls secretstore.Listing) Pending {
 	return Pending{Owner: ls.Tags[TagOwner], Created: ls.Created, SupersededBy: ls.Tags[TagSupersededBy]}
 }
 
-// Lookup is LoadOne's answer: Served with the Secret; or Reason, a Reason* refusal constant, with
-// Owner as a Refusal carries it; or ReasonAbsent or ReasonPendingValue, neither of which is a
-// refusal. Current.RefreshOne answers one too, with Moved.
 type Lookup struct {
 	Secret Secret
 	Served bool
@@ -480,7 +466,6 @@ type Lookup struct {
 	// version is a served type secret's value's version, as Set's versions holds it, and "" for
 	// every other answer.
 	version string
-	// created is, for ReasonPendingValue, when the store created the secret.
 	created time.Time
 	// supersededBy is, for a refusal or ReasonPendingValue, the secret's superseded-by tag, as
 	// Refusal and Pending carry it.
@@ -489,7 +474,6 @@ type Lookup struct {
 	detail string
 }
 
-// refusal is the Refusal lk answers, and the zero Refusal for a secret served, absent or pending.
 func (lk Lookup) refusal() Refusal {
 	if lk.Served || lk.Reason == ReasonAbsent || lk.Reason == ReasonPendingValue {
 		return Refusal{}
@@ -497,7 +481,6 @@ func (lk Lookup) refusal() Refusal {
 	return Refusal{Reason: lk.Reason, Owner: lk.Owner, Detail: lk.detail, SupersededBy: lk.supersededBy}
 }
 
-// pending is the Set.Pending entry lk answers, and the zero Pending for a secret not pending.
 func (lk Lookup) pending() Pending {
 	if lk.Reason != ReasonPendingValue {
 		return Pending{}
@@ -521,10 +504,6 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 	return slug, id, nil
 }
 
-// LoadOne reads the one secret a session asks for as name, by the rules Load applies to each
-// secret it lists, answering the refusal Load would hand to the Set when it refuses it; like Load,
-// it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
-// ErrNameInvalid, with no call made; a failed store call is an error.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 	slug, id, err := l.secretName(name)
 	if err != nil {
@@ -683,8 +662,6 @@ func grantAndType(s *Secret, tags map[string]string, typeOf func() string) (secr
 	return secretType, ""
 }
 
-// wayRefusal is ReasonProxyWay's detail: the way a secret of secretType takes, "" for a type that
-// takes none, and the ways kind holds.
 func wayRefusal(kind proxyrules.Kind, secretType, way string) string {
 	return fmt.Sprintf("a %s secret goes into a call by way %s, which the kind %s's ways (%s) do not hold", kindOf(secretType), cmp.Or(way, "of none"), kind.Name, strings.Join(kind.Ways, ", "))
 }

@@ -24,7 +24,6 @@ type ResultGrants struct {
 	store *Store
 }
 
-// ResultGrants is the results capability's table on this store.
 func (s *Store) ResultGrants() ResultGrants { return ResultGrants{store: s} }
 
 // CreateResultGrant writes grant into result_grants on the transaction ctx carries (the
@@ -42,14 +41,10 @@ func (s *Store) CreateResultGrant(ctx context.Context, grant MintedGrant) error 
 	return nil
 }
 
-// MintedByPlaceholder is the live result grant whose placeholder hashes to sha256Hex, or
-// ErrMintedGrantNotLive. The database's clock decides whether it is live, in the query.
 func (g ResultGrants) MintedByPlaceholder(ctx context.Context, sha256Hex string) (MintedGrant, error) {
 	return g.live(ctx, `placeholder_sha256 = $1`, sha256Hex)
 }
 
-// MintedByID is the live result grant id names, or ErrMintedGrantNotLive, an id that is no uuid
-// included. The database's clock decides whether it is live, in the query.
 func (g ResultGrants) MintedByID(ctx context.Context, id string) (MintedGrant, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return MintedGrant{}, ErrMintedGrantNotLive
@@ -57,7 +52,6 @@ func (g ResultGrants) MintedByID(ctx context.Context, id string) (MintedGrant, e
 	return g.live(ctx, `id = $1`, id)
 }
 
-// live reads the one result grant where names, if its end is after the database's now().
 func (g ResultGrants) live(ctx context.Context, where string, arg string) (MintedGrant, error) {
 	var grant MintedGrant
 	var extra []byte
