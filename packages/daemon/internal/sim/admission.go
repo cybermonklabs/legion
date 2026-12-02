@@ -202,6 +202,20 @@ func (r slotRule) Pass(p Pass) Decision {
 	return decision
 }
 
+// recordedChoices is the choices of the rule's own record that the loop does not act on: an
+// open child holding the issue's acceptance, the path a head that conflicts with its base
+// takes, a close opening the retro after it, and a conflict in testing or reviewing leaving
+// the round to go on. The run plays the phase moves the record shows, so each of these says
+// which choice that record was written under, and a run's output names them (R3).
+func (r slotRule) recordedChoices() []RecordedChoice {
+	return []RecordedChoice{
+		{Choice: "openChildHoldsAcceptance", Value: strconv.FormatBool(r.openChildHoldsAcceptance)},
+		{Choice: "conflictPath", Value: string(r.conflict)},
+		{Choice: "retroAfterClose", Value: strconv.FormatBool(r.retroAfterClose)},
+		{Choice: "conflictDefersForRound", Value: strconv.FormatBool(r.conflictDefersForRound)},
+	}
+}
+
 // NextDeadline is the earliest moment at which a signal r sets a limit on would next cross it
 // with no new fact of the window, and the moment the back-off's allowance next rises under a
 // rule that backs off: the pass a rule that admits by signals asks for, so that a start held

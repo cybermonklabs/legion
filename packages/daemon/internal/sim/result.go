@@ -3,9 +3,8 @@ package sim
 import "time"
 
 // Result is what a run answers: the rules it took, each with the parameters its name gave, the
-// seed its draws read, and what became of each issue of the window. The measures of the spec's
-// R4 come with the step that builds them; this is the run itself, as a value that marshals to
-// JSON.
+// seed its draws read, what became of each issue of the window, and the measures of the spec's
+// R4 over its own work (Scorecard). It is a value that marshals to JSON.
 type Result struct {
 	// Rules is the name each kind of rule was picked by, parameters and all.
 	Rules map[Kind]string `json:"rules"`
@@ -21,6 +20,11 @@ type Result struct {
 	// does not hold holds no start, whatever limit a rule sets on it. A window collected over a
 	// span whose deployment kept no record of the provider's minutes names the provider here.
 	UnrecordedSignals []string `json:"unrecordedSignals,omitempty"`
+	// Scorecard is the measures of R4 read from the run's own work, by the code a window's
+	// record is read by (Measure).
+	Scorecard Scorecard `json:"scorecard"`
+	// Distributions is each distribution the run drew a length from (R2).
+	Distributions []Distribution `json:"distributions,omitempty"`
 }
 
 // IssueResult is one issue's run: when it first started, each of the cap's slots it took and

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,30 +18,42 @@ import (
 )
 
 // newRunCommand is `legion-sim run --window <file> --admission <rule> --merge <rule> --priority
-// <rule> --seed <n> [--json]`: it reads one window file, runs it under one rule of each kind
-// picked by name, and prints what became of each of its issues. The measures of the spec's R4,
-// and a run over many seeds, come with the step that builds them.
+// <rule> [--seed <n> | --seeds <from>-<to>] [--scenario <name>] [--slowdown <f>] [--json]`: it
+// reads one window file, runs it under one rule of each kind picked by name, once for each
+// seed, and prints what the run rested on, what became of each issue, and each measure of the
+// spec's R4 with its mean, its 95% interval and its standard error over those seeds.
 func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
-	var windowPath, sha256, admission, merge, priority string
+	var windowPath, sha256, admission, merge, priority, scenario, seeds string
 	var seed uint64
+	var slowdown float64
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "run one recorded window under one admission, merge and priority rule",
 		Long: "Run one recorded window file under one rule of each kind, picked by name\n" +
-			"(`legion-sim rules` lists them), and print what became of each of its issues.\n" +
+			"(`legion-sim rules` lists them), and print what became of each of its issues and\n" +
+			"each measure of the window over the seeds it ran.\n" +
 			"A rule's name may carry its parameters, as main+cap=150+p0bound=20.",
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error {
 			if windowPath == "" {
 				return usageError{errors.New("--window is required")}
 			}
+			named, err := seedsNamed(seeds, seed)
+			if err != nil {
+				return usageError{err}
+			}
+			scenario, err := sim.ScenarioNamed(scenario)
+			if err != nil {
+				return usageError{err}
+			}
 			w, _, err := window.Read(windowPath, sha256)
 			if err != nil {
 				return err
 			}
-			result, err := sim.Run(w, sim.Options{
-				Rules: rules, Admission: admission, Merge: merge, Priority: priority, Seed: seed,
+			report, err := sim.RunSeeds(w, sim.Options{
+				Rules: rules, Admission: admission, Merge: merge, Priority: priority,
+				Seeds: named, Scenario: scenario, Slowdown: slowdown,
 			})
 			if err != nil {
 				return usageError{err}
@@ -48,9 +61,9 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			if asJSON {
 				encoder := json.NewEncoder(stdout)
 				encoder.SetIndent("", "  ")
-				return encoder.Encode(result)
+				return encoder.Encode(report)
 			}
-			printRun(stdout, result)
+			printRun(stdout, report)
 			return nil
 		},
 	}
@@ -60,22 +73,93 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd.Flags().StringVar(&merge, "merge", "recorded", "the merge rule to run under, with its parameters")
 	cmd.Flags().StringVar(&priority, "priority", "priority-first", "the priority rule to run under, with its parameters")
 	cmd.Flags().Uint64Var(&seed, "seed", 1, "the seed every draw of the run reads")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "write the run's result as JSON")
+	cmd.Flags().StringVar(&seeds, "seeds", "", "the seeds to run, as 1-100, 7 or 1,4,9; one run a seed")
+	cmd.Flags().StringVar(&scenario, "scenario", string(sim.ScenarioNone),
+		"the work of an issue the record never started: none, drawn or drawn-done")
+	cmd.Flags().Float64Var(&slowdown, "slowdown", 1,
+		"the slowdown factor f: a segment with 42 more issues in flight than the record takes f times its time")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write the run's output as JSON")
 	return cmd
 }
 
-// printRun writes a run's result as text: the rule of each kind it took and its seed, then one
-// line for each issue of the window with its first start, each of the cap's slots it took and
-// gave back, and when it was done, then the count of each kind of conflict decision and the
-// signals the window holds no reading of.
-func printRun(stdout io.Writer, result sim.Result) {
-	for _, kind := range sim.Kinds {
-		fmt.Fprintf(stdout, "%s: %s\n", kind, result.Rules[kind])
+// seedsNamed is the seeds a run makes: those the text names, and the one seed otherwise. The
+// text is a whole number, a range `<from>-<to>` or a list of either separated by commas.
+func seedsNamed(text string, seed uint64) ([]uint64, error) {
+	if text == "" {
+		return []uint64{seed}, nil
 	}
-	fmt.Fprintf(stdout, "seed: %d\n", result.Seed)
-	fmt.Fprintf(stdout, "issues: %d\n", len(result.Issues))
-	for _, key := range slices.Sorted(maps.Keys(result.Issues)) {
-		issue := result.Issues[key]
+	var seeds []uint64
+	for part := range strings.SplitSeq(text, ",") {
+		from, to, ranged := strings.Cut(part, "-")
+		first, err := strconv.ParseUint(strings.TrimSpace(from), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("--seeds %q: %q is no whole number", text, from)
+		}
+		last := first
+		if ranged {
+			if last, err = strconv.ParseUint(strings.TrimSpace(to), 10, 64); err != nil {
+				return nil, fmt.Errorf("--seeds %q: %q is no whole number", text, to)
+			}
+		}
+		if last < first {
+			return nil, fmt.Errorf("--seeds %q: the range %q ends before it begins", text, part)
+		}
+		for each := first; each <= last; each++ {
+			seeds = append(seeds, each)
+		}
+	}
+	if len(seeds) == 0 {
+		return nil, fmt.Errorf("--seeds %q names no seed", text)
+	}
+	return seeds, nil
+}
+
+// printRun writes a run's whole output as text: the rule of each kind with the parameters its
+// name gave, the seeds, the scenario, the slowdown factor, the assumptions of R3 the measures
+// rest on, each distribution a length was drawn from, each queue's settings with their source,
+// the choices of the rule's own record the loop does not act on, the count of each kind of
+// conflict decision, the removals the reader's classifier named, one line for each issue, and
+// each measure with its mean, its 95% interval and its standard error over the seeds.
+func printRun(stdout io.Writer, report sim.Report) {
+	picked := map[sim.Kind]sim.RuleUsed{}
+	for _, rule := range report.Picked {
+		picked[rule.Kind] = rule
+	}
+	for _, kind := range sim.Kinds {
+		fmt.Fprintf(stdout, "%s: %s\n", kind, report.Rules[kind])
+		for _, name := range slices.Sorted(maps.Keys(picked[kind].Params)) {
+			fmt.Fprintf(stdout, "  %s=%s\n", name, picked[kind].Params[name])
+		}
+	}
+	if len(report.Seeds) == 1 {
+		fmt.Fprintf(stdout, "seed: %d\n", report.Seeds[0])
+	} else {
+		fmt.Fprintf(stdout, "seeds: %s\n", seedsText(report.Seeds))
+	}
+	fmt.Fprintf(stdout, "scenario: %s\n", report.Scenario)
+	fmt.Fprintf(stdout, "slowdown: %s\n", number(report.Slowdown))
+	fmt.Fprintf(stdout, "assumptions: %s\n", numbersText(report.Assumptions))
+	for _, drawn := range report.Distributions {
+		fmt.Fprintf(stdout, "drawn from: %s, %d draws of %s\n", drawn.From, drawn.Draws, drawn.Name)
+	}
+	for _, settings := range report.QueueSettings {
+		fmt.Fprintf(stdout, "queue settings %s: %s from %s, group size %d, build limit %d\n",
+			settings.Repo, settings.Source, moment(settings.From),
+			settings.Params.MaxEntriesToMerge, settings.Params.MaxEntriesToBuild)
+	}
+	for _, choice := range report.RecordedChoices {
+		fmt.Fprintf(stdout, "recorded choice %s: %s\n", choice.Choice, choice.Value)
+	}
+	for _, source := range sim.ConflictSources {
+		fmt.Fprintf(stdout, "conflicts %s: %d\n", source, report.Conflicts.Counts[source])
+	}
+	fmt.Fprintf(stdout, "removals the classifier named: %d\n", report.ClassifiedRemovals)
+	if len(report.UnrecordedSignals) > 0 {
+		fmt.Fprintf(stdout, "signals with no reading: %s\n", strings.Join(report.UnrecordedSignals, ", "))
+	}
+	fmt.Fprintf(stdout, "issues: %d\n", len(report.Issues))
+	for _, key := range slices.Sorted(maps.Keys(report.Issues)) {
+		issue := report.Issues[key]
 		slots := make([]string, len(issue.Slots))
 		for i, slot := range issue.Slots {
 			slots[i] = moment(slot.Taken) + "-" + moment(slot.Given)
@@ -83,12 +167,39 @@ func printRun(stdout io.Writer, result sim.Result) {
 		fmt.Fprintf(stdout, "  %s: started %s, slots [%s], done %s\n",
 			key, moment(issue.FirstStart), strings.Join(slots, " "), moment(issue.Done))
 	}
-	for _, source := range sim.ConflictSources {
-		fmt.Fprintf(stdout, "conflicts %s: %d\n", source, result.Conflicts.Counts[source])
+	fmt.Fprintln(stdout, "measures:")
+	for _, measure := range report.Measures {
+		fmt.Fprintf(stdout, "  %s: mean %s, 95%% interval %s to %s, standard error %s\n",
+			measure.Measure, number(measure.Mean), number(measure.Low), number(measure.High),
+			number(measure.StandardError))
 	}
-	if len(result.UnrecordedSignals) > 0 {
-		fmt.Fprintf(stdout, "signals with no reading: %s\n", strings.Join(result.UnrecordedSignals, ", "))
+}
+
+// seedsText is the seeds as the text output names them: `<first>-<last>` for a run of every
+// seed from one to another, and the seeds themselves otherwise.
+func seedsText(seeds []uint64) string {
+	run := true
+	for at := 1; at < len(seeds); at++ {
+		run = run && seeds[at] == seeds[at-1]+1
 	}
+	if run && len(seeds) > 1 {
+		return fmt.Sprintf("%d-%d", seeds[0], seeds[len(seeds)-1])
+	}
+	words := make([]string, len(seeds))
+	for at, seed := range seeds {
+		words[at] = strconv.FormatUint(seed, 10)
+	}
+	return strings.Join(words, ",")
+}
+
+// numbersText is a list of numbers separated by commas, as the text output names the
+// assumptions a run rests on.
+func numbersText(numbers []int) string {
+	words := make([]string, len(numbers))
+	for at, number := range numbers {
+		words[at] = strconv.Itoa(number)
+	}
+	return strings.Join(words, ", ")
 }
 
 // moment is a moment of a run as the text output writes it, and "none" for one the run never

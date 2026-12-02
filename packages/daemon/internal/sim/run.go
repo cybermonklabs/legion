@@ -12,8 +12,8 @@ import (
 )
 
 // Options is what a run takes beside its window: the name of one rule of each kind, as a caller
-// writes it (`main+cap=150+p0bound=20`), the registry to pick them from, and the seed of its
-// draws.
+// writes it (`main+cap=150+p0bound=20`), the registry to pick them from, the seed of its draws,
+// and what it makes of the window where the record leaves a question open.
 type Options struct {
 	// Rules is the registry the rules are picked from, the simulator's own (Rules) where it is
 	// nil.
@@ -22,8 +22,17 @@ type Options struct {
 	Admission string
 	Merge     string
 	Priority  string
-	// Seed seeds every draw of the run.
-	Seed uint64
+	// Seed seeds every draw of the run, and Seeds names a seed for each of the runs RunSeeds
+	// makes; a run of Run reads Seed alone.
+	Seed  uint64
+	Seeds []uint64
+	// Scenario is what the run gives the work of an issue the record never started in the
+	// window (R2); the zero value is ScenarioNone.
+	Scenario Scenario
+	// Slowdown is the factor f of R3: a work segment that starts with n issues in flight in
+	// the run and m in the record takes its recorded time times f to the power (n − m) / 42.
+	// A value of zero or less is 1, under which every segment keeps its recorded time.
+	Slowdown float64
 	// Conflicts is the model a conflict question git cannot answer is decided by: the model
 	// R5's forecast fits on the other windows. A run that is given none fits the model on the
 	// window's own recorded conflicts (R2).
@@ -42,6 +51,11 @@ func Run(w window.Window, opts Options) (Result, error) {
 	if registry == nil {
 		registry = Rules
 	}
+	scenario, err := ScenarioNamed(string(opts.Scenario))
+	if err != nil {
+		return Result{}, fmt.Errorf("sim: %w", err)
+	}
+	opts.Scenario = scenario
 	admission, err := Pick[AdmissionRule](registry, Admission, opts.Admission)
 	if err != nil {
 		return Result{}, fmt.Errorf("sim: %w", err)
@@ -138,6 +152,9 @@ type queueEntry struct {
 	cause        string
 	entered      time.Time
 	wait         int
+	// stay is the place of the stay in its queue's own record of them (queueRun.stays), from
+	// the moment the entry enters the queue in the run.
+	stay int
 }
 
 // read is the entry as a merge rule reads it.
@@ -165,6 +182,9 @@ type queueRun struct {
 	// wake is the moment a step of the merge rule asked to be read at and the run holds an
 	// event for, the zero time where it holds none.
 	wake time.Time
+	// stays is each stay of a pull request in the queue as the run ran it, in the order they
+	// entered: what the measures of R4 read the queue's waits and its removals from.
+	stays []Stay
 }
 
 // holds says whether the queue already has that pull request, standing in it or waiting to
@@ -228,6 +248,18 @@ type run struct {
 	// deadline is the moment a pass of kind deadline is scheduled at, so that a rule naming the
 	// same moment at each pass gets one pass.
 	deadline time.Time
+	// scenario is what the run gives the work of an issue the record never started, donors how
+	// many issues of the window its draws read the work of, and drawn how many issues took
+	// work it drew (R2).
+	scenario Scenario
+	donors   int
+	drawn    int
+	// slowdown is the factor f of R3, flying how many issues the run has in flight at its
+	// moment, and flights how many the record shows in flight from each of its own moments:
+	// what a segment's length is scaled by at its start (slowed).
+	slowdown float64
+	flying   int
+	flights  []flightAt
 }
 
 // newRun reads w into the state a run runs over, under the rules and the options given.
@@ -244,13 +276,20 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		queues:    make(map[string]*queueRun, len(w.Repositories)),
 		children:  map[string][]childLink{},
 		blocking:  map[string][]blockLink{},
+		scenario:  opts.Scenario,
+		slowdown:  slowdownOf(opts),
 	}
+	if r.scenario == "" {
+		r.scenario = ScenarioNone
+	}
+	r.flights = recordedFlights(w, r.end)
 	r.signals = newSignalsRun(w)
 	r.conflicts = newConflicts(w, opts.Conflicts, r.draws.of(DrawConflict))
 	r.keys = slices.Sorted(maps.Keys(w.Issues))
 	for _, key := range r.keys {
 		r.issues[key] = newIssueRun(w.Issues[key], r.end)
 	}
+	r.drawWork()
 	for _, key := range r.keys {
 		for _, link := range w.Issues[key].Parents {
 			r.children[link.Parent] = append(r.children[link.Parent], childLink{child: key, from: link.From, to: link.To})
@@ -434,8 +473,9 @@ func (r *run) schedule(ev event) {
 	heap.Push(&r.events, ev)
 }
 
-// loop runs the window: it takes each event in turn, moves the clock to it, applies it, and
-// runs an admission pass of its kind in the same instant.
+// loop runs the window: it takes each event in turn, moves the clock to it, applies it, runs
+// an admission pass of its kind in the same instant, and records where each issue stands from
+// that instant on, which the measures of R4 read (run.record).
 func (r *run) loop() {
 	for r.events.Len() > 0 {
 		ev := heap.Pop(&r.events).(event)
@@ -452,6 +492,7 @@ func (r *run) loop() {
 			r.stopWork()
 		}
 		r.pass(ev.kind)
+		r.record()
 	}
 }
 
@@ -761,17 +802,28 @@ func (r *run) startIssue(key string, slot bool) {
 	if iss.firstStart.IsZero() {
 		iss.firstStart = r.now
 	}
+	if !iss.flying {
+		iss.flying = true
+		r.flying++
+	}
 	if !iss.started {
 		iss.started, iss.base = true, r.now
 	}
+	r.recordStart(iss)
 	r.startPiece(iss)
 }
 
 // startPiece runs what is left of the piece the issue stands at, places the facts of its work
-// that fall in that stretch, and ends it when its length runs out.
+// that fall in that stretch, and ends it when its length runs out. A piece that starts here
+// for the first time takes its recorded length times the slowdown factor of R3, which the
+// issues in flight in the run and in the record at the piece's recorded start decide (slowed).
 func (r *run) startPiece(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
 	iss.running, iss.out = true, false
+	if iss.ran == 0 {
+		iss.left = slowed(current.length, r.slowdown, r.flying, r.recordedInFlight(current.recStart))
+	}
+	r.closeRounds(iss, current.phase)
 	// The merger's ready mark stands inside one visit to merging: work of any other phase
 	// leaves it behind, and the mark of the next visit is placed by that visit's own work.
 	if current.phase != phase.Merging {
@@ -792,13 +844,15 @@ func (r *run) startPiece(iss *issueRun) {
 }
 
 // endPiece ends the piece the issue was running: the facts of its work that fall after it and
-// before the next piece are placed from its end, and the next piece falls due at its own offset
-// from the start of the issue's work, or the issue's work is over.
+// before the next piece are placed from its end, the round of the send-back loop the record
+// shows at its end is opened, and the next piece falls due at its own offset from the start of
+// the issue's work, or the issue's work is over.
 func (r *run) endPiece(iss *issueRun) {
 	stage := iss.current()
 	current := stage.pieces[iss.piece]
 	iss.running, iss.ended = false, r.now
 	iss.piece++
+	r.openRound(iss, current)
 
 	var until time.Time
 	if iss.piece < len(stage.pieces) {
@@ -968,7 +1022,7 @@ func (r *run) ask(queue *queueRun) Queue {
 }
 
 // admit lets into the queue each pull request a step named of those waiting: it enters at the
-// run's moment.
+// run's moment, and the run keeps the stay it begins (queueRun.stays).
 func (r *run) admit(queue *queueRun, enters []int) bool {
 	moved := false
 	for _, number := range enters {
@@ -980,14 +1034,17 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 		queue.waiting = slices.Delete(queue.waiting, place, place+1)
 		entry.entered = r.now
 		entry.wait = r.signals.queued(r.now)
+		entry.stay = len(queue.stays)
+		queue.stays = append(queue.stays, Stay{Entered: r.now})
 		queue.entries = append(queue.entries, entry)
 		moved = true
 	}
 	return moved
 }
 
-// release takes out of its queue each entry a step named: the issue whose work it was counts it
-// out and leaves the workflow where nothing of it is left.
+// release takes out of its queue each entry a step named: its stay ends as the step says, the
+// issue whose work it was counts it out, and that issue leaves the workflow where nothing of
+// it is left.
 func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 	moved := false
 	for _, outcome := range leaves {
@@ -1000,6 +1057,8 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 		entry := queue.entries[place]
 		queue.entries = slices.Delete(queue.entries, place, place+1)
 		r.signals.left(entry.wait, r.now)
+		stay := &queue.stays[entry.stay]
+		stay.Exited, stay.Merged, stay.Cause = r.now, outcome.Merged, outcome.Cause
 		if outcome.Merged {
 			queue.merged[entry.pullRequest] = true
 		}
@@ -1121,6 +1180,10 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	iss.done = r.now
 	iss.out = true
 	iss.stage++
+	if iss.flying {
+		iss.flying = false
+		r.flying--
+	}
 	iss.started, iss.piece, iss.ran, iss.left, iss.stretch = false, 0, 0, 0, time.Time{}
 	iss.ready = false
 	iss.dueAt = time.Time{}
@@ -1173,7 +1236,8 @@ func (r *run) boundAt(at time.Time) int {
 	return inForce(r.w.P0Bounds, at, func(b window.BoundAt) (time.Time, int) { return b.At, b.Bound })
 }
 
-// result is what the run answers of each issue of the window, with the conflicts it decided.
+// result is what the run answers of each issue of the window, with the measures of R4 over its
+// own work, the conflicts it decided and the distributions it drew a length from.
 func (r *run) result(opts Options) Result {
 	out := Result{
 		Rules:     map[Kind]string{Admission: opts.Admission, Merge: opts.Merge, Priority: opts.Priority},
@@ -1182,10 +1246,12 @@ func (r *run) result(opts Options) Result {
 		Conflicts: r.conflicts.report(),
 		// The signals the window records nowhere, which gave no reading at any pass.
 		UnrecordedSignals: r.signals.unrecorded,
+		Distributions:     r.distributions(),
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]
 		out.Issues[key] = IssueResult{FirstStart: iss.firstStart, Slots: iss.slots, Done: iss.done}
 	}
+	out.Scorecard = Measure(r.timeline())
 	return out
 }

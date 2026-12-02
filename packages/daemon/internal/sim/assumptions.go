@@ -1,0 +1,366 @@
+package sim
+
+import (
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// This file holds the assumptions of the spec's R3 as data: what the simulator assumes about a
+// recorded window under a rule other than the one that made it. Each run names by number the
+// assumptions its measures rest on (Report.Assumptions), and the simulator's page gives each one
+// with its evidence, its direction for each measure and the reading that would test it, so that
+// a reader of a result can weigh what it rests on.
+
+// EveryMeasure is the measure of a direction that moves every measure of R4 alike
+// (Direction.Measure).
+const EveryMeasure = "every measure"
+
+// Direction is the way an assumption moves one measure of R4 if it is wrong: the measure, by
+// the name of its group (MeasureGroups) or EveryMeasure, and what it does to it.
+type Direction struct {
+	Measure string `json:"measure"`
+	Moves   string `json:"moves"`
+}
+
+// Assumption is one assumption the simulator makes about a window under another rule.
+type Assumption struct {
+	// Number is the assumption's number: 1 to 17 are the list of the spec's Design, in its
+	// order, and 18 to 26 the ones the plan of the simulator added.
+	Number int `json:"number"`
+	// Text is what the simulator assumes.
+	Text string `json:"text"`
+	// Evidence is what a recorded window shows for it.
+	Evidence string `json:"evidence"`
+	// Directions is the way it moves each measure of R4 if it is wrong.
+	Directions []Direction `json:"directions"`
+	// Reading is the reading of a window that would test it.
+	Reading string `json:"reading"`
+	// applies answers whether a run of w rests on the assumption; nil is an assumption every
+	// run of every window rests on.
+	applies func(w window.Window) bool
+}
+
+// Assumptions is every assumption the simulator makes, by number, in order: the seventeen of
+// the spec's Design in its order, then the nine the plan of the simulator added, each found
+// while planning. A run names the ones its own window and rules rest on (AssumptionsOf).
+var Assumptions = []Assumption{
+	{
+		Number:   1,
+		Text:     "A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.",
+		Evidence: "In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's."},
+			{Measure: "slotHours", Moves: "Slot-hours and the issues in flight are understated under a rule that starts more work at once."},
+			{Measure: "done", Moves: "The issues done are overstated under that rule."},
+		},
+		Reading: "Read the length of the same phase's segments in each range of 20 issues in flight over a window whose cap moved, and fit the factor on it.",
+	},
+	{
+		Number:   2,
+		Text:     "A stretch past the review keeps its recorded or modelled length and outcome.",
+		Evidence: "The record holds the length of each stretch in accepting, retro and merging as its own segments; no window shows an architect or a merger slowing as more work waits past the review.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "If architects and mergers are slower with more issues past review, a rule that keeps slots past review is favoured."},
+			{Measure: "pastReview", Moves: "The issues past their review are understated under such a rule, holding a slot or not."},
+		},
+		Reading: "Read the length of the stretches past the review against the number of issues standing past it, over a window whose work past the review piled up.",
+	},
+	{
+		Number:   3,
+		Text:     "Send-backs keep their recorded count and cause, or those of their model.",
+		Evidence: "Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps; only a conflict is decided again where a rule moves the wait of its head (R2).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A send-back a rule would have caused and the record does not hold favours that rule."},
+			{Measure: "loops", Moves: "The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again."},
+		},
+		Reading: "Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left.",
+	},
+	{
+		Number:   4,
+		Text:     "A link removal, a child moved out, a gate closing and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start.",
+		Evidence: "Dispatch's events give each link, each child and each gate its own moments, which the reader keeps as the lifetime of the link (window.BlockLink, window.GateEvent).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Doubtful, and the direction is unknown: a person who takes a link off sooner under another rule would shorten every wait on it."},
+			{Measure: "waits", Moves: "The count and hours of the waits on another issue are the record's, whatever the rule does to the work they hold."},
+		},
+		Reading: "Read the offset of each link removal from the start of the wait it ended, over two windows whose work ran at different speeds.",
+	},
+	{
+		Number:   5,
+		Text:     "A person answers at the recorded time, or at the recorded offset.",
+		Evidence: "Each ask of a recorded window carries the moment it was opened and the moment it was answered (window.Ask), and no window shows an answer waiting on the rule the daemon ran.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Doubtful, and the direction is unknown: an answer that came sooner under another rule would start the work waiting on it sooner."},
+			{Measure: "waits", Moves: "A wait on a person keeps its recorded length under every rule."},
+		},
+		Reading: "Read the hours of the day each answer came at, and the wait of each ask against the number of asks open, over a window with many asks.",
+	},
+	{
+		Number:   6,
+		Text:     "The issues in flight at the window's start enter in their recorded state.",
+		Evidence: "A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (window.Window.Before).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule."},
+			{Measure: "firstDay", Moves: "The first day is read apart for this reason, so that a reader can weigh the rest of the window without it."},
+		},
+		Reading: "Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.",
+	},
+	{
+		Number:   7,
+		Text:     "An issue may start once its todo, its links, its gate, its ancestors and its tree allow it, at the times recorded.",
+		Evidence: "The reader holds each hold, each design gate and each ancestor's hold of a recorded window at its own moments, and the loop reads every one of them before a start (run.waitingOn).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A hold the window misses starts an issue early, which favours a rule that starts more issues."},
+			{Measure: "lineWait", Moves: "The waits in the admission line are shortened by each hold the window does not hold."},
+		},
+		Reading: "Read the holds, gates and ancestors' holds the window gives against the daemon's own admission lines of the same span (R9).",
+	},
+	{
+		Number:   8,
+		Text:     "The work of an issue that never started in the window is unknown.",
+		Evidence: "A window holds no work segment of an issue the daemon never started in it, and the run counts those issues apart (Scorecard.NeverStarted).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A scenario that gives such an issue work that finishes favours a rule that starts more issues, and the scenario that gives it none disfavours that rule."},
+			{Measure: "done", Moves: "The issues done move with the scenario, which the output names and never calls a bound."},
+		},
+		Reading: "Run the window under each scenario and read how far the measures move between them.",
+	},
+	{
+		Number:   9,
+		Text:     "A link or a child has the lifetime that its events give it.",
+		Evidence: "Dispatch's events give each blocked_by link and each parent link a start and an end, which the reader keeps as the link's own span.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A lifetime merged over the window lengthens each wait on it, which favours a rule under which a wait gives its slot back."},
+			{Measure: "waits", Moves: "The waits on another issue are as long as the links the window holds."},
+		},
+		Reading: "Read each link's events against the daemon's own wait lines of the same span.",
+	},
+	{
+		Number:   10,
+		Text:     "A slot that comes free is given out in the same pass.",
+		Evidence: "In the record the time from a slot coming free to the next start was a median of 18 microseconds and at most 88 seconds.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Sound: a slower hand-out would lengthen every rule's waits for a slot alike."},
+			{Measure: "lineWait", Moves: "The waits in the admission line are shorter by the time a hand-out takes, under every rule."},
+		},
+		Reading: "Read the time from each slot release to the next start in the daemon's admission lines (R9).",
+	},
+	{
+		Number:   11,
+		Text:     "A waiting issue costs no pod after the idle release.",
+		Evidence: "On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Doubtful: a rule that leaves more work waiting costs more pods than the run charges it."},
+			{Measure: "waitingPods", Moves: "The pod-hours of waiting issues are given apart for this reason, beside the slots."},
+		},
+		Reading: "Read the pod of each waiting issue against its last role turn, over a day of the record.",
+	},
+	{
+		Number:   12,
+		Text:     "An issue that stops working at the window's end would not have finished.",
+		Evidence: "A window's last facts are its own; the record shows no outcome of the work still under way at its end.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Reading the end of the window as a stop disfavours a rule that leaves more work under way at the end."},
+			{Measure: "done", Moves: "The work left at the end is given apart from the issues done for this reason."},
+		},
+		Reading: "Read the window against the one after it, and see which of the issues left in flight finished there.",
+	},
+	{
+		Number:   13,
+		Text:     "An issue that reopens keeps its later work.",
+		Evidence: "The record shows each reopen as an entry of its own, and the work after it as that entry's segments, which the reader keeps as a stage of the issue's work (stagesOf).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Dropping the later work understates the issues finished and the slots held under every rule."},
+			{Measure: "slotHours", Moves: "The slot-hours of a reopened issue are the hours of both of its runs."},
+		},
+		Reading: "Read the work of each reopened issue of a window before and after its reopen.",
+	},
+	{
+		Number:   14,
+		Text:     "A child's filing moves with its parent's start.",
+		Evidence: "A planner files its children inside its own work segment, which the reader holds as a mark of that segment (mark.child), so a rule that moves the parent's start moves the filing.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Children filed at their recorded times instead would favour a rule that starts parents later."},
+			{Measure: "done", Moves: "The issues done move with each child's own arrival in the line."},
+		},
+		Reading: "Read the offset of each child's filing from its parent's start, over a window with many trees.",
+	},
+	{
+		Number:   15,
+		Text:     "Arrivals, priorities and ranks are the same under every rule.",
+		Evidence: "A window's arrivals, priorities and ranks are Dispatch's own events, which no rule of the daemon writes.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Doubtful: agents asked for more P0 once P0 skipped the cap, so a rule that changes what P0 does may change the arrivals."},
+			{Measure: "urgent", Moves: "The wait of urgent work is read over the issues the record made urgent, and over no other."},
+		},
+		Reading: "Read how many issues were filed at each priority before and after the release that let P0 start outside the cap.",
+	},
+	{
+		Number:   16,
+		Text:     "The tokens and the kills move with the work in flight at the rates fitted on the other windows.",
+		Evidence: "On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A signal modelled too low lets a rule that admits by signals start work the deployment could not have run."},
+			{Measure: "done", Moves: "The issues done are overstated under a signal rule whose signal is modelled too low."},
+		},
+		Reading: "Read each signal's rate in each range of 20 issues in flight, over two windows whose work in flight differs.",
+		applies: func(w window.Window) bool { return len(w.Signals.Provider) > 0 || len(w.Signals.Kills) > 0 },
+	},
+	{
+		Number:   17,
+		Text:     "The merge queue's entries of other projects arrive as recorded, and its settings are those in force in the window.",
+		Evidence: "The window holds each stay of another project's pull request in the queue at its recorded moments, and the queue's settings with the moment each came into force.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Another project's entries holding their recorded places charges every rule the same queue, so a rule that brings more of its own work to the queue is charged too little."},
+			{Measure: "queue", Moves: "The queue's waits are as long as the entries of other projects make them in the record."},
+		},
+		Reading: "Read the share of each queue's entries that belong to other projects, over the window's own span.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+	},
+	{
+		Number:   18,
+		Text:     "The daemon's down spans happen at their recorded times, and no pass runs inside one.",
+		Evidence: "The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (window.Window.DownSpans).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could."},
+			{Measure: "lineWait", Moves: "The waits in the admission line hold the down spans of the record under every rule."},
+		},
+		Reading: "Read the daemon's boots and stops against the first start after each of them.",
+		applies: func(w window.Window) bool { return len(w.DownSpans) > 0 },
+	},
+	{
+		Number:   19,
+		Text:     "A phase a wait stopped starts again from where it stopped, with what is left of its work.",
+		Evidence: "The daemon's own rule stops the phase of an issue that waits on its children and brings it back at the step its return takes; the record holds the work before and after the wait as one segment with the wait inside it.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "If the work started again from the beginning, a rule that stops a phase for a wait would be charged the work twice, which disfavours it."},
+			{Measure: "loops", Moves: "A stopped phase counts no round of a send-back loop, since no move takes the work back."},
+		},
+		Reading: "Read the work segments that hold a wait on children, before and after the wait, over a window recorded under a rule that stops the phase.",
+	},
+	{
+		Number:   20,
+		Text:     "An issue with no priority of its own takes the priority Dispatch resolves for it, rebuilt from its ancestors' recorded events where Dispatch recorded none.",
+		Evidence: "Dispatch began to record a resolved priority part way through the recorded windows; before that the reader walks each issue's parent chain, as Dispatch's own rule does (window.ResolvedAt.Recorded).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "An issue counted at a priority it did not have starts outside the cap under a rule with the new P0 start, which favours that rule."},
+			{Measure: "urgent", Moves: "The wait of urgent work counts each such issue at the priority the walk gave it."},
+			{Measure: "priorityTaken", Moves: "The banded order of the line reads each such issue at that priority too."},
+		},
+		Reading: "Read the resolved priorities Dispatch recorded against the ones the walk rebuilds, over a window recorded after Dispatch served them.",
+		applies: hasRebuiltPriority,
+	},
+	{
+		Number:   21,
+		Text:     "A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.",
+		Evidence: "GitHub serves a removal's reason only over GraphQL, which is a write request; the reader classifies each removal from the pull request's timeline and the window's merge group runs (raw.ClassifyRemoval).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A removal classified wrongly moves the cost of the queue between the causes, and none of it to or from any other measure."},
+			{Measure: "queue", Moves: "The removals by cause are the classifier's, and the output counts how many of them it named."},
+		},
+		Reading: "Read the classifier's cause for each removal against GitHub's own reason, read once outside the collection.",
+		applies: hasClassifiedRemoval,
+	},
+	{
+		Number:   22,
+		Text:     "A merge queue's settings are the ones its ruleset history gives, or those read at the collection where the history is refused.",
+		Evidence: "GitHub refuses a ruleset's history to the review App's token, so a window whose history could not be read names its settings as taken, with the largest number of the queue's group runs in progress at once beside them.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Settings read later than the window move the queue's group size and build limit, which moves the queue's waits under every rule alike."},
+			{Measure: "queue", Moves: "The queue's waits and rebuilt groups rest on the settings the window names."},
+		},
+		Reading: "Read the ruleset history of the window's span against the settings read at the collection.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+	},
+	{
+		Number:   23,
+		Text:     "Two heads whose path sets share no path merge clean.",
+		Evidence: "The collection reads the paths each head changes, and git's own merge of two heads that change no path in common has nothing to conflict over.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A conflict between two heads that share no path would be missed, which favours a rule that brings more heads to one queue at once."},
+			{Measure: "loops", Moves: "The rounds of the conflict loops are understated by each such conflict."},
+		},
+		Reading: "Read git's merge of each pair of heads of one queue that share no path, over a window's own pairs.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+	},
+	{
+		Number:   24,
+		Text:     "A pull request's checks are its Actions runs, and no check outside Actions holds its merge.",
+		Evidence: "The collection reads each pull request's checks from the repository's Actions runs of its head, and the recorded windows' repositories run their required checks there.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A required check outside Actions would hold a merge that the run lets through, which favours every rule alike."},
+			{Measure: "queue", Moves: "The queue's waits hold only the Actions runs of each group."},
+		},
+		Reading: "Read the required checks of the base branch's rules against the Actions runs the window holds.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+	},
+	{
+		Number:   25,
+		Text:     "A base commit enters the base branch at GitHub's merge time, which is the moment a head read after it meets it.",
+		Evidence: "The collection reads each first-parent commit of the base branch with the moment GitHub merged it, which is the only moment the record gives for a commit entering the base.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A commit read into the base late makes a conflict with it late, which moves the conflict loops of every rule alike."},
+			{Measure: "loops", Moves: "The rounds of the conflict loops move with the moment each base commit lands."},
+		},
+		Reading: "Read each base commit's merge time against the first read of a head that meets it.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+	},
+	{
+		Number:   26,
+		Text:     "A work segment the window's edge cuts is unfinished there, and its length is the part of it the window holds.",
+		Evidence: "A window's collection ends at its own reach, so a segment that runs past the end has no end in the record (window.WorkSegment.End).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A cut segment is shorter than the work was, which understates the work of every rule alike at the window's edges."},
+			{Measure: "done", Moves: "An issue whose last segment the edge cuts is counted as work left and not as done."},
+		},
+		Reading: "Read the length of the segments cut at a window's edge against the same work in the window beside it.",
+	},
+}
+
+// hasRebuiltPriority says whether any issue of w takes a resolved priority the reader rebuilt
+// from its ancestors rather than one Dispatch recorded.
+func hasRebuiltPriority(w window.Window) bool {
+	for _, in := range w.Issues {
+		if slices.ContainsFunc(in.ResolvedPriority, func(r window.ResolvedAt) bool { return !r.Recorded }) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasClassifiedRemoval says whether any stay in a merge queue of w ended at a cause the
+// reader's classifier gave rather than GitHub's own reason.
+func hasClassifiedRemoval(w window.Window) bool {
+	return ClassifiedRemovals(w) > 0
+}
+
+// ClassifiedRemovals is how many stays in the merge queues of w ended at a cause the reader's
+// classifier gave from GitHub's REST facts rather than at GitHub's own reason, which a run's
+// output names beside the removals by cause (assumption 21).
+func ClassifiedRemovals(w window.Window) int {
+	classified := 0
+	for _, repo := range w.Repositories {
+		for _, pull := range repo.PullRequests {
+			for _, stay := range pull.QueueStays {
+				if stay.ExitCauseSource == "classifier" {
+					classified++
+				}
+			}
+		}
+	}
+	return classified
+}
+
+// AssumptionsOf is the number of each assumption a run of w rests on, in order: every
+// assumption but those whose window holds nothing for them to bear on.
+func AssumptionsOf(w window.Window) []int {
+	numbers := make([]int, 0, len(Assumptions))
+	for _, assumption := range Assumptions {
+		if assumption.applies != nil && !assumption.applies(w) {
+			continue
+		}
+		numbers = append(numbers, assumption.Number)
+	}
+	return numbers
+}

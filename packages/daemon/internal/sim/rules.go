@@ -283,6 +283,16 @@ type MergeRule interface {
 	Step(q Queue, at time.Time) MergeStep
 }
 
+// GroupsBuilt is a merge rule that keeps a count of the groups it built again, which R4's
+// measure of the groups a queue rebuilt reads of a run. A rule that keeps none — the rule that
+// leaves each entry at the moment the record shows it leaving — leaves that measure to the
+// groups the record itself shows.
+type GroupsBuilt interface {
+	// RebuiltGroups is how many groups of the repository repo the rule built again: each group
+	// of an entry that a change of the queue ahead of it took back.
+	RebuiltGroups(repo string) int
+}
+
 // DrawKind is one kind of draw a run makes. Each kind draws from a source of its own, seeded by
 // the run's seed on a stream of its own, so a draw of one kind never moves the draws of another,
 // as the record's own replay seeds its streams.
@@ -295,6 +305,8 @@ const (
 	DrawMerge DrawKind = "merge"
 	// DrawConflict is the run's draw of a conflict a model decides (R2).
 	DrawConflict DrawKind = "conflict"
+	// DrawScenario is the run's draw of the work of an issue the record never started (R2).
+	DrawScenario DrawKind = "scenario"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
@@ -303,6 +315,7 @@ var streams = map[DrawKind]uint64{
 	DrawAdmission: 0x61646d6974, // "admit"
 	DrawMerge:     0x6d65726765, // "merge"
 	DrawConflict:  0x636f6e666c, // "confl"
+	DrawScenario:  0x7363656e61, // "scena"
 }
 
 // draws is a run's sources, one for each kind of draw.

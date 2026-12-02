@@ -1,0 +1,502 @@
+package sim
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// day is a moment of the fixtures' first day, "10:00" or "10:15:30", and dayTwo and dayThree the
+// same clock on the two days after it: the windows of these tests run over three days, so that a
+// scorecard of more than a day gives its first day apart.
+func day(t *testing.T, clock string) time.Time    { return onDay(t, 5, clock) }
+func dayTwo(t *testing.T, clock string) time.Time { return onDay(t, 6, clock) }
+
+// onDay is the clock of the day of March the fixtures stand on.
+func onDay(t *testing.T, of int, clock string) time.Time {
+	t.Helper()
+	if strings.Count(clock, ":") == 1 {
+		clock += ":00"
+	}
+	moment, err := time.Parse(time.RFC3339, fmt.Sprintf("2001-03-%02dT%sZ", of, clock))
+	if err != nil {
+		t.Fatalf("the fixtures' days have no moment %q: %v", clock, err)
+	}
+	return moment
+}
+
+// scoredWindow is the window the measures are read from: four issues of one project over twelve
+// hours of the fixtures' day, with a slot, a turn, a wait, a send-back loop, a pod and a merge
+// queue each measure of the spec's R4 is read from, worked out by hand in
+// TestTheRecordsScorecardNeedsNoSimulation.
+//
+//   - ACME-1, P0: todo at 09:00, started at 10:00, planning to 11:00, implementing 11:30 to
+//     12:30, done at 13:00, holding a slot and a pod throughout.
+//   - ACME-2, P1: todo at 09:00, waiting on ACME-1 until it is done, started at 13:00, planning
+//     to 14:00, implementing 15:00 to 16:00, then testing with no slot to the window's end, its
+//     pod released at 17:00.
+//   - ACME-3, P1: todo at 10:00 and started at once, implementing to 11:00, reviewing 12:00 to
+//     13:00, sent back for changes at 13:00, implementing 14:00 to 15:00, reviewing 16:00 to
+//     17:00; its pull request enters the queue at 17:00 and merges at 17:30, and the queue built
+//     its group twice.
+//   - ACME-4, P2: todo at 11:00 and work the record never shows.
+func scoredWindow(t *testing.T) window.Window {
+	t.Helper()
+	w := window.Window{
+		Format:       window.Format,
+		Project:      "ACME",
+		From:         day(t, "08:00"),
+		To:           day(t, "20:00"),
+		Caps:         []window.CapAt{{At: day(t, "00:00"), Cap: 2}},
+		TickInterval: window.Duration(2 * time.Hour),
+		Issues:       map[string]*window.Issue{},
+		Repositories: map[string]*window.Repository{
+			"acme/repo-1": {
+				BaseBranch: "main",
+				QueueSettings: []window.QueueSettings{{
+					From:   day(t, "08:00"),
+					Source: "history",
+					Params: &window.QueueParams{MergeMethod: "squash", MaxEntriesToBuild: 5, MaxEntriesToMerge: 5},
+				}},
+				MergeGroups: []window.MergeGroup{
+					{PullRequest: 10, Start: day(t, "17:00"), End: day(t, "17:10"), Conclusion: "failure"},
+					{PullRequest: 10, Start: day(t, "17:10"), End: day(t, "17:25"), Conclusion: "success"},
+				},
+				PullRequests: []window.PullRequest{
+					{
+						Number: 10, Issue: "ACME-3",
+						QueueStays: []window.QueueStay{{
+							Entered: day(t, "17:00"), Exited: day(t, "17:30"), Merged: true,
+							ExitCause: "merged", ExitCauseSource: "github",
+						}},
+					},
+					{
+						Number: 11, OtherProject: true,
+						QueueStays: []window.QueueStay{{
+							Entered: day(t, "18:00"), Exited: day(t, "18:20"),
+							ExitCause: "conflict", ExitCauseSource: "classifier",
+						}},
+					},
+				},
+			},
+		},
+	}
+	one := scoredIssue(t, "ACME-1", "P0", "a", "09:00")
+	one.Timeline = window.IssueTimeline{
+		Entries:  []window.Entry{{At: day(t, "10:00"), Tree: "ACME-1", Generation: 1}},
+		Slots:    []window.SlotSpan{{Start: day(t, "10:00"), End: day(t, "13:00")}},
+		Turns:    turns(t, "planner", "10:00", "11:00", "implementer", "11:30", "12:30"),
+		Segments: segments(t, phase.Planning, "10:00", "11:00", phase.Implementing, "11:30", "12:30"),
+		Moves: []window.PhaseMove{
+			{At: day(t, "11:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
+			{At: day(t, "13:00"), From: "implementing", To: "done", Trigger: "pull_request_merged"},
+		},
+		Pods:   []window.PodSpan{{Start: day(t, "10:00"), End: day(t, "13:00")}},
+		Leaves: []window.Leave{{At: day(t, "13:00"), Status: "done"}},
+	}
+
+	two := scoredIssue(t, "ACME-2", "P1", "b", "09:00")
+	two.BlockedBy = []window.BlockLink{{Blocker: "ACME-1", From: day(t, "09:00"), To: day(t, "13:00")}}
+	two.Timeline = window.IssueTimeline{
+		Entries: []window.Entry{{At: day(t, "13:00"), Tree: "ACME-2", Generation: 1}},
+		Slots:   []window.SlotSpan{{Start: day(t, "13:00"), End: day(t, "16:00")}},
+		Turns:   turns(t, "planner", "13:00", "14:00", "implementer", "15:00", "16:00"),
+		Waits: []window.Wait{{
+			Kind: "link", Start: day(t, "09:00"), End: day(t, "13:00"),
+			EndedBy: "blocker_done", On: []string{"ACME-1"},
+		}},
+		Segments: segments(t, phase.Planning, "13:00", "14:00", phase.Implementing, "15:00", "16:00"),
+		Moves: []window.PhaseMove{
+			{At: day(t, "14:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
+			{At: day(t, "16:00"), From: "implementing", To: "testing", Trigger: "implementation_ready"},
+		},
+		Pods: []window.PodSpan{{Start: day(t, "13:00"), End: day(t, "17:00"), Released: true}},
+	}
+
+	three := scoredIssue(t, "ACME-3", "P1", "c", "10:00")
+	three.Repo = "acme/repo-1"
+	three.Timeline = window.IssueTimeline{
+		Entries: []window.Entry{{At: day(t, "10:00"), Tree: "ACME-3", Generation: 1}},
+		Slots:   []window.SlotSpan{{Start: day(t, "10:00"), End: day(t, "17:00")}},
+		Turns: turns(t, "implementer", "10:00", "11:00", "reviewer", "12:00", "13:00",
+			"implementer", "14:00", "15:00", "reviewer", "16:00", "17:00"),
+		Segments: segments(t, phase.Implementing, "10:00", "11:00", phase.Reviewing, "12:00", "13:00",
+			phase.Implementing, "14:00", "15:00", phase.Reviewing, "16:00", "17:00"),
+		Moves: []window.PhaseMove{
+			{At: day(t, "11:00"), From: "implementing", To: "reviewing", Trigger: "implementation_ready"},
+			{At: day(t, "13:00"), From: "reviewing", To: "implementing", Trigger: "review_rejected", Cause: "review_changes"},
+			{At: day(t, "15:00"), From: "implementing", To: "reviewing", Trigger: "implementation_ready"},
+		},
+		Pods: []window.PodSpan{{Start: day(t, "10:00"), End: day(t, "17:00"), Released: true}},
+	}
+
+	for _, issue := range []*window.Issue{one, two, three, scoredIssue(t, "ACME-4", "P2", "d", "11:00")} {
+		w.Issues[issue.Key] = issue
+	}
+	return w
+}
+
+// scoredIssue is an issue of scoredWindow with no work of its own: its priority, its board rank
+// and the moment it reached the line with the project's label.
+func scoredIssue(t *testing.T, key, priority, rank, todo string) *window.Issue {
+	t.Helper()
+	return &window.Issue{
+		Key:      key,
+		Project:  "ACME",
+		Priority: []window.PriorityAt{{At: day(t, "08:00"), Priority: priority}},
+		Rank:     []window.RankAt{{At: day(t, "08:00"), Rank: rank}},
+		Status:   []window.StatusAt{{At: day(t, todo), Status: "todo"}},
+		Labels:   []window.LabelsAt{{At: day(t, todo), Labels: []string{"legion"}}},
+	}
+}
+
+// turns is the recorded turns of an issue, each a role and the clock it ran between.
+func turns(t *testing.T, each ...string) []window.Turn {
+	t.Helper()
+	var out []window.Turn
+	for i := 0; i+2 < len(each)+1; i += 3 {
+		out = append(out, window.Turn{
+			Role: each[i], Generation: 1, Start: day(t, each[i+1]), End: day(t, each[i+2]), EndedBy: "ended",
+		})
+	}
+	return out
+}
+
+// segments is the recorded work segments of an issue, each a phase and the clock it ran between.
+func segments(t *testing.T, each ...any) []window.WorkSegment {
+	t.Helper()
+	var out []window.WorkSegment
+	for i := 0; i+2 < len(each)+1; i += 3 {
+		out = append(out, window.WorkSegment{
+			Phase: string(each[i].(phase.Phase)), Start: day(t, each[i+1].(string)),
+			End: day(t, each[i+2].(string)), EndedBy: "move",
+		})
+	}
+	return out
+}
+
+// Each measure of the spec's R4, by the list of the plan, is in a run's output with its mean,
+// its 95% interval and its standard error over the run's seeds, and in the scorecard a window's
+// record gives with no simulation. The rows are that list; each names the measures its item of
+// the list holds, which both readings must give.
+func TestEveryMeasureOfR4IsInTheOutput(t *testing.T) {
+	t.Parallel()
+	w := scoredWindow(t)
+	report, err := RunSeeds(w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank",
+		Seeds: []uint64{1, 2, 3}})
+	if err != nil {
+		t.Fatalf("RunSeeds: %v", err)
+	}
+	card := Score(w)
+
+	run := map[string]Summary{}
+	for _, summary := range report.Measures {
+		run[summary.Measure] = summary
+	}
+	record := map[string]bool{}
+	for _, measured := range MeasuresOf(card) {
+		record[measured.Name] = true
+	}
+	for _, row := range []struct {
+		measure string
+		holds   []string
+	}{
+		{"done", []string{"done", "workLeft", "neverStarted"}},
+		{"waitOnlyForSlot", []string{"waitOnlyForSlot.average", "waitOnlyForSlot.max", "waitOnlyForSlot.hours"}},
+		{"startedWithoutSlot", []string{"startedWithoutSlot.average", "startedWithoutSlot.max", "startedWithoutSlot.hours"}},
+		{"pastReview", []string{"pastReview.holding.average", "pastReview.holding.max", "pastReview.holding.hours",
+			"pastReview.notHolding.average", "pastReview.notHolding.max", "pastReview.notHolding.hours"}},
+		{"lineWait", []string{"lineWait.firstStart.medianMinutes", "lineWait.firstStart.p90Minutes",
+			"lineWait.return.medianMinutes", "lineWait.return.p90Minutes"}},
+		{"priorityTaken", []string{"priorityTaken", "priorityTaken.rank", "priorityTaken.priorityFirst"}},
+		{"loops", []string{"loops[review_changes].rounds", "loops[review_changes].hours", "loops[send_back].rounds",
+			"loops[conflict].rounds", "loops[test_failed].rounds", "loops[queue_drop].rounds"}},
+		{"waits", []string{"waits[blocker_done].count", "waits[blocker_done].hours", "waits[link_removed].count",
+			"waits[children_closed].count", "waits[gate_closed].count", "waits[window_end].count"}},
+		{"slotHours", []string{"slotHours.inTurn", "slotHours.noTurn", "inFlight.average", "inFlight.max", "inFlight.hours"}},
+		{"urgent", []string{"urgent.P0.issues", "urgent.P0.firstSlot.medianMinutes", "urgent.P0.firstSlot.p90Minutes",
+			"urgent.P0.done.medianMinutes", "urgent.P0.done.p90Minutes", "urgent.P1.issues"}},
+		{"queue", []string{"queue[acme/repo-1].toMerge.medianMinutes", "queue[acme/repo-1].toMerge.p90Minutes",
+			"queue[acme/repo-1].toRemoval.medianMinutes", "queue[acme/repo-1].rebuiltGroups",
+			"queue[acme/repo-1].removals[conflict]"}},
+		{"waitingPods", []string{"waitingPods.hours"}},
+	} {
+		t.Run(row.measure, func(t *testing.T) {
+			if !slices.Contains(MeasureGroups, row.measure) {
+				t.Errorf("MeasureGroups does not name the measure %s of R4", row.measure)
+			}
+			for _, name := range row.holds {
+				if _, ok := run[name]; !ok {
+					t.Errorf("a run's output holds no measure %s", name)
+				}
+				if !record[name] {
+					t.Errorf("a record's scorecard holds no measure %s", name)
+				}
+				if got := GroupOf(name); got != row.measure {
+					t.Errorf("the measure %s stands in the group %s; want %s", name, got, row.measure)
+				}
+			}
+		})
+	}
+	// The first day of a window of twelve hours stands apart in no scorecard, and every measure
+	// above is read over the whole window.
+	if card.FirstDay != nil {
+		t.Errorf("a window of twelve hours gives its first day apart")
+	}
+}
+
+// A run's output over seeds gives each measure's mean, the 2.5th to the 97.5th percentile of the
+// seeds' values and the standard error of the mean. The rule the run takes starts one issue at a
+// time and the test rule draws which, so the seeds differ in what they measure.
+func TestARunOverSeedsGivesEachMeasuresMeanIntervalAndStandardError(t *testing.T) {
+	t.Parallel()
+	w := scoredWindow(t)
+	report, err := RunSeeds(w, Options{Admission: "test-draw+cap=1", Merge: "recorded", Priority: "rank",
+		Seeds: []uint64{1, 2, 3, 4, 5}})
+	if err != nil {
+		t.Fatalf("RunSeeds: %v", err)
+	}
+	if len(report.Scorecards) != 5 {
+		t.Fatalf("the run over five seeds holds %d scorecards; want 5", len(report.Scorecards))
+	}
+	values := map[string][]float64{}
+	for _, card := range report.Scorecards {
+		for _, measured := range MeasuresOf(card) {
+			values[measured.Name] = append(values[measured.Name], measured.Value)
+		}
+	}
+	for _, summary := range report.Measures {
+		seeds := values[summary.Measure]
+		if len(seeds) != 5 {
+			t.Fatalf("the measure %s stands in %d of the five seeds' scorecards", summary.Measure, len(seeds))
+		}
+		sum := 0.0
+		for _, value := range seeds {
+			sum += value
+		}
+		if mean := sum / 5; math.Abs(summary.Mean-mean) > 1e-9 {
+			t.Errorf("the mean of %s is %g; want %g", summary.Measure, summary.Mean, mean)
+		}
+		sorted := slices.Sorted(slices.Values(seeds))
+		if summary.Low != sorted[0] || summary.High != sorted[4] {
+			t.Errorf("the 95%% interval of %s is %g to %g; want %g to %g",
+				summary.Measure, summary.Low, summary.High, sorted[0], sorted[4])
+		}
+		if summary.StandardError < 0 {
+			t.Errorf("the standard error of %s is %g", summary.Measure, summary.StandardError)
+		}
+		if sorted[0] != sorted[4] && summary.StandardError == 0 {
+			t.Errorf("the measure %s takes two values over the seeds and its standard error is 0", summary.Measure)
+		}
+	}
+}
+
+// A window's scorecard is read from its record alone, with no run: Score takes no rule, no seed
+// and no scenario, and gives the measures the record's own slots, turns, waits, moves, pods and
+// merge queue show. The values are worked out by hand from scoredWindow.
+func TestTheRecordsScorecardNeedsNoSimulation(t *testing.T) {
+	t.Parallel()
+	card := Score(scoredWindow(t))
+	if card.Source != "record" {
+		t.Errorf("the scorecard's source is %q; want \"record\"", card.Source)
+	}
+	measured := map[string]float64{}
+	for _, each := range MeasuresOf(card) {
+		measured[each.Name] = each.Value
+	}
+	for _, row := range []struct {
+		name string
+		want float64
+	}{
+		{"done", 1},
+		{"workLeft", 2},
+		{"neverStarted", 1},
+		{"inFlight.hours", 20},
+		{"inFlight.max", 2},
+		{"slotHours.inTurn", 8},
+		{"slotHours.noTurn", 5},
+		{"waitOnlyForSlot.hours", 7},
+		{"startedWithoutSlot.hours", 7},
+		{"pastReview.holding.hours", 0},
+		{"pastReview.notHolding.hours", 0},
+		{"loops[review_changes].rounds", 1},
+		{"loops[review_changes].hours", 2},
+		{"loops[send_back].rounds", 0},
+		{"waits[blocker_done].count", 1},
+		{"waits[blocker_done].hours", 4},
+		{"waits[window_end].count", 0},
+		{"lineWait.firstStart.medianMinutes", 60},
+		{"lineWait.firstStart.p90Minutes", 240},
+		{"lineWait.return.medianMinutes", 60},
+		{"urgent.P0.issues", 1},
+		{"urgent.P0.firstSlot.medianMinutes", 60},
+		{"urgent.P0.done.medianMinutes", 240},
+		{"urgent.P1.issues", 2},
+		{"urgent.P1.firstSlot.medianMinutes", 120},
+		{"urgent.P1.done.medianMinutes", 630},
+		{"queue[acme/repo-1].toMerge.medianMinutes", 30},
+		{"queue[acme/repo-1].toRemoval.medianMinutes", 20},
+		{"queue[acme/repo-1].rebuiltGroups", 1},
+		{"queue[acme/repo-1].removals[conflict]", 1},
+		{"waitingPods.hours", 1},
+	} {
+		if got, ok := measured[row.name]; !ok {
+			t.Errorf("the record's scorecard holds no measure %s", row.name)
+		} else if math.Abs(got-row.want) > 1e-9 {
+			t.Errorf("the record's scorecard gives %s as %g; want %g", row.name, got, row.want)
+		}
+	}
+}
+
+// A window of more than a day gives its first day apart, the work left at its end apart from the
+// issues that reached done, and the pod-hours of issues that wait for a slot apart from the
+// slot-hours: the three readings assumptions 6, 12 and 11 ask for. The window runs two days: its
+// one issue works the first six hours of day one, holds its slot and its pod to the end of that
+// day, and then waits for a slot with its pod to the window's end.
+func TestTheFirstDayTheWorkLeftAndTheWaitingPodsAreApart(t *testing.T) {
+	t.Parallel()
+	issue := &window.Issue{
+		Key:      "ACME-1",
+		Project:  "ACME",
+		Priority: []window.PriorityAt{{At: day(t, "08:00"), Priority: "P2"}},
+		Rank:     []window.RankAt{{At: day(t, "08:00"), Rank: "a"}},
+		Status:   []window.StatusAt{{At: day(t, "08:00"), Status: "todo"}},
+		Labels:   []window.LabelsAt{{At: day(t, "08:00"), Labels: []string{"legion"}}},
+		Timeline: window.IssueTimeline{
+			Entries:  []window.Entry{{At: day(t, "08:00"), Tree: "ACME-1", Generation: 1}},
+			Slots:    []window.SlotSpan{{Start: day(t, "08:00"), End: dayTwo(t, "08:00")}},
+			Turns:    turns(t, "planner", "08:00", "14:00"),
+			Segments: segments(t, phase.Planning, "08:00", "14:00"),
+			Moves: []window.PhaseMove{
+				{At: day(t, "14:00"), From: "planning", To: "implementing", Trigger: "planner_completed"},
+			},
+			Pods: []window.PodSpan{{Start: day(t, "08:00"), End: dayTwo(t, "20:00"), Released: true}},
+		},
+	}
+	w := window.Window{
+		Format: window.Format, Project: "ACME",
+		From: day(t, "08:00"), To: onDay(t, 7, "08:00"),
+		Caps:         []window.CapAt{{At: day(t, "00:00"), Cap: 2}},
+		TickInterval: window.Duration(2 * time.Hour),
+		Issues:       map[string]*window.Issue{"ACME-1": issue},
+	}
+	card := Score(w)
+	if card.FirstDay == nil {
+		t.Fatalf("a window of two days gives no first day apart")
+	}
+	if card.FirstDay.From != w.From || card.FirstDay.To != dayTwo(t, "08:00") {
+		t.Errorf("the first day runs %s to %s; want %s to %s",
+			card.FirstDay.From, card.FirstDay.To, w.From, dayTwo(t, "08:00"))
+	}
+	measured := map[string]float64{}
+	for _, each := range MeasuresOf(card) {
+		measured[each.Name] = each.Value
+	}
+	for _, row := range []struct {
+		name string
+		want float64
+	}{
+		// The issue is in flight for the whole window, 48 hours, and 24 of them in the first day.
+		{"inFlight.hours", 48},
+		{"firstDay.inFlight.hours", 24},
+		// It holds its slot for the first day alone, six hours of it in a turn.
+		{"slotHours.inTurn", 6},
+		{"slotHours.noTurn", 18},
+		{"firstDay.slotHours.noTurn", 18},
+		// It reaches no done, so it is work left at the window's end and not an issue done.
+		{"done", 0},
+		{"workLeft", 1},
+		// It waits for a slot with a pod from the second day's start to the pod's release, and
+		// without one from there to the window's end: twelve pod-hours, none of them in the
+		// first day.
+		{"waitOnlyForSlot.hours", 24},
+		{"waitingPods.hours", 12},
+		{"firstDay.waitingPods.hours", 0},
+	} {
+		if got, ok := measured[row.name]; !ok {
+			t.Errorf("the scorecard holds no measure %s", row.name)
+		} else if math.Abs(got-row.want) > 1e-9 {
+			t.Errorf("the scorecard gives %s as %g; want %g", row.name, got, row.want)
+		}
+	}
+}
+
+// A work segment that starts with n issues in flight in the run and m in the record takes its
+// recorded time times the slowdown factor f to the power (n − m) / 42 (spec R3). The rows are
+// the factor at a difference of none, of the step of 42 the record's test measured, and of half
+// that step the other way. The run then shows it: in a window of 43 issues that all start at
+// once, the one whose work the record shows beginning with it alone in flight takes its two
+// recorded hours times 1.6, and the same window whose other 42 issues the record shows in flight
+// then leaves that work at its recorded two hours.
+func TestASegmentTakesItsTimeTimesTheFactorToTheDifferenceInFlightOver42(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		inFlight int
+		recorded int
+		want     time.Duration
+	}{
+		{name: "the same number in flight", inFlight: 43, recorded: 43, want: 2 * time.Hour},
+		{name: "42 more in flight", inFlight: 43, recorded: 1, want: 3*time.Hour + 12*time.Minute},
+		{name: "21 fewer in flight", inFlight: 1, recorded: 22, want: 1*time.Hour + 34*time.Minute + 52*time.Second + 100*time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := slowed(2*time.Hour, 1.6, row.inFlight, row.recorded)
+			if (got - row.want).Abs() > time.Millisecond {
+				t.Errorf("a segment of two hours with %d in flight against %d takes %s; want %s",
+					row.inFlight, row.recorded, got, row.want)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name     string
+		others   string
+		slowdown float64
+		want     string
+	}{
+		{name: "42 more in flight than the record", others: "14:00", slowdown: 1.6, want: "12:12"},
+		{name: "the same number in flight", others: "09:00", slowdown: 1.6, want: "11:00"},
+		{name: "no slowdown", others: "14:00", slowdown: 1, want: "11:00"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := inFlightWindow(t, row.others)
+			got := runFixture(t, w, Options{Admission: "main+cap=50", Merge: "recorded", Priority: "rank",
+				Seed: 1, Slowdown: row.slowdown})
+			if done := got.Issues["ACME-0"].Done; !done.Equal(day(t, row.want)) {
+				t.Errorf("ACME-0 is done at %s; want %s", clock(done), row.want)
+			}
+		})
+	}
+}
+
+// inFlightWindow is a window of 43 issues that all reach the line at 09:00: ACME-0, whose two
+// recorded hours of work begin then, and 42 others, which rank above it and so start before it
+// in the run, and whose own recorded work begins at others. A run of it starts all 43 at 09:00,
+// so ACME-0's work begins with 43 in flight in the run and with as many in the record as the
+// record shows working then.
+func inFlightWindow(t *testing.T, others string) window.Window {
+	t.Helper()
+	w := window.Window{
+		Format: window.Format, Project: "ACME",
+		From: day(t, "08:00"), To: day(t, "20:00"),
+		Caps:         []window.CapAt{{At: day(t, "00:00"), Cap: 50}},
+		TickInterval: window.Duration(2 * time.Hour),
+		Issues:       map[string]*window.Issue{},
+	}
+	measured := scoredIssue(t, "ACME-0", "P2", "z", "09:00")
+	measured.Timeline = window.IssueTimeline{Segments: segments(t, phase.Planning, "09:00", "11:00")}
+	w.Issues[measured.Key] = measured
+	end := onDay(t, 5, others).Add(time.Hour).UTC().Format("15:04")
+	for i := 1; i <= 42; i++ {
+		issue := scoredIssue(t, fmt.Sprintf("ACME-%d", i), "P2", "a", "09:00")
+		issue.Timeline = window.IssueTimeline{Segments: segments(t, phase.Planning, others, end)}
+		w.Issues[issue.Key] = issue
+	}
+	return w
+}

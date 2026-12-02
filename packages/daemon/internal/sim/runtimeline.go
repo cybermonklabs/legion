@@ -1,0 +1,345 @@
+package sim
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// This file is the run's own side of the measures of the spec's R4: what it records of its work
+// as it runs (run.record), the scenario it gives the work of an issue the record never started
+// (R2), and the slowdown factor a work segment's length takes (R3).
+
+// slowdownStep is the step in issues in flight the slowdown factor is the slowdown for: the
+// step from 186 to 228 the record's own test measured (R3).
+const slowdownStep = 42
+
+// slowed is how long a work segment of recorded length takes where it starts with n issues in
+// flight in the run and m in the record: its recorded time times the slowdown factor f to the
+// power (n − m) / 42, so f is the slowdown for 42 more issues in flight and a segment at the
+// recorded number keeps its time (R3).
+func slowed(recorded time.Duration, f float64, n, m int) time.Duration {
+	if f == 1 || f <= 0 || n == m || recorded <= 0 {
+		return recorded
+	}
+	return time.Duration(math.Round(float64(recorded) * math.Pow(f, float64(n-m)/slowdownStep)))
+}
+
+// slowdownOf is the slowdown factor a run takes, 1 for a caller that names none.
+func slowdownOf(opts Options) float64 {
+	if opts.Slowdown <= 0 {
+		return 1
+	}
+	return opts.Slowdown
+}
+
+// flightAt is how many issues the record shows in flight from a moment on.
+type flightAt struct {
+	at    time.Time
+	count int
+}
+
+// recordedFlights is how many issues w shows in flight from each moment one of them entered or
+// left the workflow, in time order: what the slowdown factor reads the record's number in
+// flight at a segment's recorded start from.
+func recordedFlights(w window.Window, end time.Time) []flightAt {
+	type step struct {
+		at    time.Time
+		delta int
+	}
+	var steps []step
+	for _, in := range w.Issues {
+		from, to := recordedFlight(in, end)
+		if from.IsZero() {
+			continue
+		}
+		steps = append(steps, step{at: from, delta: 1}, step{at: to, delta: -1})
+	}
+	slices.SortFunc(steps, func(a, b step) int { return a.at.Compare(b.at) })
+	var flights []flightAt
+	count := 0
+	for _, each := range steps {
+		count += each.delta
+		if last := len(flights) - 1; last >= 0 && flights[last].at.Equal(each.at) {
+			flights[last].count = count
+			continue
+		}
+		flights = append(flights, flightAt{at: each.at, count: count})
+	}
+	return flights
+}
+
+// recordedInFlight is how many issues the record shows in flight at at.
+func (r *run) recordedInFlight(at time.Time) int {
+	place := sort.Search(len(r.flights), func(i int) bool { return r.flights[i].at.After(at) })
+	if place == 0 {
+		return 0
+	}
+	return r.flights[place-1].count
+}
+
+// drawWork gives each issue the record never started the work the run's scenario says (R2,
+// assumption 8): under the scenario none it keeps no work and never starts; under drawn it
+// takes the recorded work of a started issue of the window, drawn by the run's seed; and under
+// drawn-done the work of one the record shows finishing. An issue the record never brought to
+// the line takes no work under any scenario: the run has nothing to start it at.
+func (r *run) drawWork() {
+	if r.scenario == ScenarioNone {
+		return
+	}
+	var donors []string
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		if len(iss.stages) == 0 {
+			continue
+		}
+		if r.scenario == ScenarioDrawnDone && recordedDone(iss.in).IsZero() {
+			continue
+		}
+		donors = append(donors, key)
+	}
+	r.donors = len(donors)
+	if r.donors == 0 {
+		return
+	}
+	draw := r.draws.of(DrawScenario)
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		if len(iss.stages) > 0 || iss.recArrival.IsZero() {
+			continue
+		}
+		donor := r.issues[donors[draw.IntN(len(donors))]]
+		iss.stages = drawnWork(donor, iss.recArrival)
+		iss.dueAt = iss.stages[0].arrive
+		iss.left = iss.stages[0].pieces[0].length
+		r.drawn++
+	}
+}
+
+// drawnWork is the work the donor's first stage ran, as the work of an issue that reaches the
+// line at arrive: the donor's pieces at their own lengths and offsets, and none of the facts of
+// the donor's own work, which belong to the donor and not to the issue that draws its lengths.
+func drawnWork(donor *issueRun, arrive time.Time) []*stage {
+	from := donor.stages[0]
+	drawn := &stage{arrive: arrive, recBase: from.recBase, pieces: slices.Clone(from.pieces)}
+	for at := range drawn.pieces {
+		drawn.pieces[at].back, drawn.pieces[at].backFrom = "", ""
+	}
+	return []*stage{drawn}
+}
+
+// distributions is each distribution the run drew a length from (Report.Distributions): the
+// work of the window's own issues, which the scenario draws the work of an issue the record
+// never started from.
+func (r *run) distributions() []Distribution {
+	if r.drawn == 0 {
+		return nil
+	}
+	of := "started"
+	if r.scenario == ScenarioDrawnDone {
+		of = "finished"
+	}
+	return []Distribution{{
+		Name:  "the work of an issue the record never started",
+		From:  fmt.Sprintf("the recorded work of the %d issues of the window the record shows %s", r.donors, of),
+		Draws: r.drawn,
+	}}
+}
+
+// record puts where each issue of the run stands at the run's moment into its course, which the
+// measures of R4 read (Timeline): the stretch it stood in since the moment before, the wait
+// standing over it, and, for a holder and for an issue that waits for a slot, its place in the
+// line. An issue the run has not started, and one it has taken out of the workflow, stands in
+// no stand at all.
+func (r *run) record() {
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		if !iss.flying && len(iss.course.States) == 0 {
+			continue
+		}
+		kind := ""
+		var since time.Time
+		if iss.flying || r.due(iss) {
+			kind, since = r.waitingOn(iss)
+		}
+		r.recordWait(iss, kind, since)
+		if !iss.flying {
+			iss.course.add(r.now, Stand{})
+			continue
+		}
+		stand := Stand{
+			InFlight:   true,
+			InTurn:     iss.running,
+			Waiting:    !iss.running,
+			Holds:      iss.slot,
+			Blocked:    kind != "",
+			PastReview: pastReview(iss.standsAt()),
+			// The run models no idle release, so an issue in flight has a pod from its first
+			// start to its done (assumption 11), and the measures give the pod-hours of the
+			// issues that wait for a slot apart.
+			Pod: true,
+		}
+		if stand.Holds || waitsForSlot(stand) {
+			stand.Place = r.placeOf(iss, stand)
+		}
+		iss.course.add(r.now, stand)
+	}
+}
+
+// placeOf is what the line's order reads of the issue at the run's moment, as a pass reads it
+// (run.stateIn): the fields a priority rule orders the line by, and none of the chain of
+// blockers, which places no issue of its own.
+func (r *run) placeOf(iss *issueRun, stand Stand) placed {
+	root := r.rootOf(iss.key)
+	due := time.Time{}
+	if !iss.running && !iss.workOver() {
+		due = iss.dueAt
+	}
+	return placed{
+		key:      iss.key,
+		root:     root,
+		rank:     rankOf(iss.in, r.now),
+		rootRank: r.rankOf(root),
+		priority: priorityOf(iss.in, r.now),
+		returned: stand.Waiting && iss.started,
+		arrived:  iss.arrived().UTC(),
+		due:      due.UTC(),
+	}
+}
+
+// recordWait opens and closes the issue's waits on another issue as the run meets them: a wait
+// of another kind than the one standing before it ends that one, with the word that ended it
+// (WaitEnders). A wait on a hold or on a person is no wait on another issue and is counted in
+// none.
+func (r *run) recordWait(iss *issueRun, kind string, since time.Time) {
+	if iss.waitKind == kind {
+		return
+	}
+	if at := len(iss.course.Waits) - 1; at >= 0 && iss.course.Waits[at].End.IsZero() {
+		iss.course.Waits[at].End = r.now
+		iss.course.Waits[at].EndedBy = r.endedBy(iss, iss.waitKind)
+	}
+	iss.waitKind = kind
+	if !waitOnAnIssue(kind) {
+		return
+	}
+	start := since
+	if start.IsZero() || start.After(r.now) {
+		start = r.now
+	}
+	iss.course.Waits = append(iss.course.Waits, Waited{Start: start})
+}
+
+// waitOnAnIssue says whether a wait of kind is a wait on another issue, which R4 counts: a
+// blocked_by link, an open child, and the design gate of the issue's tree, which its root's
+// design holds.
+func waitOnAnIssue(kind string) bool {
+	return kind == waitLink || kind == waitChildren || kind == waitGate
+}
+
+// endedBy is the word that ended the wait of kind standing over the issue at the run's moment:
+// the blocker finishing or the link coming off for a link wait, the last child closing or the
+// parent link coming off for a children wait, and the gate closing for a gate wait.
+func (r *run) endedBy(iss *issueRun, kind string) string {
+	switch kind {
+	case waitGate:
+		return EndedByGateClosed
+	case waitLink:
+		if slices.ContainsFunc(iss.in.BlockedBy, func(l window.BlockLink) bool { return standing(l.From, l.To, r.now) }) {
+			return EndedByBlockerDone
+		}
+		return EndedByLinkRemoved
+	case waitChildren:
+		if slices.ContainsFunc(r.children[iss.key], func(l childLink) bool { return standing(l.from, l.to, r.now) }) {
+			return EndedByChildrenClosed
+		}
+		return EndedByLinkRemoved
+	}
+	return ""
+}
+
+// recordStart puts the issue's wait in the admission line before the start the run is making
+// into its course: the time from the moment its work came back to the line, which is the later
+// of the end of the work it last ran and the arrival of the work it stands at, to the start.
+func (r *run) recordStart(iss *issueRun) {
+	from := maxTime(iss.ended, iss.arrived())
+	if from.IsZero() || from.After(r.now) {
+		from = r.now
+	}
+	iss.course.LineWaits = append(iss.course.LineWaits, LineWaited{
+		At: r.now, Waited: r.now.Sub(from), First: len(iss.course.LineWaits) == 0,
+	})
+}
+
+// openRound opens the round of a send-back loop the piece the issue has just ended was sent
+// back by, where the record shows one: the round runs until the issue comes back into the phase
+// the move left (closeRounds).
+func (r *run) openRound(iss *issueRun, ended piece) {
+	if ended.back == "" {
+		return
+	}
+	if iss.open == nil {
+		iss.open = map[phase.Phase]int{}
+	}
+	if at, standing := iss.open[ended.backFrom]; standing {
+		iss.course.Loops[at].End = r.now
+	}
+	iss.open[ended.backFrom] = len(iss.course.Loops)
+	iss.course.Loops = append(iss.course.Loops, Round{Cause: ended.back, Start: r.now})
+}
+
+// closeRounds ends each round of a send-back loop the issue's work has come back from: the
+// round of the phase the piece it starts is of.
+func (r *run) closeRounds(iss *issueRun, starting phase.Phase) {
+	at, standing := iss.open[starting]
+	if !standing {
+		return
+	}
+	iss.course.Loops[at].End = r.now
+	delete(iss.open, starting)
+}
+
+// timeline is the run's own work as the measures read it (Timeline): each issue's course, each
+// repository's merge queue, and the line's order under the run's own priority rule.
+func (r *run) timeline() Timeline {
+	tl := Timeline{
+		Source: "run",
+		From:   r.w.From, To: r.w.To, End: r.end,
+		Issues: make(map[string]*Course, len(r.keys)),
+		Queues: make(map[string]*QueueCourse, len(r.queues)),
+		Order:  r.priority,
+	}
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		course := &iss.course
+		course.Todo = arrivalOf(iss.in)
+		course.Done = iss.done
+		for _, slot := range iss.slots {
+			course.Slots = append(course.Slots, slot.Taken)
+		}
+		course.Priority = urgentPriority(iss.in, course.Todo, firstOf(course.Slots, r.end))
+		if len(iss.in.Timeline.Segments) == 0 {
+			tl.NeverStarted++
+		}
+		tl.Issues[key] = course
+	}
+	for _, name := range r.repos {
+		tl.Queues[name] = &QueueCourse{Stays: r.queues[name].stays, Rebuilt: r.rebuiltGroups(name)}
+	}
+	return tl
+}
+
+// rebuiltGroups is how many groups the run's merge rule built again for the repository: the
+// rule's own count where it keeps one, and the groups the record shows otherwise, which is what
+// the rule that keeps the record's merges ran.
+func (r *run) rebuiltGroups(repo string) int {
+	if built, keeps := r.merge.(GroupsBuilt); keeps {
+		return built.RebuiltGroups(repo)
+	}
+	return rebuiltGroups(r.w.Repositories[repo])
+}

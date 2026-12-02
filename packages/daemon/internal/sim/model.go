@@ -37,12 +37,18 @@ const (
 const ancestorLevels = 32
 
 // piece is one recorded work segment as a run runs it: the phase it is of, the moment and the
-// length the record gave it, and the facts of the issue's work that fall inside it (marks).
+// length the record gave it, the facts of the issue's work that fall inside it (marks), and
+// the send-back the record shows at its end.
 type piece struct {
 	phase    phase.Phase
 	recStart time.Time
 	recEnd   time.Time
 	length   time.Duration
+	// back is the cause of the backward phase move the record shows at the end of the piece,
+	// and backFrom the phase that move left, "" for a piece no send-back follows: one round of
+	// a send-back loop, which runs until the issue comes back into that phase (run.openRound).
+	back     string
+	backFrom phase.Phase
 }
 
 // mark is one fact of an issue's work that the run places where the work puts it: a child filed
@@ -115,6 +121,18 @@ type issueRun struct {
 	firstStart time.Time
 	slots      []SlotSpan
 	done       time.Time
+	// course is what the measures of R4 read of the issue's own run (Timeline): the stretches
+	// it stood in, the rounds of its send-back loops, its waits on another issue, its waits in
+	// the admission line and the moments it took a slot.
+	course Course
+	// flying says the run counts the issue in flight: it has started and is not done.
+	flying bool
+	// waitKind is the wait the run last read standing over the issue, "" for none, by which a
+	// change of it closes the wait before it (run.recordWait).
+	waitKind string
+	// open is the round of a send-back loop the issue stands in, by the phase the move that
+	// opened it left, as the place of that round in course.Loops.
+	open map[phase.Phase]int
 }
 
 // newIssueRun reads in into the work a run runs: its arrival, its stages and the marks of each
@@ -207,7 +225,32 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time) []*stage {
 		each.recBase = each.pieces[0].recStart
 		worked = append(worked, each)
 	}
+	readSendBacks(in, worked)
 	return worked
+}
+
+// readSendBacks puts each send-back the record shows on the piece it follows: a backward phase
+// move with a cause belongs to the last piece that had ended by the moment of the move, which
+// is the work the move sent back. A move no piece stands before is of work the window does not
+// hold, and is left out.
+func readSendBacks(in *window.Issue, stages []*stage) {
+	for _, move := range in.Timeline.Moves {
+		from, to := phase.Phase(move.From), phase.Phase(move.To)
+		if move.Cause == "" || !phase.MovesBack(from, to) {
+			continue
+		}
+		var sent *piece
+		for _, each := range stages {
+			for at := range each.pieces {
+				if ended := each.pieces[at].recEnd; !ended.After(move.At) {
+					sent = &each.pieces[at]
+				}
+			}
+		}
+		if sent != nil {
+			sent.back, sent.backFrom = move.Cause, from
+		}
+	}
 }
 
 // current is the stage the issue stands in, nil where it has no work left.
