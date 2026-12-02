@@ -53,16 +53,18 @@ func authorParty(column string) string {
 // rule in SQL: row security's rules compare a stored login by it too, through the migration's
 // dispatch_canonical_login, whose body is this SQL over its argument
 // (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL). The SQL is ASCII, the set it trims built
-// with chr() (whiteSpaceSQL), so that migration applies in a database of any encoding.
+// with chr() (whiteSpaceSQL), so creating that function does not fail in a database whose encoding
+// cannot hold those characters, such as SQL_ASCII; calling it there can still fail, as chr() raises
+// for a code point too large for the encoding (above 127, or 255 in a single-byte one).
 func CanonicalLoginSQL(login string) string {
 	return `translate(btrim(` + login + `, ` + whiteSpaceSQL + `), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
 }
 
 // whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as a
 // SQL text expression: chr() of each one's code point, in unicode.White_Space's order, joined by
-// ||. The SQL is ASCII, so the same text compiles in a database of any encoding, even one that
-// cannot hold those characters, and chr() and || are immutable, so the planner folds the
-// expression to one constant.
+// ||. The SQL is ASCII, so a function whose body holds it is created even in a database whose
+// encoding cannot hold those characters (CanonicalLoginSQL says what still fails there), and
+// chr() and || are immutable, so the planner folds the expression to one constant.
 var whiteSpaceSQL = func() string {
 	var set strings.Builder
 	add := func(r rune) {

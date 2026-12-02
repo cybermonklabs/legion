@@ -26,40 +26,51 @@ const followLockEvent = int64(9410001)
 // api/inbox_read.go's markInboxReadThreads, against a real Postgres. The owner
 // row comes before the follow and the event after it, both in the caller's transaction, and each
 // caller proves them where it is. What the follow takes itself is the follower row, which no
-// foreign key ties to the store, and the session's node row, in one statement: the store's node
-// arm spliced into the follower insert, which states that node's two base attributes after the row.
-// Caused, run once the caller's event is appended, updates the one node row the follow made and
-// no other.
+// foreign key ties to the store, and the session's node row: for a follow its writer makes for
+// another session, in one statement, the store's node arm spliced into the follower insert; for a
+// session that follows as its write's own actor (followsAsActor), in a statement of its own before
+// the follower row's, written as the owner, which takes the node row first as that arm did.
+// Neither states the node's two base attributes, which Caused, run once the caller's event is
+// appended, states as it updates the one node row the follow made and no other.
 func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	ask := seedFollowLockAsk(t, database)
 
-	t.Run("a follow of a new session waits at the session's node row", func(t *testing.T) {
-		who := model.Actor{Kind: "session", ID: "follow-lock-new"}
-		node := graphstore.SessionNode(who.ID, who, followLockAt, graphstore.NoEvent)
-		// The node is new, so it is held as a row another transaction inserted and has not
-		// committed: the follow's insert of that key waits to learn whether it commits.
-		hold := &lockstep.Hold{
-			Name: "the session's node row", Step: lockstep.StepNode, Taken: true,
-			Kind: node.Kind, ID: node.ID, Statement: "with followed as (",
-		}
-		lockstep.Begin(t, database, hold)
-		if err := graphstore.Write(ctx, hold.Tx, []graphstore.Node{node}, nil); err != nil {
-			t.Fatalf("hold %s: %v", hold.Name, err)
-		}
-		pid, done := startFollow(t, database, func(ctx context.Context, tx pgx.Tx) error {
-			followed, err := Follow(ctx, tx, ask, who.ID, who, followLockAt, graphstore.NoEvent)
-			if err != nil {
-				return err
+	for _, follow := range []struct {
+		name, session, statement string
+		who                      model.Actor
+	}{
+		{"a follow of a new session as its own actor waits at the session's node row", "follow-lock-new",
+			"with graph_nodes_written as (", model.Actor{Kind: "session", ID: "follow-lock-new"}},
+		{"a follow of a new session made for it by another session waits at the session's node row", "follow-lock-new-other",
+			"with followed as (", model.Actor{Kind: "session", ID: "follow-lock-writer"}},
+	} {
+		t.Run(follow.name, func(t *testing.T) {
+			node := graphstore.SessionNode(follow.session, follow.who, followLockAt, graphstore.NoEvent)
+			// The node is new, so it is held as a row another transaction inserted and has not
+			// committed: the follow's insert of that key waits to learn whether it commits.
+			hold := &lockstep.Hold{
+				Name: "the session's node row", Step: lockstep.StepNode, Taken: true,
+				Kind: node.Kind, ID: node.ID, Statement: follow.statement,
 			}
-			return graphstore.Caused(ctx, tx, followed.Uncaused, followLockEvent)
+			lockstep.Begin(t, database, hold)
+			if err := graphstore.Write(ctx, hold.Tx, []graphstore.Node{node}, nil); err != nil {
+				t.Fatalf("hold %s: %v", hold.Name, err)
+			}
+			pid, done := startFollow(t, database, func(ctx context.Context, tx pgx.Tx) error {
+				followed, err := Follow(ctx, tx, ask, follow.session, follow.who, followLockAt, graphstore.NoEvent)
+				if err != nil {
+					return err
+				}
+				return graphstore.Caused(ctx, tx, followed.Uncaused, followLockEvent)
+			})
+			if queued := lockstep.Follow(t, database, "Follow", pid, done, []*lockstep.Hold{hold}); len(queued) != 1 {
+				t.Fatalf("the follow queued behind %s, want the session's node row", lockstep.HoldNames(queued))
+			}
+			requireFollowerNode(t, database, follow.session, followLockEvent)
 		})
-		if queued := lockstep.Follow(t, database, "Follow", pid, done, []*lockstep.Hold{hold}); len(queued) != 1 {
-			t.Fatalf("the follow queued behind %s, want the session's node row", lockstep.HoldNames(queued))
-		}
-		requireFollowerNode(t, database, who.ID, followLockEvent)
-	})
+	}
 
 	t.Run("a follow of a session the store holds takes no row of it and Caused moves nothing", func(t *testing.T) {
 		who := model.Actor{Kind: "session", ID: "follow-lock-known"}

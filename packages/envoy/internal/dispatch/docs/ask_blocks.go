@@ -1372,7 +1372,8 @@ func createAskBlock(
 		}
 	}
 	// The ask is anchored to and part of the document holding its block, and belongs to that
-	// document where it is on no issue (graphstore.AskFacts).
+	// document where it is on no issue (graphstore.AskFacts); its author's node and facts are its
+	// writer's, written as the owner (graphstore.PlanAuthored).
 	places, err := graphstore.ReadAskPlaces(ctx, tx, &artifactID, ownerArtifactID, &artifactID)
 	if err != nil {
 		return model.Ask{}, openedFollow{}, err
@@ -1384,7 +1385,7 @@ func createAskBlock(
 	// (asks.PlanFollowNewAsk), dated by the ask's created_at.
 	follow := asks.PlanFollowNewAsk(id, author, createdAt)
 	opening := openedFollow{ask: id, followed: new(graphstore.Uncaused)}
-	node := graphstore.PlanUncaused(nodes, facts)
+	node := graphstore.PlanAuthored(nodes, facts, author)
 	opening.node = &node
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, node)

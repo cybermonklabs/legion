@@ -551,16 +551,19 @@ var indexPasses = map[string]string{
 	// own event. It reads the attempt row the answer flipped and no row of either side.
 	"api/comment_delivery.go#queueAnsweredDelivery": "the attempt the answer flipped and the answer's own event",
 	// A follow of an ask writes the follower row and the following session's node in one
-	// statement (graphstore.WriteArms), and each caller that appends an event after the follow
-	// moves the node that follow made onto it (graphstore.QueueCaused). Neither reads a row of
-	// either side: the follow writes the session its caller names, and the cause the node the
-	// follow answered. A follow planned in a write's read phase (asks.PlannedFollow) queues the same
-	// statement on that write's batch.
-	"asks/followers.go#Follow":         "the ask and the session its caller names",
-	"asks/followers.go#queueFollow":    "the ask and the session its caller names",
-	"asks/followers.go#Queue":          "the ask and the author its caller's plan names",
-	"api/server.go#appendCausingEvent": "the event its caller appends and the facts its caller's write stated before it",
-	"api/asks.go#openAsk":              "the ask the create request opens and the event it appended after the follow",
+	// statement (graphstore.WriteArms), or, for a session that follows as its write's own actor, the
+	// node as the owner in a statement of its own before the row's (queueActorFollowerNode); the
+	// followed_by its caller states from the row the statement marked, once the caller's event is
+	// in hand, goes through queueFollowedBy; and each caller that appends an event after the follow
+	// moves the node that follow made onto it (graphstore.QueueCaused). None reads a row of either
+	// side: the follow writes the session its caller names, and the cause the node the follow
+	// answered. A follow planned in a write's read phase (asks.PlannedFollow) queues the same
+	// statements on that write's batch.
+	"asks/followers.go#queueFollow":            "the ask and the session its caller names",
+	"asks/followers.go#queueActorFollowerNode": "the session its caller's follow names, the write's own actor",
+	"asks/followers.go#queueFollowedBy":        "the followed_by its caller built from the follower row its follow marked",
+	"api/server.go#appendCausingEvent":         "the event its caller appends and the facts its caller's write stated before it",
+	"api/asks.go#openAsk":                      "the ask the create request opens and the event it appended after the follow",
 	// A renewed approval request follows its ask for the requester and moves the node that
 	// follow made onto the last event the renewal appended, or leaves it at the sentinel when
 	// the renewal appended none.
@@ -723,14 +726,14 @@ var projectedWrite = regexp.MustCompile(`(?is)\b(insert into|update|delete from)
 
 // storeWriterCall matches one use of the store's writer from outside its package, called or
 // passed on as a value: a pass that writes the store through graphstore holds no statement of its
-// own, and a scan of SQL alone would never see it. asks.Follow picks graphstore.WriteArms or
-// graphstore.WriteArmsUncaused by its cause and then calls what it picked, so a scan for calls
-// alone would read it as no writer, where graphstore's TestEveryStoreWriteCallSiteIsListed reads
-// the same use as one. The names are graphstoretest.WriteFunctions, the one list of every function
-// a write of the store from outside graphstore goes through, which that test and api's scan of
-// the projected tables' writers read too, so a writer the store gains is scanned here with no
-// second list to keep: QueueSessionRecorded writes a session's node through arms of its own, and a
-// pass that wrote the store through it alone would otherwise be read as no writer at all.
+// own, and a scan of SQL alone would never see it. It matches the name whether or not a call
+// follows it, so a pass that hands one of them on as a value, to call it later, is read as a
+// writer, as graphstore's TestEveryStoreWriteCallSiteIsListed reads the same use as one. The names
+// are graphstoretest.WriteFunctions, the one list of every function a write of the store from
+// outside graphstore goes through, which that test and api's scan of the projected tables' writers
+// read too, so a writer the store gains is scanned here with no second list to keep:
+// QueueSessionRecorded writes a session's node through arms of its own, and a pass that wrote the
+// store through it alone would otherwise be read as no writer at all.
 var storeWriterCall = regexp.MustCompile(`\bgraphstore\.(` + strings.Join(graphstoretest.WriteFunctions(), "|") + `)\b`)
 
 // projectionRead matches one read of either side of a projection: a projected table or the

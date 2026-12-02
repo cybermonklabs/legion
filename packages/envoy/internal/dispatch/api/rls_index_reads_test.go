@@ -855,7 +855,7 @@ var indexDisposition = map[string]indexUse{
 	// index: the partial index's predicate is the probe's own test word for word, which the planner
 	// proves under row security as it does for the owner, and the probe's index condition (kind,
 	// dead and model) is leakproof, so the request role keeps both indexes as the statement stands,
-	// the policy a filter of the one entry each probe reads (measured in this pod as for the owner).
+	// the policy a filter of the one entry each probe reads.
 	"embeddings_window_embedded_since": {group: "H", readers: []indexReader{
 		{at: "embedqueue/coverage.go var coverageReadStatement, the oldest embedded window of another model", form: indexFormKept,
 			explain: groupHCoverageProbe(`model = $1 and (`+groupHWindowEmbedded+`)`, groupHModel)},
@@ -879,12 +879,12 @@ var indexDisposition = map[string]indexUse{
 	"doc_ask_block_authors_block":    {group: "H", systemOnly: "read and written by the docs package (docs/ask_authors.go) on the system store"},
 	"block_refs_naming_no_node":      {group: "H", systemOnly: "read by the graph census's backfill (graphcensus/backfill_block_refs.go), a background job on the system store"},
 	"document_blocks_naming_no_node": {group: "H", systemOnly: "read by the graph census's backfill and the docs package's block index roll, on the system store"},
-	// The tables of GitHub's reads of a pull request (main's #6482, 20261130131123 to
-	// 20261130131134): no statement of the request packages names pull_request_reads_owed or
-	// pull_request_texts, so no request read keys an index of either.
+	// The tables of GitHub's reads of a pull request (20261130131123 to 20261130131134): no
+	// statement of the request packages names pull_request_reads_owed or pull_request_texts, so no
+	// request read keys an index of either.
 	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
-	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts: main's #6482 made the table and this index for a reader no release holds yet"},
-	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts: main's #6482 made the table and this index for a reader no release holds yet"},
+	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
+	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -971,10 +971,10 @@ const (
 	groupARows = 2000
 	// groupAEvents is how many events groupAEventRows writes: on groupARows of them the planner
 	// reads the window's events of a person through events_person_words_with_declines, by time
-	// alone, and keeps the session's (measured in this pod: that btree read cost 24 and the read
-	// of events_person_words_destinations 34 at 2,000 events; at 10,000, 113 against 34), the plan
-	// sessionanswers' comment names for a window that holds few of a person's events, not the
-	// plan of production's window.
+	// alone, and keeps the session's, the plan sessionanswers' comment names for a window that
+	// holds few of a person's events, not the plan of production's window. The price of that read
+	// by time grows with the events and that of a read of events_person_words_destinations does
+	// not, so the first is the cheaper at groupARows events and the second at groupAEvents.
 	groupAEvents = 10000
 	// groupAFewEvents is the events of a window that holds few of a person's events, which the
 	// planner reads through events_person_words_with_declines by time alone.
@@ -1147,16 +1147,12 @@ var (
 	// while the index has grown less than 4 times since they were written. The subtests before this
 	// one write events in rolled-back transactions, many of them of few keys (no destinations, one
 	// created_at a transaction), and an autovacuum of events after them records an index of many
-	// data pages and few entries: measured in this pod, 100,000 rolled-back ask.answered events of a
-	// person with no destinations, then a vacuum, record 43 pages, 39 of them data pages, and 4
-	// entries. groupAEventRows grows that index less than 4 times, so the planner trusts it, prices
-	// the window's range on created_at (a partial match of btree_gin, which it counts as 100
-	// entries) as a read of every data page, and plans the bodies of dispatch_person_words_to and
-	// dispatch_person_words_to_at_cut through events_person_words_with_declines (CI's job
-	// 142428047794 at 01dfa360: an Index Scan of cost 126.95; measured on that state in this pod,
-	// an Index Scan of cost 100.63 against a read through this index of 38.21 once built here). A
-	// build indexes the live rows alone, here the fixture's, since the earlier subtests' rows
-	// rolled back, and writes their statistics.
+	// data pages and few entries. groupAEventRows grows that index less than 4 times, so the
+	// planner trusts it, prices the window's range on created_at (a partial match of btree_gin,
+	// which it counts as 100 entries) as a read of every data page, and plans the bodies of
+	// dispatch_person_words_to and dispatch_person_words_to_at_cut through
+	// events_person_words_with_declines. A build indexes the live rows alone, here the fixture's,
+	// since the earlier subtests' rows rolled back, and writes their statistics.
 	groupAEventsIndexesBuilt = `reindex table events`
 	// groupAEventsAnalyzed reads the events table's statistics again after groupAEventRows, inside
 	// the EXPLAIN's own transaction, so the planner weighs the table's rows and columns on the

@@ -443,8 +443,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"user_threads_login":                        invoker,
 	"user_threads_message":                      invoker,
 
-	// GitHub's reads of a pull request (main's #6482, 20261130131122 to 20261130131134), each run
-	// as its invoker.
+	// GitHub's reads of a pull request (20261130131122 to 20261130131134), each run as its
+	// invoker.
 	//
 	// attribution_database_refusal reads pg_database alone (the migration's guard and its census
 	// call it), attribution_keys is a function of its arguments alone, and attribution_reading
@@ -468,11 +468,11 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"pull_request_heads_older_read":   invoker,
 	"pull_request_heads_unread_write": invoker,
 
-	// The live-socket retirement trigger on server_processes deletes (main's #6421,
-	// 20261130115613): only processes.Registration.Deregister (on its own one-connection pool
-	// opened from the system pool's configuration, processes.Register refuses a request pool) and
-	// processes.RunPrune (on the system pool) delete server_processes rows, so dispatch_app never
-	// fires it. Both server_processes and dashboard_builds are RowSecurityNone machinery.
+	// The live-socket retirement trigger on server_processes deletes (20261130115613): only
+	// processes.Registration.Deregister (on its own one-connection pool opened from the system
+	// pool's configuration, processes.Register refuses a request pool) and processes.RunPrune (on
+	// the system pool) delete server_processes rows, so dispatch_app never fires it. Both
+	// server_processes and dashboard_builds are RowSecurityNone machinery.
 	"dashboard_builds_last_live": invoker,
 }
 

@@ -566,9 +566,9 @@ var searchBoundSetting = store.StatementTimeoutSetting(15 * time.Second)
 // statement is a begin (`begin`, `begin ...`, `begin;`, `start transaction`) opens a transaction,
 // whatever follows it in the same text: the request store sends its begin and the viewer's
 // settings as one text (store/viewer.go beginWith, "begin; select set_config('role', ..."), and
-// none of the settings checked here is in it. The message for a transaction that did not apply
-// them names the `set local` statements it did run between its begin and the statement, oldest
-// first, so that a statement holding another bound shows itself.
+// none of the settings is in it. The message for a transaction that did not apply them names the
+// `set local` statements it did run between its begin and the statement, oldest first, so that a
+// statement holding another bound shows itself.
 //
 // apart is how the code under test sent the settings. With apart false they must all be in one
 // `set local` statement, separated by "; ", as beginSearchScan sends its settings at the present

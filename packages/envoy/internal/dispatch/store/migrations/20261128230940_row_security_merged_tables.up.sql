@@ -12,7 +12,7 @@
 -- (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284). main's
 -- search_coverage_counts, search_coverage_deltas and search_coverage_filled, and
 -- search_coverage_project_filled, the fill's one row with no project, have no policy: the request
--- role holds no privilege on main's three (20261201042917_dispatch_app_role revokes them).
+-- role holds no privilege on main's three (20261201231703_dispatch_app_role revokes them).
 --
 -- Each table below gets row security, not forced, and one policy named viewer, for all commands
 -- and to public, whose USING and WITH CHECK are the same three arms: the statement does not run as

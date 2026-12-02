@@ -23,20 +23,23 @@ func StoreWriteCallSites() map[string]string { return maps.Clone(storeWriteCallS
 // no test of, so each fails graphstore's TestEveryStoreWriteCallSiteIsListed until it is put right.
 var storeWriteCallSites = map[string]string{
 	// The follow of an ask, which records the following session's node in the caller's
-	// transaction or write phase, and each site that moves that node onto the event it appends
-	// after the follow, and appends the node's base attributes under it, through QueueCaused:
-	// the follower route (appendCausingEvent), an ask's create, an approval request renewed,
-	// and a settlement's asks, each stated right after its ask.opened (appendEvents). asks'
+	// transaction or write phase - spliced into the follower insert, or for a session that follows
+	// as its write's own actor in a statement of its own before it, as the owner
+	// (queueActorFollowerNode) - and its followed_by where the caller's event is in hand
+	// (queueFollowedBy), and each site that moves that node onto the event it appends after the
+	// follow, and appends the node's base attributes under it, through QueueCaused: the follower
+	// route (appendCausingEvent), an ask's create, an approval request renewed, and a settlement's
+	// asks, each stated right after its ask.opened (appendEvents). asks'
 	// TestAFollowTakesTheStoreLockOrder proves both steps on the follow alone, and each caller's
 	// test proves them inside its caller. The comment path and a delivery's reply give the follow
 	// their own event instead, which it states in its own statement.
-	"asks/followers.go#Follow":         "asks#TestAFollowTakesTheStoreLockOrder",
-	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
-	"asks/followers.go#Queue":          "asks#TestAFollowTakesTheStoreLockOrder",
-	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	"asks/followers.go#queueFollow":            "asks#TestAFollowTakesTheStoreLockOrder",
+	"asks/followers.go#queueActorFollowerNode": "asks#TestAFollowTakesTheStoreLockOrder",
+	"asks/followers.go#queueFollowedBy":        "asks#TestAFollowTakesTheStoreLockOrder",
+	"api/server.go#appendCausingEvent":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#openAsk":                      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/reviews.go#renewApprovalAsk":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"docs/settlement.go#appendEvents":          "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's

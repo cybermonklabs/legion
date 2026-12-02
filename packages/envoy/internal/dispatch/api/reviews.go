@@ -135,9 +135,11 @@ const openApprovalAsksHead = `
 // (plan D6's form F3): under row security no index serves `?|`, which is not leakproof, so the
 // function reads asks_open_approval_documents as its owner (the path docs.ApprovalDocumentsJSONPath
 // names, which the index is built on), applies asks' policy itself and answers the requests' ids,
-// by which the statement reads each ask under row security. A request is open as the Inbox picks
-// an ask (askOpenOf): the row's state keeps the read on the indexes of open asks, and the node's
-// decides. It is a var, not a const, because askOpenOf builds its read of the ask's node from
+// by which the statement reads each ask under row security. dispatch_open_approval_asks keeps the
+// read on the index of open approval requests: it reads asks_open_approval_documents as the owner,
+// testing kind = 'approval' and state = 'open'. A request is open as the Inbox picks an ask
+// (askOpenOf), whose a.state = 'open' repeats that function's own test; the node's state decides.
+// It is a var, not a const, because askOpenOf builds its read of the ask's node from
 // graphstore.CurrentTupleRead.
 var openApprovalAsksStatement = openApprovalAsksHead + `a.approval -> 'documents') document
 		where a.id in (select found.id from dispatch_open_approval_asks($1::text[]) found)
@@ -1007,7 +1009,8 @@ func (s *server) openApprovalAsk(
 	// The request's node goes in before its row, in the project of the document it is asked on,
 	// which the issue that owns the request is in too (an issue's document carries its issue's
 	// project), with the document a request on no issue belongs to and who requested it
-	// (graphstore.AskFacts); its write is queued before the row's insert, which names the node,
+	// (graphstore.AskFacts), the requester's node and facts written as the owner
+	// (graphstore.PlanAuthored); its write is queued before the row's insert, which names the node,
 	// and what it states waits for the ask.opened event below. The document is read already, so
 	// its project costs no round trip of its own.
 	project, parties := graphstore.SessionScope(artifact.Project, deref(artifact.SessionID))
@@ -1016,7 +1019,7 @@ func (s *server) openApprovalAsk(
 		return nil, nil, err
 	}
 	nodes, facts, marked := graphstore.AskFacts(ask.ID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
-	askNode := graphstore.PlanUncaused(nodes, facts)
+	askNode := graphstore.PlanAuthored(nodes, facts, actor)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
 		return nil
