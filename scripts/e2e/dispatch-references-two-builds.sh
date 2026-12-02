@@ -3,46 +3,55 @@
 # build answers, for every reader and every route form, while both builds serve one PostgreSQL.
 # Two real `envoy-dispatch` binaries run against one PostgreSQL — the one built from the commit
 # `--base-commit` names (for this issue, the branch's merge base with `main`), and the one built
-# from this checkout — the way a rolling release serves both at once.
+# from this checkout — the way a rolling release serves both at once. It runs in one of two
+# modes: the fixture mode, on a database it empties and seeds, and the sample mode, on a copy of a
+# deployment's database and the issues a file names.
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/dispatch-references-two-builds.sh --base-commit <rev>
+#     bash scripts/e2e/dispatch-references-two-builds.sh --base-commit <rev> [--sample FILE]
 #
-# DATABASE_URL is required and must name a loopback host: the run empties its `public` schema and
-# keeps the extensions it holds, so the base build migrates it from empty and this build migrates
-# it forward, as a deployment's upgrade does. The database must already hold the `vector`
-# extension, which Dispatch's migrations require. --base-commit is required and names the commit the
-# base build is built from; its tree is taken with `git archive` into the run's own work directory,
-# so the checkout is never touched. The ports are REFERENCES_TWO_BUILDS_BASE_PORT (19091),
+# DATABASE_URL is required and must name a loopback host, and the database must already hold the
+# `vector` extension, which Dispatch's migrations require. --base-commit is required and names the
+# commit the base build is built from; its tree is taken with `git archive` into the run's own work
+# directory, so the checkout is never touched. --sample FILE (or --sample=FILE) switches to the
+# sample mode. The ports are REFERENCES_TWO_BUILDS_BASE_PORT (19091),
 # REFERENCES_TWO_BUILDS_HEAD_PORT (19092) and REFERENCES_TWO_BUILDS_ENVOY_PORT (19093), each
 # refused when something already answers on it, so this proof holds no port in common with
 # dispatch-two-builds.sh (19071-19073) or dispatch-search-two-builds.sh (19081-19083). Running
-# them at once still takes a database each: each resets its own DATABASE_URL's `public` schema.
+# them at once still takes a database each: each writes its own DATABASE_URL.
 # The work directory, under TMPDIR, holds the base tree, both binaries and every process's log:
 # removed when the run passes, kept and printed when it fails.
 #
 # This script shares scripts/e2e/lib/two-builds.sh with dispatch-two-builds.sh and
-# dispatch-search-two-builds.sh, and takes --base-commit alone (lib/two-builds.sh's argument
-# parser refuses any other flag, so --sample is left out).
+# dispatch-search-two-builds.sh. It reads --sample itself and hands every other argument to
+# lib/two-builds.sh's argument parser, which takes --base-commit alone.
 #
-# The fixture is written through the base build's API before this build starts: two projects, PUB
-# (public) and PRIV (private, with its owner, access list and limited members written by SQL where
-# no route writes them, matching api/references_base_answers_test.go), issues with documents
-# (multiple blocks, mentions of other issues' documents and blocks, a typed pointer whose target
-# is listed and one whose target is retyped so it is not, and blocks removed by a later version),
-# comments, messages and asks that link in both directions, and a comment and a document block
-# reserved for their author (`graph_nodes.visibility = 'author'` by SQL).
-#
-# Readers authenticated through the shared harness identity (`two_builds_identity`):
+# Readers authenticated through the shared harness identity (`two_builds_identity`), in both modes,
+# where PRIV is the private project (in the sample mode, the one the run makes private):
 #   - alice@example.com       signed-in person; author of the writes and reserved nodes, PRIV owner
 #   - bob@example.com         signed-in full member, not on PRIV's access list
 #   - carol@example.com       signed-in full member, listed on PRIV's access list
 #   - erin@example.com        signed-in limited member, listed on PRIV's access list
 #   - frank@example.com       signed-in limited member, listed on no project
 #   - shared-bearer           agent bearer token (`DISPATCH_AGENT_TOKEN`), proves no reader/author
+# For every reader and every form read, both builds' HTTP status and raw response bytes are
+# compared byte for byte (no field is dropped and no JSON key-order normalisation is needed unless
+# noted), and a failure names the stage, the reader, the route and the form (which names the issue
+# or node read) and prints the first differing lines. An issue's references read that reaches its
+# 2s bound answers 503 REFERENCES_TIMEOUT, which asks the caller to come back later and is no
+# answer: the build that answered it is asked again, up to four more times, before the answers are
+# compared, and the stage's note counts those asks.
 #
-# For every reader, both builds' HTTP status and raw response bytes are compared byte for byte
-# (no field is dropped and no JSON key-order normalisation is needed unless noted) for:
+# The fixture mode (no --sample). The run empties the database's `public` schema and keeps the
+# extensions it holds, so the base build migrates it from empty and this build migrates it forward,
+# as a deployment's upgrade does. The fixture is written through the base build's API before this
+# build starts: two projects, PUB (public) and PRIV (private, with its owner, access list and
+# limited members written by SQL where no route writes them, matching
+# api/references_base_answers_test.go), issues with documents (multiple blocks, mentions of other
+# issues' documents and blocks, a typed pointer whose target is listed and one whose target is
+# retyped so it is not, and blocks removed by a later version), comments, messages and asks that
+# link in both directions, and a comment and a document block reserved for their author
+# (`graph_nodes.visibility = 'author'` by SQL). The forms compared:
 #   - GET /api/v1/issues/{key}/references (versions absent, and versions=latest)
 #   - GET /api/v2/issues/{key}/references (relation=links, linked_from, members)
 #   - GET /api/v1/references and GET /api/v2/references with to= and from= for every node kind of
@@ -65,6 +74,45 @@
 # `(true or ` + param + `::jsonb is null)` makes this build show a node reserved for another author
 # to readers who may not see it, so the run fails naming that reader, the route, the form and the
 # first differing lines.
+#
+# The sample mode (--sample FILE), which check c-same-answers of INFRA-7284 runs on a restored
+# production-size copy. FILE holds issue keys, one a line (blank lines and lines starting with #
+# left out); the caller chooses them (for c-same-answers, the 20 issues with the most links first,
+# then 200 at random). DATABASE_URL names a copy that already holds Dispatch's data, migrated by a
+# build at or before the base commit: the run neither empties its schema nor writes the fixture,
+# and refuses a missing, unreadable or empty FILE, a database whose `issues` table is missing or
+# empty, and the first key of FILE that names no issue of it, before anything starts. The base
+# build gets 10 minutes to start on the copy, this build, which migrates it forward, 30, and each
+# call 120 seconds. On the base build, before this build starts, the run signs the six readers in,
+# makes the project of the copy that holds the most sampled issues private with the fixture's SQL
+# for PRIV (and names it in a note), writes as alice@example.com an issue on it holding a comment
+# and a document that cite nothing, which the planted links below are written in, and lists the
+# planted links' author, other-author@example.com, on each private project that holds that issue
+# or an issue the links point at, so that the author reads them as PUB-1 and PUB-2 are read in the
+# fixture; other-author@example.com is none of the compared readers. Every other project stays as
+# the copy holds it. For each sampled issue the forms compared are:
+#   - GET /api/v1/issues/{key}/references (versions absent)
+#   - GET /api/v2/issues/{key}/references (relation=links, linked_from)
+#   - GET /api/v1/references and GET /api/v2/references with to= and from= the issue
+#     (dispatch://<key>, as the fixture's issue nodes are read)
+#
+# Stages, in order:
+#   1. initial           compare both builds for every sampled issue and assert non-vacuity:
+#                        alice@example.com reads edges of GET /api/v1/references.
+#   2. planted-reserved  plant links from the four reserved nodes of the fixture's stage 2 into the
+#                        first issue of FILE and into its 21st (its last when it holds fewer),
+#                        verify their author sees four more edges into each on both builds, and
+#                        assert every reader's answers for every sampled issue equal its answers
+#                        without the links on both builds and both builds agree.
+#
+# Negative control: replacing `refs/visibility.go`'s `visibleWhere` body with
+# `(true or ` + param + `::jsonb is null)`, as in the fixture mode, makes this build count the
+# planted block's link for its document, so the run fails at planted-reserved naming the reader,
+# the route, the form and the issue. Replacing only `refs/graph.go`'s `readEdgeRows` predicate over
+# an inbound edge's citer (its `VisibleEnd` call) with that expression leaves the run passing,
+# since each node loader holds a reserved node back itself; and replacing it with a bare `true`
+# leaves the read's credential argument unused, which pgx refuses ("expected 1 arguments, got 2"),
+# so every inbound read of an issue answers 500 and the run fails at initial-comparison.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -88,14 +136,52 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/two-builds.sh
 . "$root/scripts/e2e/lib/two-builds.sh"
 
+# --sample FILE is this proof's own flag: it is taken out of the arguments here, since
+# lib/two-builds.sh's parser refuses every flag but --base-commit.
+sample_file=''
+setup_args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sample)
+      [ $# -ge 2 ] || fail "--sample takes the file of the issue keys to compare"
+      sample_file=$2
+      shift 2
+      [ -n "$sample_file" ] || fail "--sample takes the file of the issue keys to compare"
+      ;;
+    --sample=*)
+      sample_file=${1#--sample=}
+      shift
+      [ -n "$sample_file" ] || fail "--sample takes the file of the issue keys to compare"
+      ;;
+    *)
+      setup_args+=("$1")
+      shift
+      ;;
+  esac
+done
+
 # This proof's own ports. two_builds_setup reads this script's --base-commit and DATABASE_URL
 # before it drops every DISPATCH_*, ENVOY_*, NATS_*, PGHOSTADDR, PGSERVICE and PGSERVICEFILE the
 # shell inherited, and arms the teardown, whose last line carries the label given here.
 base_port=${REFERENCES_TWO_BUILDS_BASE_PORT:-19091}
 head_port=${REFERENCES_TWO_BUILDS_HEAD_PORT:-19092}
 envoy_port=${REFERENCES_TWO_BUILDS_ENVOY_PORT:-19093}
-call_seconds=30
-two_builds_setup 'dispatch references two builds e2e' "$@"
+# How long one call waits and how long each build may take to start. A large copy's reads are
+# slow, and this build's migration of a production-size copy at its start can take minutes.
+# private_project is the private project's key, which the readers' names carry; the sample mode
+# chooses it.
+if [ -n "$sample_file" ]; then
+  call_seconds=120
+  base_start_seconds=600
+  head_start_seconds=1800
+  private_project=''
+else
+  call_seconds=30
+  base_start_seconds=120
+  head_start_seconds=120
+  private_project=PRIV
+fi
+two_builds_setup 'dispatch references two builds e2e' "${setup_args[@]}"
 
 # This proof's own prerequisite check, run after two_builds_prerequisites' shared checks.
 references_prerequisites() {
@@ -103,6 +189,7 @@ references_prerequisites() {
   for tool in jq; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
+  [ -z "$sample_file" ] || sample_prerequisites
 }
 
 # sql_exec STATEMENT runs one SQL statement against $database_url, failing on error.
@@ -116,12 +203,63 @@ sql_value() {
   psql "$database_url" -X -q -v ON_ERROR_STOP=1 -tAc "$1" || fail "SQL query failed: $1"
 }
 
+# read_sample reads the file --sample names into sample_keys, one issue key a line, leaving out
+# blank lines and lines starting with #, and refuses a file that is missing, cannot be read or
+# holds no key, and a line that is no issue key. sample_array is the keys as a SQL array literal,
+# which the key's pattern keeps free of quotes and commas.
+read_sample() {
+  local line
+  [ -e "$sample_file" ] || fail "the --sample file $sample_file does not exist"
+  if [ -d "$sample_file" ] || [ ! -r "$sample_file" ]; then
+    fail "the --sample file $sample_file cannot be read"
+  fi
+  sample_keys=()
+  while IFS=$' \t\r' read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '' | '#'*) continue ;;
+    esac
+    [[ "$line" =~ ^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$ ]] ||
+      fail "the --sample file $sample_file holds '$line', which is no issue key"
+    sample_keys+=("$line")
+  done <"$sample_file"
+  [ "${#sample_keys[@]}" -gt 0 ] || fail "the --sample file $sample_file holds no issue key"
+  sample_array="{$(
+    IFS=,
+    printf '%s' "${sample_keys[*]}"
+  )}"
+  note "sample: ${#sample_keys[@]} issue keys from $sample_file"
+}
+
+# sample_prerequisites refuses a database that holds no issue, and the first key of the --sample
+# file that names no issue of the database.
+sample_prerequisites() {
+  local missing
+  [ "$(sql_value "select to_regclass('public.issues') is not null")" = t ] ||
+    fail "DATABASE_URL names a database with no issues table: the sample mode reads a copy that already holds Dispatch's data"
+  [ "$(sql_value "select exists (select 1 from issues)")" = t ] ||
+    fail "DATABASE_URL names a database whose issues table is empty: the sample mode reads a copy that already holds Dispatch's data"
+  missing=$(sql_value "select s.key from unnest('$sample_array'::text[]) with ordinality as s (key, n) where not exists (select 1 from issues i where i.key = s.key) order by s.n limit 1")
+  [ -z "$missing" ] || fail "the --sample file $sample_file names $missing, which is no issue of the database"
+}
+
 # sign_in_as NAME EMAIL signs EMAIL in on $target_url and keeps their cookie jar at
 # $work/cookies-NAME, so multiple signed-in readers can read against either build at once.
 sign_in_as() {
   local name=$1 email=$2
   sign_in "$email" || fail "could not sign $email in on $target_url"
   cp "$work/person-cookies" "$work/cookies-$name"
+}
+
+# sign_in_readers signs the five compared people and other-author@example.com, the author of the
+# planted links, in on $target_url, and names the readers in a note.
+sign_in_readers() {
+  sign_in_as alice alice@example.com
+  sign_in_as bob bob@example.com
+  sign_in_as carol carol@example.com
+  sign_in_as erin erin@example.com
+  sign_in_as frank frank@example.com
+  sign_in_as other-author other-author@example.com
+  note "readers: alice@example.com (author, $private_project owner); bob@example.com (full member, not on $private_project); carol@example.com (full member, listed on $private_project); erin@example.com (limited member, listed on $private_project); frank@example.com (limited member, unlisted); shared-bearer (agent token, no reader)"
 }
 
 # call_jar JAR METHOD PATH [BODY] sends one request using cookie jar JAR against $target_url.
@@ -148,17 +286,39 @@ call_jar() {
 # call_alice METHOD PATH [BODY] writes or reads as alice@example.com on $target_url.
 call_alice() { call_jar "$work/cookies-alice" "$@"; }
 
-# reserve_node KIND ID SUPERTAG LOGIN marks a node author-only in graph_nodes, matching
+# reserve_node KIND ID SUPERTAG LOGIN [PROJECT] marks a node author-only in graph_nodes, matching
 # baseAnswerFixture.reserve in packages/envoy/internal/dispatch/api/references_base_answers_test.go.
+# PROJECT, given for a node this run writes the row of, is the project its row names: the graph
+# census's backfill writes the node of a document whose row names none (graphcensus,
+# backfillObjectNodes) at the visibility of its project, which would undo the reservation.
 reserve_node() {
-  local kind=$1 id=$2 supertag=$3 login=$4
+  local kind=$1 id=$2 supertag=$3 login=$4 project=${5:-}
   psql "$database_url" -X -q -v ON_ERROR_STOP=1 \
-    -v kind="$kind" -v id="$id" -v supertag="$supertag" -v login="$login" <<'SQL' >/dev/null ||
-insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-values (:'kind', :'id', :'supertag', 'author', 'live', now(), jsonb_build_object('kind', 'user', 'id', (:'login')::text), 0)
-on conflict (kind, id) do update set visibility = excluded.visibility, made_by = excluded.made_by;
+    -v kind="$kind" -v id="$id" -v supertag="$supertag" -v login="$login" -v project="$project" <<'SQL' >/dev/null ||
+insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+values (:'kind', :'id', :'supertag', 'author', 'live', now(), jsonb_build_object('kind', 'user', 'id', (:'login')::text), 0, nullif(:'project', ''))
+on conflict (kind, id) do update set visibility = excluded.visibility, made_by = excluded.made_by,
+  project_key = coalesce(graph_nodes.project_key, excluded.project_key);
 SQL
     fail "could not reserve $kind $id for $login"
+}
+
+# grant_private_access PROJECT makes PROJECT private and owned by alice@example.com, lists
+# carol@example.com and erin@example.com on its access list and makes erin@example.com and
+# frank@example.com limited members, by SQL where no route writes them, matching
+# baseAnswerFixture.grantAccess in packages/envoy/internal/dispatch/api/references_base_answers_test.go.
+grant_private_access() {
+  local project=$1
+  sql_exec "
+  update projects set owner = 'alice@example.com', visibility = 'private' where key = '$project';
+  insert into project_access (project_key, principal_kind, principal, added_by)
+  values
+    ('$project', 'person', 'carol@example.com', '{\"kind\":\"user\",\"id\":\"alice@example.com\"}'::jsonb),
+    ('$project', 'person', 'erin@example.com', '{\"kind\":\"user\",\"id\":\"alice@example.com\"}'::jsonb)
+  on conflict do nothing;
+  update people set member_kind = 'restricted'
+  where email in ('erin@example.com', 'frank@example.com');
+"
 }
 
 # find_block_id ARTIFACT_ID SUBSTRING finds the block id of ARTIFACT_ID whose current markdown slice
@@ -203,6 +363,76 @@ count_incoming_edges() {
   rm -f "$out"
 }
 
+# plant_reserved_links HOLDER_ISSUE DOCUMENT_ID COMMENT_ID TARGET... plants, by SQL, a link into
+# each issue TARGET from each of four nodes reserved for other-author@example.com: a comment and a
+# document written on HOLDER_ISSUE, a block of the document DOCUMENT_ID and a block of the comment
+# COMMENT_ID, all stamped at max(events.id) so since/after reads see them too. Its control reads
+# the edges other-author@example.com sees into each TARGET on both builds before and after, and
+# fails unless both builds agree before and both show four more after. It leaves the planted rows'
+# names in planted_comment_id, planted_doc_id, planted_doc_ref, planted_block_node and
+# planted_cblock_node.
+plant_reserved_links() {
+  local holder=$1 document_id=$2 comment_id=$3 target through_seq project document_ref base_count head_count want
+  local -A before=()
+  shift 3
+  for target in "$@"; do
+    base_count=$(count_incoming_edges "$base_url" "$work/cookies-other-author" "dispatch://$target")
+    head_count=$(count_incoming_edges "$head_url" "$work/cookies-other-author" "dispatch://$target")
+    [ "$base_count" = "$head_count" ] ||
+      fail "other-author@example.com edge count into $target disagreed before planting: base=$base_count head=$head_count"
+    before[$target]=$base_count
+  done
+
+  through_seq=$(sql_value "select coalesce(max(id), 0) from events")
+  project=$(sql_value "select project_key from issues where key = '$holder'")
+  # The insert of a comment queues it for the reference and block indexes (refs_forms_owed,
+  # refs_grammar_owed and comment_block_state, by trigger), whose pass rewrites a comment's links
+  # from its body, which cites nothing here, and so deletes the planted ones while the stage reads
+  # them. The insert and the settling of those rows are one transaction, so no pass takes it.
+  planted_comment_id=$(sql_value "select gen_random_uuid()::text")
+  sql_exec "
+  insert into comments (id, issue_key, author, body) values ('$planted_comment_id'::uuid, '$holder', '{\"kind\":\"user\",\"id\":\"other-author@example.com\"}'::jsonb, 'A planted reserved comment.');
+  delete from refs_forms_owed where kind = 'comment' and id = '$planted_comment_id'::uuid;
+  delete from refs_grammar_owed where kind = 'comment' and id = '$planted_comment_id'::uuid;
+  update comment_block_state set owed_at = null where comment_id = '$planted_comment_id'::uuid;
+"
+  reserve_node comment "$planted_comment_id" comment other-author@example.com "$project"
+
+  planted_doc_id=$(sql_value "insert into artifacts (issue_key, project_key, slug, name, kind, created_by) select key, project_key, 'planted-hidden', 'planted-hidden', 'doc', '{\"kind\":\"user\",\"id\":\"other-author@example.com\"}'::jsonb from issues where key = '$holder' returning id::text")
+  planted_doc_ref=$(sql_value "select ref_key from artifacts where id = '$planted_doc_id'::uuid")
+  reserve_node artifact "$planted_doc_ref" artifact other-author@example.com "$project"
+  # The graph census writes the node of an issue's document that no live statement of its own
+  # marks (graphcensus' unmarkedDocument) at the visibility of its project, which would undo the
+  # reservation; the planted document gets that statement, a live state under no event, as a
+  # document that no create event recorded carries.
+  sql_exec "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values ('artifact', '$planted_doc_ref', 'state', 'value', 'live', now(), '{\"kind\":\"user\",\"id\":\"other-author@example.com\"}'::jsonb, 0)"
+
+  document_ref=$(sql_value "select ref_key from artifacts where id = '$document_id'::uuid")
+  planted_block_node="$document_ref#planted-hidden"
+  sql_exec "insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at) values ('$document_id'::uuid, 'planted-hidden', '$planted_block_node', 'paragraph', '', 'A planted reserved block.', 1, now())"
+  reserve_node block "$planted_block_node" paragraph other-author@example.com "$project"
+
+  planted_cblock_node="comment/$comment_id#planted-hidden"
+  sql_exec "insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at) values ('$comment_id'::uuid, 'planted-hidden', '$planted_cblock_node', 1000, 'paragraph', 'sha', 'A planted reserved comment block.', now(), 1, now())"
+  reserve_node comment_block "$planted_cblock_node" paragraph other-author@example.com "$project"
+
+  for target in "$@"; do
+    sql_exec "insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('comment', '$planted_comment_id', 'issue', '$target', $through_seq), ('artifact', '$planted_doc_id', 'issue', '$target', $through_seq)"
+    sql_exec "insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq) values ('$document_id'::uuid, 'planted-hidden', '$planted_block_node', 'issue', '$target', 'mentions', 1, $through_seq)"
+    sql_exec "insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind, source_seq) values ('$comment_id'::uuid, 'planted-hidden', '$planted_cblock_node', 'issue', '$target', 'mentions', $through_seq)"
+  done
+
+  # Control: other-author@example.com must see all four planted links into each target on both builds.
+  for target in "$@"; do
+    base_count=$(count_incoming_edges "$base_url" "$work/cookies-other-author" "dispatch://$target")
+    head_count=$(count_incoming_edges "$head_url" "$work/cookies-other-author" "dispatch://$target")
+    want=$((${before[$target]} + 4))
+    [ "$base_count" = "$want" ] && [ "$head_count" = "$want" ] ||
+      fail "non-vacuity control failed: other-author@example.com sees base=$base_count head=$head_count edges into $target, want $want"
+    note "control: other-author@example.com sees $base_count (+4) incoming edges on $target on both builds"
+  done
+}
+
 # Fixture identifiers populated by seed and updated by T2's held mutation.
 handbook_id=''
 pub2_spec_id=''
@@ -223,17 +453,24 @@ question_id=''
 asked_id=''
 t2_reserved_comment_id=''
 
-# compare_all STAGE [MODE] [SNAPSHOT_FILE] compares every reader and every route form between
-# $base_url and $head_url, byte for byte on status and body.
-# MODE is one of:
-#   compare          compare base vs head
-#   initial          compare base vs head, assert non-vacuity, and save snapshot to SNAPSHOT_FILE
-#   check-unchanged  compare base vs head AND assert both equal SNAPSHOT_FILE
-compare_all() {
-  local stage=$1 mode=${2:-compare} snapshot=${3:-} since_seq manifest
+# readers_json prints the six compared readers as compare_all's manifest names them.
+readers_json() {
+  jq -n --arg work "$work" --arg private "$private_project" '[
+    {name: ("alice@example.com (author, " + $private + " owner)"), kind: "cookie", jar: ($work + "/cookies-alice")},
+    {name: ("bob@example.com (full member, not on " + $private + ")"), kind: "cookie", jar: ($work + "/cookies-bob")},
+    {name: ("carol@example.com (full member, listed on " + $private + ")"), kind: "cookie", jar: ($work + "/cookies-carol")},
+    {name: ("erin@example.com (limited member, listed on " + $private + ")"), kind: "cookie", jar: ($work + "/cookies-erin")},
+    {name: "frank@example.com (limited member, unlisted)", kind: "cookie", jar: ($work + "/cookies-frank")},
+    {name: "shared-bearer (agent token, no reader)", kind: "bearer"}
+  ]'
+}
+
+# fixture_manifest STAGE MODE SNAPSHOT_FILE prints compare_all's manifest for the fixture: its
+# issues, its documents and every node of it.
+fixture_manifest() {
+  local stage=$1 mode=$2 snapshot=$3 since_seq
   since_seq=$(sql_value "select coalesce((select min(source_seq) from graph_edges where source_seq is not null), 0)")
 
-  manifest=$(mktemp "$work/manifest.XXXXXX.json")
   jq -n \
     --arg stage "$stage" \
     --arg mode "$mode" \
@@ -260,7 +497,7 @@ compare_all() {
     --arg cited_msg_id "$cited_msg_id" \
     --arg question_id "$question_id" \
     --arg asked_id "$asked_id" \
-    --arg work "$work" \
+    --argjson readers "$(readers_json)" \
     '{
       stage: $stage,
       mode: $mode,
@@ -269,14 +506,7 @@ compare_all() {
       headUrl: $head_url,
       sinceSeq: $since_seq,
       timeoutMs: ($timeout_ms | tonumber),
-      readers: [
-        {name: "alice@example.com (author, PRIV owner)", kind: "cookie", jar: ($work + "/cookies-alice")},
-        {name: "bob@example.com (full member, not on PRIV)", kind: "cookie", jar: ($work + "/cookies-bob")},
-        {name: "carol@example.com (full member, listed on PRIV)", kind: "cookie", jar: ($work + "/cookies-carol")},
-        {name: "erin@example.com (limited member, listed on PRIV)", kind: "cookie", jar: ($work + "/cookies-erin")},
-        {name: "frank@example.com (limited member, unlisted)", kind: "cookie", jar: ($work + "/cookies-frank")},
-        {name: "shared-bearer (agent token, no reader)", kind: "bearer"}
-      ],
+      readers: $readers,
       issues: ["PUB-1", "PUB-2", "PUB-3", "PRIV-1"],
       artifacts: (
         [
@@ -324,7 +554,53 @@ compare_all() {
         + (if $held_id != "" then [{kind: "document", ref: "dispatch://PUB-1/artifact/held-md"}] else [] end)
         + (if $t2_reserved_comment_id != "" then [{kind: "comment", ref: ("dispatch://PUB-1/comment/" + $t2_reserved_comment_id)}] else [] end)
       )
-    }' > "$manifest"
+    }'
+}
+
+# sample_manifest STAGE MODE SNAPSHOT_FILE prints compare_all's manifest for the sample mode: each
+# sampled issue, read as itself and as the node to= and from= name, spelled as the fixture's issue
+# nodes are (dispatch://<key>).
+sample_manifest() {
+  local stage=$1 mode=$2 snapshot=$3
+  jq -n \
+    --arg stage "$stage" \
+    --arg mode "$mode" \
+    --arg snapshot "$snapshot" \
+    --arg base_url "$base_url" \
+    --arg head_url "$head_url" \
+    --arg timeout_ms "$((call_seconds * 1000))" \
+    --argjson readers "$(readers_json)" \
+    --args \
+    '{
+      stage: $stage,
+      mode: $mode,
+      snapshot: $snapshot,
+      sample: true,
+      baseUrl: $base_url,
+      headUrl: $head_url,
+      timeoutMs: ($timeout_ms | tonumber),
+      readers: $readers,
+      issues: $ARGS.positional,
+      artifacts: [],
+      nodes: [$ARGS.positional[] | {kind: "issue", ref: ("dispatch://" + .)}]
+    }' "${sample_keys[@]}"
+}
+
+# compare_all STAGE [MODE] [SNAPSHOT_FILE] compares every reader and every route form between
+# $base_url and $head_url, byte for byte on status and body: the fixture's forms, or in the sample
+# mode each sampled issue's.
+# MODE is one of:
+#   compare          compare base vs head
+#   initial          compare base vs head, assert non-vacuity, and save snapshot to SNAPSHOT_FILE
+#   check-unchanged  compare base vs head AND assert both equal SNAPSHOT_FILE
+compare_all() {
+  local stage=$1 mode=${2:-compare} snapshot=${3:-} manifest
+  manifest=$(mktemp "$work/manifest.XXXXXX.json")
+  if [ -n "$sample_file" ]; then
+    sample_manifest "$stage" "$mode" "$snapshot" >"$manifest"
+  else
+    fixture_manifest "$stage" "$mode" "$snapshot" >"$manifest"
+  fi
 
   # Run all comparisons in one Bun process over loopback HTTP. The agent bearer passes through
   # environment (never argv).
@@ -353,6 +629,10 @@ compare_all() {
         : { Authorization: `Bearer ${agentToken}` },
     }));
 
+    // The sample mode reads, of each sampled issue, the forms check c-same-answers names: the
+    // issue read with versions absent and with relation=links and linked_from, and to= and from=
+    // the issue, bare.
+    const sample = cfg.sample === true;
     const requests = [];
     for (const key of cfg.issues) {
       requests.push({
@@ -360,12 +640,14 @@ compare_all() {
         form: `${key} versions absent`,
         path: `/api/v1/issues/${key}/references`,
       });
-      requests.push({
-        route: "GET /api/v1/issues/{key}/references",
-        form: `${key} versions=latest`,
-        path: `/api/v1/issues/${key}/references?versions=latest`,
-      });
-      for (const rel of ["links", "linked_from", "members"]) {
+      if (!sample) {
+        requests.push({
+          route: "GET /api/v1/issues/{key}/references",
+          form: `${key} versions=latest`,
+          path: `/api/v1/issues/${key}/references?versions=latest`,
+        });
+      }
+      for (const rel of sample ? ["links", "linked_from"] : ["links", "linked_from", "members"]) {
         requests.push({
           route: "GET /api/v2/issues/{key}/references",
           form: `${key} relation=${rel}`,
@@ -383,31 +665,35 @@ compare_all() {
           form: `${dir}=${node.ref} (${node.kind})`,
           path: `/api/v1/references?${dir}=${encRef}`,
         });
-        requests.push({
-          route: "GET /api/v1/references",
-          form: `${dir}=${node.ref} (${node.kind}) kind=mentions`,
-          path: `/api/v1/references?${dir}=${encRef}&kind=mentions`,
-        });
-        requests.push({
-          route: "GET /api/v1/references",
-          form: `${dir}=${node.ref} (${node.kind}) since=${cfg.sinceSeq}`,
-          path: `/api/v1/references?${dir}=${encRef}&since=${encSince}`,
-        });
+        if (!sample) {
+          requests.push({
+            route: "GET /api/v1/references",
+            form: `${dir}=${node.ref} (${node.kind}) kind=mentions`,
+            path: `/api/v1/references?${dir}=${encRef}&kind=mentions`,
+          });
+          requests.push({
+            route: "GET /api/v1/references",
+            form: `${dir}=${node.ref} (${node.kind}) since=${cfg.sinceSeq}`,
+            path: `/api/v1/references?${dir}=${encRef}&since=${encSince}`,
+          });
+        }
         requests.push({
           route: "GET /api/v2/references",
           form: `${dir}=${node.ref} (${node.kind})`,
           path: `/api/v2/references?${dir}=${encRef}`,
         });
-        requests.push({
-          route: "GET /api/v2/references",
-          form: `${dir}=${node.ref} (${node.kind}) kind=mentions`,
-          path: `/api/v2/references?${dir}=${encRef}&kind=mentions`,
-        });
-        requests.push({
-          route: "GET /api/v2/references",
-          form: `${dir}=${node.ref} (${node.kind}) after=${cfg.sinceSeq}`,
-          path: `/api/v2/references?${dir}=${encRef}&after=${encSince}`,
-        });
+        if (!sample) {
+          requests.push({
+            route: "GET /api/v2/references",
+            form: `${dir}=${node.ref} (${node.kind}) kind=mentions`,
+            path: `/api/v2/references?${dir}=${encRef}&kind=mentions`,
+          });
+          requests.push({
+            route: "GET /api/v2/references",
+            form: `${dir}=${node.ref} (${node.kind}) after=${cfg.sinceSeq}`,
+            path: `/api/v2/references?${dir}=${encRef}&after=${encSince}`,
+          });
+        }
       }
     }
 
@@ -461,6 +747,32 @@ compare_all() {
       return { status: res.status, body };
     }
 
+    // A read of an issue references that reaches its time bound (referencesClosureBound in
+    // api/references.go, 2s) answers 503 REFERENCES_TIMEOUT, which tells the caller to ask again
+    // later: the load of the moment decides it, not the rule a build reads by, so it is no answer
+    // to compare. The build that answered it is asked again, up to four more times, a second
+    // longer apart each time, before both answers are compared; a build that keeps timing out
+    // still fails the comparison.
+    let reasked = 0;
+    function timedOut(res) {
+      if (res.status !== 503) return false;
+      try {
+        return JSON.parse(res.body).code === "REFERENCES_TIMEOUT";
+      } catch {
+        return false;
+      }
+    }
+
+    async function fetchAnswer(url, headers) {
+      let res = await fetchOne(url, headers);
+      for (let attempt = 1; attempt <= 4 && timedOut(res); attempt++) {
+        reasked++;
+        await Bun.sleep(attempt * 1000);
+        res = await fetchOne(url, headers);
+      }
+      return res;
+    }
+
     const before = cfg.mode === "check-unchanged"
       ? JSON.parse(readFileSync(cfg.snapshot, "utf8"))
       : null;
@@ -484,8 +796,8 @@ compare_all() {
         if (idx >= work.length) return;
         const { reader, req } = work[idx];
         const [baseRes, headRes] = await Promise.all([
-          fetchOne(cfg.baseUrl + req.path, reader.headers),
-          fetchOne(cfg.headUrl + req.path, reader.headers),
+          fetchAnswer(cfg.baseUrl + req.path, reader.headers),
+          fetchAnswer(cfg.headUrl + req.path, reader.headers),
         ]);
         results[idx] = { baseRes, headRes };
       }
@@ -502,6 +814,14 @@ compare_all() {
       notesOutgoing: 0,
       notesReferencedBy: 0,
     };
+
+    // Non-vacuity in the sample mode: alice reads edges of GET /api/v1/references at all.
+    let aliceEdges = 0;
+    function tallySample(reader, req, res) {
+      if (reader.name.startsWith("alice@example.com") && req.route === "GET /api/v1/references" && res.status === 200) {
+        aliceEdges += (JSON.parse(res.body).edges ?? []).length;
+      }
+    }
 
     for (let i = 0; i < work.length; i++) {
       const { reader, req } = work[i];
@@ -559,7 +879,8 @@ compare_all() {
 
       if (saved !== null) {
         saved[key] = { base: baseRes, head: headRes };
-        if (reader.name.startsWith("alice@example.com")) {
+        if (sample) tallySample(reader, req, headRes);
+        if (!sample && reader.name.startsWith("alice@example.com")) {
           if (req.route === "GET /api/v1/issues/{key}/references" && req.form === "PUB-2 versions absent") {
             const parsed = JSON.parse(headRes.body);
             nonVacuous.pub2Links = (parsed.links ?? []).length;
@@ -575,7 +896,7 @@ compare_all() {
             nonVacuous.notesReferencedBy = (parsed.referenced_by ?? []).length;
           }
         }
-        if (reader.name.startsWith("bob@example.com")) {
+        if (!sample && reader.name.startsWith("bob@example.com")) {
           if (req.route === "GET /api/v1/references" && req.form === "to=dispatch://PUB-2 (issue)") {
             nonVacuous.bobPub2In = (JSON.parse(headRes.body).edges ?? []).length;
           }
@@ -583,7 +904,7 @@ compare_all() {
       }
     }
 
-    if (saved !== null) {
+    if (saved !== null && !sample) {
       if (nonVacuous.pub2Links === 0 || nonVacuous.pub2LinkedFrom === 0 || nonVacuous.pub2Members === 0) {
         console.error(`stage=${cfg.stage}: vacuous PUB-2 closure: ${JSON.stringify(nonVacuous)}`);
         process.exit(1);
@@ -599,12 +920,25 @@ compare_all() {
         );
         process.exit(1);
       }
+    }
+    let sampleNote = "";
+    if (saved !== null && sample) {
+      if (aliceEdges === 0) {
+        console.error(`stage=${cfg.stage}: vacuous sample: alice@example.com reads no edge of any sampled issue`);
+        process.exit(1);
+      }
+      sampleNote = `; alice@example.com reads ${aliceEdges} edges of GET /api/v1/references`;
+    }
+    if (saved !== null) {
       writeFileSync(cfg.snapshot, JSON.stringify(saved));
     }
 
     console.log(
       `${cfg.stage}: ${work.length} comparisons matched byte for byte ` +
-      `(${readers.length} readers x ${requests.length} forms, since/after=${cfg.sinceSeq})`
+      (sample
+        ? `(${readers.length} readers x ${requests.length} forms over ${cfg.issues.length} sampled issues${sampleNote})`
+        : `(${readers.length} readers x ${requests.length} forms, since/after=${cfg.sinceSeq})`) +
+      (reasked > 0 ? `; ${reasked} answers of REFERENCES_TIMEOUT asked again` : "")
     );
   ' 2>&1) || rc=$?
   rm -f "$manifest"
@@ -614,7 +948,73 @@ compare_all() {
   note "$out"
 }
 
+# head_build_stage starts this build beside the base build, migrating the schema forward, and
+# checks that the base build still serves.
+head_build_stage() {
+  begin head-build
+  start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h
+  await_start head "$head_pid" "$head_start_seconds" "this build to answer /healthz" \
+    curl -fsS --max-time 2 "$head_url/healthz"
+  kill -0 "$base_pid" 2>/dev/null || fail "the base build exited when this build migrated the schema"
+  note "this build serves $head_url on the schema it migrated forward, beside the base build"
+  pass
+}
+
+# sample_readers makes the fixture's readers on the copy, through the base build: it chooses the
+# project that holds the most sampled issues (private_project), signs the readers in and makes
+# that project private as the fixture makes PRIV.
+# It then writes, as alice@example.com, an issue on that project (holder_key) holding a comment
+# (holder_comment_id) and a document (holder_doc_id) that cite nothing, which the planted links are
+# written in as the fixture's are in PUB-1, its public_holder comment and notes.md; names the
+# issues they will point at (plant_targets: the first sampled issue, and the 21st, or the last of
+# fewer); and lists their author, other-author@example.com, on each private project that holds the
+# holder or a target, so that the control of the planted-reserved stage reads them as PUB-1 and
+# PUB-2 are read in the fixture. That author is none of the compared readers.
+sample_readers() {
+  local chosen held second keys listed
+  target_url=$base_url
+  chosen=$(sql_value "select i.project_key, count(*) from issues i where i.key = any('$sample_array'::text[]) group by i.project_key order by count(*) desc, i.project_key limit 1")
+  IFS='|' read -r private_project held <<<"$chosen"
+  sign_in_readers
+  grant_private_access "$private_project"
+  note "private project: $private_project, which holds $held of the ${#sample_keys[@]} sampled issues, made private and owned by alice@example.com, with carol@example.com and erin@example.com on its access list"
+
+  holder_key=$(call_alice POST /api/v1/issues \
+    "$(jq -n --arg p "$private_project" '{project:$p,title:"The holder of the planted links",force:true}')" | json_field key) ||
+    fail "the base build refused the planted links' holder issue on $private_project"
+  holder_comment_id=$(call_alice POST "/api/v1/issues/$holder_key/comments" \
+    '{"body":"A public comment that cites nothing."}' | json_field id) ||
+    fail "the base build refused the holder comment on $holder_key"
+  holder_doc_id=$(call_alice POST "/api/v1/issues/$holder_key/artifacts" \
+    '{"name":"holder.md","content":"A document that cites nothing.\n"}' | jq -r '.artifact.id') ||
+    fail "the base build refused holder.md on $holder_key"
+
+  plant_targets=("${sample_keys[0]}")
+  if [ "${#sample_keys[@]}" -ge 21 ]; then
+    second=${sample_keys[20]}
+  else
+    second=${sample_keys[-1]}
+  fi
+  [ "$second" = "${sample_keys[0]}" ] || plant_targets+=("$second")
+  keys=$(
+    IFS=,
+    printf '%s' "$holder_key,${plant_targets[*]}"
+  )
+  listed=$(sql_value "
+    with listed as (
+      insert into project_access (project_key, principal_kind, principal, added_by)
+      select distinct i.project_key, 'person', 'other-author@example.com', '{\"kind\":\"user\",\"id\":\"alice@example.com\"}'::jsonb
+      from issues i join projects p on p.key = i.project_key
+      where i.key = any('{$keys}'::text[]) and p.visibility = 'private'
+      on conflict do nothing
+      returning project_key
+    )
+    select coalesce(string_agg(project_key, ', ' order by project_key), 'none') from listed")
+  note "planted links' holder: $holder_key; they will point at ${plant_targets[*]}; other-author@example.com listed on: $listed"
+}
+
 begin prerequisites
+[ -z "$sample_file" ] || read_sample
 two_builds_prerequisites \
   "--base-commit is required: it names the commit the base build is built from (the branch's merge base with main)" \
   references_prerequisites
@@ -624,9 +1024,12 @@ begin build
 two_builds_build dispatch-references-two-builds
 pass
 
-begin reset-database
-two_builds_reset_database
-pass
+# The sample mode keeps the copy's schema and its data.
+if [ -z "$sample_file" ]; then
+  begin reset-database
+  two_builds_reset_database
+  pass
+fi
 
 begin fake-envoy
 two_builds_fake_envoy
@@ -638,23 +1041,42 @@ begin base-build
 # Hold document settlement at 1h (matching api/references_base_answers_test.go's settle: time.Hour)
 # so no background settlement writes a new version or re-indexes blocks mid-comparison.
 start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h
-await_start base "$base_pid" 120 "the base build to answer /healthz" \
+await_start base "$base_pid" "$base_start_seconds" "the base build to answer /healthz" \
   curl -fsS --max-time 2 "$base_url/healthz"
 note "the base build serves $base_url on the schema it migrated"
 pass
+
+# The sample mode's stages stand in place of the fixture's below, and end its run.
+if [ -n "$sample_file" ]; then
+  begin sample-readers
+  sample_readers
+  pass
+
+  head_build_stage
+
+  begin initial-comparison
+  before_planted="$work/before-planted.json"
+  compare_all "initial sample" initial "$before_planted"
+  pass
+
+  begin planted-reserved
+  # None of the six compared readers may read the nodes the planted links come from.
+  plant_reserved_links "$holder_key" "$holder_doc_id" "$holder_comment_id" "${plant_targets[@]}"
+  compare_all "with planted reserved links" check-unchanged "$before_planted"
+  pass
+
+  kill -0 "$base_pid" 2>/dev/null || fail "the base build exited during the run"
+  kill -0 "$head_pid" 2>/dev/null || fail "this build exited during the run"
+  run_end
+  exit 0
+fi
 
 begin seed
 # Everything in the initial fixture is written through the base build's API (plus the SQL rows
 # for private project access and author-reserved nodes that no route writes).
 target_url=$base_url
 
-sign_in_as alice alice@example.com
-sign_in_as bob bob@example.com
-sign_in_as carol carol@example.com
-sign_in_as erin erin@example.com
-sign_in_as frank frank@example.com
-sign_in_as other-author other-author@example.com
-note "readers: alice@example.com (author, PRIV owner); bob@example.com (full member, not on PRIV); carol@example.com (full member, listed on PRIV); erin@example.com (limited member, listed on PRIV); frank@example.com (limited member, unlisted); shared-bearer (agent token, no reader)"
+sign_in_readers
 
 call_alice POST /api/v1/projects '{"key":"PUB","name":"Public","default_assignee":"alice@example.com"}' >/dev/null ||
   fail "the base build refused project PUB"
@@ -792,31 +1214,15 @@ call_alice PATCH "/api/v1/comments/$thread_id" \
   "$(jq -n --arg b "The first paragraph cites dispatch://$pub1_key." '{body:$b}')" >/dev/null ||
   fail "the base build refused editing thread comment"
 
-# Private project ownership, visibility, access list and limited members by SQL, matching
-# baseAnswerFixture.grantAccess in packages/envoy/internal/dispatch/api/references_base_answers_test.go.
-sql_exec "
-  update projects set owner = 'alice@example.com', visibility = 'private' where key = 'PRIV';
-  insert into project_access (project_key, principal_kind, principal, added_by)
-  values
-    ('PRIV', 'person', 'carol@example.com', '{\"kind\":\"user\",\"id\":\"alice@example.com\"}'::jsonb),
-    ('PRIV', 'person', 'erin@example.com', '{\"kind\":\"user\",\"id\":\"alice@example.com\"}'::jsonb)
-  on conflict do nothing;
-  update people set member_kind = 'restricted'
-  where email in ('erin@example.com', 'frank@example.com');
-"
+# Private project ownership, visibility, access list and limited members by SQL.
+grant_private_access PRIV
 
 pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
 priv1_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PRIV-1/spec'")
 note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 6 documents, comments, messages, asks, typed pointers and 2 author-reserved nodes"
 pass
 
-begin head-build
-start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h
-await_start head "$head_pid" 120 "this build to answer /healthz" \
-  curl -fsS --max-time 2 "$head_url/healthz"
-kill -0 "$base_pid" 2>/dev/null || fail "the base build exited when this build migrated the schema"
-note "this build serves $head_url on the schema it migrated forward, beside the base build"
-pass
+head_build_stage
 
 begin initial-comparison
 before_planted="$work/before-planted.json"
@@ -827,38 +1233,7 @@ begin planted-reserved
 # Plant four links to PUB-2 from nodes reserved for other-author@example.com (comment, document,
 # document block of PUB-1/notes-md, comment block of public_holder), stamped at max(events.id) so
 # since/after reads see them too. None of the six compared readers may read them.
-author_before_base=$(count_incoming_edges "$base_url" "$work/cookies-other-author" "dispatch://PUB-2")
-author_before_head=$(count_incoming_edges "$head_url" "$work/cookies-other-author" "dispatch://PUB-2")
-[ "$author_before_base" = "$author_before_head" ] ||
-  fail "other-author@example.com edge count into PUB-2 disagreed before planting: base=$author_before_base head=$author_before_head"
-
-through_seq=$(sql_value "select coalesce(max(id), 0) from events")
-planted_comment_id=$(sql_value "insert into comments (issue_key, author, body) values ('PUB-1', '{\"kind\":\"user\",\"id\":\"other-author@example.com\"}'::jsonb, 'A planted reserved comment.') returning id::text")
-reserve_node comment "$planted_comment_id" comment other-author@example.com
-sql_exec "insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('comment', '$planted_comment_id', 'issue', 'PUB-2', $through_seq)"
-
-planted_doc_id=$(sql_value "insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values ('PUB-1', 'PUB', 'planted-hidden', 'planted-hidden', 'doc', '{\"kind\":\"user\",\"id\":\"other-author@example.com\"}'::jsonb) returning id::text")
-planted_doc_ref=$(sql_value "select ref_key from artifacts where id = '$planted_doc_id'::uuid")
-reserve_node artifact "$planted_doc_ref" artifact other-author@example.com
-sql_exec "insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('artifact', '$planted_doc_id', 'issue', 'PUB-2', $through_seq)"
-
-planted_block_node="PUB-1/notes-md#planted-hidden"
-sql_exec "insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at) values ('$notes_id'::uuid, 'planted-hidden', '$planted_block_node', 'paragraph', '', 'A planted reserved block.', 1, now())"
-reserve_node block "$planted_block_node" paragraph other-author@example.com
-sql_exec "insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq) values ('$notes_id'::uuid, 'planted-hidden', '$planted_block_node', 'issue', 'PUB-2', 'mentions', 1, $through_seq)"
-
-planted_cblock_node="comment/$public_holder_id#planted-hidden"
-sql_exec "insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at) values ('$public_holder_id'::uuid, 'planted-hidden', '$planted_cblock_node', 1000, 'paragraph', 'sha', 'A planted reserved comment block.', now(), 1, now())"
-reserve_node comment_block "$planted_cblock_node" paragraph other-author@example.com
-sql_exec "insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind, source_seq) values ('$public_holder_id'::uuid, 'planted-hidden', '$planted_cblock_node', 'issue', 'PUB-2', 'mentions', $through_seq)"
-
-# Control: other-author@example.com must see all four planted links on both builds.
-author_after_base=$(count_incoming_edges "$base_url" "$work/cookies-other-author" "dispatch://PUB-2")
-author_after_head=$(count_incoming_edges "$head_url" "$work/cookies-other-author" "dispatch://PUB-2")
-expected_author=$((author_before_base + 4))
-[ "$author_after_base" = "$expected_author" ] && [ "$author_after_head" = "$expected_author" ] ||
-  fail "non-vacuity control failed: other-author@example.com sees base=$author_after_base head=$author_after_head edges into PUB-2, want $expected_author"
-note "control: other-author@example.com sees $author_after_base (+4) incoming edges on PUB-2 on both builds"
+plant_reserved_links "$pub1_key" "$notes_id" "$public_holder_id" "$pub2_key"
 
 compare_all "with planted reserved links" check-unchanged "$before_planted"
 
@@ -875,6 +1250,7 @@ sql_exec "
     or (kind = 'artifact' and id = '$planted_doc_ref')
     or (kind = 'block' and id = '$planted_block_node')
     or (kind = 'comment_block' and id = '$planted_cblock_node');
+  delete from graph_tuples where from_kind = 'artifact' and from_id = '$planted_doc_ref' and kind = 'state' and source_event = 0;
 "
 pass
 

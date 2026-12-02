@@ -354,7 +354,10 @@ Each item below names a script, then what it proves.
   for six readers authenticated through `two_builds_identity` (signed-in author/owner, full and limited members on and off the private project's access list, and the shared agent bearer), both builds' status and raw response bytes are compared across `GET /api/v1/issues/{key}/references` (versions absent and `latest`), `GET /api/v2/issues/{key}/references` (`relation=links`, `linked_from`, `members`), `GET /api/v1/references` and `GET /api/v2/references` (`to=` and `from=` for every node kind, bare, with `kind=mentions`, and with `since=`/`after=`), and `GET /api/v1/artifacts/{id}/references` for every document;
   four links from nodes reserved for another author are then planted into `PUB-2` (verified visible to their author on both builds) and every compared reader's answers must stay unchanged on both builds and equal between them;
   and the base build then writes each row of T2's table (`link-added`, `link-removed`, `block-removed`, `block-restored`, `item-block`, `held`, `listed`, `reserved`, `document-moved`, `deleted`) while this build serves, comparing both builds after each write.
-  Replacing `refs/visibility.go`'s `visibleWhere` predicate with `(true or <param>::jsonb is null)` leaks a reserved node to a reader who may not see it and fails the run naming that reader, which is the negative control
+  Replacing `refs/visibility.go`'s `visibleWhere` predicate with `(true or <param>::jsonb is null)` leaks a reserved node to a reader who may not see it and fails the run naming that reader, which is the negative control.
+  With `--sample FILE` it runs instead on a copy of a deployment's database (for check `c-same-answers` of INFRA-7284, a restored production-size copy), over the issues FILE names, one key a line, and neither empties the schema nor writes the fixture:
+  it makes the project that holds the most sampled issues private, compares both builds for each sampled issue and each reader across the issue's v1 and v2 references reads and `GET /api/v1/references` and `GET /api/v2/references` to and from the issue, then plants the four reserved links into two sampled issues and compares again.
+  The script's header says what it refuses, its bounds, why a 503 `REFERENCES_TIMEOUT` is asked again, and the negative control of each mode.
 
 - `hook-prompt-two-builds.sh`
 
