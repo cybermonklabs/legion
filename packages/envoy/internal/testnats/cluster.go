@@ -305,6 +305,29 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 	return routed, nil
 }
 
+// AwaitInterest waits until every running member of the cluster holds interest in subject in its
+// global account, each member until the end of a wait on a server's own fact (testDeadline): a
+// subscription of one of its own clients, or one another member's route carried to it. A member
+// hears a subscription made through another member only over the one route connection its
+// account's pool index names (nats-server v2.15.1 updateRouteSubscriptionMap,
+// server/route.go:2640-2684), which carries it when the subscription is made, or later, when that
+// connection comes up (sendSubsToRoute, route.go:2430); AwaitReady reads the system account's
+// routes and says nothing of the global account's. Until a member has heard it, a message it
+// publishes on subject reaches no one.
+func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold interest in %s", c.Name(i), subject), func() (string, bool) {
+			srv := server.natsServer()
+			held := srv != nil && srv.GlobalAccount().SubscriptionInterest(subject)
+			return fmt.Sprintf("interest %t", held), held
+		})
+	}
+}
+
 // awaitMeta is AwaitReady's wait for the meta group, until testDeadline (until), read once as it
 // begins, restarting a mute member as AwaitReady says.
 func (c *Cluster) awaitMeta(t testing.TB) {
