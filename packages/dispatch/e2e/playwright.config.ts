@@ -292,6 +292,18 @@ const readersPlaceRows =
 // spec in this directory, so the ignore is what keeps this file to its own two projects.
 const visualSpecs = /visual\.e2e\.ts$/;
 
+// The files `chromium`, `iphone`, `webkit` and `firefox` each leave out, for the reasons given
+// above `chromium` and `webkit`; each project takes a copy of its own.
+const parallelProjectIgnores = [
+  plainHttpSpecs,
+  multiprocessSpecs,
+  clockSpecPattern,
+  busSpecPattern,
+  visualSpecs,
+  stubSpecs,
+  toolSpecPattern,
+];
+
 // Every project that runs as wide as the run's own workers.
 const parallelProjects = [
   // The desktop half of the pair: every row of the suite except the three kinds this project is
@@ -301,29 +313,13 @@ const parallelProjects = [
   // `testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs.
   {
     name: "chromium",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-      toolSpecPattern,
-    ],
+    testIgnore: [...parallelProjectIgnores],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
     name: "iphone",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-      toolSpecPattern,
-    ],
+    testIgnore: [...parallelProjectIgnores],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
   },
@@ -425,15 +421,7 @@ const parallelProjects = [
   // that name it.
   {
     name: "webkit",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-      toolSpecPattern,
-    ],
+    testIgnore: [...parallelProjectIgnores],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
@@ -539,15 +527,7 @@ const parallelProjects = [
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-      toolSpecPattern,
-    ],
+    testIgnore: [...parallelProjectIgnores],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
   },
