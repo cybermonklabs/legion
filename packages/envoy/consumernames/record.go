@@ -125,9 +125,10 @@ type Op struct {
 	// keeps it named for that long after, no longer than its own Config.CreateBound
 	// (Record.Abandoned, Names.abandonCandidate).
 	CreateWithin time.Duration `json:"create_within,omitempty"`
-	// Native is the native policy the candidate's create keeps, for a native first create, whose
-	// Record.Start is then the numeric boundary recovery creates at instead, or 0 where the first
-	// create read no stream (Config.NativeFirstCreate): a retry then keeps the native policy too.
+	// Native is the native policy the candidate's create keeps, for a native first create or a
+	// missing current of Config.NativeMissingCurrent, whose Record.Start is then the numeric
+	// boundary recovery creates at instead, or 0 where the first create read no stream
+	// (Config.NativeFirstCreate): a retry then keeps the native policy too.
 	Native Native `json:"native,omitempty"`
 	// ReservedAt is when the operation was reserved, on the reserving process's clock.
 	ReservedAt time.Time `json:"reserved_at"`

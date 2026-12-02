@@ -112,6 +112,13 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		// turn it into a create by start sequence at B, which hands the new durable every message
 		// stored since the cutover. A saved start and replay_from still win.
 		NativeFirstCreate: true,
+		// A durable the server removed (an outside delete, its 7-day inactivity removal, a hub
+		// move) is created again at deliver policy new too, as the fixed mode creates it again
+		// (#4194), rather than at the start its record proves, which would hand the new durable
+		// every message stored since, each a wake report or a role message this listener would
+		// decide again (dispatch://INFRA-7004/comment/154ea243-474b-406b-8fee-63bb0333e0bf). Its
+		// record saves the sequence after the stream's last at the reservation, as a first create's.
+		NativeMissingCurrent: true,
 	})
 }
 
@@ -231,11 +238,13 @@ func natsInfo(info *jetstream.ConsumerInfo) (*nats.ConsumerInfo, error) {
 // never held, and a durable that delivered them would decide each again (a wake report of a session
 // with no record among them). Its record saves the sequence after the stream's last at the
 // reservation as its start, the one a recovery creates it at by start sequence, no later than the
-// one deliver policy new gives it. A current the server no longer holds is created again at the
-// start its record proves. A current Names adopted rather than this call created (Step 0, a create
-// whose outcome was unknown) is corrected in place like any other before it is bound
-// (bus.CorrectedConfig): so one adopted with headers only, or updated so since, delivers only as
-// the listener creates it. It answers the physical name to bind.
+// one deliver policy new gives it. A current the server no longer holds (an outside delete, the
+// 7-day inactivity removal) is created again the same way, at deliver policy new with that start
+// saved, as the fixed mode creates it again (consumernames.Config.NativeMissingCurrent). A current
+// Names adopted rather than this call created (Step 0, a create whose outcome was unknown) is
+// corrected in place like any other before it is bound (bus.CorrectedConfig): so one adopted with
+// headers only, or updated so since, delivers only as the listener creates it. It answers the
+// physical name to bind.
 func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string, subjects []string) (string, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()

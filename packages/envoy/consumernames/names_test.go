@@ -532,6 +532,81 @@ func TestALastFloorOnAStreamWithNoIdentityDoesNotCount(t *testing.T) {
 	}
 }
 
+// With Config.NativeMissingCurrent, Ensure creates a current the server no longer holds by the
+// family's first-create rule when that rule answers a native start, and the record saves the start
+// it answers: the listener's durable, which the server removed, is created again at deliver policy
+// new, as its fixed-mode create is (#4194). A create of it lost before its publish is made again by
+// Step 0 by start sequence at that saved start. The control is the same steps without the option:
+// the current is created again at the start its record proves, the sequence after its own last
+// floor on this stream, as the session family keeps it.
+func TestAMissingCurrentIsCreatedByANativeFirstCreateRuleWithTheOption(t *testing.T) {
+	const key = "ses-1"
+	// The record proves 41; the stream's last sequence is 100, so the rule answers deliver policy
+	// new, with 101 to save.
+	record := Record{Current: "session~N", Start: 3, LastFloor: &Floor{Floor: 40, Name: "session~N", StreamID: "stream-1"}}
+	native := func(context.Context) (Start, error) { return Start{Seq: 101, Native: NativeNew}, nil }
+	setup := func(option bool) (*harness, *Names, *[]string) {
+		h := newHarness()
+		h.server.lastSeq = 100
+		h.store.put(key, record)
+		names := h.names("p1")
+		names.cfg.NativeMissingCurrent = option
+		var observed []string
+		names.cfg.Observe = func(op Operation, outcome Outcome) { observed = append(observed, string(op)+"/"+string(outcome)) }
+		return h, names, &observed
+	}
+	check := func(t *testing.T, h *harness, sel Selection, created bool, err error, want Start, wantStart uint64) {
+		t.Helper()
+		if err != nil || !created || sel.Record.Current == "session~N" {
+			t.Fatalf("Ensure = %v, created %t, current %q; want a fresh current created", err, created, sel.Record.Current)
+		}
+		if start := h.server.startOf(sel.Record.Current); start != want {
+			t.Fatalf("the missing current was created again at %+v, want %+v", start, want)
+		}
+		if rec := h.store.record(t, key); rec.Start != wantStart || sel.Record.Start != wantStart || rec.Op != nil {
+			t.Fatalf("the published record is %+v (selection start %d), want start %d and no op", rec, sel.Record.Start, wantStart)
+		}
+		h.server.createdTwice(t)
+	}
+	t.Run("with the option", func(t *testing.T) {
+		h, names, observed := setup(true)
+		sel, created, err := names.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: native})
+		check(t, h, sel, created, err, Start{Seq: 101, Native: NativeNew}, 101)
+		if !contains(*observed, "missing_current/ok") {
+			t.Fatalf("observed %v, want the create counted as missing_current/ok", *observed)
+		}
+	})
+	t.Run("with the option, its create lost before its publish", func(t *testing.T) {
+		h, names, _ := setup(true)
+		killed := errors.New("killed after the reservation")
+		names.cfg.Reserved = func(context.Context, string, Op) error { return killed }
+		if _, _, err := names.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: native}); !errors.Is(err, killed) {
+			t.Fatalf("Ensure = %v, want the kill", err)
+		}
+		rec := h.store.record(t, key)
+		if rec.Op == nil || rec.Op.Kind != OpCreate || rec.Op.Native != NativeNew || rec.Start != 101 {
+			t.Fatalf("the record after the kill is %+v, want a native create open with start 101 saved", rec)
+		}
+		lost := rec.Op.Candidate
+		h.clock.advance(3 * time.Second)
+		recovery := h.names("p2")
+		recovery.cfg.NativeMissingCurrent = true
+		sel, created, err := recovery.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: native})
+		check(t, h, sel, created, err, Start{Seq: 101}, 101)
+		if sel.Record.Current == lost || !contains(h.store.record(t, key).Retired, lost) {
+			t.Fatalf("Step 0 published %q with retired %v, want a fresh candidate and %s retired", sel.Record.Current, h.store.record(t, key).Retired, lost)
+		}
+	})
+	t.Run("control: without the option", func(t *testing.T) {
+		h, names, observed := setup(false)
+		sel, created, err := names.Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: native})
+		check(t, h, sel, created, err, Start{Seq: 41}, 41)
+		if !contains(*observed, "missing_current/ok") {
+			t.Fatalf("observed %v, want the create counted as missing_current/ok", *observed)
+		}
+	})
+}
+
 func TestDeleteRecordsTheFloorBeforeItDeletesAndKeepsTheStart(t *testing.T) {
 	h := newHarness()
 	names := h.names("p1")

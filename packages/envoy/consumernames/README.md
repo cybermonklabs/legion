@@ -176,8 +176,9 @@ revision:
 - **Adoption.** A candidate this call did not see created (Step 0, or a create whose answer was
   lost) is published only when it is as the family creates it (`ErrUnexpectedConsumer` otherwise,
   naming it, and the operation stays open):
-  - its start is the one the operation reserved: the native policy of a native first create, else
-    a start by sequence no later than the saved start;
+  - its start is the one the operation reserved: the native policy of a native create (a first
+    create, or a missing current under `Config.NativeMissingCurrent`), else a start by sequence no
+    later than the saved start;
   - every setting no update changes is as the family's create gives it (`Config.Adopt`;
     `bus.Client.ConsumerAdoptable` compares the server's own answer with the family's whole create
     configuration). That means explicit acks, no start time, instant replay, the stream's storage,
@@ -217,7 +218,14 @@ revision:
 - **A missing current:** a record whose current the server no longer holds is created again at its
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the
-  server's other consumers and never uses a first-create rule.
+  server's other consumers and never uses a first-create rule, except under
+  `Config.NativeMissingCurrent`: there `Ensure` creates it by the family's first-create rule when
+  that rule answers a native start, and saves the start it answers, as a first create does. The
+  listener's own durable sets it, so a durable the server removed (an outside delete, its 7-day
+  inactivity removal, a hub move) is created again at deliver policy new, as its fixed-mode create
+  is, with the sequence after the stream's last at the reservation saved; a create lost before its
+  publish is made again by start sequence at that start. `Select` with a create, and every other
+  family, the sessions among them, keep the start the record proves.
 - **Ambiguous answers:** an unanswered create is checked with an info: present means adopt (as
   above), missing means retire. No name is sent to the server's create twice.
 - **A bounded record:** each retirement of a candidate (Step 0's, in a call that creates or in one
