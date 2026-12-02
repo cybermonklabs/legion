@@ -8,15 +8,14 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts docs/kubernetes.md` checks the layout, and `--write` fixes it.
 
-Rollback entries and procedures are in [Rollback files](rollbacks/README.md).
-Each migration above the phase entry has one file.
-Procedures without an eligible migration have their own page under [`docs/rollbacks/sections/`](rollbacks/sections/).
-The headings that this guide retains link to the moved procedures.
-To move inline text, run `bun scripts/kubernetes-guide-entries.ts`.
-After merging main into a branch with old rollback edits, run `bun scripts/kubernetes-guide-entries.ts --carry`.
-Run the command while the merge is open or at the merge commit.
-Stage `docs/kubernetes.md` and `docs/rollbacks/` after a clean carry.
-If the branch tracked files under `docs/kubernetes/`, stage their deletions with `git add -u -- docs/kubernetes/`.
+Migration entries and moved `Rolling back …` sections are in [Rollback files](rollbacks/README.md).
+Each migration above the phase entry has an entry in its own file.
+Migration pages can link to a shared procedure and carry supplemental rollback instructions; a procedure without a migration entry belongs under [`docs/rollbacks/sections/`](rollbacks/sections/).
+Historical guide headings preserve existing anchors and link to moved procedures.
+The split does not move all inline rollback prose or require a new guide heading for every procedure.
+To move an inline `Rolling back …` section, run `bun scripts/kubernetes-guide-entries.ts`.
+After merging main into a branch with old-split rollback edits, run `bun scripts/kubernetes-guide-entries.ts --carry`.
+It stages clean carry changes and leaves conflicts for manual resolution.
 
 The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox;
 its live proof is `scripts/e2e/stage4b-sandbox-tree.sh` on the production cluster.

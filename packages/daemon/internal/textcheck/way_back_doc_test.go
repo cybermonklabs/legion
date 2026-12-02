@@ -46,8 +46,7 @@ import (
 // holds, rather than by its place in the document, which every edit above it moves: the guide
 // carries a psql heredoc for several contracts' rollbacks, and the block of any other would pass
 // for the one meant if the first fence were taken (wayBackBlockIn). The section stands on the one
-// page that holds its heading (sectionPage): the guide, or the rollback file of the first migration
-// of a release recorded after the guide list's last entry (phase_entry_migrations_doc_test.go).
+// page that holds its heading (sectionPage): the guide, a migration page, or a section-only page.
 const (
 	// The committed copies, each read from the package it is about, and the guide, read under
 	// ../../../.. by shippedText.
@@ -143,24 +142,24 @@ func TestAWayBackIsReadOnlyFromAFencedBlockAReaderSees(t *testing.T) {
 }
 
 // assertTheExtractIsTheGuidesBlock holds the body of extract, a committed copy, to the fenced
-// block of the guide holding mark under heading, and names each line the two disagree on.
+// block of the shipped page holding mark under heading, and names each line the two disagree on.
 func assertTheExtractIsTheGuidesBlock(t *testing.T, extract, heading, mark string) {
 	t.Helper()
 	copied := quotedBody(t, extract)
 	if copied == "" {
 		t.Fatalf("%s carries nothing under its `#` header: internal/daemon's check of the migration "+
-			"headers has no copy of the guide's block to hold them to", extract)
+			"headers has no copy of the procedure block to hold them to", extract)
 	}
 	assertIsTheGuidesBlock(t, heldBlock{Text: copied, Label: "the extract", Name: extract,
-		Why: "the extract is the copy internal/daemon checks the migration headers against, so the guide " +
-			"answers for the migrations only while the two are equal"}, heading, mark)
+		Why: "the extract is the copy internal/daemon checks the migration headers against, so the procedure " +
+			"page answers for the migrations only while the two are equal"}, heading, mark)
 }
 
 // headersWayBack is the way back the header of the migration version carries, read by the one
 // reader of it (migrations.WayBack), which internal/store's tests run over a store, so the text a
-// check here holds to the guide is the text those tests run. name names the header in a failure.
-// A migration that is not embedded, and a header with no way back, stop the test by name: a block
-// this cannot find is a block a check would pass while comparing nothing.
+// check here holds to the shipped page is the text those tests run. name names the header in a
+// failure. A migration that is not embedded, and a header with no way back, stop the test by name:
+// a block this cannot find is a block a check would pass while comparing nothing.
 func headersWayBack(t *testing.T, version int, name string) string {
 	t.Helper()
 	block, err := migrations.WayBack(version)
@@ -170,16 +169,17 @@ func headersWayBack(t *testing.T, version int, name string) string {
 	return block
 }
 
-// heldBlock is a way back a check holds to the guide's block: Text is the block; Name names where
+// heldBlock is a way back a check holds to a procedure block: Text is the block; Name names where
 // it was read from in a failure, and Label its side of the lines the failure prints; Why says who
-// runs it beside the operator who runs the guide's, which is why the two stay one text. Its fields
-// are named at every use, so no two of its strings can trade places unseen.
+// runs it beside the operator who runs the documented procedure, which is why the two stay one
+// text. Its fields are named at every use, so no two of its strings can trade places unseen.
 type heldBlock struct {
 	Text, Name, Label, Why string
 }
 
-// assertIsTheGuidesBlock holds held to the fenced block of the guide or a rollback file holding mark
-// under heading, and names each line the two disagree on and the page the block stands on.
+// assertIsTheGuidesBlock holds held to the fenced block of a shipped guide, migration page, or
+// section-only page holding mark under heading, and names each line the two disagree on and the
+// page the block stands on.
 func assertIsTheGuidesBlock(t *testing.T, held heldBlock, heading, mark string) {
 	t.Helper()
 	guide, page := wayBackBlockOfTheGuide(t, heading, mark, held.Name)
@@ -192,11 +192,11 @@ func assertIsTheGuidesBlock(t *testing.T, held heldBlock, heading, mark string) 
 
 // wayBackBlockOfTheGuide is a way back as the pages the repository ships carry it (shippedPages,
 // wayBackBlockAmong): the content of the one fenced block a reader sees holding mark, in the
-// section heading opens, on the one page that holds that heading, the guide or a rollback file,
-// and that page. name names, in a failure, where the text the check holds that block to was read
-// from: a committed extract, or a migration's header. Pages with no such block stop the test
-// rather than skipping it: an absence here would read exactly like a pass, and what this check
-// guards is the copy an operator runs at a rollback.
+// section heading opens, on the one page that holds that heading, and that page. name names, in a
+// failure, where the text the check holds that block to was read from: a committed extract, or a
+// migration's header. Pages with no such block stop the test rather than skipping it: an absence
+// here would read exactly like a pass, and what this check guards is the copy an operator runs at a
+// rollback.
 func wayBackBlockOfTheGuide(t *testing.T, heading, mark, name string) (block, page string) {
 	t.Helper()
 	block, page, err := wayBackBlockAmong(shippedPages(t), heading, mark)

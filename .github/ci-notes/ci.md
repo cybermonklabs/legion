@@ -436,8 +436,9 @@ emitted from is not named here: a change to it is judged by envoy-go-build's
 
 ## guide_layout_files: Guides and rollback pages
 
-The guide layout step reads the six guides, migration pages, section-only rollback pages, and the rollback README.
-Its `guide_layout` filter also names both test files, the guide checker, and the split and carry script.
+The step checks semantic line breaks in the six guides, the rollback pages, and the rollback README.
+It also runs the rollback layout tests and the Git tests of the carry command.
+The `guide_layout` filter names the three test files, the line-break checker, the layout module, and the carry command.
 The `tooling_checks` filter selects their parent job so this step can run for those changes.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that

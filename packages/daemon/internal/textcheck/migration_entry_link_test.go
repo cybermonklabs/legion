@@ -13,12 +13,11 @@ import (
 	"unicode"
 )
 
-// The guide's list of the migrations recorded above the phase entry sends an operator from a
-// migration to its release's own way back by a link in the migration's entry. These checks hold
-// that link where a reader follows it, in both readings of each page: the one page of the pages
-// the list and its sections stand on, the guide and the rollback files, holds the section's one
-// heading (sectionPage, sectionHeadingIn), and the entry links that heading's anchor on that page
-// (entryLinkIn).
+// Each migration entry sends an operator from its migration page to the rollback procedure it
+// names. These checks hold that link where a reader follows it, in both readings of each page:
+// one page of the shipped guide and rollback files holds the procedure's heading
+// (sectionPage, sectionHeadingIn), and the migration entry links that heading's anchor on that
+// page (entryLinkIn).
 
 var (
 	// errNoEntry is why linkOfTheEntry refuses a reading: no line of it opens on the migration's
@@ -37,13 +36,12 @@ var (
 	errSectionPages = errors.New("more than one page holds it, so its words name no one section")
 )
 
-// The entry check holds an entry's link in both readings of a page: an entry that links its section
-// passes, and one that lost the link or links another rollback's section, one written twice and a
-// page with no entry are refused for it. An entry, a link or a second entry that only an HTML
-// comment holds, and a comment that splits the link, make the two readings disagree, and are
-// refused for the comment. A "<!--" inside a fenced block hides nothing, and nor does one inside a
-// line that its paragraph never closes, which the page shows as text. Each case is a list as the
-// guide writes one, the entry among others, on a guide that holds the section after it.
+// The entry check holds an entry's link in both readings of its migration page: an entry that
+// links its section passes, and one that lost the link or links another rollback's section, one
+// written twice and a page with no entry are refused for it. An entry, a link or a second entry
+// that only an HTML comment holds, and a comment that splits the link, make the two readings
+// disagree, and are refused for the comment. A "<!--" inside a fenced block hides nothing, and
+// nor does one inside a line that its paragraph never closes.
 func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 	const (
 		migration = "20990101000001_recorded"
@@ -54,12 +52,13 @@ func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 		link   = "[Rolling back the release that records each step](#rolling-back-the-release-that-records-each-step).\n"
 		linked = entry + link
 		// redirected is the entry linking the role-holders publication's section, which another
-		// entry of the list links.
+		// migration entry links.
 		redirected = entry + "[Rolling back the release that publishes each issue's role sessions to Dispatch]" +
 			"(#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch).\n"
-		// section is the section the entry links, after the list.
+		// section is the section the migration entry links.
 		section = "\n#### " + heading + "\n\nThis release adds one outbox kind.\n"
 	)
+	entryPage := rollbackFile(migration)
 	for _, list := range []struct {
 		shape, text string
 		err         error
@@ -79,7 +78,7 @@ func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 		{"a comment opened inside a fenced block before the list", "```html\n<!--\n```\n" + other + linked, nil},
 		{"a \"<!--\" never closed inside a line before the list", "The entries follow. <!-- a note\n\n" + other + linked, nil},
 	} {
-		err := entryLinkIn(map[string]string{wayBackGuide: list.text + section}, migration, heading)
+		err := entryLinkIn(map[string]string{wayBackGuide: "", entryPage: list.text + section}, migration, heading)
 		if !errors.Is(err, list.err) {
 			t.Errorf("%s: holding the entry's link answers the error %v, want %v: %q", list.shape, err, list.err,
 				list.text)
@@ -87,12 +86,11 @@ func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 	}
 }
 
-// The entry check follows the link from the page the entry stands on to the page the section
-// stands on. An entry in its own rollback file links a section of that file by its anchor alone,
-// and a section of another rollback file by that file's name and the anchor; an entry of the guide
-// links a section of a rollback file by the file's path from the guide's directory. A link written
-// for the same page where the section stands in another, a link to a file that does not exist, a
-// link to the anchor of another heading, and a heading two pages hold are refused.
+// The entry check follows the link from the migration page to the page the section stands on. An
+// entry links a section of its own rollback file by its anchor alone, and a section of another
+// rollback file by that file's name and the anchor. A link written for the same page where the
+// section stands in another, a link to a file that does not exist, a link to the anchor of another
+// heading, and a heading two pages hold are refused.
 func TestTheEntryCheckFollowsTheLinkToThePageOfItsSection(t *testing.T) {
 	const (
 		first   = "20990101000001_first"
@@ -116,9 +114,6 @@ func TestTheEntryCheckFollowsTheLinkToThePageOfItsSection(t *testing.T) {
 		{"an entry linking the section of another file", second, map[string]string{
 			wayBackGuide: "", firstFile: linking(first, anchor) + section,
 			secondFile: linking(second, first+".md"+anchor)}, nil},
-		{"a guide entry linking the section of a file", "20990101000000_listed", map[string]string{
-			wayBackGuide: linking("20990101000000_listed", "rollbacks/"+first+".md"+anchor),
-			firstFile:    linking(first, anchor) + section}, nil},
 		{"an entry linking the section of another file as its own", second, map[string]string{
 			wayBackGuide: "", firstFile: linking(first, anchor) + section, secondFile: linking(second, anchor)},
 			errNoLink},
@@ -257,26 +252,22 @@ func entryLinkIn(pages map[string]string, migration, heading string) error {
 
 // entryLinkTo holds the entry of migration among pages, a map of page name to text, to its link to
 // the section heading opens on the page section, in both readings of the entry's page
-// (bothReadings): as written, and as it renders (visibleMarkdown). The entry stands in the
-// migration's own rollback file (rollbackFile) where pages hold one, and in the guide's list where
-// they do not. The link names the section as a reader follows it from the entry's page (pageLink):
-// by its anchor alone on that same page, and by the path from the entry's directory to the
-// section's page and the anchor on another. So an entry or a link that only an HTML comment holds,
-// which the rendered page does not show, fails, and so does a second entry only the text as
-// written carries, a link a comment splits, and a link to another page than the section's or to an
-// anchor that page does not have.
+// (bothReadings): as written, and as it renders (visibleMarkdown). The entry always stands in its
+// own migration page (rollbackFile). The link names the section as a reader follows it from the
+// entry's page (pageLink): by its anchor alone on that same page, and by the path from the entry's
+// directory to the section's page and the anchor on another. So an entry or a link that only an
+// HTML comment holds, which the rendered page does not show, fails, and so does a second entry
+// only the text as written carries, a link a comment splits, and a link to another page than the
+// section's or to an anchor that page does not have.
 func entryLinkTo(pages map[string]string, section, migration, heading string) error {
 	page := rollbackFile(migration)
-	if _, ok := pages[page]; !ok {
-		page = wayBackGuide
-	}
 	link := pageLink(page, section) + "#" + sectionAnchor(heading)
 	return bothReadings(linkOfTheEntry(pages[page], migration, heading, link),
 		linkOfTheEntry(visibleMarkdown(pages[page]), migration, heading, link))
 }
 
-// linkOfTheEntry holds one reading of a page: the one line opening on migration's name, its entry in
-// the list, links the section heading opens by link, that section's page as the entry's page names
+// linkOfTheEntry holds one reading of a migration page: the one line opening on migration's name,
+// its entry, links the section heading opens by link, that section's page as the entry's page names
 // it and the heading's anchor (sectionAnchor). A reading with no such line (errNoEntry) or with two
 // (errEntries), and one whose line carries no such link (errNoLink), is refused.
 func linkOfTheEntry(text, migration, heading, link string) error {

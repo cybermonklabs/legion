@@ -7,8 +7,8 @@
 //
 // `--carry` normalizes the inline guide, the temporary docs/kubernetes/{migrations,rollback}/
 // split, and the canonical layout at each side of a three-way merge before it merges them. It
-// refuses different content for one canonical destination and removes the temporary split paths
-// from a clean carry.
+// refuses different content for one canonical destination, stages clean output and deletions, and
+// leaves conflicts unmerged.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -17,13 +17,14 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   GUIDE,
-  guideBaseForCarry,
   type Layout,
   normalizeRollbackLayout,
   splitGuide,
   splitGuideLeavingStrays,
   strayRefusal,
 } from "./kubernetes-rollback-layout.ts";
+
+const CARRY_SCOPE = [GUIDE, "docs/kubernetes/", "docs/rollbacks/"] as const;
 
 /** `path` at `rev` in the repository at `root`, or undefined where `rev` holds no such file. */
 function shown(root: string, rev: string, path: string): string | undefined {
@@ -71,11 +72,22 @@ function layoutAt(root: string, rev: string, atCommit: boolean, edited: boolean)
   if (guide === undefined) throw new Error(`${rev} holds no ${GUIDE}`);
   const listed = spawnSync(
     "git",
-    ["-C", root, "ls-tree", "-r", "--name-only", rev, "--", "docs/kubernetes/", "docs/rollbacks/"],
+    [
+      "-C",
+      root,
+      "ls-tree",
+      "-r",
+      "-z",
+      "--name-only",
+      rev,
+      "--",
+      "docs/kubernetes/",
+      "docs/rollbacks/",
+    ],
     { encoding: "utf8" }
   );
   if (listed.status !== 0) throw new Error(`git ls-tree ${rev}: ${listed.stderr}`);
-  const paths = listed.stdout.split("\n").filter(Boolean);
+  const paths = listed.stdout.split("\0").filter(Boolean);
   const pages = new Map(paths.map((path) => [path, shown(root, rev, path)]));
   return normalizeRollbackLayout(guide, pages, rev, atCommit, edited);
 }
@@ -86,11 +98,33 @@ function exists(root: string, rev: string): boolean {
   );
 }
 
-/** The carry over the split (see the header of this file), in the repository at `root`: over the
- * merge that is open, or else over the merge commit at HEAD. */
+/** Read the actual merge-head file so an octopus merge cannot be mistaken for a two-head merge. */
+async function openMergeHeads(root: string): Promise<string[]> {
+  const location = spawnSync("git", ["-C", root, "rev-parse", "--git-path", "MERGE_HEAD"], {
+    encoding: "utf8",
+  });
+  if (location.status !== 0)
+    throw new Error(`git rev-parse --git-path MERGE_HEAD: ${location.stderr}`);
+  try {
+    return (await readFile(resolve(root, location.stdout.trim()), "utf8"))
+      .split("\n")
+      .filter(Boolean);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** Carry one open two-head merge, or a normal two-parent merge commit, into the canonical layout. */
 async function carry(root: string): Promise<boolean> {
-  let sides: readonly [string, string] = ["HEAD", "MERGE_HEAD"];
-  const atCommit = !exists(root, "MERGE_HEAD");
+  const mergeHeads = await openMergeHeads(root);
+  if (mergeHeads.length > 1) {
+    throw new Error(
+      `the open merge has ${mergeHeads.length} heads in MERGE_HEAD: --carry handles one merged head`
+    );
+  }
+  const atCommit = mergeHeads.length === 0;
+  let sides: readonly [string, string] = ["HEAD", mergeHeads[0] ?? ""];
   if (atCommit) {
     if (!exists(root, "HEAD^2") || exists(root, "HEAD^3")) {
       throw new Error(
@@ -122,6 +156,7 @@ async function carry(root: string): Promise<boolean> {
         root,
         "diff",
         "--name-only",
+        "-z",
         tree,
         "HEAD",
         "--",
@@ -132,7 +167,7 @@ async function carry(root: string): Promise<boolean> {
       { encoding: "utf8" }
     );
     if (differ.status !== 0) throw new Error(`git diff ${tree} HEAD: ${differ.stderr.trim()}`);
-    const own = differ.stdout.split("\n").filter(Boolean);
+    const own = differ.stdout.split("\0").filter(Boolean);
     if (own.length > 0) {
       throw new Error(
         `the merge commit HEAD holds edits of its own in ${own.join(", ")}: there it differs from ` +
@@ -143,9 +178,6 @@ async function carry(root: string): Promise<boolean> {
       );
     }
   }
-  // Only the branch's side is the author's to edit: on the merge base and on the side merged in, a
-  // line of a ways-back line's or a list entry's form outside the ledger and the list stays where it
-  // stands, and what the merge leaves of it in the working tree is named below.
   const [base, ours, theirs] = [bases[0], ...sides].map((rev, i) =>
     layoutAt(root, rev, atCommit, i === 1)
   );
@@ -158,9 +190,13 @@ async function carry(root: string): Promise<boolean> {
     ...(ours.removed ?? []),
     ...(theirs.removed ?? []),
   ]);
-  refuseLocalCarryEdits(root, paths, atCommit);
-  let clean = true;
-  const guideBase = guideBaseForCarry(base, ours, theirs);
+  refuseLocalCarryEdits(root, paths, atCommit, sides);
+  const planned: Array<{
+    path: string;
+    text?: string;
+    conflict: boolean;
+    versions: readonly (string | undefined)[];
+  }> = [];
   for (const path of paths) {
     const of = (layout: Layout) =>
       layout.removed?.has(path)
@@ -168,40 +204,43 @@ async function carry(root: string): Promise<boolean> {
         : path === GUIDE
           ? layout.guide
           : layout.files.get(path);
-    const baseText = path === GUIDE ? guideBase : of(base);
-    const oursText = of(ours);
-    const theirsText = of(theirs);
-    const { text, conflict } = merged(sides, baseText, oursText, theirsText);
-    if (text === undefined) {
-      await rm(join(root, path), { force: true });
-      continue;
-    }
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), text);
-    if (conflict) {
-      stageConflict(root, path, [baseText, oursText, theirsText]);
-      clean = false;
-      const after =
-        path === GUIDE
-          ? "; once it is resolved, `bun test scripts/semantic-line-breaks.guides.test.ts` names any line " +
-            "of a ways-back line's or a list entry's form left in it outside the ledger and the list"
-          : "";
-      process.stderr.write(
-        `kubernetes-guide-entries.ts: ${path}: a conflict is left in it${after}\n`
+    const versions = [path === GUIDE ? base.guide : of(base), of(ours), of(theirs)] as const;
+    const result = merged(sides, ...versions);
+    planned.push({ path, ...result, versions });
+  }
+  for (const { path, text, conflict } of planned) {
+    if (path !== GUIDE || conflict || text === undefined) continue;
+    const { strays } = splitGuideLeavingStrays(text);
+    if (strays.length > 0) {
+      throw new Error(
+        `${GUIDE}: the merge would leave lines that it refuses: ${strayRefusal(strays)}. Nothing was written`
       );
-    } else if (path === GUIDE) {
-      // The working tree is the author's to edit, so what the merge leaves there is named.
-      const { strays } = splitGuideLeavingStrays(text);
-      if (strays.length > 0) {
-        clean = false;
-        process.stderr.write(
-          `kubernetes-guide-entries.ts: ${GUIDE}: the merge left lines in it that it would refuse: ` +
-            `${strayRefusal(strays)}; then git add ${GUIDE}\n`
-        );
-      }
     }
   }
-  return clean;
+  const cleanPaths: string[] = [];
+  for (const { path, text, conflict } of planned) {
+    if (text === undefined) {
+      await rm(join(root, path), { force: true });
+    } else {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), text);
+    }
+    if (!conflict) cleanPaths.push(path);
+  }
+  if (cleanPaths.length > 0) stageClean(root, cleanPaths);
+  for (const { path, conflict, versions } of planned) {
+    if (!conflict) continue;
+    stageConflict(root, path, versions);
+    const after =
+      path === GUIDE
+        ? "; once it is resolved, `bun test scripts/semantic-line-breaks.guides.test.ts` names any line " +
+          "of a ways-back line's or a list entry's form left in it outside the ledger and the list"
+        : "";
+    process.stderr.write(
+      `kubernetes-guide-entries.ts: ${path}: a conflict is left in it${after}\n`
+    );
+  }
+  return planned.every(({ conflict }) => !conflict);
 }
 
 /** A normal commit must not take the old index entry while the carry leaves markers. */
@@ -230,6 +269,16 @@ function stageConflict(
   if (update.status !== 0) throw new Error(`git update-index ${path}: ${update.stderr}`);
 }
 
+/** Stage only the completed carry paths, including removals, without touching unrelated index work. */
+function stageClean(root: string, paths: readonly string[]): void {
+  const result = spawnSync(
+    "git",
+    ["-C", root, "add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"],
+    { input: `${paths.join("\0")}\0`, encoding: "utf8" }
+  );
+  if (result.status !== 0) throw new Error(`git add carried files: ${result.stderr}`);
+}
+
 /** Read Git's merge result tree, including the blobs it writes when there are conflicts. */
 function mergeTree(root: string, sides: readonly [string, string]) {
   const result = spawnSync(
@@ -245,17 +294,21 @@ function mergeTree(root: string, sides: readonly [string, string]) {
 }
 
 /** Compare local edits with Git's actual merge result, not either parent. */
-function refuseLocalCarryEdits(root: string, paths: ReadonlySet<string>, atCommit: boolean): void {
-  const pathspec = [...paths].map((path) => `:(literal)${path}`);
+function refuseLocalCarryEdits(
+  root: string,
+  paths: ReadonlySet<string>,
+  atCommit: boolean,
+  sides: readonly [string, string]
+): void {
   const untracked = spawnSync(
     "git",
-    ["-C", root, "ls-files", "--others", "-z", "--", ...pathspec],
-    {
-      encoding: "utf8",
-    }
+    ["-C", root, "ls-files", "--others", "-z", "--", ...CARRY_SCOPE],
+    { encoding: "utf8" }
   );
   if (untracked.status !== 0) throw new Error(`git ls-files: ${untracked.stderr}`);
-  const dirty = new Set(untracked.stdout.split("\0").filter(Boolean));
+  const dirty = new Set(
+    untracked.stdout.split("\0").filter((path) => path !== "" && paths.has(path))
+  );
   let expected = "HEAD";
   if (!atCommit) {
     const auto = spawnSync("git", ["-C", root, "rev-parse", "--verify", "AUTO_MERGE^{tree}"], {
@@ -264,7 +317,7 @@ function refuseLocalCarryEdits(root: string, paths: ReadonlySet<string>, atCommi
     if (auto.status === 0) {
       expected = auto.stdout.trim();
     } else {
-      const { tree, conflicted } = mergeTree(root, ["HEAD", "MERGE_HEAD"]);
+      const { tree, conflicted } = mergeTree(root, sides);
       if (conflicted) {
         throw new Error(
           "Git did not save its conflict tree in AUTO_MERGE; resolve the guide by hand"
@@ -275,11 +328,15 @@ function refuseLocalCarryEdits(root: string, paths: ReadonlySet<string>, atCommi
   }
   const diff = ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"];
   for (const flags of [[], ["--cached", "--diff-filter=ACDMRT"]]) {
-    const result = spawnSync("git", ["-C", root, ...diff, ...flags, expected, "--", ...pathspec], {
-      encoding: "utf8",
-    });
+    const result = spawnSync(
+      "git",
+      ["-C", root, ...diff, ...flags, expected, "--", ...CARRY_SCOPE],
+      { encoding: "utf8" }
+    );
     if (result.status !== 0) throw new Error(`git diff ${expected}: ${result.stderr}`);
-    for (const path of result.stdout.split("\0").filter(Boolean)) dirty.add(path);
+    for (const path of result.stdout.split("\0")) {
+      if (path !== "" && paths.has(path)) dirty.add(path);
+    }
   }
   if (dirty.size > 0) {
     throw new Error(
@@ -309,8 +366,7 @@ async function main() {
   if (values.carry) {
     if (!(await carry(root))) process.exit(1);
     process.stdout.write(
-      "Stage the carried files with `git add -- docs/kubernetes.md docs/rollbacks/` before committing.\n" +
-        "If the branch tracked files under `docs/kubernetes/`, stage their deletions with `git add -u -- docs/kubernetes/`.\n"
+      "Carried files and deletions are staged; commit them when the merge is ready.\n"
     );
     return;
   }

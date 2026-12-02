@@ -741,12 +741,11 @@ jobs:
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
           .github/scripts/release-push.sh fold-check $(<.github/changelog-packages)
 
-      # The guides' own layout, in this job because it installs Bun's dependencies, which the
-      # test's Markdown parser needs (`scripts/semantic-line-breaks.guides.test.ts#mdast-util-from-markdown`). The
-      # step runs only when guide_layout selects the guides, rollback pages, or checker it reads.
-      - name: Check the guides' semantic line breaks
+      # This step uses Bun's dependencies for the Markdown parser and runs only when guide_layout
+      # selects an input to the guide layout or rollback carry tests.
+      - name: Check guide layout and rollback carry
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"guide_layout"')
-        run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts scripts/kubernetes-guide-entries.test.ts
+        run: .github/scripts/bun_test_run.py scripts-guide-layout-and-rollback-carry bun test scripts/semantic-line-breaks.guides.test.ts scripts/kubernetes-rollback-layout.test.ts scripts/kubernetes-guide-entries.test.ts
 
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint the Dispatch census script

@@ -86,15 +86,17 @@ test("the Kubernetes doc refuses migration entries outside the rollback files", 
   expect(() => splitGuide(planted)).toThrow(entry);
 });
 
-test("historical guide anchors link to the procedure they name", () => {
+test("historical guide anchors retain their checked-in procedure destinations", () => {
   const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
-  const links = new Map(
-    Array.from(
-      guide.matchAll(
-        /^#### (.+)\n\nThis section is a file of its own: \[`[^`]+`\]\((rollbacks\/[^#]+)#([^)]+)\)\.$/gm
-      ),
-      ([, heading, file, fragment]) => [heading, { file, fragment }]
+  const pointers = Array.from(
+    guide.matchAll(
+      /^#### (.+)\n\nThis section is a file of its own: \[`[^`]+`\]\((rollbacks\/[^#]+)#([^)]+)\)\.$/gm
     )
+  );
+  expect(pointers).toHaveLength(52);
+  expect(STUBBED.size).toBe(52);
+  const links = new Map(
+    pointers.map(([, heading, file, fragment]) => [heading, { file, fragment }])
   );
   for (const heading of STUBBED) {
     const link = links.get(heading);

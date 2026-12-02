@@ -26,7 +26,6 @@ const LIST_POINTER =
   "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.";
 const LEGACY_LIST_POINTER =
   "The migrations recorded above this one each have a file of their own in [`docs/kubernetes/migrations/`](kubernetes/migrations/), named for the migration, which says what it adds or changes and what this block does to it.";
-// The full-directory pointer supersedes the notice that covered only the new entries.
 const TRANSITION_POINTER =
   "Each migration recorded after 20261202072600_task_copies has its entry in a file of its own, [`docs/rollbacks/<migration>.md`](rollbacks/README.md), and those files, in name order, are the rest of this list.";
 const LEDGER_AFTER = "The test runs no way back but the two blocks.";
@@ -41,61 +40,29 @@ const LEDGER_PAST = /^A rollback past /;
 /** The other way a ways-back line has been written, which the ledger moves as a line after another
  * and refuses on its own. */
 const OTHER_WAYS_BACK = /^On a store that #\d+'s release( or a later one)? migrated/;
+/** A bold procedure title also starts a new paragraph of procedure prose. */
+const BOLD_PROCEDURE_TITLE = /^\*\*.+\.\*\*$/;
+const POINTER = /^This section is a file of its own: \[`[^`]+`\]\(([^)#]+)#([\p{L}\p{N}_-]+)\)\.$/u;
+const LEGACY_POINTER =
+  /^This section is a file of its own: \[`docs\/kubernetes\/rollback\/([\p{L}\p{N}_-]+)\.md`\]\(kubernetes\/rollback\/\1\.md\)\.$/u;
 
-/** The first above-phase daemon migration of each release whose procedure has a migration home. */
-const SECTION_MIGRATION: Record<string, string> = {
-  "rolling-back-the-release-whose-look-report-gives-its-look-id":
-    "20261127171352_production_check_look_id",
-  "rolling-back-the-release-that-keeps-the-commit-a-reviewer-last-read":
-    "20261116234034_phase_reviewed_head",
-  "rolling-back-the-release-that-removes-the-project-merge-holds":
-    "20261129041016_drop_merge_holds",
+/** The initial homes that no inline migration link can identify in an unsplit guide. */
+const PRIMARY_SECTION_MIGRATION: Record<string, string> = {
   "rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold":
     "20261115060739_claim_suspended_by_controller",
-  "rolling-back-the-release-that-merges-a-conflicting-head-forward-in-its-phase":
-    "20261119003157_conflict_reads_and_merge_forward",
-  "rolling-back-the-release-that-gives-up-on-intake-messages": "20261120144241_intake_failures",
-  "rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch":
-    "20261116165926_role_holders_publish",
-  "rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events":
-    "20261126163320_state_events",
-  "rolling-back-the-release-that-releases-a-left-sessions-claim": "20261127193428_claim_left",
-  "rolling-back-below-the-release-whose-owner-does-a-step": "20261128211638_step_owner_told",
   "rolling-back-the-release-that-records-each-step":
     "20261117000528_outbox_kinds_with_the_step_record",
-  "rolling-back-the-release-that-rates-each-plan":
-    "20261117023932_outbox_kinds_with_the_plan_record",
   "rolling-back-the-release-whose-owners-plan-picks-the-steps": "20261117034837_issue_plans",
-  "rolling-back-the-release-that-counts-each-steps-models": "20261125171320_launch_model_totals",
   "rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open":
     "20261114064234_design_gate_basis",
   "rolling-back-idle-release": "20261120210000_issue_release_committed",
   "rolling-back-the-release-that-keeps-no-saved-workspace":
     "20261123050533_idle_release_keeps_no_workspace",
-  "rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done":
-    "20261123165139_experiment_assignment_plan",
   "rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column":
     "20261201223438_merged_new_work",
   "rolling-back-the-release-that-closes-an-issue-when-its-checks-pass":
     "20261201223437_done_by_checks",
-  "rolling-back-the-release-whose-deployment-defines-roles": "20261130141605_deployment_roles",
-  "rolling-back-the-release-that-lets-the-owning-architects-status-stand":
-    "20261120012547_set_back_observed_seq",
-  "rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version":
-    "20261119203047_design_news",
-  "rolling-back-the-release-that-fences-each-value-of-the-copy-of-dispatchs-issues":
-    "20261120055717_dispatch_issue_value_sequences",
-  "rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close":
-    "20261126164240_run_retros",
-  "rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict":
-    "20261127204213_design_gate_verdict",
   "rolling-back-the-project-pause": "20261115194357_project_pause",
-  "rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal":
-    "20261114031356_merge_queue_removal",
-  "rolling-back-the-release-whose-update-round-ends-at-its-bound":
-    "20261113082214_outbox_kinds_with_the_update_ask",
-  "rolling-back-the-release-that-reads-every-head-of-a-held-pod":
-    "20261129151407_pod_replacement_pause_hold",
 };
 
 /** The ledger lines that name no migration first, or name another first, and the migration each
@@ -185,31 +152,9 @@ function anchorOf(heading: string): string {
   return anchor;
 }
 
-/** The canonical page that holds the section named by `anchor`. */
-function sectionPath(
-  anchor: string,
-  knownMigrations?: ReadonlySet<string>,
-  linkedMigrations?: ReadonlyMap<string, string>
-): string {
-  const historical = SECTION_MIGRATION[anchor];
-  const migration =
-    historical !== undefined && (knownMigrations === undefined || knownMigrations.has(historical))
-      ? historical
-      : linkedMigrations?.get(anchor);
-  return migration === undefined
-    ? `${ROLLBACK_DIR}/${anchor}.md`
-    : `${MIGRATIONS_DIR}/${migration}.md`;
-}
-
 /** The line of the guide that stands for a moved section, under its heading. */
-function stubOf(anchor: string, path: string = sectionPath(anchor)): string {
+function stubOf(anchor: string, path: string): string {
   return `This section is a file of its own: [\`${path}\`](${posix.relative(GUIDE_DIR, path)}#${anchor}).`;
-}
-
-/** The line written by the temporary old split. */
-function legacyStubOf(anchor: string): string {
-  const path = `${LEGACY_ROLLBACK_DIR}/${anchor}.md`;
-  return `This section is a file of its own: [\`${path}\`](${posix.relative(GUIDE_DIR, path)}).`;
 }
 
 /** Whether each line stands inside a fenced block, the fence lines included. */
@@ -226,13 +171,21 @@ function fenced(lines: string[]): boolean[] {
   });
 }
 
-/** Find explicit first-line links to procedures in the old migration list. */
-function inlineProcedureOwners(lines: string[], inFence: boolean[]): Map<string, string> {
+/** Find explicit first-line links to procedures in the migration list. */
+function inlineProcedureOwners(
+  lines: string[],
+  inFence: boolean[],
+  includeLegacy: boolean = false
+): Map<string, string> {
   const owners = new Map<string, string>();
   let listing = false;
   for (const [i, line] of lines.entries()) {
     if (inFence[i]) continue;
-    if (line === LIST_OPENING || line === LIST_POINTER || line === LEGACY_LIST_POINTER) {
+    if (
+      line === LIST_OPENING ||
+      line === LIST_POINTER ||
+      (includeLegacy && line === LEGACY_LIST_POINTER)
+    ) {
       listing = true;
       continue;
     }
@@ -250,6 +203,190 @@ function inlineProcedureOwners(lines: string[], inFence: boolean[]): Map<string,
   return owners;
 }
 
+interface RollbackSection {
+  heading: string;
+  anchor: string;
+  start: number;
+  body: string[];
+  end: number;
+  last: number;
+  pointer?: string;
+}
+
+/** Read every rollback section once, including the pointer that already names its destination. */
+function rollbackSections(
+  lines: string[],
+  inFence: boolean[],
+  includeLegacy: boolean = false
+): RollbackSection[] {
+  const sections: RollbackSection[] = [];
+  const headings = new Map<string, string>();
+  for (let start = 0; start < lines.length; start++) {
+    if (inFence[start] || !ROLLBACK_HEADING.test(lines[start])) continue;
+    const heading = lines[start].slice(5).trim();
+    const anchor = anchorOf(heading);
+    const first = headings.get(anchor);
+    if (first !== undefined) {
+      throw new Error(
+        `${GUIDE} has two sections headed "${first}" and "${heading}", whose anchor #${anchor} names one destination`
+      );
+    }
+    headings.set(anchor, heading);
+    let end = start + 1;
+    while (end < lines.length) {
+      const level = inFence[end] ? null : HEADING.exec(lines[end])?.[1].length;
+      if (level !== undefined && level !== null && level <= 4) break;
+      end++;
+    }
+    let last = end;
+    while (
+      last > start + 1 &&
+      (lines[last - 1].trim() === "" || /^<a id="[^"]*"><\/a>$/.test(lines[last - 1]))
+    )
+      last--;
+    const body = lines.slice(start + 1, last);
+    const text = body.filter((line) => line.trim() !== "");
+    const direct = text.length === 1 ? POINTER.exec(text[0]) : null;
+    const legacy = includeLegacy && text.length === 1 ? LEGACY_POINTER.exec(text[0]) : null;
+    if (direct && direct[2] !== anchor) {
+      throw new Error(`${GUIDE}'s pointer for #${anchor} names #${direct[2]}`);
+    }
+    if (legacy && legacy[1] !== anchor) {
+      throw new Error(`${GUIDE}'s legacy pointer for #${anchor} names #${legacy[1]}`);
+    }
+    sections.push({
+      heading,
+      anchor,
+      start,
+      body,
+      end,
+      last,
+      pointer: direct ? posix.normalize(posix.join(GUIDE_DIR, direct[1])) : undefined,
+    });
+  }
+  return sections;
+}
+
+function migrationAt(path: string): string | undefined {
+  return path.match(
+    /^(?:docs\/kubernetes\/migrations|docs\/rollbacks)\/(\d{14}_[A-Za-z0-9_]+)\.md$/
+  )?.[1];
+}
+
+function fallbackSectionPath(
+  anchor: string,
+  knownMigrations: ReadonlySet<string>,
+  linkedMigrations: ReadonlyMap<string, string>
+): string {
+  const primary = PRIMARY_SECTION_MIGRATION[anchor];
+  const migration =
+    primary !== undefined && knownMigrations.has(primary) ? primary : linkedMigrations.get(anchor);
+  return migration === undefined
+    ? `${ROLLBACK_DIR}/${anchor}.md`
+    : `${MIGRATIONS_DIR}/${migration}.md`;
+}
+
+/** Resolve each section exactly once: an explicit pointer, an existing page heading, then evidence. */
+function sectionDestinations(
+  guide: string,
+  pages: ReadonlyMap<string, string | undefined> = new Map(),
+  includeLegacy: boolean = false
+): Map<string, string> {
+  const lines = guide.split("\n");
+  const inFence = fenced(lines);
+  const sections = rollbackSections(lines, inFence, includeLegacy);
+  const knownMigrations = new Set([
+    ...(guide.match(/\b\d{14}_[A-Za-z0-9_]+/g) ?? []),
+    ...[...pages.keys()]
+      .map(migrationAt)
+      .filter((migration): migration is string => migration !== undefined),
+  ]);
+  const linkedMigrations = inlineProcedureOwners(lines, inFence, includeLegacy);
+  const sectionAnchors = new Set(sections.map(({ anchor }) => anchor));
+  const pagesByHeading = new Map<string, string>();
+  for (const [path, text] of pages) {
+    if (text === undefined || path.startsWith("docs/kubernetes/")) continue;
+    for (const line of text.split("\n")) {
+      const title = /^# (.+)$/.exec(line)?.[1];
+      if (title === undefined) continue;
+      const anchor = anchorOf(title);
+      if (!sectionAnchors.has(anchor)) continue;
+      const before = pagesByHeading.get(anchor);
+      if (before !== undefined && before !== path) {
+        throw new Error(`${GUIDE}: two pages, ${before} and ${path}, name #${anchor}`);
+      }
+      pagesByHeading.set(anchor, path);
+    }
+  }
+  const destinations = new Map<string, string>();
+  const used = new Map<string, string>();
+  const addDestination = (anchor: string, path: string) => {
+    const before = used.get(path);
+    if (before !== undefined && before !== anchor) {
+      throw new Error(`${GUIDE} maps #${before} and #${anchor} to ${path}`);
+    }
+    destinations.set(anchor, path);
+    used.set(path, anchor);
+  };
+  for (const section of sections) {
+    addDestination(
+      section.anchor,
+      section.pointer ??
+        pagesByHeading.get(section.anchor) ??
+        fallbackSectionPath(section.anchor, knownMigrations, linkedMigrations)
+    );
+  }
+  for (const path of pages.keys()) {
+    if (!path.startsWith(`${LEGACY_ROLLBACK_DIR}/`)) continue;
+    const anchor = path.slice(LEGACY_ROLLBACK_DIR.length + 1, -3);
+    if (!destinations.has(anchor)) {
+      addDestination(anchor, fallbackSectionPath(anchor, knownMigrations, linkedMigrations));
+    }
+  }
+  return destinations;
+}
+
+/** The canonical path for one legacy page, using the section destinations already resolved. */
+function canonicalLegacyPath(
+  path: string,
+  destinations: ReadonlyMap<string, string>
+): { path: string; anchor?: string } | undefined {
+  const directory = path.replace(/\/$/, "");
+  if (directory === LEGACY_MIGRATIONS_DIR || directory === LEGACY_ROLLBACK_DIR) {
+    return { path: `${MIGRATIONS_DIR}/README.md` };
+  }
+  if (path.startsWith(`${LEGACY_MIGRATIONS_DIR}/`)) {
+    return { path: `${MIGRATIONS_DIR}/${posix.basename(path)}` };
+  }
+  if (path.startsWith(`${LEGACY_ROLLBACK_DIR}/`)) {
+    const anchor = path.slice(LEGACY_ROLLBACK_DIR.length + 1, -3);
+    const destination = destinations.get(anchor);
+    if (destination === undefined) {
+      throw new Error(`${GUIDE}: no destination for legacy rollback page ${path}`);
+    }
+    return { path: destination, anchor };
+  }
+  return undefined;
+}
+
+/** Normalize the old split only while reading a carry input. */
+function normalizeLegacyGuide(guide: string, destinations: ReadonlyMap<string, string>): string {
+  const lines = guide.split("\n").map((line) => {
+    const legacy = LEGACY_POINTER.exec(line);
+    if (legacy) {
+      const destination = destinations.get(legacy[1]);
+      if (destination === undefined) {
+        throw new Error(`${GUIDE}: no destination for legacy rollback pointer #${legacy[1]}`);
+      }
+      return stubOf(legacy[1], destination);
+    }
+    if (line === LEGACY_LIST_POINTER) return LIST_POINTER;
+    if (line === LEGACY_LEDGER_POINTER) return LEDGER_POINTER;
+    return line;
+  });
+  return relinked(lines.join("\n"), GUIDE, destinations, GUIDE, destinations);
+}
+
 /**
  * `text`, read where the guide stood, with each link rewritten for a file at `to` (a path from the
  * root): a link to a moved section names that section's file, a link to another section of the
@@ -260,7 +397,8 @@ function relinked(
   text: string,
   to: string,
   moved: ReadonlyMap<string, string>,
-  from: string = GUIDE
+  from: string = GUIDE,
+  legacyDestinations?: ReadonlyMap<string, string>
 ): string {
   const lines = text.split("\n");
   const inFence = fenced(lines);
@@ -275,15 +413,16 @@ function relinked(
       path = target.slice(0, hash);
     } else path = target;
     let file = path === "" ? from : posix.normalize(posix.join(posix.dirname(from), path));
-    const directory = file.replace(/\/$/, "");
-    if (directory === LEGACY_MIGRATIONS_DIR || directory === LEGACY_ROLLBACK_DIR) {
-      return posix.relative(fromDir, `${MIGRATIONS_DIR}/README.md`);
-    }
-    if (file.startsWith(`${LEGACY_ROLLBACK_DIR}/`)) {
-      anchor ||= file.slice(LEGACY_ROLLBACK_DIR.length + 1, -3);
-      file = sectionPath(anchor);
-    } else if (file.startsWith(`${LEGACY_MIGRATIONS_DIR}/`)) {
-      file = `${MIGRATIONS_DIR}/${posix.basename(file)}`;
+    const legacy = legacyDestinations && canonicalLegacyPath(file, legacyDestinations);
+    if (legacy !== undefined) {
+      if (
+        file.replace(/\/$/, "") === LEGACY_MIGRATIONS_DIR ||
+        file.replace(/\/$/, "") === LEGACY_ROLLBACK_DIR
+      ) {
+        return posix.relative(fromDir, legacy.path);
+      }
+      file = legacy.path;
+      anchor ||= legacy.anchor ?? "";
     }
     const destination = file === GUIDE && anchor !== "" ? moved.get(anchor) : undefined;
     if (destination !== undefined) {
@@ -308,24 +447,12 @@ function relinked(
     .join("\n");
 }
 
-/** A moved section: its heading's words and the lines under the heading. */
-interface Section {
-  heading: string;
-  body: string[];
-}
-
 /**
- * The guide split, `stubbed` naming the sections whose headings it keeps: the guide and every file
- * the split writes (see the header of this file). A line of a ways-back line's or a list entry's
- * form outside the ledger and the list (splitGuideLeavingStrays) is refused, every such line named
- * in the one refusal with its ways out: the split of the guide an author edits.
+ * The guide split, `stubbed` naming the sections whose headings it keeps. A line of a ways-back
+ * line's or a list entry's form outside the ledger and the list is refused.
  */
-export function splitGuide(
-  guide: string,
-  stubbed: ReadonlySet<string> = STUBBED,
-  externalMigrations: ReadonlySet<string> = new Set()
-): Layout {
-  const { layout, strays } = splitGuideLeavingStrays(guide, stubbed, externalMigrations);
+export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED): Layout {
+  const { layout, strays } = splitGuideLeavingStrays(guide, stubbed);
   if (strays.length > 0) throw new Error(`${GUIDE}: ${strayRefusal(strays)}`);
   return layout;
 }
@@ -348,117 +475,146 @@ export function strayRefusal(strays: readonly string[]): string {
  */
 export function splitGuideLeavingStrays(
   guide: string,
-  stubbed: ReadonlySet<string> = STUBBED,
-  externalMigrations: ReadonlySet<string> = new Set()
+  stubbed: ReadonlySet<string> = STUBBED
+): { layout: Layout; strays: string[] } {
+  return splitGuideWithDestinations(guide, stubbed, sectionDestinations(guide));
+}
+
+function splitGuideWithDestinations(
+  guide: string,
+  stubbed: ReadonlySet<string>,
+  destinations: ReadonlyMap<string, string>
 ): { layout: Layout; strays: string[] } {
   const lines = guide.split("\n");
   const inFence = fenced(lines);
-  const linkedMigrations = inlineProcedureOwners(lines, inFence);
   const files = new Map<string, string>();
-  const procedures = new Map<string, string>();
-  const sections: Section[] = [];
-  const knownMigrations = new Set([
-    ...(guide.match(/\b\d{14}_[A-Za-z0-9_]+/g) ?? []),
-    ...externalMigrations,
-  ]);
-  // The canonical destination of each section the guide holds in a file.
-  const moved = new Map<string, string>();
-  // The heading of each rollback section met so far, by its anchor.
-  const headingOf = new Map<string, string>();
+  const { kept, keptFence, movedSections } = liftRollbackSections(
+    lines,
+    inFence,
+    stubbed,
+    destinations
+  );
+  const procedures = writeMovedSections(movedSections, destinations, files);
+  const { out, strays } = moveLedgerAndList(kept, keptFence, destinations, files);
+  separateSharedMigrationEntries(files);
+  for (const [path, procedure] of procedures) {
+    const entry = files.get(path);
+    if (entry === undefined) {
+      throw new Error(`${GUIDE}: ${path} has a rollback section but no migration entry`);
+    }
+    files.set(path, `${entry.trimEnd()}\n\n${procedure}`);
+  }
+  return { layout: { guide: relinked(out.join("\n"), GUIDE, destinations), files }, strays };
+}
+
+/** Lift procedure sections from the guide while retaining each historical heading and pointer. */
+function liftRollbackSections(
+  lines: string[],
+  inFence: boolean[],
+  stubbed: ReadonlySet<string>,
+  destinations: ReadonlyMap<string, string>
+): { kept: string[]; keptFence: boolean[]; movedSections: RollbackSection[] } {
+  const sections = new Map(
+    rollbackSections(lines, inFence).map((section) => [section.start, section])
+  );
   const kept: string[] = [];
   const keptFence: boolean[] = [];
-  // Pass 1: lift each rollback section with a body out of the guide.
+  const movedSections: RollbackSection[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const opens = inFence[i] ? null : ROLLBACK_HEADING.exec(lines[i]);
-    if (!opens) {
+    const section = sections.get(i);
+    if (section === undefined) {
       kept.push(lines[i]);
       keptFence.push(inFence[i]);
       continue;
     }
-    const heading = lines[i].slice(5).trim();
-    let end = i + 1;
-    while (end < lines.length) {
-      const level = inFence[end] ? null : HEADING.exec(lines[end])?.[1].length;
-      if (level !== undefined && level !== null && level <= 4) break;
-      end++;
-    }
-    // The blank lines and HTML anchors before the next heading stay with the guide.
-    let last = end;
-    while (
-      last > i + 1 &&
-      (lines[last - 1].trim() === "" || /^<a id="[^"]*"><\/a>$/.test(lines[last - 1]))
-    )
-      last--;
-    const body = lines.slice(i + 1, last);
-    const text = body.filter((line) => line.trim() !== "");
-    const anchor = anchorOf(heading);
-    // Two sections of one anchor would be one file, the second written over the first, and a link
-    // to the anchor reaches the first alone: refused, naming both.
-    const first = headingOf.get(anchor);
-    if (first !== undefined) {
-      throw new Error(
-        `${GUIDE} has two sections headed "${first}" and "${heading}", whose anchor #${anchor} names ` +
-          `one file, ${ROLLBACK_DIR}/${anchor}.md: give one of them another heading`
-      );
-    }
-    headingOf.set(anchor, heading);
-    const path = sectionPath(anchor, knownMigrations, linkedMigrations);
-    moved.set(anchor, path);
-    if (text.length === 1 && text[0] === stubOf(anchor, path)) {
-      for (let k = i; k < end; k++) {
+    const path = destinations.get(section.anchor);
+    if (path === undefined) throw new Error(`${GUIDE}: no destination for #${section.anchor}`);
+    const text = section.body.filter((line) => line.trim() !== "");
+    if (text.length === 1 && text[0] === stubOf(section.anchor, path)) {
+      for (let k = i; k < section.end; k++) {
         kept.push(lines[k]);
         keptFence.push(inFence[k]);
       }
-    } else if (text.length === 1 && text[0] === legacyStubOf(anchor)) {
-      const rest = [lines[i], "", stubOf(anchor, path), ...lines.slice(last, end)];
-      kept.push(...rest);
-      keptFence.push(...rest.map(() => false));
     } else {
-      sections.push({ heading, body });
-      // A kept heading stands over its one line; the blank lines and anchors before the next
-      // heading follow it. A section with no heading kept leaves only the anchors.
-      const after = lines.slice(last, end);
-      const rest = stubbed.has(heading)
-        ? [lines[i], "", stubOf(anchor, path), ...after]
+      movedSections.push(section);
+      const after = lines.slice(section.last, section.end);
+      const rest = stubbed.has(section.heading)
+        ? [lines[i], "", stubOf(section.anchor, path), ...after]
         : after.filter((line) => line.trim() !== "");
       kept.push(...rest);
       keptFence.push(...rest.map(() => false));
     }
-    i = end - 1;
+    i = section.end - 1;
   }
-  for (const { heading, body } of sections) {
-    const anchor = anchorOf(heading);
-    const path = moved.get(anchor);
-    if (path === undefined) throw new Error(`${GUIDE}: no destination for #${anchor}`);
-    const bodyFence = fenced(body);
-    const shifted = body.map((line, k) => {
+  return { kept, keptFence, movedSections };
+}
+
+/** Write the lifted procedure text and collect procedures that belong after a migration entry. */
+function writeMovedSections(
+  sections: readonly RollbackSection[],
+  destinations: ReadonlyMap<string, string>,
+  files: Map<string, string>
+): Map<string, string> {
+  const procedures = new Map<string, string>();
+  for (const section of sections) {
+    const path = destinations.get(section.anchor);
+    if (path === undefined) throw new Error(`${GUIDE}: no destination for #${section.anchor}`);
+    const bodyFence = fenced(section.body);
+    const shifted = section.body.map((line, i) => {
       const deeper = HEADING.exec(line);
-      return deeper && deeper[1].length > 4 && !bodyFence[k] ? line.slice(3) : line;
+      return deeper && deeper[1].length > 4 && !bodyFence[i] ? line.slice(3) : line;
     });
     while (shifted.length > 0 && shifted[0].trim() === "") shifted.shift();
-    const procedure = `${relinked([`# ${heading}`, "", ...shifted].join("\n"), path, moved)}\n`;
+    const procedure = `${relinked([`# ${section.heading}`, "", ...shifted].join("\n"), path, destinations)}\n`;
     if (posix.dirname(path) === MIGRATIONS_DIR) {
       if (procedures.has(path)) throw new Error(`${GUIDE}: two rollback sections map to ${path}`);
       procedures.set(path, procedure);
-    } else files.set(path, procedure);
+    } else if (files.has(path)) {
+      throw new Error(`${GUIDE}: two rollback sections map to ${path}`);
+    } else {
+      files.set(path, procedure);
+    }
   }
-  // Pass 2: the migration list and the ledger of later ways back. Lines move from two spans: the
-  // ledger, the lines of its paragraph after "The test runs no way back but the two blocks.", and
-  // the list, the lines after its opening or its pointer up to the line "The `20261111225552` is the
-  // identifier of …". In either span a line that opens on a migration's name, or in the ledger one
-  // that reads as a ways-back line, moves to its migration's file with the lines after it up to the
-  // next such line, a pointer or the span's end; so a line written into the split guide the old way
-  // moves, on either side of the pointer. A line of either form, or the other ways-back form ("On a
-  // store that #N's release migrated, …") standing on its own, anywhere else from the ledger's
-  // paragraph to the end of its section (the next heading of level 3 or above) is refused, naming
-  // it: it would stay in the guide unseen, or take the prose after it into a file. Each pointer
-  // stays in the guide, once: the ledger's right after that sentence, where a ways-back line or the
-  // pointer itself was met.
+  return procedures;
+}
+
+/** The refusal region ends at a level-three heading or a bold procedure title after the list. */
+function refusalRegion(
+  kept: readonly string[],
+  keptFence: readonly boolean[],
+  ledgerAt: number,
+  listAt: number,
+  listEnd: number
+): readonly [number, number] {
+  const blank = (i: number) => kept[i].trim() === "" || keptFence[i];
+  const anchors = [ledgerAt, listAt].filter((at) => at >= 0);
+  const anchorAt = anchors.length > 0 ? Math.min(...anchors) : -1;
+  let start = anchorAt < 0 ? kept.length : anchorAt;
+  while (start > 0 && start < kept.length && !blank(start - 1)) start--;
+  let end = kept.length;
+  for (let i = anchorAt + 1; anchorAt >= 0 && i < kept.length; i++) {
+    const level = keptFence[i] ? undefined : HEADING.exec(kept[i])?.[1].length;
+    if (
+      (level !== undefined && level <= 3) ||
+      (listEnd >= 0 && i > listEnd && BOLD_PROCEDURE_TITLE.test(kept[i]))
+    ) {
+      end = i;
+      break;
+    }
+  }
+  return [start, end];
+}
+
+/** Move the migration list and later-way-back ledger while exposing stray migration-shaped lines. */
+function moveLedgerAndList(
+  kept: readonly string[],
+  keptFence: readonly boolean[],
+  destinations: ReadonlyMap<string, string>,
+  files: Map<string, string>
+): { out: string[]; strays: string[] } {
   const ledgerAt = kept.findIndex((line, i) => !keptFence[i] && line === LEDGER_AFTER);
   const listAt = kept.findIndex(
-    (line, i) =>
-      !keptFence[i] &&
-      (line === LIST_OPENING || line === LIST_POINTER || line === LEGACY_LIST_POINTER)
+    (line, i) => !keptFence[i] && (line === LIST_OPENING || line === LIST_POINTER)
   );
   const blank = (i: number) => kept[i].trim() === "" || keptFence[i];
   let ledgerEnd = ledgerAt;
@@ -470,25 +626,8 @@ export function splitGuideLeavingStrays(
   if (listAt >= 0 && listEnd < 0) {
     throw new Error(`${GUIDE}: the list after "${LIST_OPENING}" has no line opening "${LIST_END}"`);
   }
-  // The region the refusal reads: from the start of the paragraph of the ledger's sentence, or of
-  // the list's opening where that comes first, to the end of their section.
-  const anchors = [ledgerAt, listAt].filter((at) => at >= 0);
-  const anchorAt = anchors.length > 0 ? Math.min(...anchors) : -1;
-  let regionStart = anchorAt < 0 ? kept.length : anchorAt;
-  while (regionStart > 0 && regionStart < kept.length && !blank(regionStart - 1)) regionStart--;
-  let regionEnd = kept.length;
-  for (let i = anchorAt + 1; anchorAt >= 0 && i < kept.length; i++) {
-    const level = keptFence[i] ? undefined : HEADING.exec(kept[i])?.[1].length;
-    if (
-      (level !== undefined && level <= 3) ||
-      (listEnd >= 0 && i > listEnd && /^\*\*.+\.\*\*$/.test(kept[i]))
-    ) {
-      regionEnd = i;
-      break;
-    }
-  }
+  const [regionStart, regionEnd] = refusalRegion(kept, keptFence, ledgerAt, listAt, listEnd);
   const out: string[] = [];
-  // Each line of a ways-back line's or a list entry's form outside the ledger and the list.
   const strays: string[] = [];
   const entries = new Map<string, string[]>();
   const ledger: Array<[string, string[]]> = [];
@@ -517,7 +656,7 @@ export function splitGuideLeavingStrays(
       item = null;
       continue;
     }
-    if (inLedger && (line === LEDGER_POINTER || line === LEGACY_LEDGER_POINTER)) {
+    if (inLedger && line === LEDGER_POINTER) {
       ledgerSeen = true;
       item = null;
       continue;
@@ -533,7 +672,6 @@ export function splitGuideLeavingStrays(
     }
     const rollbackPast = inLedger && LEDGER_PAST.test(line);
     if (rollbackPast && !MIGRATION_NAME.test(line)) {
-      // This is an order between procedures, not an entry about one migration.
       item = null;
       out.push(line);
       continue;
@@ -573,18 +711,10 @@ export function splitGuideLeavingStrays(
     const parts = [entries.get(name), ledgerOf.get(name)].filter((part) => part !== undefined);
     files.set(
       path,
-      `${relinked(parts.map((part) => part.join("\n")).join("\n\n"), path, moved)}\n`
+      `${relinked(parts.map((part) => part.join("\n")).join("\n\n"), path, destinations)}\n`
     );
   }
-  separateSharedMigrationEntries(files);
-  for (const [path, procedure] of procedures) {
-    const entry = files.get(path);
-    if (entry === undefined) {
-      throw new Error(`${GUIDE}: ${path} has a rollback section but no migration entry`);
-    }
-    files.set(path, `${entry.trimEnd()}\n\n${procedure}`);
-  }
-  return { layout: { guide: relinked(out.join("\n"), GUIDE, moved), files }, strays };
+  return { out, strays };
 }
 
 /** Give each subject its own file without copying the shared rollback instructions. */
@@ -615,31 +745,15 @@ export function normalizeRollbackLayout(
   atCommit: boolean,
   edited: boolean
 ): Layout {
-  const migrationAt = (path: string) => {
-    const match = path.match(
-      /^(?:docs\/kubernetes\/migrations|docs\/rollbacks)\/(\d{14}_[A-Za-z0-9_]+)\.md$/
-    );
-    return match?.[1];
-  };
-  const externalMigrations = new Set(
-    [...pages.keys()]
-      .map(migrationAt)
-      .filter((migration): migration is string => migration !== undefined)
-  );
-  const moved = new Map<string, string>();
-  const lines = guide.split("\n");
-  const inFence = fenced(lines);
-  const linkedMigrations = inlineProcedureOwners(lines, inFence);
-  for (const [i, line] of lines.entries()) {
-    if (inFence[i] || !ROLLBACK_HEADING.test(line)) continue;
-    const anchor = anchorOf(line.slice(5).trim());
-    moved.set(anchor, sectionPath(anchor, externalMigrations, linkedMigrations));
-  }
+  const destinations = sectionDestinations(guide, pages, true);
+  const normalizedGuide = normalizeLegacyGuide(guide, destinations);
   let layout: Layout;
   try {
-    layout = edited
-      ? splitGuide(guide, STUBBED, externalMigrations)
-      : splitGuideLeavingStrays(guide, STUBBED, externalMigrations).layout;
+    const split = splitGuideWithDestinations(normalizedGuide, STUBBED, destinations);
+    if (edited && split.strays.length > 0) {
+      throw new Error(`${GUIDE}: ${strayRefusal(split.strays)}`);
+    }
+    layout = split.layout;
   } catch (error) {
     throw new Error(`${rev}: ${error instanceof Error ? error.message : error}`);
   }
@@ -660,22 +774,18 @@ export function normalizeRollbackLayout(
   };
   for (const [path, text] of pages) {
     if (text === undefined) continue;
-    if (path.startsWith(`${LEGACY_MIGRATIONS_DIR}/`)) {
-      removed.add(path);
-      const destination = `${MIGRATIONS_DIR}/${posix.basename(path)}`;
-      put(destination, relinked(text, destination, moved, path), path);
-      continue;
+    const legacy = canonicalLegacyPath(path, destinations);
+    const destination = legacy?.path ?? path;
+    if (legacy !== undefined) removed.add(path);
+    const normalized = relinked(text, destination, destinations, path, destinations);
+    if (
+      path.startsWith(`${LEGACY_ROLLBACK_DIR}/`) &&
+      posix.dirname(destination) === MIGRATIONS_DIR
+    ) {
+      procedures.push([destination, normalized]);
+    } else {
+      put(destination, normalized, path);
     }
-    if (path.startsWith(`${LEGACY_ROLLBACK_DIR}/`)) {
-      removed.add(path);
-      const anchor = path.slice(LEGACY_ROLLBACK_DIR.length + 1, -3);
-      const destination = sectionPath(anchor, externalMigrations);
-      const procedure = relinked(text, destination, moved, path);
-      if (posix.dirname(destination) === MIGRATIONS_DIR) procedures.push([destination, procedure]);
-      else put(destination, procedure, path);
-      continue;
-    }
-    put(path, relinked(text, path, moved, path), path);
   }
   separateSharedMigrationEntries(files);
   for (const [path, procedure] of procedures) {
@@ -727,31 +837,4 @@ export function normalizeRollbackLayout(
   }
   for (const [path, text] of layout.files) files.set(path, text);
   return { guide: layout.guide, files, removed };
-}
-
-/** An earlier split may have moved a procedure without retaining its guide heading. */
-export function guideBaseForCarry(base: Layout, ours: Layout, theirs: Layout): string {
-  const lines = base.guide.split("\n");
-  const inFence = fenced(lines);
-  const out: string[] = [];
-  const prefix = "This section is a file of its own: ";
-  for (let i = 0; i < lines.length; i++) {
-    const heading = inFence[i] ? null : ROLLBACK_HEADING.exec(lines[i]);
-    if (heading && lines[i + 1] === "" && lines[i + 2]?.startsWith(prefix)) {
-      const title = `${heading[1]}${heading[2]}`;
-      const legacy = `${LEGACY_ROLLBACK_DIR}/${anchorOf(title)}.md`;
-      const oursKeeps = ours.guide.includes(`${lines[i]}\n`);
-      const theirsKeeps = theirs.guide.includes(`${lines[i]}\n`);
-      if (
-        (!oursKeeps && ours.removed?.has(legacy) && theirsKeeps) ||
-        (!theirsKeeps && theirs.removed?.has(legacy) && oursKeeps)
-      ) {
-        // Compare the other side's retained stub as an addition, not a deletion on this side.
-        i += lines[i + 3] === "" ? 3 : 2;
-        continue;
-      }
-    }
-    out.push(lines[i]);
-  }
-  return out.join("\n");
 }
