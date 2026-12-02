@@ -20,8 +20,8 @@
  * through `page.route`, as Dispatch answers a day it does not take (`parseIssueDueDate`).
  */
 
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { createIssue, createProject, getIssue } from "./api";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails, openMenu, phase } from "./issue-page";
