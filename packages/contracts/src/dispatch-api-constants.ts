@@ -50,9 +50,8 @@ import { outage } from "./http-status";
  *  and may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds
  *  `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its
  *  person ticked it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's token holds `approve`
- *  but cannot create or approve credentials. An approve-only token also holds `approve` and can
- *  call only the approve list's routes. The broker spends that token through its proxy and never
- *  releases it to the box. No shared token or service-account token holds `p0`. */
+ *  but creates and approves no credential; the approve-only token, which never leaves the broker,
+ *  holds it for the approve list's routes alone. No shared or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
