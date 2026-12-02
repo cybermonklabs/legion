@@ -44,10 +44,20 @@ The daemon could not ask the session store for a role's start. Open one finding 
 
 Six turns of `role` in a row ended in a provider error; the daemon keeps prompting.
 It tells an architect too, except for a tree root architect's own run, which comes to you alone.
-Name the run and its model in the day's report, and send no architect anything.
-For a rate limit (HTTP 429) or an outage (HTTP 408, or 500 and above), wait: a compaction does not clear it, and the daemon sends the task again.
-Compact an agent only when it stays stuck on a refusal that a shorter session can clear, such as a context or payload refusal.
-`fresh_session` it only when a later notice says it is still refused.
+Name the run and model in the day's report, and send no architect anything.
+Act on `reason`:
+
+- `a provider error (HTTP 408)`, or HTTP 429, or HTTP 500 or above: wait; do not compact.
+
+- `a provider error (HTTP 401)`, or HTTP 403: name a credential failure in the day's report.
+  Open one finding ask for the operator, and do not compact.
+
+- `a provider error` with no HTTP status: `compact` the agent once, never twice.
+  `fresh_session` it on a second such notice, or at your next read if a refused compaction left it refused.
+  This covers an unreadable provider key too: the fleet's work; no compaction clears it.
+
+- `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: `dispatch ask` the operator to raise the cap; do not compact.
+
 A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
 
 ## A root architect's stuck tool call

@@ -796,11 +796,28 @@ child's own architect's claim to the architect above that child and the controll
 and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
-a turn says that the daemon sends no task again for it. A notice whose sixth turn ended in HTTP 429
-ends `A compaction does not clear a rate limit. Do not compact this agent.`: the controller
-compacts an agent only for a refusal that a shorter session can clear, such as a context or
-payload refusal, and waits out a rate limit or an outage (HTTP 408, or 500 and above), since a
-compaction sends the provider one more request and the daemon sends the task again all the same.
+a turn says that the daemon sends no task again for it.
+A notice whose sixth turn ended in HTTP 429 ends `A compaction does not clear a rate limit. Do not compact this agent.`
+
+The controller reads the cause in the notice:
+
+- `a provider error (HTTP 408)`, `a provider error (HTTP 429)`, or the same text with HTTP 500 or above: wait without compacting.
+  The daemon retries any task it still owes.
+
+- `a provider error (HTTP 401)` or `a provider error (HTTP 403)`: report a credential failure and open one finding ask for the operator.
+  Do not compact.
+
+- `a provider error` with no HTTP status: `compact` the agent once, and never a second time.
+  A compaction that ran starts the run again (`compactEnded`), so a second notice of this class after it takes `fresh_session`.
+  A refused compaction keeps the run, so no second notice comes: a claim still refused at the next read after it takes `fresh_session`.
+  This notice also covers an unreadable provider key, which the fleet must fix.
+  Compaction does not fix the key.
+
+- `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: ask the operator to raise the cap in Dispatch.
+  Do not compact.
+
+A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session` instead.
+
 The run goes back to zero three ways: at a turn of that claim that ends with no provider error, at
 a compaction of its session that ran (`legion claims compact`, or the controller's `compact`; one
 Oh My Pi refused or skipped resets nothing, since the session is as it was), and when the claim's
@@ -1020,15 +1037,15 @@ the daemon reads. It reaches a root alone: a held child set to `todo` comes back
 of its own, and a root whose tree lingers or stands at `phase: done` is re-admitted at a new
 generation, which is what the restart above does.
 
-`legion claims compact --claim <token>` is the first recovery for a claim whose session a
-provider keeps refusing with a refusal that a shorter session can clear, such as a context or
-payload refusal; a rate limit or an outage is not one, since a compaction sends the provider one
-more request and the ladder sends the task again all the same. The daemon has Oh My Pi write a
-handoff document of that session, with
-Oh My Pi's `handoff` request and never its `compact` request, whose summary request Anthropic
-refuses for a long Claude session, and then sends the claim whatever task it owed again, so the
-session, its workspace and everything the worker knows of its issue stay, and only the
-transcript the provider is asked to read gets shorter.
+Use `legion claims compact --claim <token>` when the notice says `a provider error` with no HTTP status and the claim has a running Oh My Pi agent.
+Do not compact for an outage, a credential failure or the session's cost cap.
+Do not compact a failed claim.
+Its architect handles the failure.
+
+The daemon has Oh My Pi write a handoff document with its `handoff` request.
+It does not use Oh My Pi's `compact` request, whose summary request Anthropic refuses for a long Claude session.
+The daemon sends the task the claim owes again.
+The session, workspace and issue knowledge stay, but the provider reads a shorter transcript.
 It reaches a claim whose agent is ready or idle, a root architect included, and refuses a
 suspended, failed or retired claim naming what starts it again: `--fresh-session` for a workflow
 role, and the daemon's controller keeper for the project's own controller claim, which only

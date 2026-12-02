@@ -667,10 +667,9 @@ func TestARunOfRateLimitedTurnsTellsTheControllerThatACompactionDoesNotClearIt(t
 	}
 }
 
-// A run of refusals whose results carry no status, a refusal that a shorter session may clear
-// among them, gets no advice: its reason says nothing of a compaction, so the controller's skill,
-// which compacts an agent for such a refusal, decides alone. A reason that warned against a
-// compaction for every run would keep from the claim the one recovery that can clear it.
+// A statusless provider error adds no advice to the notice. The controller's skill compacts
+// the agent once for it, and starts a fresh session on a second such notice, or at its next read
+// after a refused compaction. A rate-limit warning would contradict that rule.
 func TestARunOfStatuslessRefusalsLeavesTheCompactAdviceStanding(t *testing.T) {
 	var reasons []string
 	h := workingClaim(t, func(d *Deps) {
@@ -693,7 +692,7 @@ func TestARunOfStatuslessRefusalsLeavesTheCompactAdviceStanding(t *testing.T) {
 		}
 	}
 	if strings.Contains(strings.ToLower(reasons[0]), "compact") {
-		t.Errorf("the reason is %q, want no word of a compaction: the skill's compact advice stands for a refusal a shorter session can clear", reasons[0])
+		t.Errorf("the reason is %q, want no word of compaction: the controller's skill compacts the agent once for a provider error with no HTTP status", reasons[0])
 	}
 }
 

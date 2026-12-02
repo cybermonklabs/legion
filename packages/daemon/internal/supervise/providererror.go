@@ -287,15 +287,10 @@ type providerErrorClass struct {
 	advice string
 }
 
-// rateLimitAdvice is the advice of a rate limit, HTTP 429 (classifyProviderError). The project's
-// controller reads the notice, and its skill compacts an agent only for a refusal that a shorter
-// session can clear, such as a context or payload refusal
-// (skills/legion-controller/references/wakes.md, `provider-errors`). A rate limit is not one: the
-// provider counts requests, not the session's length, a compaction sends one more request of its
-// own (api's compact, Oh My Pi's handoff) and writes the shortened session to the provider's
-// cache again, and the task goes again all the same, on the ladder or behind that compaction.
-// Another agent reads it, so it follows ASD-STE100: one instruction per sentence. Every other
-// class has no advice, so the skill's rule stands for it alone.
+// rateLimitAdvice is the notice's advice for HTTP 429 (classifyProviderError). The controller
+// waits for the retry ladder because compaction sends another request without clearing the rate
+// limit. Other classes have no added advice. The controller follows the cause in the notice as
+// skills/legion-controller/references/wakes.md says.
 const rateLimitAdvice = "A compaction does not clear a rate limit. Do not compact this agent."
 
 // classifyProviderError decides one provider error, once, from its HTTP status and Oh My Pi's
