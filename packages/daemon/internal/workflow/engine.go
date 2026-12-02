@@ -194,10 +194,8 @@ type Config struct {
 	// every test that reads no agent.
 	StepAgent func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	// SlotRule is the slot rule this engine's transitions read (record.SlotRule): the slot mark
-	// each start of a phase worker carries (StartOrOwe) and the rows of the moves a conflicting
-	// head makes, which each issue's walk adds to the table of its line (TableFor, Walk). The zero
-	// value is the daemon's own rule (record.SlotRule.OrMain), which every engine a caller builds
-	// without one runs.
+	// each start of a phase worker carries (StartOrOwe). The zero value is the daemon's own rule
+	// (record.SlotRule.OrMain), which every engine a caller builds without one runs.
 	SlotRule record.SlotRule
 	// ReadTotals reads the totals of each live launch of agents, before a fact's transaction
 	// (ReadFact), each read bounded by 5 s. It answers each read that gave totals. A step's start
@@ -221,19 +219,12 @@ type Config struct {
 	WorkspaceDir WorkspaceDir
 }
 
-// Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line,
-// with the rows its slot rule adds: TableFor over Config.SlotRule) and writes only records and
-// outbox rows through the supplied Store.
+// Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line)
+// and writes only records and outbox rows through the supplied Store.
 type Engine struct {
 	store record.Store
 	cfg   Config
 	log   *slog.Logger
-	// conflict is the trigger by which this engine's slot rule moves a conflicting head back to
-	// implementing (conflictTrigger), "" under the daemon's own rule, whose conflicting head keeps
-	// its phase. Each walk the engine reads carries it (walk), so the table of the walk's line has
-	// that move's rows (Walk.table, TableFor). It is read once here: the rule is the engine's for
-	// its whole life.
-	conflict TriggerKind
 	// droppedSettlements is the identities of the checks settlements whose drop checks has logged,
 	// the last intake.DroppedSettlementsKept of them (logDroppedSettlement). It is marked once a
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
@@ -266,24 +257,22 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	conflict, _ := conflictTrigger(cfg.SlotRule)
-	return &Engine{store: store, cfg: cfg, log: log, conflict: conflict,
-		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
+	return &Engine{store: store, cfg: cfg, log: log, droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
 // SlotRule is the slot rule this engine runs (Config.SlotRule, the daemon's own where its caller
 // named none): the rule the admission pass that shares the engine judges by too, so the slot mark
-// of each start, the transition table and the pass's judgement all read one rule.
+// of each start and the pass's judgement read one rule.
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 
-// PhaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
+// phaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
 // held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
 // tree, the phase it was held from, the role and the reason. The other two moves into held write
 // lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), and a parent's
 // hold before its retro `workflow: a parent is held before its retro` (holdBeforeRetro).
-const PhaseHeldLine = "workflow: a phase is held"
+const phaseHeldLine = "workflow: a phase is held"
 
 // ExperimentSource is the random source every `random` experiment is drawn with
 // (Config.ExperimentSource): this engine's draw of each child it records, and admission's of each
@@ -684,38 +673,21 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		return e.restartTask(ctx, tx, released, w, restartReason)
 	}
-	ended, err := e.retryPhase(ctx, tx, released, issue.Hold.From, ReleaseReason, false)
+	ended, err := e.retryPhase(ctx, tx, released, issue.Hold.From, releaseReason, false)
 	if err != nil {
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(PhaseStatus(ended), fact.Status, ""))
 }
 
-// ReleaseReason is the daemon's own reason for that release, which the restarted role's task and
+// releaseReason is the daemon's own reason for that release, which the restarted role's task and
 // the log line of the release both carry: it names the status write that made it, since no caller
 // of the status route names a reason of its own (R7).
-const ReleaseReason = "the issue was set to todo while its phase was held"
+const releaseReason = "the issue was set to todo while its phase was held"
 
-// OperatorRetryReason is the reason of the operator's retry of a phase (restartPhase), which the
+// operatorRetryReason is the reason of the operator's retry of a phase (restartPhase), which the
 // restarted role's task and the log line of the retry carry.
-const OperatorRetryReason = "the operator retried this phase's worker"
-
-// SignOffChildInWorkflow is the code of the refusal of a sign-off (signOff) and of a tree's close
-// (closeRoot) while an issue beneath is still in the workflow.
-const SignOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
-
-// SignOffHeld says whether code is the code of a refusal of a sign-off that holds it for the work
-// under the issue rather than refusing it: an issue beneath still in the workflow
-// (SignOffChildInWorkflow), a root that rests on its approval still in the workflow, an open
-// Dispatch child, or the parent's own wait in awaiting_children on its open children
-// (the spec of #4592, R8 and R11).
-func SignOffHeld(code string) bool {
-	switch code {
-	case SignOffChildInWorkflow, signOffRestingRoot, signOffChildOpen, waitingOnChildren:
-		return true
-	}
-	return false
-}
+const operatorRetryReason = "the operator retried this phase's worker"
 
 // restartReason is the daemon's own reason for a todo's end of a stopped task's stop, which the task
 // of its first step's worker and the log line of the restart carry, for the same reason, and the log
@@ -1548,11 +1520,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err := e.holdBegan(ctx, tx, issue.Key, from); err != nil {
 		return intake.Result{}, err
 	}
-	// The hold's beginning is a line of its own once the fact commits, so a window of the daemon's
-	// log read later says when the phase stopped and why: the cause the failed claim names, or
+	// The hold's beginning is a line of its own once the fact commits, so the daemon's log says
+	// when the phase stopped and why: the cause the failed claim names, or
 	// unrecorded for a fact that names none (noticeFailure), which a phase changed line does not
 	// carry.
-	e.logOnCommit(ctx, PhaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
+	e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
 		"role", fact.Role, "reason", cmp.Or(string(fact.Cause), string(supervise.CauseUnrecorded)))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
 		Failure: failure}); err != nil {
@@ -2507,7 +2479,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		// (claimFailed): it is the moment the hold became the controller's to act on. The role is
 		// the held phase's, as the held notice names it (HeldNotice).
 		held := HeldNotice(*issue)
-		e.logOnCommit(ctx, PhaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", held.Phase,
+		e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", held.Phase,
 			"role", held.Role, "reason", held.Reason)
 		// The architect's own words where it named any, beside the cause the hold already names:
 		// the controller must act on this hold, and why the architect escalated it is what it
@@ -2558,7 +2530,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
 	}
-	_, err = e.retryPhase(ctx, tx, *issue, working, OperatorRetryReason, fact.FreshSession)
+	_, err = e.retryPhase(ctx, tx, *issue, working, operatorRetryReason, fact.FreshSession)
 	return intake.Result{}, err
 }
 
@@ -2839,7 +2811,7 @@ const childrenLeave = "A child you released and a child you did not release leav
 // work under it, by their refusal codes, in the order the daemon answers them when more than one
 // holds (dispatch://INFRA-3320, R8).
 const (
-	signOffChildInWorkflow = SignOffChildInWorkflow
+	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
 	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
 	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
 )
@@ -2987,10 +2959,7 @@ func heldAcceptanceBack(w Walk) string {
 // (childrenOpen, SIGNOFF_CHILD_OPEN). A root that rests on the issue's approval and is a Dispatch
 // child of it is named by the second, as it holds there first. It is the one statement of the
 // rule for the sign-off (signOff), the close of a root (closeRoot), and the retro of a parent that
-// no sign-off accepts, which it holds (retroHeld) and releases (StartHeldRetro). The second and the
-// third came with cybermonklabs/legion#4592, and are read only under a rule that holds an
-// acceptance for them (record.SlotRule.OpenChildHoldsAcceptance, the daemon's own): under a rule
-// that holds none for them, as under the daemon's releases before it, the first alone holds it.
+// no sign-off accepts, which it holds (retroHeld) and releases (StartHeldRetro).
 func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
@@ -2998,9 +2967,6 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	if open := record.OpenBeneath(issue, members); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
-	}
-	if !e.cfg.SlotRule.OpenChildHoldsAcceptance {
-		return acceptanceHold{}, nil
 	}
 	resting, err := record.RestingRoots(ctx, tx, e.store, issue.Key)
 	if err != nil {
@@ -3075,13 +3041,9 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the issue is open
 // (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (acceptanceHeld,
 // dispatch://INFRA-3320 R8): the issue's requirements are proved by the checks of the issues under
-// it together, so it is accepted after them, before the admission pass that would move it. Those
-// two hold it only under a rule that holds an acceptance for them
-// (record.SlotRule.OpenChildHoldsAcceptance, the daemon's own), and not under a rule that holds
-// none, as under the daemon's releases before #4592, which held it for an issue beneath it in the
-// workflow alone. A parent that the wait has already moved stands in awaiting_children, no phase
-// that sign_off acts on, and is refused with the wait's own code, naming its open children
-// (waitingRefusal, R11).
+// it together, so it is accepted after them, before the admission pass that would move it. A
+// parent that the wait has already moved stands in awaiting_children, no phase that sign_off acts
+// on, and is refused with the wait's own code, naming its open children (waitingRefusal, R11).
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -3497,10 +3459,6 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // phase it moved the issue to, the role that moved it and the words that role gave. The handoff
 // row a move writes is empty, so without that reason the architect reads a completion with no
 // summary and no verdict and cannot tell it from a worker that finished its phase.
-//
-// A move back by a slot rule's conflict path (TriggerConflict, TriggerChecksRed:
-// conflictMovesBack) is told the same way, as the phase left with the reason the head moved it,
-// since no worker finished that phase and no handoff row says why.
 func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:
@@ -3511,9 +3469,6 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: RoleFor(from), Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, RoleFor(from), reason)}
-	case TriggerConflict, TriggerChecksRed:
-		return record.Notice{Kind: "phase-finished", Role: RoleFor(from), Phase: from,
-			Reason: fmt.Sprintf("moved back to %s: %s", to, reason)}
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}
 	}

@@ -196,11 +196,8 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 //
 // The decision is R0's (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge), read on the
 // base's rules for its required checks, which the confirming read carries
-// (intake.PullRequestMergeability.Rules), under the slot rule the engine runs, whose conflict path
-// decides a conflict past the review (classify.ConflictNeedsMergeUnder, Config.SlotRule). A reason
-// to act asks the role that rule names (record.SlotRule.MergeForwardAsker: the implementer, or
-// under the daemon's own rule the merger in merging) to merge the base forward, and the issue keeps
-// its phase (mergeForward, R1); no reason
+// (intake.PullRequestMergeability.Rules). A reason to act asks the implementer, or in merging the
+// merger, to merge the base forward, and the issue keeps its phase (mergeForward, R1); no reason
 // leaves the conflict recorded and logged with the checks the base requires and those green on
 // the head, and the task's steps go on at that head. A CONFLICTING read of a head the
 // record already holds conflicting decides again in the same way, since the phase the issue has
@@ -250,15 +247,6 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // mark is a second column rather than a reading of Mergeability because every read rewrites that
 // one from GitHub's answer: the UNKNOWN of a read on the ladder that follows would lose the
 // conflict, and the next round at the conflicting head would count.
-//
-// A confirmed conflict that needs the merge (classify.ConflictNeedsMergeUnder) is merged forward
-// under the daemon's own slot rule, the issue keeping its phase (mergeForward). Under a rule whose
-// conflicting head moves back (record.SlotRule.Conflict, Config.SlotRule) the issue moves back to
-// implementing by that rule's trigger instead, as the releases that ran such a rule did
-// (conflictMovesBack), from accepting, retro and merging too, where that rule's conflict needs the
-// merge at once. Under a rule whose implementer merges forward past the review
-// (record.ConflictImplementerMergesForward) the issue keeps its phase there too, and the
-// implementer is asked.
 func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeability) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil {
@@ -373,24 +361,15 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 		green := classify.GreenContexts(*pr)
-		why := classify.ConflictNeedsMergeUnder(e.cfg.SlotRule, *issue, w.Line, pr, &reviewer, fact.Rules, green)
+		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
-			// A slot rule whose conflicting head moves back (record.SlotRule.Conflict) moves the
-			// issue to implementing by its trigger in place of the merge forward; the daemon's
-			// own keeps the phase and asks the merge (conflictMovesBack). An issue moved back
-			// stands in no review round any more, so none is asked again below: the record in
-			// hand still says the phase it left.
-			moved, err := e.conflictMovesBack(ctx, tx, *issue, w, pr, why)
-			if err != nil || moved {
-				return intake.Result{}, err
-			}
 			if err := e.mergeForward(ctx, tx, *issue, w.Line, pr, why); err != nil {
 				return intake.Result{}, err
 			}
 		} else {
 			// Rules is nil for a read that carried none, which a place where the merge comes next
-			// before merging decides on too: under the daemon's own rule the conflict waits there
-			// for merging whatever the rules (classify.ConflictNeedsMerge, classify.MergeComesNext).
+			// before merging decides on too: the conflict waits there for merging whatever the rules
+			// (classify.ConflictNeedsMerge, classify.MergeComesNext).
 			var required []string
 			if fact.Rules != nil {
 				required = fact.Rules.Required
@@ -1824,10 +1803,9 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 // review requesting changes opens (recordRound): a hook standing on that count would never see a
 // tester's fail or a worker's own move back.
 //
-// A conflict that excuses the move (excusedByConflict: under the daemon's own rule an outstanding
-// merge request) raises the pass for the completion key alone. A recorded conflict without an
-// outstanding request does not suppress a real backward move or its hook under the daemon's own
-// rule. The count and hook prompt commit together with the move.
+// A conflict with an outstanding merge request raises the pass for the completion key alone.
+// A recorded conflict without an outstanding request does not suppress a real backward move
+// or its hook. The count and hook prompt commit together with the move.
 //
 // waiting is whether the move's start is held because a Dispatch child of the issue is open, so
 // the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10): the pass and the pair
@@ -1841,7 +1819,7 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	counts.Pass++
-	if e.excusedByConflict(pr) {
+	if openMergeForHead(pr) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
 	if counts.BackwardMoves == nil {
@@ -1866,31 +1844,15 @@ func openMergeForHead(pr *record.PullRequest) bool {
 	return open && !ask.Withdrawn
 }
 
-// excusedByConflict says whether a conflict with the base excuses a move made now from the pair's
-// count and its hooks (recordPass) and a round from review_round_cap (recordRound). Under a slot
-// rule that defers a conflict for the round (record.SlotRule.ConflictDefersForRound, the daemon's
-// own since cybermonklabs/legion#6233) an open, unwithdrawn merge request at the current head
-// excuses it (openMergeForHead). Under a rule that does not, the recorded rules', the record holding
-// the pull request's own head in a confirmed conflict excuses it (classify.ConflictRound), as their
-// releases had it: a conflicting head that moves back under such a rule asks no merge forward, and
-// that release counted no pair, fired no hook and counted no round toward the cap for the move.
-func (e *Engine) excusedByConflict(pr *record.PullRequest) bool {
-	if !e.cfg.SlotRule.ConflictDefersForRound {
-		return pr != nil && classify.ConflictRound(*pr)
-	}
-	return openMergeForHead(pr)
-}
-
 // recordRound counts task one more review round, which only a review that requested changes
 // ends, and tells the architect once for each value review_round_cap holds. The counts are the
 // task's, where recordPass keeps them. The move's own pair and the deployment's hooks are counted
 // where every backward move passes (recordPass), so a round and a move are counted apart: this
 // one is the cap's, and everything it writes it writes in the move's own transaction.
 //
-// The cap excludes rounds a conflict with the base excuses (excusedByConflict), the same
-// exception recordPass uses: under the daemon's own rule an open, unwithdrawn merge request at the
-// current head, so a conflict without an open request does not excuse a request for changes.
-// Rounds still includes both kinds.
+// The cap excludes rounds with an open, unwithdrawn merge request at the current head, the
+// same exception recordPass uses. A conflict without an open request does not excuse a
+// request for changes. Rounds still includes both kinds.
 //
 // A conflict round posts neither the cap's message nor its notice, whatever the counted rounds
 // stand at: it leaves that number as the round before it left it, and a notice is itself a way
@@ -1918,7 +1880,7 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return err
 	}
 	counts.Rounds++
-	if e.excusedByConflict(pr) {
+	if openMergeForHead(pr) {
 		// A conflict round ends here: it tells nobody, so the write of the two counts is all it
 		// has to do.
 		counts.ConflictRounds++

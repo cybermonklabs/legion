@@ -381,9 +381,8 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 			if view.Releasing || view.Paused {
 				return nil
 			}
-			queued := s.stamp()
 			for _, row := range mark.Rows {
-				if _, err := insertOutboxRow(ctx, tx, project, issue, row, queued); err != nil {
+				if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
 					return err
 				}
 			}
@@ -397,9 +396,8 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 			return nil
 		}
 		var first, boundary, last int64
-		queued := s.stamp()
 		for _, row := range mark.Rows {
-			id, err := insertOutboxRow(ctx, tx, project, issue, row, queued)
+			id, err := insertOutboxRow(ctx, tx, project, issue, row)
 			if err != nil {
 				return err
 			}
@@ -445,8 +443,8 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 		// column's default is TeardownReached, the note of every mark an earlier release writes.
 		if _, err := tx.Exec(ctx, `insert into issue_releases
 			(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, marked_at, turn_start, teardown)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, coalesce($11::timestamptz, now()), $12, $13)`,
-			project, issue, int64(mark.Generation), first, boundary, last, started, wake, role, kind, queued, turned,
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, $12)`,
+			project, issue, int64(mark.Generation), first, boundary, last, started, wake, role, kind, turned,
 			string(TeardownNotReached)); err != nil {
 			return fmt.Errorf("mark the release of %s: %w", issue, err)
 		}
@@ -483,17 +481,11 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	return marked, nil
 }
 
-// insertOutboxRow queues one outbox row of project, encoded by the caller, due and created at
-// at, and answers the id the outbox gave it: the ids of a release's own rows are the range its
-// mark is read against (IssueReleaseStop), and a resume a cancel queues takes its id from the same
-// sequence, above every row of the release it ends. A pause's stop rows and its notices are queued
-// through it too (queuePauseStopRow, queuePauseNotice).
-//
-// at is the store's clock as a statement's argument (Store.stamp): nil for the daemon's own store,
-// whose rows are due and created at Postgres's now(), as they always were, and the clock's moment
-// for a store on a clock (UseClock), so a row a pause on such a store queues comes due at the
-// clock's moment the pause stands at, as the daemon's comes due at its own now. created_at is
-// named with next_at, since a column default reads no clock but the database's.
+// insertOutboxRow queues one outbox row of project, encoded by the caller, and answers the id the
+// outbox gave it: the ids of a release's own rows are the range its mark is read against
+// (IssueReleaseStop), and a resume a cancel queues takes its id from the same sequence, above every
+// row of the release it ends. A pause's stop rows and its notices are queued through it too
+// (queuePauseStopRow, queuePauseNotice).
 //
 // project is the caller's project, its Dispatch key or its claim token's spelling, and a row keyed
 // by an issue of another project is refused (claim.KeyOfProject): only that project's daemon runs
@@ -501,14 +493,13 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 // which rolls the caller's transaction back, since every caller writes the row together with what
 // names it — a release's mark, a cancel's end of one, a pause and its stops — and neither stands
 // without the other.
-func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row IdleReleaseRow, at *time.Time) (int64, error) {
+func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row IdleReleaseRow) (int64, error) {
 	if !claim.KeyOfProject(project, issue) {
 		return 0, fmt.Errorf("queue the %s row of %s for project %s: %w", row.Kind, issue, project, claim.ErrKeyOfAnotherProject)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, created_at)
-		values ($1, $2, $3, 0, coalesce($4::timestamptz, now()), '', '', coalesce($4::timestamptz, now())) returning id`,
-		row.Kind, issue, string(row.Payload), at).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ($1, $2, $3, 0, now(), '', '') returning id`, row.Kind, issue, string(row.Payload)).Scan(&id); err != nil {
 		return 0, fmt.Errorf("queue the %s row of %s: %w", row.Kind, issue, err)
 	}
 	return id, nil
@@ -584,7 +575,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		told, err = recordDecline(ctx, tx, project, issue, decline, s.stamp())
+		told, err = recordDecline(ctx, tx, project, issue, decline)
 		return err
 	})
 	if err != nil {
@@ -674,8 +665,7 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // work where no role runs to read it again (pods.IdleDecline.Work). A failed read made in another
 // pod than the row's keeps no work, since the work was found on a disk that pod replaced. On no
 // row, it writes a row that holds no work. Any other decline replaces the row whole, at its own
-// moment, and queues its message, due at queued, the store's clock (stamp), as every row this file
-// queues is (insertOutboxRow).
+// moment, and queues its message.
 //
 // A Kept decline, the read of a pod's launcher where no role process runs (R6 of
 // #5285), tells the issue's architect once for each pod, and whether the architect
@@ -687,7 +677,7 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // architect nor makes a later launcher decline of the same pod tell again. A told pod the runtime
 // could not name takes the uid of the first decline that names one. A failed read that tells moves
 // the row's role to the architect and its declined_at to the read's moment, the telling's own.
-func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline, queued *time.Time) (bool, error) {
+func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	const startedRow = `(select coalesce(max(last_start_row), 0) from claims where project = $1 and issue = $2)`
 	// told is a Kept decline whose pod the architect was already told of (told_pod).
 	var told bool
@@ -767,7 +757,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	if !tells {
 		return false, nil
 	}
-	if _, err := insertOutboxRow(ctx, tx, project, issue, *decline.Message, queued); err != nil {
+	if _, err := insertOutboxRow(ctx, tx, project, issue, *decline.Message); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -861,6 +851,12 @@ func (s *Store) idleRecordsOf() IdleRecords {
 	return nil
 }
 
+// idleIssueSQL is readIdleView's read of the issue and its tree root.
+var idleIssueSQL = `select i.tree, i.phase, i.status, i.generation, i.linger_until,
+		root.phase, root.status, root.generation, root.linger_until,
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + retroHoldsPod + `, ` + pods.StepRoleSQL("i.key", "i.generation") + `
+		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`
+
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
 // the project token, as the claims hold it, and records the record's half of the view
 // (IdleRecords), nil to read none of it.
@@ -876,18 +872,16 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // clear. The root is read through the issue's own tree and needs no check of its own: a record
 // takes its root's project when the workflow writes it, so the root of a record of this project
 // is this project's too. Whether a retro after a close holds the pod (pods.IdleView.RetroHolds) is
-// read in the same statement (retroHoldsPod).
+// read in the same statement (retroHoldsPod, idleIssueSQL), and so is the role of the step the
+// issue's task stands at (pods.IdleView.StepRole, over the issue's own key and generation).
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue}
 	var issueGeneration, rootGeneration int64
-	var issuePhase, rootPhase string
-	err := tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, `+retroHoldsPod+`
-		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
+	var issuePhase, rootPhase, stepRole string
+	err := tx.QueryRow(ctx, idleIssueSQL, issue, project).Scan(
 		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds)
+		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &stepRole)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -896,6 +890,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Found = true
 	view.Phase, view.Root.Phase = phase.Phase(issuePhase), phase.Phase(rootPhase)
+	view.StepRole = claim.Role(stepRole)
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
 
 	claims, err := tx.Query(ctx, `select c.role, c.state, c.plugin_contract,

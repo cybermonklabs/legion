@@ -2118,13 +2118,15 @@ check "no legion target: exits 1 with legion-targets' message, with no output" \
 
 echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh beside it, symlinked into a tree whose legion list is empty: it
-# stops with legion-targets' refusal before it writes a notice. (The notices themselves need Go
-# and the modules; lint's notices step writes them on every pull request the filter selects.)
+# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
+# whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
+# notices themselves need Go and the modules; lint's notices step writes them on every pull request
+# the filter selects.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
 ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
+ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
 printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
 set +e
 out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
@@ -2134,9 +2136,21 @@ check "an empty legion list: exits 1 with legion-targets' message, writing no no
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
 
 echo "Case: go-release-notices.sh refuses each failed target list read"
+# The go on PATH is a stub: a real go would stop on the fixture's packages/daemon, which holds no
+# go.mod, or be missing where CI's test job runs this harness, before its setup-go.
 mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
-printf '#!/usr/bin/env bash\nprintf "notice\\n" > "$1"\n' > "$nf/scripts/go-third-party-notices.sh"
+cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
+#!/usr/bin/env bash
+printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
+printf 'notice\n' > "$1"
+NOTICES
 chmod +x "$nf/scripts/go-third-party-notices.sh"
+cat > "$nf/bin/go" <<'GO'
+#!/usr/bin/env bash
+printf 'go %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$*" >> "$CALLS"
+if [ "$GOOS/$GOARCH" = "$FAIL_BUILD" ]; then exit 1; fi
+GO
+chmod +x "$nf/bin/go"
 printf '{"legion":["linux/amd64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
 printf '{"agent-secrets-client":[]}\n' > "$nf/.github/agent-secrets-client-targets.json"
 printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
@@ -2149,7 +2163,8 @@ JQ
 chmod +x "$nf/bin/jq"
 for target_list in go-release-targets agent-secrets-client-targets envoy-infra-targets; do
   set +e
-  out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" PATH="$nf/bin:$PATH" \
+  out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" \
+    CALLS=/dev/null PATH="$nf/bin:$PATH" \
     "$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>"$nf/err")
   rc=$?
   set -e
@@ -2157,6 +2172,44 @@ for target_list in go-release-targets agent-secrets-client-targets envoy-infra-t
     "$(is "$rc|$out" '1|')"
   check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
 done
+
+echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
+# Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
+# and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
+# line's by the loop's export.
+printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
+# notices_build_run <name> [VAR=value...]: runs go-release-notices.sh into $nf/<name> with its own
+# calls file, $nf/<name>.calls, and the stubs first on PATH, each VAR=value set after those; leaves
+# its exit code in rc, its stdout in out, its calls in calls and the notices directory, as the
+# script resolves it, in nd.
+notices_build_run() {
+  local name=$1
+  shift
+  mkdir -p "$nf/$name"
+  nd=$(cd "$nf/$name" && pwd)
+  : > "$nf/$name.calls"
+  set +e
+  out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/$name.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 \
+    PATH="$nf/bin:$PATH" "$@" "$nf/.github/scripts/go-release-notices.sh" "$nf/$name")
+  rc=$?
+  set -e
+  calls=$(<"$nf/$name.calls")
+}
+legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
+notices_build_run notices-build
+check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
+check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \
+  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
+    "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
+
+echo "Case: a failed legion build stops the script"
+notices_build_run notices-fail-build FAIL_BUILD=darwin/arm64
+check "a failed darwin/arm64 build: exits non-zero printing nothing (got $rc|$out)" \
+  "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
+check "its last call is the failed build (calls: ${calls//$'\n'/; })" \
+  "$(is "${calls##*$'\n'}" "go 0 darwin arm64 $legion_build")"
+check "linux/amd64's notices are written, darwin/arm64's are not" \
+  "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
@@ -2934,4 +2987,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

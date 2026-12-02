@@ -242,3 +242,26 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		}
 	})
 }
+
+// A pass that moves a started parent into awaiting_children for its open Dispatch child
+// (childrenWaits) frees the parent's slot on that same pass, by the release of an issue whose
+// phase keeps none (releaseSlots), and its record line gives that slot taken back for the
+// children wait: the parent waits on its open children, and stands past no review.
+func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testing.T) {
+	const parent, child = "ACME-13", "ACME-14"
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	admission := ruledAdmission(t, 1, record.MainRule, slog.New(slog.NewJSONHandler(&logged, nil)))
+	seedSlottedInPhase(t, pool, acmeProject, parent, "a", phase.Implementing, nil)
+	openChild(t, pool, child, parent)
+
+	tickThrough(t, pool, admission, "the pass")
+
+	if got := issue(t, pool, parent).Phase; got != phase.AwaitingChildren {
+		t.Fatalf("%s after the pass = %s, want awaiting_children: its open child %s holds it", parent, got, child)
+	}
+	want := []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: parent, Reason: record.TakenChildrenWait}}}}
+	if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the record lines of the pass = %+v, want %+v", got, want)
+	}
+}

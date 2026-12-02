@@ -16,44 +16,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// conflictMovesBack is the act on a confirmed conflict that needs the merge, why, under a slot
-// rule whose conflicting head moves back (record.SlotRule.Conflict, conflictTrigger): the issue
-// moves back to implementing by that rule's trigger, through the rule's own row of the move on
-// the table of the issue's line (w.table, tableUnder), so the implementer is started on the
-// conflict at the head and the architect is told, as the releases that ran such a rule did. w is
-// the walk of the issue's run, which the caller read. It says whether it moved the issue. It moves
-// nothing under the daemon's own rule, whose conflicting head keeps its phase while the base is
-// merged forward (mergeForward), nor for an issue standing where that table has no such row — in
-// implementing already, held, or on a line with no implementing step — which is merged forward as
-// under the daemon's own.
-func (e *Engine) conflictMovesBack(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest,
-	why record.ConflictWhy,
-) (bool, error) {
-	trigger, moves := conflictTrigger(e.cfg.SlotRule)
-	if !moves {
-		return false, nil
-	}
-	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
-	if _, found := w.row(issue.Phase, trigger, phase.Implementing, snapshot); !found {
-		return false, nil
-	}
-	reason := fmt.Sprintf("head %s of pull request #%d conflicts with its base %s (%s)", pr.HeadSHA, pr.Number, pr.Base, why)
-	return true, e.transition(ctx, tx, issue, trigger, phase.Implementing, record.PhaseRow{}, pr, reason)
-}
-
 // mergeForward is the daemon's act on a confirmed conflict that R0 found a reason to act on, why
 // (dispatch://INFRA-4374 R0, R1; classify.ConflictNeedsMerge): the issue keeps the phase it stands
 // in (record.StandsAt), no phase entry starts and no supervise row is written, so an issue past
-// its review takes no admission slot for the merge, and the role the phase asks under the slot
-// rule the engine runs (record.SlotRule.MergeForwardAsker, Config.SlotRule) is asked, on its own
-// role topic, to merge the base forward onto the head and push (record.MergeForwardAsk): under the
-// daemon's own rule the implementer before merging, and in merging the merger, whose merge it is
-// (cybermonklabs/legion#4979); under a rule whose conflict path asks the implementer past the
-// review (record.ConflictImplementerMergesForward, commit bafd3618) the implementer in every phase.
-// Outside implementing it also tells the worker of that phase (record.MergeForwardWorker: the
-// planner, the tester, the reviewer or the merger) that is not the role asked to stop writing the
-// workspace the roles share while the merge runs (record.MergeForwardHold), and the architect that
-// owns the
+// its review takes no admission slot for the merge, and the role the phase asks
+// (record.MergeForwardAsker) is asked, on its own role topic, to merge the base forward onto the
+// head and push (record.MergeForwardAsk): the implementer before merging, and in merging the
+// merger, whose merge it is (cybermonklabs/legion#4979). Outside implementing it also tells the
+// worker of that phase (record.MergeForwardWorker: the planner, the tester, the reviewer or the
+// merger) that is not the role asked to stop writing the workspace the roles share while the merge
+// runs (record.MergeForwardHold), and the architect that owns the
 // issue one checks-red notice whose phase is the phase the issue stays in and whose reason names
 // the head, the base, why, the role asked and that the issue stays in its phase; the outbox routes
 // that notice to the owning architect, as every notice of the issue is routed. In implementing
@@ -61,10 +33,8 @@ func (e *Engine) conflictMovesBack(ctx context.Context, tx pgx.Tx, issue record.
 // is told nothing, since the work the conflict needs is already where the issue stands.
 //
 // An owed request is not repeated on another read. Entry to testing or reviewing can withdraw
-// it, under a slot rule that defers a conflict for the round
-// (record.SlotRule.ConflictDefersForRound), and a later phase can reconsider the conflict
-// (mergeForwardOnEntry). A merger that still owes its request receives it again only if its
-// current launch has not been told.
+// it, and a later phase can reconsider the conflict (mergeForwardOnEntry). A merger that still
+// owes its request receives it again only if its current launch has not been told.
 //
 // So one merge of one head has one asked role at a time, and two roles are never asked to merge
 // one base forward onto one head. Where the merger is asked for a head the record holds an
@@ -91,7 +61,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if pr.State != record.PullRequestOpen || !classify.MergeForwardStands(issue, line) {
 		return nil
 	}
-	asker := e.cfg.SlotRule.MergeForwardAsker(at)
+	asker := record.MergeForwardAsker(at)
 	if _, owed := record.OwedMergeForward(*pr, at); owed {
 		return nil
 	}
@@ -150,22 +120,10 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // mergeForwardOnEntry applies the merge policy of the phase the transition just entered.
-// Implementing owns changes to the branch and clears the old ask. Under a slot rule that defers a
-// conflict for the round (record.SlotRule.ConflictDefersForRound, the daemon's own), testing and
-// reviewing withdraw an earlier implementer ask before it can hold the new round; under a rule that
-// does not, the recorded rules', they reconsider the conflict as every other phase before the merge
-// does, as the releases before cybermonklabs/legion#6233 did. Other phases keep an ask their role
-// still owes. Without an owed ask, merging asks the merger about a recorded conflict. An
-// outstanding ask carried to another phase is reconsidered with no fresh rules
-// (classify.ConflictNeedsMergeUnder).
-//
-// Under a rule whose conflict path asks the implementer past the review
-// (record.ConflictImplementerMergesForward), a move into accepting, retro or merging at a head the
-// record holds in a confirmed conflict asks the implementer for the merge forward for
-// record.ConflictMergeNext, as bafd3618's move did. Under a rule whose conflicting head moves back
-// (conflictTrigger), such a move asks nothing: no merge forward is that rule's, and the next
-// confirmed read of the head moves the issue back to implementing from where it stands
-// (mergeability, conflictMovesBack).
+// Implementing owns changes to the branch and clears the old ask. Testing and reviewing
+// withdraw an earlier implementer ask before it can hold the new round. Other phases keep an
+// ask their role still owes. Without an owed ask, merging asks the merger about a recorded
+// conflict. An outstanding ask carried to another phase is reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
 	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
@@ -177,7 +135,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 		}
 		return e.tellConfirmedConflict(ctx, tx, issue, pr)
 	}
-	if classify.ConflictDefersForRoundUnder(e.cfg.SlotRule, issue) {
+	if classify.ConflictDefersForRound(issue) {
 		if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
 			return err
 		}
@@ -195,22 +153,10 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 		}
 		return e.holdStartedWorker(ctx, tx, issue, pr)
 	}
-	if classify.ConflictRound(*pr) {
-		switch {
-		case !e.cfg.SlotRule.ConflictWaitsForMerging() && record.StandsIn(issue, phase.Accepting, phase.Retro, phase.Merging):
-			// Past the review a rule other than the daemon's own acts by its own path: one whose
-			// conflicting head moves back asks nothing, and one that asks the implementer past the
-			// review asks it for the merge that comes next.
-			if _, moves := conflictTrigger(e.cfg.SlotRule); !moves {
-				if err := e.mergeForward(ctx, tx, issue, w.Line, pr, record.ConflictMergeNext); err != nil {
-					return err
-				}
-			}
-		case open || record.StandsIn(issue, phase.Merging):
-			if why := classify.ConflictNeedsMergeUnder(e.cfg.SlotRule, issue, w.Line, pr, nil, nil, nil); why != "" {
-				if err := e.mergeForward(ctx, tx, issue, w.Line, pr, why); err != nil {
-					return err
-				}
+	if classify.ConflictRound(*pr) && (open || record.StandsIn(issue, phase.Merging)) {
+		if why := classify.ConflictNeedsMerge(issue, w.Line, pr, nil, nil, nil); why != "" {
+			if err := e.mergeForward(ctx, tx, issue, w.Line, pr, why); err != nil {
+				return err
 			}
 		}
 	}
@@ -249,17 +195,14 @@ func withdrawnBy(pr record.PullRequest, asker claim.Role) bool {
 }
 
 // withdrawUnowed tells the implementer once that an earlier merge request no longer applies.
-// Under a slot rule that defers a conflict for the round (record.SlotRule.ConflictDefersForRound,
-// the daemon's own), a move into testing or reviewing withdraws it even if the old request would
-// otherwise stand; under a rule that does not, the recorded rules', the request stands there as in
-// any phase where its role still owes it. The record keeps the withdrawn request for the completion
-// fence. A tree that lingers tells nobody.
+// A move into testing or reviewing withdraws it even if the old request would otherwise stand.
+// The record keeps the withdrawn request for the completion fence. A tree that lingers tells nobody.
 func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	asked, open := record.OpenMergeForward(*pr)
 	if !open || asked.Withdrawn || asked.Asked() != claim.RoleImplementer {
 		return nil
 	}
-	if !classify.ConflictDefersForRoundUnder(e.cfg.SlotRule, issue) && record.MergeForwardOwedAt(asked, record.StandsAt(issue)) {
+	if !classify.ConflictDefersForRound(issue) && record.MergeForwardOwedAt(asked, record.StandsAt(issue)) {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {

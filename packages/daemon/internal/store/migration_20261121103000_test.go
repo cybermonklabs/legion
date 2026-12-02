@@ -44,7 +44,6 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	at := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
-	st.UseClock(func() time.Time { return at })
 	records := record.NewStore()
 	issue := slotsReadingIssue()
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -156,11 +155,12 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 }
 
 // The claim store keeps when a claim stopped (record.HolderClaim.StoppedAt): the write that moves
-// it into suspended or retired from a state that is neither stamps the store's clock, a move
-// between the two keeps the first stop, and a write in any other state clears it. A failed claim
-// is dated by its failure instead. Each step writes the claim as a machine writes it, at a clock
-// of its own, and reads it back through the slots reading's own read (record.Store.HolderClaims),
-// which reads the claims of slot holders alone, so the claim's issue holds a slot.
+// it into suspended or retired from a state that is neither stamps its own time, a move between
+// the two keeps the first stop, and a write in any other state clears it. A failed claim is dated
+// by its failure instead. Each step writes the claim as a machine writes it, in a transaction of
+// its own, and reads it back through the slots reading's own read (record.Store.HolderClaims),
+// which reads the claims of slot holders alone, so the claim's issue holds a slot; the write's own
+// time is the claim's updated_at, which the same statement stamps with Postgres's now().
 func TestAClaimsStopIsStampedWhenItStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -180,9 +180,8 @@ func TestAClaimsStopIsStampedWhenItStops(t *testing.T) {
 		t.Fatalf("record ACME-1 holding a slot: %v", err)
 	}
 	failedAt := base.Add(9 * time.Minute)
-	stopOf := func(minute int, state supervise.ClaimState) time.Time {
+	stopOf := func(state supervise.ClaimState) (stopped, written time.Time) {
 		t.Helper()
-		st.UseClock(func() time.Time { return base.Add(time.Duration(minute) * time.Minute) })
 		c := supervise.Claim{Token: token, Project: "acme", Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleImplementer,
 			Generation: 1, TreeEpoch: 1, State: state}
 		if state == supervise.StateFailed {
@@ -194,28 +193,42 @@ func TestAClaimsStopIsStampedWhenItStops(t *testing.T) {
 		var claims []record.HolderClaim
 		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			claims, err = record.NewStore().HolderClaims(ctx, tx, "acme")
-			return err
+			if claims, err = record.NewStore().HolderClaims(ctx, tx, "acme"); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select updated_at from claims where token = $1`, string(token)).Scan(&written)
 		}); err != nil || len(claims) != 1 {
 			t.Fatalf("read the claim back = %+v, %v", claims, err)
 		}
-		return claims[0].StoppedAt
+		return claims[0].StoppedAt, written
 	}
-	for _, step := range []struct {
-		minute int
-		state  supervise.ClaimState
-		want   time.Time
+	// stop is the time of the write that last stopped the claim from a state that is neither
+	// suspended nor retired.
+	var stop time.Time
+	for i, step := range []struct {
+		state supervise.ClaimState
+		want  string
 	}{
-		{1, supervise.StateIdle, time.Time{}},
-		{2, supervise.StateSuspended, base.Add(2 * time.Minute)},
-		{3, supervise.StateSuspended, base.Add(2 * time.Minute)},
-		{4, supervise.StateRetired, base.Add(2 * time.Minute)},
-		{5, supervise.StateQueued, time.Time{}},
-		{6, supervise.StateRetired, base.Add(6 * time.Minute)},
-		{7, supervise.StateFailed, failedAt},
+		{supervise.StateIdle, "none"},
+		{supervise.StateSuspended, "this write"},
+		{supervise.StateSuspended, "the first stop"},
+		{supervise.StateRetired, "the first stop"},
+		{supervise.StateQueued, "none"},
+		{supervise.StateRetired, "this write"},
+		{supervise.StateFailed, "its failure"},
 	} {
-		if got := stopOf(step.minute, step.state); !got.Equal(step.want) {
-			t.Errorf("at minute %d a claim written %s stopped at %v, want %v", step.minute, step.state, got, step.want)
+		got, written := stopOf(step.state)
+		var want time.Time
+		switch step.want {
+		case "this write":
+			want, stop = written, written
+		case "the first stop":
+			want = stop
+		case "its failure":
+			want = failedAt
+		}
+		if !got.Equal(want) {
+			t.Errorf("at step %d a claim written %s stopped at %v, want %v (%s)", i+1, step.state, got, want, step.want)
 		}
 	}
 }

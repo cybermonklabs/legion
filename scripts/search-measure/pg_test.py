@@ -1,11 +1,3 @@
-"""Tests of `pg.run`: the password a DSN carries reaches psql in `PGPASSWORD` alone, in no argument;
-and of `pg.rows`: a row whose text holds U+2028, U+2029 or U+0085 is read as one row.
-
-Run from this directory with `python3 -m unittest pg_test`. A stand-in psql first on PATH records
-each call's arguments and the `PGPASSWORD` it was given, one JSON object per call, so the rows read
-what psql was handed rather than what a server answered. When `PG_TEST_STDOUT` names a file, the
-stand-in prints that file's bytes as its output, as psql prints the rows a server answered.
-"""
 
 import sys
 
@@ -86,7 +78,6 @@ class RunTest(unittest.TestCase):
 
 
 class RowsTest(unittest.TestCase):
-    """`pg.rows` reads each line psql prints under `-At` as one row, a line ending at a newline alone."""
 
     setUp = RunTest.setUp
 
@@ -131,8 +122,6 @@ class CorpusTest(unittest.TestCase):
 
 
 class RunSearchTest(unittest.TestCase):
-    """run_search.py takes the fixture's database URL from FIXTURE_DATABASE_URL, never from its
-    own command line, and its psql gets the URL without its password."""
 
     setUp = RunTest.setUp
 

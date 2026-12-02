@@ -82,45 +82,6 @@ type Store struct {
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued atomic.Pointer[statePublication]
-	// clock is the time the store's claim and tree-lifecycle writes are stamped and bounded with
-	// (UseClock), nil for the daemon's own store, which stamps with Postgres's now() and bounds
-	// with the wall clock.
-	clock func() time.Time
-}
-
-// UseClock sets the clock the store's claim and tree-lifecycle writes read in place of Postgres's
-// now() and the wall clock: the updated_at of every claim write (upsertClaim, PutClaimActivity,
-// PutClaimStep), the bound a session's activity report is held to (PutClaimActivity), the moment
-// a claim write queues its role holders' publication (putClaim), the opening of a tree's
-// lifecycle (openTreeLifecycle), the end of a tree's pod holds at its cleanup
-// (CleanupReservedTree), and the moment the outbox rows the store queues itself are due and
-// created at (insertOutboxRow: a pause's stops and notices, an idle release's rows). The daemon
-// sets none and keeps the database's clock. It is a setter rather than a parameter of Open because
-// every caller opens the daemon's own store, and it is set before the store's first write and
-// never after.
-func (s *Store) UseClock(clock func() time.Time) {
-	s.clock = clock
-}
-
-// clockNow is the store's clock (UseClock), or the wall clock for the daemon's own store: the
-// moment a write the store bounds or stamps from Go rather than in SQL reads.
-func (s *Store) clockNow() time.Time {
-	if s.clock == nil {
-		return time.Now()
-	}
-	return s.clock()
-}
-
-// stamp is the store's clock (UseClock) as a statement's argument: the time a statement that reads
-// Postgres's clock writes or compares with in its place, as coalesce($n::timestamptz, now()). It
-// is nil for the daemon's own store, so each such statement reads the database's clock exactly as
-// it did before the store took one.
-func (s *Store) stamp() *time.Time {
-	if s.clock == nil {
-		return nil
-	}
-	at := s.clock()
-	return &at
 }
 
 // Open connects to dsn and waits for the server to answer, so a daemon that
@@ -306,13 +267,32 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 	return s.migrate(ctx, all)
 }
 
-// migrate is Migrate over a given set of migrations, so a test can take a
-// database through the same transactions, lock and version rows with a set it
-// crafts — a migration merged out of order, say — rather than only the set the
-// binary embeds.
+// migrate is Migrate over a given set of migrations, so a test can take a database through the
+// same read, transactions, lock and version rows with a set it crafts — a migration merged out of
+// order, say — rather than only the set the binary embeds.
+//
+// It reads every version schema_version records once, in one read-only transaction
+// (recordedVersions), and calls apply only for a migration that read does not show. A boot of a
+// database that records every migration therefore opens that one transaction and none for any
+// migration. An apply for each migration would spend a connection, a transaction, the lock and a
+// session reset on each of them, and under load that spends the boot's 30 s budget
+// (internal/daemon's bootTimeout) before the boot answers. The read is part of the boot, so a row
+// that an operator deleted by hand before the boot, as a migration's way back does to re-arm it
+// (20261111225552_phase_entry.up.sql), reads as missing, and its migration is applied.
+// A migration the read shows missing still goes through apply, which takes the lock and checks
+// the version inside its own transaction: when two daemons boot beside each other and both read a
+// migration as missing, the one that takes the lock second finds the version recorded, so no
+// migration is applied twice.
 func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, error) {
+	recorded, err := ReadOnly(ctx, s.pool, "read schema_version", recordedVersions)
+	if err != nil {
+		return 0, err
+	}
 	applied := 0
 	for _, migration := range all {
+		if recorded[migration.Version] {
+			continue
+		}
 		ran, err := s.apply(ctx, migration)
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
@@ -322,6 +302,31 @@ func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, e
 		}
 	}
 	return applied, nil
+}
+
+// recordedVersions is every version schema_version records: the set migrate reads once, before
+// it applies anything. A database without the schema_version table records none: migration 1 is
+// what creates it. The cast holds the result at bigint whichever type the column has, as
+// schemaVersion's does, so a connection that read the versions before a timestamped migration
+// widened the column is not left with a cached plan whose result type changed.
+func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
+	exists, err := schemaVersionExists(ctx, tx)
+	if err != nil || !exists {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, "select version::bigint from schema_version")
+	if err != nil {
+		return nil, fmt.Errorf("read schema_version: %w", err)
+	}
+	recorded := map[int]bool{}
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
+		recorded[version] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read schema_version: %w", err)
+	}
+	return recorded, nil
 }
 
 // SchemaVersion is the highest migration version this database has recorded —
