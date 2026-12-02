@@ -136,7 +136,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"event_stream_relay.go server.takeBootMark lifetime#1":                          {apiSystemWork, "the event log's boot mark, on the server's lifetime: system work under the mark"},
 	"event_stream_relay.go server.takeBootMark lifetime#2":                          {apiSystemWork, whyLifetimeEnded},
 	"going_routes.go server.createGoingRequestFrom ForConcurrentRead#1":             {apiRequestWork, "the going run's answer, on a mark of its own over " + whyRequestCopy},
-	"issue_claim.go claimLegionManagedStatus context.WithoutCancel#1":               {apiRequestWork, "the savepoint of the request's own transaction, on " + whyRequestCopy},
+	"issue_claim.go server.claimLegionManagedStatus context.WithoutCancel#1":        {apiRequestWork, "the savepoint of the request's own transaction, on " + whyRequestCopy},
 	"issue_route_status.go server.readRouteRoster goReadWorker#1":                   {apiSystemWork, "the listener answer's fetch (fetchRouteRoster) on the server's lifetime, which stores route_roster: system work under the mark"},
 	"issue_route_status.go server.readRouteRoster lifetime#1":                       {apiSystemWork, "the listener answer's fetch (fetchRouteRoster) on the server's lifetime, which stores route_roster: system work under the mark"},
 	"live_socket.go server.serveLiveSocket go#1":                                    {apiRequestWork, "the socket's writer, on the upgrade request's context and the viewer the upgrade resolved"},
