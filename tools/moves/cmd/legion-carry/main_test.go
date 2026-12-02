@@ -281,8 +281,10 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "move-with-extra", "move")
 		edited := testrepo.Commit(t, dir, map[string]string{"unrelated.txt": "keep me\n"}, nil, "an unrelated edit")
 		got := legionCarry("apply", "-C", dir, moveID, "main")
-		if got.code != 1 || !strings.Contains(got.stderr, "unrelated.txt") {
-			t.Fatalf("apply must refuse and name the unrelated edit:\n%s", got)
+		if got.code != 1 || !strings.Contains(got.stderr, "REFUSED [unverified-move-head]") ||
+			!strings.Contains(got.stderr, "make sure the branch contains only the move and its map") ||
+			!strings.Contains(got.stderr, "unrelated.txt") {
+			t.Fatalf("apply must refuse the verified mismatch with cleanup advice:\n%s", got)
 		}
 		if head := testrepo.Git(t, dir, "rev-parse", "HEAD"); head != edited {
 			t.Fatalf("apply moved HEAD to %s, want %s", head, edited)
@@ -309,6 +311,39 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	holds("the move refreshed by apply")
 	if late := testrepo.Show(t, dir, "HEAD", "api/late.go"); !strings.Contains(late, "internal/modules/asks") {
 		t.Fatalf("main's new caller was not carried to the new path:\n%s", late)
+	}
+}
+
+// An unrelated history is not a map mismatch: apply keeps the history refusal and leaves the
+// branch exactly as it was, rather than advising an unrelated map cleanup.
+func TestApplyKeepsTheHistoryRefusalBeforeWriting(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := testrepo.Init(t, baseFiles())
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
+	testrepo.Write(t, dir, map[string]string{manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, asksMap())})
+	testrepo.Git(t, dir, "add", "-A")
+	testrepo.Git(t, dir, "commit", "-q", "-m", "the move's map")
+	head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+
+	r := repoOf(t, dir)
+	unrelated, err := r.CommitTree(ctx, nil, head+"^{tree}", nil, "an unrelated root\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testrepo.Git(t, dir, "update-ref", "refs/heads/unrelated", unrelated)
+
+	got := legionCarry("apply", "-C", dir, moveID, "unrelated")
+	if got.code != 1 || !strings.Contains(got.stderr, "REFUSED [no-merge-base]") ||
+		!strings.Contains(got.stderr, "carry onto a target the branch was made from") ||
+		strings.Contains(got.stderr, "unverified-move-head") {
+		t.Fatalf("apply must retain the history refusal instead of cleanup advice:\n%s", got)
+	}
+	if now := testrepo.Git(t, dir, "rev-parse", "HEAD"); now != head {
+		t.Fatalf("history refusal moved HEAD from %s to %s", head, now)
+	}
+	if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
+		t.Fatalf("history refusal changed the checkout:\n%s", status)
 	}
 }
 

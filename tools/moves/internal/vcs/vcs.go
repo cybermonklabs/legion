@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
 // Outcome is what a run left in the checkout, for the Next line that tells the author what to do.
@@ -69,13 +70,29 @@ type Merge struct {
 	Stages []gitx.Stage
 }
 
-// Merge-tree's stage numbers, as m.Stages holds them: it merged U first, so stage 2 is the target
-// and stage 3 the branch.
+// Merge-tree's stage numbers, as m.Stages holds them: it merged U first, so stage 2 is the
+// target and stage 3 the branch. Git's index names the branch ours (stage 2) and the target
+// theirs (stage 3), so those stages have distinct names below.
 const (
-	stageBase   = 1
-	stageTarget = 2
-	stageBranch = 3
+	mergeTreeBaseStage   = 1
+	mergeTreeTargetStage = 2
+	mergeTreeBranchStage = 3
+
+	indexBaseStage   = 1
+	indexOursStage   = 2
+	indexTheirsStage = 3
 )
+
+func pathList(paths []string) string {
+	var listed strings.Builder
+	for i, p := range paths {
+		if i > 0 {
+			listed.WriteString(", ")
+		}
+		listed.WriteString(refuse.Path(p))
+	}
+	return listed.String()
+}
 
 // Paths lists the distinct paths of m.Stages, in their order.
 func (m Merge) Paths() []string {

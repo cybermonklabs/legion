@@ -51,21 +51,60 @@ func (g *gitCheckout) gitPath(ctx context.Context, name string) (string, error) 
 	return p, nil
 }
 
+// statusSummary reads porcelain -z records and formats only their paths for diagnostics. The
+// original names stay untouched in every Git operation.
+func statusSummary(status string) (string, error) {
+	var summary strings.Builder
+	for len(status) > 0 {
+		end := strings.IndexByte(status, '\x00')
+		if end < 0 {
+			return "", fmt.Errorf("git status --porcelain=v1 -z printed an unterminated record")
+		}
+		record, rest := status[:end], status[end+1:]
+		status = rest
+		if len(record) < 4 || record[2] != ' ' {
+			return "", fmt.Errorf("git status --porcelain=v1 -z printed an invalid record")
+		}
+		if summary.Len() > 0 {
+			summary.WriteByte('\n')
+		}
+		summary.WriteString(record[:2])
+		summary.WriteByte(' ')
+		summary.WriteString(refuse.Path(record[3:]))
+		if strings.ContainsAny(record[:2], "RC") {
+			end = strings.IndexByte(status, '\x00')
+			if end < 1 {
+				return "", fmt.Errorf("git status --porcelain=v1 -z printed an incomplete rename record")
+			}
+			origin := status[:end]
+			status = status[end+1:]
+			summary.WriteString(" (from ")
+			summary.WriteString(refuse.Path(origin))
+			summary.WriteByte(')')
+		}
+	}
+	return summary.String(), nil
+}
+
 // Refuse refuses a git operation in progress (inProgress) and any change of the tree, an
 // untracked file included.
 func (g *gitCheckout) Refuse(ctx context.Context) error {
 	if err := g.inProgress(ctx); err != nil {
 		return err
 	}
-	status, err := g.git(ctx, "status", "--porcelain=v1", "--untracked-files=all")
+	status, err := g.git(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
 		return err
 	}
-	if status = strings.TrimRight(status, "\n"); status != "" {
+	if status != "" {
+		summary, err := statusSummary(status)
+		if err != nil {
+			return err
+		}
 		return &refuse.Refusal{
 			Kind:    "dirty-tree",
 			Subject: g.root,
-			Reason:  "the tree holds changes, and the carry starts from a tree nobody has touched:\n" + status,
+			Reason:  "the tree holds changes, and the carry starts from a tree nobody has touched:\n" + summary,
 			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then run legion-carry again", g.quotedRoot()),
 		}
 	}
@@ -169,7 +208,7 @@ func (g *gitCheckout) mergeState(ctx context.Context, m Merge, conflicted []stri
 	if len(conflicted) > 0 {
 		msg.WriteString("\n# Conflicts:\n")
 		for _, p := range conflicted {
-			fmt.Fprintf(&msg, "#\t%s\n", p)
+			fmt.Fprintf(&msg, "#\t%s\n", refuse.Path(p))
 		}
 	}
 	file, err := g.gitPath(ctx, "MERGE_MSG")
@@ -226,12 +265,14 @@ func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
 		fmt.Fprintf(&info, "0 %s\t%s\x00", null, p)
 	}
 	for _, s := range m.Stages {
-		number := s.Number
-		switch number {
-		case stageTarget:
-			number = stageBranch
-		case stageBranch:
-			number = stageTarget
+		var number int
+		switch s.Number {
+		case mergeTreeBaseStage:
+			number = indexBaseStage
+		case mergeTreeTargetStage:
+			number = indexTheirsStage
+		case mergeTreeBranchStage:
+			number = indexOursStage
 		}
 		fmt.Fprintf(&info, "%s %s %d\t%s\x00", s.Mode, s.OID, number, s.Path)
 	}

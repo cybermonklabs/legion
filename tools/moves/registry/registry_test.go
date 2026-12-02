@@ -15,11 +15,11 @@ import (
 // main is the branch every move is checked against: main as the remote has it.
 const main = "origin/main"
 
-// TestRegistryMoves holds the head of the checkout this test runs in (git's HEAD, or jj's @-) to
-// its moves: each registry directory the head adds over its merge base with origin/main must be
-// its map applied to that merge base, and the head may edit no map origin/main has merged. Where
-// it cannot read the head, origin/main or the merge base, it fails and names what it could not
-// read; it never passes having checked nothing.
+// TestRegistryMoves uses the checked-out head in ordinary pull-request and local runs: each
+// registry directory the head adds over its merge base with origin/main must be its map applied
+// to that merge base, and the head may edit no map origin/main has merged. A manual main run
+// instead checks each registry-changing commit on HEAD's first-parent line. Either mode fails
+// where it cannot read its history; it never passes having checked nothing.
 func TestRegistryMoves(t *testing.T) {
 	ctx := context.Background()
 	report, err := registryReport(ctx)
@@ -32,6 +32,8 @@ func TestRegistryMoves(t *testing.T) {
 	t.Logf("checked registry maps [%s] at %s against %s", strings.Join(report.Moves, " "), report.Head, report.Base)
 }
 
+// registryReport selects the head mode for ordinary runs and the committed-range mode for a
+// manual dispatch on main, whose range can hold several registry commits.
 func registryReport(ctx context.Context) (check.Report, error) {
 	if os.Getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" && os.Getenv("GITHUB_REF") == "refs/heads/main" {
 		r, err := gitx.Open(ctx, ".")

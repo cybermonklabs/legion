@@ -155,8 +155,28 @@ func TestRenameTransform(t *testing.T) {
 		r, _, tree := repo(t, occupied)
 		_, err := transform.Apply(ctx, r, tree, asksMap())
 		var refusal *refuse.Refusal
-		if !errors.As(err, &refusal) || refusal.Kind != "occupied-destination" || refusal.Subject != "internal/dispatch/modules/asks/asks.go" || refusal.Next == "" {
-			t.Fatalf("Apply = %v, want an occupied-destination refusal naming internal/dispatch/modules/asks/asks.go with a Next line", err)
+		const want = `"internal/dispatch/modules/asks/asks.go"`
+		if !errors.As(err, &refusal) || refusal.Kind != "occupied-destination" || refusal.Subject != want || refusal.Next == "" {
+			t.Fatalf("Apply = %v, want an occupied-destination refusal naming %s with a Next line", err, want)
+		}
+	})
+
+	t.Run("an occupied Unicode destination is quoted in every path diagnostic", func(t *testing.T) {
+		const source = "from/name with café.txt"
+		const destination = "to/name with café.txt"
+		r, _, tree := repo(t, map[string]string{source: "moved\n", destination: "occupied\n"})
+		m := manifest.Manifest{
+			ID:           "20261201120000-quoted-destination",
+			Kind:         manifest.FileRename,
+			Sources:      []string{source},
+			Destinations: []string{destination},
+			Writes:       []string{"from", "to"},
+		}
+		_, err := transform.Apply(ctx, r, tree, m)
+		var refusal *refuse.Refusal
+		const want = `"to/name with caf\u00e9.txt"`
+		if !errors.As(err, &refusal) || refusal.Subject != want || !strings.Contains(refusal.Reason, want) || !strings.Contains(refusal.Next, want) || strings.Contains(refusal.Reason, destination) || strings.Contains(refusal.Next, destination) {
+			t.Fatalf("Apply = %v, want the occupied destination named as %s in every diagnostic", err, want)
 		}
 	})
 

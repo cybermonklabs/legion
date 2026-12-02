@@ -6,24 +6,55 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// mergeBase is the one merge base of head and main. Where it cannot read exactly one, its error
-// says whether the history is shallow, which a one-commit-deep CI checkout is.
+// mergeBase is the one merge base of head and main. It keeps history read failures and no or
+// multiple bases as their own refusals, so callers do not mistake them for a verified map mismatch.
 func mergeBase(ctx context.Context, r *gitx.Repo, head, main string) (string, error) {
 	bases, err := r.MergeBases(ctx, head, main)
-	if err != nil || len(bases) != 1 {
-		shallow, _ := r.Line(ctx, "rev-parse", "--is-shallow-repository")
-		return "", fmt.Errorf("cannot read one merge base of %s and %s (merge bases %v, shallow history: %s): %v", head, main, bases, shallow, err)
+	if err != nil {
+		shallow := "unknown"
+		if got, shallowErr := r.Line(ctx, "rev-parse", "--is-shallow-repository"); shallowErr == nil {
+			shallow = got
+		}
+		return "", &refuse.Refusal{
+			Kind:    "cannot-read-merge-base",
+			Subject: gitx.Short(head),
+			Reason:  fmt.Sprintf("cannot read one merge base of %s and %s (shallow history: %s): %v", head, main, shallow, err),
+			Next:    "fetch the branch and target history into this checkout, then run the command again",
+		}
 	}
-	return bases[0], nil
+	switch len(bases) {
+	case 1:
+		return bases[0], nil
+	case 0:
+		return "", &refuse.Refusal{
+			Kind:    "no-merge-base",
+			Subject: gitx.Short(head),
+			Reason:  fmt.Sprintf("the branch %s and the target %s share no history", gitx.Short(head), gitx.Short(main)),
+			Next:    "carry onto a target the branch was made from",
+		}
+	default:
+		return "", &refuse.Refusal{
+			Kind:    "multiple-merge-bases",
+			Subject: strings.Join(bases, ", "),
+			Reason:  fmt.Sprintf("the branch and the target have %d merge bases (a criss-cross history), and choosing one can silently drop changes", len(bases)),
+			Next:    "merge or rebuild the branch's edits onto the target by hand; legion-carry carries a history with one merge base",
+		}
+	}
 }
+
+// RegenerationMismatch reports the verified differences between a map's expected tree and the
+// move head. History, transform and git read errors remain their own error classes.
+type RegenerationMismatch struct{ message string }
+
+func (m *RegenerationMismatch) Error() string { return m.message }
 
 // CheckRegenerates applies m to B, the merge base of head and main (after the move takes main
 // forward, main's commit, not head's first parent), and requires head's tree to be exactly that
@@ -48,9 +79,9 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 			continue
 		}
 		if manifest.MatchAny(m.Writes, p) {
-			problems = append(problems, strconv.Quote(p)+": the head differs from what the map makes of the merge base")
+			problems = append(problems, refuse.Path(p)+": the head differs from what the map makes of the merge base")
 		} else {
-			problems = append(problems, strconv.Quote(p)+": the head changes this path, which is outside the map's writes and not what the map makes")
+			problems = append(problems, refuse.Path(p)+": the head changes this path, which is outside the map's writes and not what the map makes")
 		}
 	}
 	made, err := r.DiffPaths(ctx, base, want)
@@ -59,12 +90,12 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 	}
 	for _, p := range made {
 		if !manifest.MatchAny(m.Writes, p) {
-			problems = append(problems, strconv.Quote(p)+": the map writes this path, and its writes do not name it")
+			problems = append(problems, refuse.Path(p)+": the map writes this path, and its writes do not name it")
 		}
 	}
 	if len(problems) > 0 {
 		slices.Sort(problems)
-		return fmt.Errorf("move %s at %s is not its map applied to its merge base with main %s:\n  %s", m.ID, head, base, strings.Join(slices.Compact(problems), "\n  "))
+		return &RegenerationMismatch{message: fmt.Sprintf("move %s at %s is not its map applied to its merge base with main %s:\n  %s", m.ID, head, base, strings.Join(slices.Compact(problems), "\n  "))}
 	}
 	return nil
 }
@@ -97,7 +128,7 @@ func CheckUnedited(ctx context.Context, r *gitx.Repo, head, main string) error {
 		}
 		id, _, _ := strings.Cut(rest, "/")
 		if slices.Contains(merged, id) && slices.Contains(kept, id) {
-			edited = append(edited, strconv.Quote(p))
+			edited = append(edited, refuse.Path(p))
 		}
 	}
 	if len(edited) > 0 {

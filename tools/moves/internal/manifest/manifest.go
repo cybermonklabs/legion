@@ -131,14 +131,14 @@ func Parse(data []byte) (Manifest, error) {
 		}
 		for i, source := range m.Sources {
 			if destination := m.Destinations[i]; under(destination, source) {
-				return Manifest{}, fmt.Errorf("destinations: %s is %s or under it, so the move would not be the same on a tree it already moved", destination, source)
+				return Manifest{}, fmt.Errorf("destinations: %s is %s or under it, so the move would not be the same on a tree it already moved", refuse.Path(destination), refuse.Path(source))
 			}
 		}
 		for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
 			for i, a := range paths {
 				for _, b := range paths[i+1:] {
 					if under(a, b) || under(b, a) {
-						return Manifest{}, fmt.Errorf("%s: %s and %s overlap, so one path would move twice", field, a, b)
+						return Manifest{}, fmt.Errorf("%s: %s and %s overlap, so one path would move twice", field, refuse.Path(a), refuse.Path(b))
 					}
 				}
 			}
@@ -154,34 +154,36 @@ func under(p, dir string) bool {
 
 func checkPath(p string) error {
 	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
-		return fmt.Errorf("%q is not a clean repository-relative path", p)
+		return fmt.Errorf("%s is not a clean repository-relative path", refuse.Path(p))
 	}
 	return nil
 }
 
-// Read reads and parses the map id from rev's tree.
-func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Manifest, error) {
-	file := RegistryDir + "/" + id + "/manifest.json"
+// Read reads and parses the map id from rev's tree, returning it with the directory that held it.
+func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Loaded, error) {
+	dir := RegistryDir + "/" + id
+	file := dir + "/manifest.json"
 	data, err := r.Blob(ctx, rev+":"+file)
 	if err != nil {
-		return Manifest{}, &refuse.Refusal{Kind: "no-move-map", Subject: file, Reason: fmt.Sprintf("%s holds no %s: %v", rev, file, err),
-			Next: "commit the map at " + file + " and run the command again"}
+		return Loaded{}, &refuse.Refusal{Kind: "no-move-map", Subject: refuse.Path(file), Reason: fmt.Sprintf("%s holds no map at %s: %v", rev, refuse.Path(file), err),
+			Next: "commit the map at " + refuse.Path(file) + " and run the command again"}
 	}
 	m, err := Parse(data)
 	if err != nil {
-		return Manifest{}, &refuse.Refusal{Kind: "bad-move-map", Subject: file, Reason: err.Error(), Next: "fix " + file + " and run the command again"}
+		return Loaded{}, &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: err.Error(), Next: "fix " + refuse.Path(file) + " and run the command again"}
 	}
 	if m.ID != id {
-		return Manifest{}, &refuse.Refusal{Kind: "bad-move-map", Subject: file, Reason: fmt.Sprintf("its id is %q, and its directory names %q", m.ID, id),
+		return Loaded{}, &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: fmt.Sprintf("its id is %q, and its directory names %q", m.ID, id),
 			Next: "make the map's id and its directory's name one value"}
 	}
-	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+":"+RegistryDir+"/"+id); err != nil {
-		return Manifest{}, err
+	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+":"+dir); err != nil {
+		return Loaded{}, err
 	}
-	return m, nil
+	return Loaded{Manifest: m, Dir: dir}, nil
 }
 
-// Loaded is a map as the carry applies it: read from the target, with its registry directory.
+// Loaded is a parsed map with the repository-relative registry directory it came from. Dir is
+// display and tree-edit data; callers use it instead of reconstructing a path from the map ID.
 type Loaded struct {
 	Manifest
 	Dir string
@@ -233,11 +235,11 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 		if err != nil {
 			return nil, err
 		}
-		loaded = append(loaded, Loaded{Manifest: m, Dir: RegistryDir + "/" + id})
+		loaded = append(loaded, m)
 	}
 	for _, id := range added {
 		if !slices.Contains(order, id) {
-			return nil, &refuse.Refusal{Kind: "unordered-move-map", Subject: RegistryDir + "/" + id,
+			return nil, &refuse.Refusal{Kind: "unordered-move-map", Subject: refuse.Path(RegistryDir + "/" + id),
 				Reason: fmt.Sprintf("%s holds this map and %s does not, but no first-parent commit of %s after %s adds it, so its order among the moves is unknown", target, base, target, base),
 				Next:   "carry onto a target whose first-parent history holds the move's merge, such as origin/main after `git fetch origin`"}
 		}

@@ -19,13 +19,15 @@ type history struct {
 	dir, base, head, upstream string
 }
 
-func gitHistory(t *testing.T) history {
+func gitHistory(t *testing.T) history { return gitHistoryAt(t, "f.txt") }
+
+func gitHistoryAt(t *testing.T, file string) history {
 	t.Helper()
-	dir := testrepo.Init(t, map[string]string{"f.txt": "l1\nl2\nl3\n", "g.txt": "g\n"})
+	dir := testrepo.Init(t, map[string]string{file: "l1\nl2\nl3\n", "g.txt": "g\n"})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	upstream := testrepo.Commit(t, dir, map[string]string{"f.txt": "l1\nU\nl3\n", "u.txt": "u\n"}, nil, "upstream")
+	upstream := testrepo.Commit(t, dir, map[string]string{file: "l1\nU\nl3\n", "u.txt": "u\n"}, nil, "upstream")
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
-	head := testrepo.Commit(t, dir, map[string]string{"f.txt": "l1\nH\nl3\n", "h.txt": "h\n"}, nil, "branch")
+	head := testrepo.Commit(t, dir, map[string]string{file: "l1\nH\nl3\n", "h.txt": "h\n"}, nil, "branch")
 	return history{dir: dir, base: base, head: head, upstream: upstream}
 }
 
@@ -66,13 +68,15 @@ func TestGitAdapter(t *testing.T) {
 		_ = refusalOf(t, err, "unknown-target")
 	})
 
-	t.Run("refuses a modified tracked file", func(t *testing.T) {
+	t.Run("refuses a modified tracked file with an ASCII path literal", func(t *testing.T) {
 		h := gitHistory(t)
-		testrepo.Write(t, h.dir, map[string]string{"g.txt": "changed\n"})
+		const changed = "dir/name with café.txt"
+		testrepo.Write(t, h.dir, map[string]string{changed: "changed\n"})
 		co, _ := vcs.Detect(ctx, h.dir)
 		refusal := refusalOf(t, co.Refuse(ctx), "dirty-tree")
-		if !strings.Contains(refusal.Reason, "g.txt") || !strings.Contains(refusal.Next, "stash -u") {
-			t.Fatalf("the refusal names no g.txt or no stash: %+v", refusal)
+		const want = `"dir/name with caf\u00e9.txt"`
+		if !strings.Contains(refusal.Reason, want) || strings.Contains(refusal.Reason, changed) || !strings.Contains(refusal.Next, "stash -u") {
+			t.Fatalf("the refusal did not safely name the modified path or its stash command: %+v", refusal)
 		}
 	})
 
@@ -178,7 +182,7 @@ func TestGitAdapter(t *testing.T) {
 		}
 	})
 
-	t.Run("WriteConflict stages exactly merge-tree's entries, the branch at stage 2", func(t *testing.T) {
+	t.Run("WriteConflict maps merge-tree target and branch stages to Git's theirs and ours stages", func(t *testing.T) {
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
 		c := conflictOf(t, co, h)
@@ -211,6 +215,20 @@ func TestGitAdapter(t *testing.T) {
 		}
 		if next := co.Next(vcs.Conflicted, c); strings.Contains(next, "\n") {
 			t.Fatalf("conflict guidance prints a raw path: %q", next)
+		}
+	})
+
+	t.Run("writes ASCII path literals to the merge message", func(t *testing.T) {
+		const conflicted = "dir/conflict name café.txt"
+		h := gitHistoryAt(t, conflicted)
+		co, _ := vcs.Detect(ctx, h.dir)
+		if err := co.WriteConflict(ctx, conflictOf(t, co, h)); err != nil {
+			t.Fatal(err)
+		}
+		message := testrepo.Read(t, h.dir, ".git/MERGE_MSG")
+		const want = "#\t\"dir/conflict name caf\\u00e9.txt\"\n"
+		if !strings.Contains(message, want) || strings.Contains(message, conflicted) {
+			t.Fatalf("MERGE_MSG did not safely name the conflicted path:\n%s", message)
 		}
 	})
 

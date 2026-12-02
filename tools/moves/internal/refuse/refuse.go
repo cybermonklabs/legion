@@ -13,10 +13,14 @@ import (
 	"unicode/utf8"
 )
 
+// Path returns path as an ASCII-only Go string literal for diagnostics. It is never for a Git or
+// Jujutsu argument: callers keep the original path there.
+func Path(path string) string { return strconv.QuoteToASCII(path) }
+
 // Refusal is a checkout, a history or a tree the carry will not touch, found before anything is
 // written: Kind names the case (dirty-tree, multiple-merge-bases, occupied-destination, ...),
-// Subject the path, symbol or commit it is about, Reason why, and Next the exact command or edit
-// that lets the author go on.
+// Subject is Path-formatted where it is a repository path, or names a symbol or commit; Reason
+// says why, and Next the exact command or edit that lets the author go on.
 type Refusal struct {
 	Kind, Subject, Reason, Next string
 }

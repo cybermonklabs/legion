@@ -89,6 +89,31 @@ func mapJSON(id string, destination string) string {
 
 func registry(id string) string { return manifest.RegistryDir + "/" + id + "/manifest.json" }
 
+// Read returns the map together with the repository-relative directory that held it, so callers
+// can preserve that exact tree directory without rebuilding a path from the map ID.
+func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	id := "20261201120000-read"
+	dir := testrepo.Init(t, map[string]string{
+		"src/a.txt":  "a\n",
+		registry(id): mapJSON(id, "dst"),
+	})
+	r, err := gitx.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+
+	loaded, err := manifest.Read(ctx, r, head, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ID != id || loaded.Dir != manifest.RegistryDir+"/"+id || loaded.Registry == "" {
+		t.Fatalf("Read = map %q at %q with registry %q; want map %q, directory %q and its tree", loaded.ID, loaded.Dir, loaded.Registry, id, manifest.RegistryDir+"/"+id)
+	}
+}
+
 // The maps a carry applies are the registry directories the target holds and the base does not,
 // read from the target, in the order the target's first-parent history added them: a map a
 // backdated branch added in a merge comes after the one main took first, a map only the branch

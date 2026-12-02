@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
 // Repo is one checkout: Dir is its root, and GitDir is git's store for it, which in a jj
@@ -169,6 +171,17 @@ func exitCode(err error) int {
 		return exit.code
 	}
 	return -1
+}
+
+func pathList(paths []string) string {
+	var listed strings.Builder
+	for i, path := range paths {
+		if i > 0 {
+			listed.WriteString(", ")
+		}
+		listed.WriteString(refuse.Path(path))
+	}
+	return listed.String()
 }
 
 // Commit is the SHA of the commit rev names, or an error where rev names none.
@@ -411,8 +424,9 @@ func (r *Repo) asCommit(ctx context.Context, rev string) (string, error) {
 	return r.CommitTree(ctx, scratchIdentity, rev, nil, "legion-carry: a tree for merge-tree\n")
 }
 
-// Stage is one unmerged index entry that merge-tree reports: its mode, its object, its stage (1
-// the base, 2 ours, 3 theirs) and its path.
+// Stage is one unmerged entry merge-tree reports: its mode, object, path and stage number. The
+// number is merge-tree's representation (1 base, 2 first input, 3 second input), not a Git index
+// role; an adapter translates it before writing the index.
 type Stage struct {
 	Mode   string
 	OID    string
@@ -479,7 +493,7 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 		return MergeResult{}, fmt.Errorf("git merge-tree reported a conflict and named no unmerged path")
 	}
 	if clean && len(result.Stages) > 0 {
-		return MergeResult{}, fmt.Errorf("git merge-tree exited 0 and named unmerged paths: %v", result.Conflicted)
+		return MergeResult{}, fmt.Errorf("git merge-tree exited 0 and named unmerged paths: %s", pathList(result.Conflicted))
 	}
 	return result, nil
 }

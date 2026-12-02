@@ -3,15 +3,18 @@ package check
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// Report is what Head checked: the head, its merge base with main, the maps the head adds over
-// that base, and each problem found.
+// Report describes one registry check. Head and Base name its checked endpoint and starting
+// point; in Head mode Base is the merge base, and in MergedRange mode it is the supplied range
+// base. Moves are the maps it found and Problems are verified map or immutability mismatches.
 type Report struct {
 	Head, Base string
 	Moves      []string
@@ -34,8 +37,8 @@ func Head(ctx context.Context, dir, main string) (Report, error) {
 	return holdTo(ctx, co.Repo(), head, main)
 }
 
-// MergedRange checks the registry at each commit that changed it on main after base.
-// Unrelated commits after a move do not become part of that move's write set.
+// MergedRange checks each registry-changing commit on head's first-parent line after base.
+// An unrelated commit after a move does not become part of that move's write set.
 func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (Report, error) {
 	head, err := r.Commit(ctx, headRef)
 	if err != nil {
@@ -52,6 +55,18 @@ func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (Re
 	}
 	if !ancestor {
 		return report, fmt.Errorf("registry range base %s is not an ancestor of %s", base, head)
+	}
+	firstParent, err := r.Line(ctx, "rev-list", "--first-parent", head)
+	if err != nil {
+		return report, err
+	}
+	if !slices.Contains(strings.Fields(firstParent), base) {
+		return report, &refuse.Refusal{
+			Kind:    "base-not-first-parent",
+			Subject: gitx.Short(base),
+			Reason:  fmt.Sprintf("registry range base %s is not on the first-parent history of %s", gitx.Short(base), gitx.Short(head)),
+			Next:    "name a base on the tested head's first-parent history",
+		}
 	}
 	commits, err := r.Line(ctx, "rev-list", "--first-parent", "--full-history", "--reverse", base+".."+head, "--", manifest.RegistryDir)
 	if err != nil {

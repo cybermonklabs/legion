@@ -16,13 +16,13 @@ import (
 // conflicted on, a base that differs from both sides makes jj record the conflict (an add/add or
 // a modify/delete); an empty base would equal an empty side and lose it.
 func conflictTrees(ctx context.Context, r *gitx.Repo, m Merge, forced []string) (base, branch, target string, err error) {
-	if base, err = conflictTree(ctx, r, m, stageBase, forced); err != nil {
+	if base, err = conflictTree(ctx, r, m, mergeTreeBaseStage, forced); err != nil {
 		return "", "", "", err
 	}
-	if branch, err = conflictTree(ctx, r, m, stageBranch, nil); err != nil {
+	if branch, err = conflictTree(ctx, r, m, mergeTreeBranchStage, nil); err != nil {
 		return "", "", "", err
 	}
-	if target, err = conflictTree(ctx, r, m, stageTarget, nil); err != nil {
+	if target, err = conflictTree(ctx, r, m, mergeTreeTargetStage, nil); err != nil {
 		return "", "", "", err
 	}
 	return base, branch, target, nil
@@ -42,7 +42,7 @@ func conflictTree(ctx context.Context, r *gitx.Repo, m Merge, stage int, forced 
 	var edits []gitx.Edit
 	for _, p := range m.Paths() {
 		switch s := versions[p][stage-1]; {
-		case stage == stageBase && slices.Contains(forced, p):
+		case stage == mergeTreeBaseStage && slices.Contains(forced, p):
 			oid, err := sentinel(ctx, r, p, versions[p])
 			if err != nil {
 				return "", err

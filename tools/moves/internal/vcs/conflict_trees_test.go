@@ -74,7 +74,7 @@ func TestConflictTreesThreeStages(t *testing.T) {
 	for _, side := range []struct {
 		name, tree string
 		stage      int
-	}{{"base", base, stageBase}, {"branch", branch, stageBranch}, {"target", target, stageTarget}} {
+	}{{"base", base, mergeTreeBaseStage}, {"branch", branch, mergeTreeBranchStage}, {"target", target, mergeTreeTargetStage}} {
 		if got, want := at(t, r, side.tree, "f.txt"), stageOID(m, "f.txt", side.stage); got == "" || got != want {
 			t.Fatalf("the %s tree holds f.txt at %q, want merge-tree's stage %d, %q", side.name, got, side.stage, want)
 		}
@@ -100,13 +100,13 @@ func TestConflictTreesSentinelBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	sentinel := at(t, r, base, "f.txt")
-	if sentinel == "" || sentinel == stageOID(m, "f.txt", stageBranch) || sentinel == stageOID(m, "f.txt", stageTarget) {
+	if sentinel == "" || sentinel == stageOID(m, "f.txt", mergeTreeBranchStage) || sentinel == stageOID(m, "f.txt", mergeTreeTargetStage) {
 		t.Fatalf("the forced base holds f.txt at %q, which is no sentinel apart from both sides", sentinel)
 	}
 	if content, err := r.Blob(ctx, sentinel); err != nil || string(content) != "legion-carry: no common base for f.txt (1)\n" {
 		t.Fatalf("the sentinel is %q, %v; want the second sentinel, since the branch holds the first's bytes", content, err)
 	}
-	if at(t, r, branch, "f.txt") != stageOID(m, "f.txt", stageBranch) || at(t, r, target, "f.txt") != stageOID(m, "f.txt", stageTarget) {
+	if at(t, r, branch, "f.txt") != stageOID(m, "f.txt", mergeTreeBranchStage) || at(t, r, target, "f.txt") != stageOID(m, "f.txt", mergeTreeTargetStage) {
 		t.Fatal("forcing the base changed a side's tree")
 	}
 }
@@ -120,14 +120,14 @@ func TestConflictTreesOneStageEntry(t *testing.T) {
 	r, m := threeWay(t, map[string]string{"old/a.txt": "a\n", "old/b.txt": "b\n"},
 		func(dir string) { testrepo.Git(t, dir, "mv", "old", "new") },
 		write(t, map[string]string{"old/c.txt": "c by the branch\n"}))
-	if len(m.Stages) != 1 || m.Stages[0].Path != "new/c.txt" || m.Stages[0].Number != stageBranch {
+	if len(m.Stages) != 1 || m.Stages[0].Path != "new/c.txt" || m.Stages[0].Number != mergeTreeBranchStage {
 		t.Fatalf("merge-tree did not report new/c.txt at stage 3 alone, so this case shows nothing: %+v", m.Stages)
 	}
 	base, branch, target, err := conflictTrees(ctx, r, m, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if at(t, r, base, "new/c.txt") != "" || at(t, r, target, "new/c.txt") != "" || at(t, r, branch, "new/c.txt") != stageOID(m, "new/c.txt", stageBranch) {
+	if at(t, r, base, "new/c.txt") != "" || at(t, r, target, "new/c.txt") != "" || at(t, r, branch, "new/c.txt") != stageOID(m, "new/c.txt", mergeTreeBranchStage) {
 		t.Fatalf("new/c.txt is %q, %q, %q in the base, branch and target trees; want only the branch's version, in the branch tree",
 			at(t, r, base, "new/c.txt"), at(t, r, branch, "new/c.txt"), at(t, r, target, "new/c.txt"))
 	}
@@ -135,7 +135,7 @@ func TestConflictTreesOneStageEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := at(t, r, forced, "new/c.txt"); s == "" || s == stageOID(m, "new/c.txt", stageBranch) {
+	if s := at(t, r, forced, "new/c.txt"); s == "" || s == stageOID(m, "new/c.txt", mergeTreeBranchStage) {
 		t.Fatalf("the forced base holds new/c.txt at %q, want a sentinel apart from the branch's version", s)
 	}
 }
@@ -152,7 +152,7 @@ func TestConflictTreesEmptySide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stageOID(m, "f.txt", stageBranch) != empty {
+	if stageOID(m, "f.txt", mergeTreeBranchStage) != empty {
 		t.Fatalf("merge-tree's branch stage of f.txt is not the empty blob, so this case shows nothing: %+v", m.Stages)
 	}
 	base, branch, _, err := conflictTrees(ctx, r, m, []string{"f.txt"})
@@ -162,7 +162,7 @@ func TestConflictTreesEmptySide(t *testing.T) {
 	if at(t, r, branch, "f.txt") != empty {
 		t.Fatalf("the branch tree holds f.txt at %q, want the empty blob %s", at(t, r, branch, "f.txt"), empty)
 	}
-	if s := at(t, r, base, "f.txt"); s == "" || s == empty || s == stageOID(m, "f.txt", stageTarget) {
+	if s := at(t, r, base, "f.txt"); s == "" || s == empty || s == stageOID(m, "f.txt", mergeTreeTargetStage) {
 		t.Fatalf("the forced base holds f.txt at %q, want a sentinel apart from the empty branch side and the target", s)
 	}
 }

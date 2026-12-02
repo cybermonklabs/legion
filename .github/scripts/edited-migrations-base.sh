@@ -76,12 +76,13 @@ deepen_until() {
 }
 
 no_shallow_commit_in() {
-  local all uncut
+  local shallow_file all uncut
   local -a cut_off=()
+  shallow_file=$(git rev-parse --git-path shallow) || return 2
   [ -s "$shallow_file" ] || return 0
   mapfile -t cut_off < "$shallow_file" || return 2
   all=$(git rev-list --count "$@") || return 2
-  uncut=$(git rev-list --count "$@" "${cut_off[@]}") || return 2
+  uncut=$(git rev-list --count "$@" --not "${cut_off[@]}") || return 2
   [ "$all" -eq "$uncut" ]
 }
 
@@ -97,7 +98,6 @@ ref=${GITHUB_REF:?GITHUB_REF must name the ref the run was started on}
 if [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
   if [ "${1:-}" = --require-ancestor ]; then
-    shallow_file=$(git rev-parse --git-path shallow)
     explicit_ancestor_ready() {
       local status
       if git merge-base --is-ancestor "$MIGRATION_BASE" "$sha"; then
@@ -110,7 +110,7 @@ if [ -n "${MIGRATION_BASE:-}" ]; then
         return 2
       fi
       # An unrelated shallow ref does not make HEAD's ancestry incomplete.
-      if no_shallow_commit_in "$sha" --not; then
+      if no_shallow_commit_in "$sha"; then
         echo "::error::migration-base $MIGRATION_BASE is not an ancestor of $sha" >&2
         return 2
       else
@@ -157,7 +157,7 @@ main=refs/remotes/origin/main
 depth=64
 "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
 main_sha=$(git rev-parse "$main")
-shallow_file=$(git rev-parse --git-path shallow)
+# On success, branch_base_ready sets base to the complete merge base.
 branch_base_ready() {
   local found shallow_repo
   if base=$(git merge-base HEAD "$main_sha"); then
@@ -170,7 +170,7 @@ branch_base_ready() {
     return 2
   fi
   if [ "$found" -eq 0 ]; then
-    no_shallow_commit_in HEAD "$main_sha" --not "$base"
+    no_shallow_commit_in HEAD "$main_sha" "^$base"
     return "$?"
   fi
   shallow_repo=$(git rev-parse --is-shallow-repository) || return 2

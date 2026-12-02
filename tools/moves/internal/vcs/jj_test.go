@@ -140,13 +140,15 @@ func TestJJAdapter(t *testing.T) {
 				}
 			})
 
-			t.Run("refuses a working copy that holds changes", func(t *testing.T) {
+			t.Run("refuses a working copy that holds changes with an ASCII path literal", func(t *testing.T) {
 				h := jjHistory(t, colocate)
-				testrepo.Write(t, h.dir, map[string]string{"g.txt": "changed\n"})
+				const changed = "dir/name with café.txt"
+				testrepo.Write(t, h.dir, map[string]string{changed: "changed\n"})
 				co, _ := vcs.Detect(ctx, h.dir)
 				refusal := refusalOf(t, co.Refuse(ctx), "dirty-working-copy")
-				if !strings.Contains(refusal.Reason, "g.txt") || !strings.Contains(refusal.Next, "new") {
-					t.Fatalf("the refusal names no g.txt or no jj new: %+v", refusal)
+				const want = `"dir/name with caf\u00e9.txt"`
+				if !strings.Contains(refusal.Reason, want) || strings.Contains(refusal.Reason, changed) || !strings.Contains(refusal.Next, "new") {
+					t.Fatalf("the refusal did not safely name the modified path or jj new: %+v", refusal)
 				}
 			})
 

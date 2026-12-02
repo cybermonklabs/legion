@@ -130,7 +130,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	result.Exit = 2
 	_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
 	for _, p := range merged.Conflicted {
-		_, _ = fmt.Fprintf(stdout, "  %q\n", p)
+		_, _ = fmt.Fprintf(stdout, "  %s\n", refuse.Path(p))
 	}
 	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, m))
 	return result, nil

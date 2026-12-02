@@ -76,13 +76,13 @@ The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_t
 CI's text-checks job runs it with the rest of the tools module: it applies each map the head adds to the head's merge base with `origin/main` and requires the head to be exactly that tree, the map's own directory aside.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-For a manual CI run on `main`, the registry test checks each commit that changes the registry after the supplied base against its first parent.
+For a manual CI run on `main`, the supplied base must be on the tested commit's first-parent history.
+The registry test checks each commit on that line that changes the registry against its first parent.
 A map `main` has merged is never edited: fix one with a new move.
 
 ## Take `main` forward in a move
 
 An ordinary merge of `main` into the move leaves `main`'s new files under the old path and its new callers on the old import path.
-The command refuses to refresh a branch that contains changes other than the map and the files it produces.
 Apply the map again to `main`'s new tree instead:
 
 ```bash
@@ -90,6 +90,8 @@ git fetch origin
 legion-carry apply <id> origin/main     # jj: legion-carry apply <id> main@origin
 git commit --no-edit                    # the merge of main into the move: parents the move, then main
 ```
+
+Before applying the map onto a new target, the command checks that the current head is exactly the map applied to its merge base with that target, except for the map's own directory.
 
 The map test then holds the new head to the map applied to its merge base with `main`, which is `main`'s commit.
 
