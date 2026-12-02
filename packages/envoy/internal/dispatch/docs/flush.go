@@ -212,9 +212,12 @@ func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) b
 // transaction's commit holds locked while it commits and marks them (commitConsuming). through is
 // the highest cutoff flushRun has read the room's queue through for this flush, set before any of
 // that run is written. cut is, for a room's own batch that committed (appendRoomTx), the classes
-// of its run the closed issue's gate cut (gateAppend), left queued and unstored. service is the
-// service the flushed room belongs to, which the store calls back into to run the flush
-// (AppendRoomFlush).
+// of its run the closed issue's gate cut (gateAppend), left queued and unstored. caller is, for a
+// room's own batch, the class of the update whose call runs it (StoreUpdateContext): the update
+// that call drops when the gate refuses the run or cuts caller from it, in which case appendRoomTx
+// marks the room's instance (roomCursor.dropRefused) while the batch still holds the document's
+// lock. A joined transaction's flush has none. service is the service the flushed room belongs
+// to, which the store calls back into to run the flush (AppendRoomFlush).
 //
 // It crosses VersionedStore, which a test store outside this package wraps, so it is exported
 // with its fields unexported: such a store can only pass it on, as it can an UpdateCredit.
@@ -230,6 +233,7 @@ type RoomFlush struct {
 	credits  []*UpdateCredit
 	repairs  []persistence.Version
 	cut      []*queuedClass
+	caller   *queuedClass
 }
 
 // appended is the run of versions one transaction appended for the instance, ascending: the room
@@ -347,7 +351,9 @@ var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update 
 // append takes (storedClasses). It records on flush the record it read the queue from and how far
 // the flush has stored, whether or not it took anything. It takes nothing, and answers dropped,
 // for an instance that has dropped an update the gate refused (roomCursor.refusalDropped), read
-// under that same lock: its persistence marks it before the dropped update leaves the queue.
+// under that same lock: the append that drops the update marks the instance under the document's
+// lock it holds (appendRoomTx), so a flush that runs under that lock after it finds the mark
+// whether or not the dropped update has left the queue yet.
 func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass, bool) {
 	state := s.lockExistingState(flush.room)
 	if state == nil {

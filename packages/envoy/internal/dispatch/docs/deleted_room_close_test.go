@@ -424,8 +424,8 @@ func (r parkedRefusal) lift(t *testing.T) {
 // runs (beforeRefusedAppendClose), the restore commits, and the close is let go: the instance
 // whose append was refused must be gone and alice's socket ended, and bob's browser, which opens
 // the restored document next, loads a room of its own from the store, without the refused edit.
-// A close that read the mark first found the document live and left alice's room open, and bob
-// joined it and synced the edit the store never took.
+// A close that reads the mark at that point finds the document live and leaves alice's room open,
+// and bob joins it and syncs the edit the store never took: the row fails on such a close.
 func TestTheCloseOfARefusedAppendTakesItsRoomWhenTheRestoreCommitsFirst(t *testing.T) {
 	t.Parallel()
 	refusal := parkRefusal(t, deletedDocumentRefusal)

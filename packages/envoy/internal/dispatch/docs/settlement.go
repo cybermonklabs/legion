@@ -476,8 +476,11 @@ func endsOnRefusal(err error) bool {
 // It ends as well on a room whose instance dropped an update the gate refused, for the closed
 // issue or for the document's delete (roomCursor.refusalDropped), which the second read finds too:
 // the dropped update is in the tree and the store never takes it, after a reopen or a restore as
-// before. That refusal started the room's close, so a drop for the delete starts no close for an
-// issue here.
+// before. The call that dropped the update starts the room's close when it returns
+// (StoreUpdateContext), and the mark is taken before that, under the document's lock: a
+// settlement that finds the mark with no close for an issue started starts none here, because the
+// drop is either for the delete, whose close is its own, or for the closed issue, whose close
+// that call is about to start.
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
@@ -510,8 +513,10 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 // gate refuses the settlement's own write (the first order), or it has gone, and its mark was
 // taken before, which the second read finds. A refusal of the room's parked bytes can take the
 // mark at any time; those bytes are in no tree, so a version the settlement commits holds none of
-// them, whether or not it found the mark. The drop's mark is taken the same way, before the
-// dropped update leaves the queue, so the same two reads find it.
+// them, whether or not it found the mark. The drop's mark is taken under that lock itself, by the
+// append that refused the update (appendRoomTx): the first read finds it whenever that append ran
+// before the settlement took the lock, and no such append can run, or mark, while the settlement
+// holds it.
 func (st *settlement) roomRefusedUpdate() bool {
 	instance := st.service.instanceOf(st.doc)
 	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())

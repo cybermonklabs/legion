@@ -18,8 +18,10 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -685,10 +687,18 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhenAndTheRestore(t *testing.T) {
 // none here, since the delete keeps the document's stored history. A build whose pass reads a
 // deleted row as a live one keeps a resident room over a deleted document for the rest of that
 // process's life.
+//
+// The deleting and the second process run their document services' timers on fake clocks at
+// production's settle delay, which only the test's waits move: the wait for each process's room
+// moves that process's clock, and once the rooms have closed the test runs every settlement
+// either process still has armed (settleArmed) before it reads that neither process took the
+// room up again. The third process settles past the run (pastTheRun): no wait of the test needs a
+// settlement of it.
 func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	deletingClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: deletingClock})
 	deleting, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
@@ -697,8 +707,8 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// The second process: a document service of its own on a second pool, as cmd/dispatch runs
 	// one, hearing the first's announcements over the database alone.
 	secondStore := storetest.SecondProcess(t, database)
-	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Settle: time.Hour})
-	t.Cleanup(func() { _ = holding.Shutdown(context.Background()) })
+	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
 	issue := createInteractionIssue(t, handler, "ROOM", "A document two processes hold", "The spec.\n")
@@ -717,22 +727,27 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	t.Cleanup(func() { _ = connection.Close() })
 
 	// Each process is read holding a room of the document, so what is said of the two rooms after
-	// the delete is said of rooms that existed.
+	// the delete is said of rooms that existed. The deleting process loads its own in the
+	// settlement the document's making armed on its clock, which the wait runs by moving that
+	// clock (awaitSettledOn), as time passing would; the second loaded its own for the socket. A
+	// room query that settlement asks of the second process is answered at once, since the second
+	// process's room holds nothing it has not stored.
 	for _, process := range []struct {
 		what    string
 		service *docs.Service
+		clock   *clocktest.Fake
 	}{
-		{what: "the deleting process", service: deleting},
-		{what: "the second process", service: holding},
+		{what: "the deleting process", service: deleting, clock: deletingClock},
+		{what: "the second process", service: holding, clock: holdingClock},
 	} {
 		if _, err := process.service.Text(ctx, document.ID); err != nil {
 			t.Fatalf("%s reads the live document: %v", process.what, err)
 		}
-		testwait.Until(t, fmt.Sprintf("%s to hold a room of %s, whose room the delete must close (the rooms it holds)", process.what, document.ID),
+		awaitSettledOn(t, fmt.Sprintf("%s to hold a room of %s, whose room the delete must close (the rooms it holds)", process.what, document.ID),
 			func() ([]string, bool) {
 				rooms := process.service.ResidentRooms()
 				return rooms, slices.Contains(rooms, document.ID)
-			})
+			}, process.clock)
 	}
 	appends := documentAppendCount(t, database, document.ID)
 
@@ -751,11 +766,20 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// The person who held it open on the second process is left holding no live room: the close
 	// takes their socket with it.
 	waitForDocumentConnectionClose(t, connection)
-	if testwait.Holds(time.Second, testwait.Poll, func() bool {
-		return documentAppendCount(t, database, document.ID) != appends
-	}) {
-		t.Fatalf("after the delete of %s the store holds %d appends of it, want the %d it held before",
-			document.ID, documentAppendCount(t, database, document.ID), appends)
+	// No append of either room reached the database after the delete, and neither process takes
+	// the room up again. Every settlement either process still had armed at the delete runs now,
+	// with each one those arm in their turn (settleArmed), so a timer an eviction left armed has
+	// fired, and its settlement returned, before the one read below: doc_updates holds what it
+	// held before the delete, and no room of the document is resident anywhere. A room query such
+	// a settlement asks of the other process is answered at once, by a process that holds no room
+	// of the document settled, and the clocks move one at a time, so no wait for an answer rests
+	// on a move of the other clock.
+	settleArmed(t, "the settlements the two processes had armed at the delete to run", deletingClock, holdingClock)
+	if documentAppendCount(t, database, document.ID) != appends ||
+		slices.Contains(holding.ResidentRooms(), document.ID) ||
+		slices.Contains(deleting.ResidentRooms(), document.ID) {
+		t.Fatalf("after the delete of %s the store holds %d appends of it, want the %d it held before; the second process holds the rooms %v and the deleting process %v",
+			document.ID, documentAppendCount(t, database, document.ID), appends, holding.ResidentRooms(), deleting.ResidentRooms())
 	}
 	requireDeletedBy(t, database, document.ID, "user", "alice")
 
@@ -765,8 +789,8 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// after its next LISTEN reads the room's row deleted and closes it.
 	second := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
-	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: time.Hour})
-	t.Cleanup(func() { _ = third.Shutdown(context.Background()) })
+	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: pastTheRun})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
 	// The hub's first dial fails and every later one waits on through, so this process hears
 	// nothing until the test lets it dial, as TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect
 	// drives the issue-open lane.

@@ -49,6 +49,13 @@ type PgVersioned struct {
 	// case duty.FreeSessionLock closes the connection for
 	// (TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection).
 	beforeAppendUnlock func(room string, conn *pgxpool.Conn)
+	// afterAppendRelease runs when a room append (appendRoomTx) has given back everything it held:
+	// the document's session lock, its connection and the room's in-process lock. It runs on the
+	// goroutine of the room's persistence worker, before the call that made the append learns its
+	// result, so what that call does with a refusal comes after any writer that took the lock.
+	// Nil outside tests; a test holds the worker there and lets a writer take the document
+	// (TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack).
+	afterAppendRelease func(room string)
 	// storedHistoryHeld runs when the gate admits a browser's append on a stored history that was
 	// replaced under its room and still holds every item the update builds on
 	// (storedHistoryHolds), inside the append's transaction. Nil outside tests; tests count the
@@ -231,7 +238,8 @@ func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []by
 // settlement: they change nothing a settlement reads, and the commit that later integrates them
 // marks the document owed itself. It runs the transaction a room's batch of one does
 // (appendUpdates), so it is gated on the room cursor ctx is marked with and announces the change
-// as any append does.
+// as any append does. It stores nothing when that cursor's instance has dropped an update the gate
+// refused (roomCursor.refusalDropped), a mark it reads under the document's lock (appendRoomTx).
 func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update}}, false)
 }
