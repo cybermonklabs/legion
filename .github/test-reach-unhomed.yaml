@@ -68,6 +68,8 @@ unhomed:
     row: "test-value-md 6.3 conflict-no-takeover (devbox-tests-md section 6): keep, daemon-live; INFRA-5797"
   - finding: "unrun: packages/daemon/internal/daemon/controller_sweep_live_test.go: TestTheControllerOrphanSweepLive"
     row: "test-value-md 1.8 controller-sweep-kind.sh (devbox-tests-md section 1): delete; INFRA-5795"
+  - finding: "unrun: packages/daemon/internal/daemon/dispatch_broker_controller_live_test.go: TestBrokerDaemonPublishesProjectController"
+    row: "test-value-md 9.51 TestBrokerDaemonPublishesProjectController, dispatch-broker.sh's controller check: a tool beside K2 and K4 of 9.1; INFRA-5797"
   - finding: "unrun: packages/daemon/internal/daemon/dispatch_broker_live_test.go: TestARoleWritesEveryKindWithItsOwnToken"
     row: "test-value-md 9.1 dispatch-broker.sh's driver: K2 and K4 become a tool, K3 is deleted; INFRA-5797"
   - finding: "unrun: packages/daemon/internal/daemon/dispatch_broker_live_test.go: TestEveryClientRenewsAndStopsOnARefusal"
