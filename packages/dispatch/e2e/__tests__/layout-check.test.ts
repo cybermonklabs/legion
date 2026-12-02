@@ -269,7 +269,7 @@ describe("the width readings' failures", () => {
   });
 
   const widePlace = { route: "settings", state: "expanded", width: 3840 };
-  const block = { key: "/div:0", selector: "#block", width: 600 };
+  const block = { key: "/div:0", selector: '[id="block"]', width: 600 };
   const narrow = { ...empty, blocks: [block] };
 
   test("accepts a matching block that grows by at least one pixel", () => {
@@ -282,12 +282,35 @@ describe("the width readings' failures", () => {
     expect(judgeGrowth(widePlace, narrow, wide)).toEqual([
       {
         message:
-          "settings in expanded at 3840 px: #block is 600 px wide at 2560 px and 600.5 px wide at 3840 px",
+          'settings in expanded at 3840 px: [id="block"] is 600 px wide at 2560 px and 600.5 px wide at 3840 px',
         place: widePlace,
         type: "width-rule",
       },
     ]);
   });
+
+  test.each([599, 600, 601])(
+    "accepts a 600 px block with a content width of %i px",
+    (contentWidth) => {
+      const wide = { ...empty, blocks: [{ ...block, contentWidth }] };
+      expect(judgeGrowth(widePlace, narrow, wide)).toEqual([]);
+    }
+  );
+
+  test.each([598.5, 601.5])(
+    "reports a 600 px block with a content width of %s px, with the path for a class selector",
+    (contentWidth) => {
+      const namedByClass = { ...block, selector: "div.block" };
+      const wide = { ...empty, blocks: [{ ...namedByClass, contentWidth }] };
+      expect(
+        judgeGrowth(widePlace, { ...empty, blocks: [namedByClass] }, wide).map(
+          (failure) => failure.message
+        )
+      ).toEqual([
+        `settings in expanded at 3840 px: div.block is 600 px wide at 2560 px and 600 px wide at 3840 px, content width ${contentWidth} px (at /div:0)`,
+      ]);
+    }
+  );
 
   test("does not judge a block absent from the wide reading", () => {
     const wide = { ...empty, blocks: [{ ...block, key: "/div:1" }] };

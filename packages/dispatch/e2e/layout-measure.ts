@@ -101,6 +101,8 @@ export interface WidthReading {
     readonly key: string;
     readonly selector: string;
     readonly width: number;
+    /** The max-content border-box width, read only for a block that did not grow. */
+    readonly contentWidth?: number;
   }[];
   readonly column?: {
     readonly space: HorizontalBox;
@@ -122,12 +124,15 @@ export interface WidthReading {
 export interface WidthReadingOptions {
   readonly expectColumn?: boolean;
   readonly detailsOpen?: boolean;
+  /** The 2560 px block widths by key, supplied only for the 3840 px comparison. */
+  readonly grownFrom?: Readonly<Record<string, number>>;
 }
 
 /** Reads the width rule inside the page. Like `measureLayout`, this closes over nothing. */
 export function measureWidths({
   expectColumn = false,
   detailsOpen = false,
+  grownFrom,
 }: WidthReadingOptions = {}): WidthReading {
   const viewport = window.innerWidth;
   const columnMarker = "[data-page-column]";
@@ -263,6 +268,26 @@ export function measureWidths({
     return key;
   };
 
+  const contentWidthOf = (el: Element, parent: Element): number => {
+    const copy = el.cloneNode(true) as HTMLElement;
+    copy.removeAttribute("id");
+    for (const child of copy.querySelectorAll("[id]")) child.removeAttribute("id");
+    copy.setAttribute("inert", "");
+    copy.setAttribute("aria-hidden", "true");
+    copy.style.cssText +=
+      "position:absolute!important;visibility:hidden!important;pointer-events:none!important;" +
+      "width:max-content!important;max-width:none!important;min-width:0!important;" +
+      "left:0!important;top:0!important";
+    // The same parent preserves the inherited styles and container queries. Read and remove
+    // the out-of-flow copy synchronously so it never draws.
+    parent.append(copy);
+    try {
+      return copy.getBoundingClientRect().width;
+    } finally {
+      copy.remove();
+    }
+  };
+
   // A data table sizes its own columns and cells. Exclude its subtree, not the page block
   // that wraps it, which can still cap the column's content (as on Pipeline).
   const tableSelector = "table, [role~='table'], [role~='grid']";
@@ -288,7 +313,11 @@ export function measureWidths({
     const box = boxOf(el);
     if (box === undefined || box.width < 480) continue;
     const selector = selectorOf(el);
-    blocks.push({ key: blockKeyOf(el), selector, width: box.width });
+    const key = blockKeyOf(el);
+    const baseline = grownFrom?.[key];
+    const contentWidth =
+      baseline !== undefined && box.width - baseline < 1 ? contentWidthOf(el, parent) : undefined;
+    blocks.push({ contentWidth, key, selector, width: box.width });
     // A display:contents wrapper has no parent content box of its own.
     let holder = parent;
     while (getComputedStyle(holder).display === "contents" && holder.parentElement !== null) {

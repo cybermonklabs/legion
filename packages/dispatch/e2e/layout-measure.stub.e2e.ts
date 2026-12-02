@@ -704,11 +704,19 @@ test("the width rule finds blocks that do not grow from 2560 to 3840 px @pr", as
       <div id="percent-only" style="max-width: min(90%, 100%)">Percentages alone</div>
       <!-- This control keeps its width to exercise the data-keeps-width exemption. -->
       <div id="kept" data-keeps-width style="width: 600px">Kept at a fixed width</div>
+      <div id="content-sized" style="width: max-content; font: 16px monospace">
+        This line of text gives its box an intrinsic width of more than 600 pixels.
+      </div>
     </main>
   `);
   const narrow = await page.evaluate(measureWidths, {});
   await page.setViewportSize({ height: 900, width: 3840 });
-  const wide = await page.evaluate(measureWidths, {});
+  const wide = await page.evaluate(measureWidths, {
+    grownFrom: Object.fromEntries(narrow.blocks.map(({ key, width }) => [key, width])),
+  });
+  expect(wide.blocks).toContainEqual(
+    expect.objectContaining({ contentWidth: expect.any(Number), selector: '[id="content-sized"]' })
+  );
   const place = { route: "width-fixture", width: 3840 };
   expect(judgeGrowth(place, narrow, wide).map((failure) => failure.message)).toEqual([
     'width-fixture in plain load at 3840 px: [id="min-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',

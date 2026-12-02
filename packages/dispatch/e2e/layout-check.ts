@@ -346,9 +346,10 @@ export function judgeWidths(
   return failures;
 }
 
-/** Judges c-width growth: the column gains 1280 px from 2560 to 3840 px. Name both widths of
- *  each in-flow block at least 480 px wide at 2560 px that gains less than 1 px. A block that
- *  keeps its width by design is marked `data-keeps-width` and left out of the readings. */
+/** Judges growth per Verification v19's `c-width` (dispatch://INFRA-6938/artifact/verification-md@v19).
+ *  An in-flow block that gains less than 1 px has no cap if its width matches its content.
+ *  A narrower block wraps or cuts its content. A wider block is held by a length or track.
+ *  A block marked `data-keeps-width` is left out of the readings. */
 export function judgeGrowth(
   place: ReadingPlace,
   narrow: WidthReading,
@@ -356,18 +357,21 @@ export function judgeGrowth(
 ): LayoutFailure[] {
   // A block is matched by its path and its name together: where the wider page draws more of a
   // group (labels folded by width), a path can name another element, which is not compared.
-  const wideWidths = new Map(
-    wide.blocks.map(({ key, selector, width }) => [`${key} ${selector}`, width])
-  );
+  const wideBlocks = new Map(wide.blocks.map((block) => [`${block.key} ${block.selector}`, block]));
   const failures: LayoutFailure[] = [];
   for (const { key, selector, width } of narrow.blocks) {
-    const wider = wideWidths.get(`${key} ${selector}`);
+    const wider = wideBlocks.get(`${key} ${selector}`);
     // A box can be hidden at the larger width. Without a second reading there is no growth to judge.
-    if (wider === undefined || wider - width >= 1) continue;
+    if (wider === undefined || wider.width - width >= 1) continue;
+    const { contentWidth } = wider;
+    if (contentWidth !== undefined && Math.abs(wider.width - contentWidth) <= 1) continue;
+    const detail = selector.startsWith("[")
+      ? ""
+      : `${contentWidth === undefined ? "" : `, content width ${roundHundredths(contentWidth)} px`} (at ${key})`;
     failures.push({
       message:
         `${placeText(place)}: ${selector} is ${roundHundredths(width)} px wide at 2560 px and ` +
-        `${roundHundredths(wider)} px wide at ${place.width} px`,
+        `${roundHundredths(wider.width)} px wide at ${place.width} px${detail}`,
       place,
       type: "width-rule",
     });
@@ -681,18 +685,20 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
           minElements,
         })
       );
+      const baseline = width === 3840 ? widthsAt2560.get(state) : undefined;
       const options: WidthReadingOptions = {
         detailsOpen,
         expectColumn: route.noColumn === undefined,
+        grownFrom:
+          baseline === undefined
+            ? undefined
+            : Object.fromEntries(baseline.blocks.map(({ key, width }) => [key, width])),
       };
       const widths = await page.evaluate(measureWidths, options);
       if (width === 1440) overlaysAt1440.set(state, widths.overlays);
       failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
       if (width === 2560) widthsAt2560.set(state, widths);
-      if (width === 3840) {
-        const baseline = widthsAt2560.get(state);
-        if (baseline !== undefined) failures.push(...judgeGrowth(place, baseline, widths));
-      }
+      if (baseline !== undefined) failures.push(...judgeGrowth(place, baseline, widths));
       if (!detailsOpen || width <= 761) continue;
 
       // The settle wait above lets reads finish and boxes stop moving before this sample.
