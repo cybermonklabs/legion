@@ -173,10 +173,10 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // only where its record carries it or the pass gives it up, and a stamped head whose read leaves a
 // record that carries nothing ends unread (leaveUnread). That round costs what the listing pass
 // spent, bound by the pass's own bound and RequestPace: some 200 heads a pass. A head whose read
-// failed is left unread and waits the verify loop's wait, 1 minute doubled to 8, before it is read
-// again: beside a listener that marks records at the first pass after that wait, and beside the
-// older listener in the round, after every head read before its failed read, as the listing pass
-// reached such a head only in its next round. One whose read no later read mends
+// failed waits the verify loop's wait, 1 minute doubled to 8, before it is read again: beside a
+// listener that marks records at the first pass after that wait, and beside the older listener in
+// the round, after every head read before its failed read, as the listing pass reached such a head
+// only in its next round. One whose read no later read mends
 // (permanentVerifyFailure) is stamped and named at WARN: beside a listener that marks records no
 // pass takes it up again at that commit, and beside the older listener, where this process knows
 // the last MarkWindow, its round reads it again once a round and not first. Each pass costs the
@@ -186,7 +186,7 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that
-// bound, and the heads it did not reach stay unread for the next.
+// bound, and the heads it did not reach stay for the next.
 //
 // Each pass is one attempt at reading GitHub (githubreads), recorded through GitHubReads when it
 // ends: the GitHub client notes on it each request and each failure no caller takes as data, and
@@ -359,7 +359,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		c.records++
 	}
 	if !ok {
-		// A write that a later read might make land did not: the head stays unread, and a pass
+		// A write that a later read might make land did not: the pass stamps nothing, and a pass
 		// after the wait, finding no record or one without what GitHub holds, reads it again.
 		c.failed++
 		r.headFailed(head, r.clock())
@@ -431,8 +431,8 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) {
 // decides it. Beside one that writes no mark, only an overflowed record does, which no read mends:
 // that listener asks Dispatch for no read of a head it holds, so a marked record it left in place
 // carries nothing, and the pass reads the head as the listing pass read every open head.
-// A read that fails is counted failed, left unread for the verify loop's wait and named at WARN,
-// and answers ok false.
+// A read that fails is counted failed, read again after the verify loop's wait and named at
+// WARN, and answers ok false.
 func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carried, ok bool) {
 	carriage, err := writer.CarriesHead(owner, repo, number, head.sha)
 	if err != nil {
@@ -478,7 +478,7 @@ func (r *Reconciler) learnGitHubName(row string, suites []object) (owner, name s
 // caller whose loop runs it cancelled it. The pass ends where it stands on either, and logs the
 // one line every pass logs. It is also what tells a failed read that is the pass's own ending from
 // one that is the head's own fault: a request the ending killed is named at no WARN, and the head
-// stays unread.
+// is left as it was.
 func (r *Reconciler) cutShort(ctx context.Context, c *counts) bool {
 	if ctx.Err() == nil {
 		return false

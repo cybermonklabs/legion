@@ -42,7 +42,7 @@ const (
 	// and ended of its own accord.
 	outcomeComplete PassState = "complete"
 	// outcomeDeadline is a pass its own five-minute bound cut short, which leaves the heads it
-	// did not reach unread for the next pass.
+	// did not reach for the next pass.
 	outcomeDeadline PassState = "deadline"
 	// outcomeRateLimit is a pass a shared GitHub rate limit ended where it stood.
 	outcomeRateLimit PassState = "rate_limit"

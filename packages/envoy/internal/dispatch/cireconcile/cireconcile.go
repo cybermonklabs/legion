@@ -23,10 +23,12 @@
 //     listener that marks records, which marks every record it writes and asks for reads of the
 //     heads it holds (below), such a head is read on the pass's own doubling wait. Beside a
 //     listener that writes no mark and asks for no read, the pass reads every open head again at
-//     each pass in turn, as the pass that listed every open pull request did, those stamped beside
-//     a listener that marks records included (openHeadsQuery): a held head whose end webhook was
-//     lost reaches its record within a round, which each pass's bound and RequestPace hold to about
-//     what the listing pass spent. No pass clears the stamps of other heads.
+//     each pass in turn, where the process knows which listener ran in the last hour, as the pass
+//     that listed every open pull request did, those stamped beside a listener that marks records
+//     included (openHeadsQuery): a held head whose end webhook was lost reaches its record within
+//     a round, which each pass's bound and RequestPace hold to about what the listing pass spent.
+//     A process that does not know reads the unread heads alone (knowsTheLastHour). No pass clears
+//     the stamps of other heads.
 //     The pass runs beside the older listener once no listener's webhook has written a mark the
 //     bucket holds in the last hour (MarkWindow), and so an hour after a rollback of the marking
 //     listener, whatever marks that listener left in the bucket and however often Dispatch
@@ -63,7 +65,7 @@
 // request after another, with RequestPace between two of them; and the shared rate limits every
 // Dispatch process obeys (githubapp/ratelimit) are read before the pass starts and before each
 // head it reads, with a limit in force ending the pass where it stands and leaving the heads it did
-// not reach unread for the pass after it. Once an hour a pass also compares the repositories
+// not reach for the pass after it. Once an hour a pass also compares the repositories
 // projects default to with the App's installations, and names at WARN each one the App is missing
 // from (checkApp).
 //
@@ -196,7 +198,7 @@ type Reconciler struct {
 	// forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
-	// headWaits is the heads the pass left unread on purpose, to read again: a head whose read
+	// headWaits is the heads the pass left to read again on purpose: a head whose read
 	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
 	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head
 	// it stamped, which its round reads again in turn (waits.go). markedAt is the newest time a

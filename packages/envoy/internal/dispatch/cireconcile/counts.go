@@ -28,9 +28,9 @@ type counts struct {
 	// records counts the records the pass changed, one for each head a write of the pass changed
 	// the record of: a head's runs, suites and statuses all write the one record cistore.Key names.
 	records int
-	// failed counts the heads whose read failed and which the pass left unread to read again
-	// after a wait, and gaveUp the heads it stamped though it could not read them, a failure no
-	// later read mends (permanentVerifyFailure).
+	// failed counts the heads whose read failed, which the pass reads again after a wait, and
+	// gaveUp the heads it stamped though it could not read them, a failure no later read mends
+	// (permanentVerifyFailure).
 	failed int
 	gaveUp int
 	// waiting counts the heads the pass read whose record carries nothing after the read -- no

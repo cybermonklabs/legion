@@ -2,10 +2,10 @@ package cireconcile
 
 import "time"
 
-// What the pass remembers of a head it left unread on purpose, to read again, and when it reads it
-// again beside each of the two listeners it may run beside.
+// What the pass remembers of a head it reads again on purpose, and when it reads it again beside
+// each of the two listeners it may run beside.
 //
-// A pass leaves a head unread, and remembers it here, for two reasons:
+// A pass leaves a head to read again, and remembers it here, for two reasons:
 //
 //   - its read failed for a reason a later read may mend (a 502, a token GitHub would not mint, a
 //     record write that did not land). The head is read again after verifyRetryAfter, the verify
@@ -78,7 +78,8 @@ const (
 	// webhook write, many in any hour of work; a listener that writes no mark drops it at its
 	// writes, and no read or write of Dispatch's makes a mark newer. So a pass runs beside the older
 	// listener after an hour in which no webhook wrote a mark, at the older listener's round of
-	// every open head, and from an hour after the last mark a rolled-back listener wrote, however
+	// every open head where the process knows which listener ran in the last hour
+	// (knowsTheLastHour), and from an hour after the last mark a rolled-back listener wrote, however
 	// long its marks stay in the bucket. A restart is no such hour: a new process reads the marks
 	// of the records written in the last MarkWindow before its first pass (readMarks). An hour is
 	// the bound the server keeps a held head on the marking listener's wait after such a rollback.
@@ -97,11 +98,11 @@ func (h unreadHead) key() headKey {
 	return headKey{repo: h.repo, number: h.number, sha: h.sha}
 }
 
-// headWait is what the pass remembers of one head it left unread to read again, or stamped beside
-// the older listener: how many reads in a row failed, how many in a row left no record that
-// carries it, when the pass last read the head, or tried to, and left it unread or stamped it
-// (readAt), when it retries a failed read (retryAt), and whether its row is stamped at that read
-// (stamped), which only the round beside the older listener reads again.
+// headWait is what the pass remembers of one head it left to read again, or stamped beside the
+// older listener: how many reads in a row failed, how many in a row left no record that carries
+// it, when the pass last read the head, or tried to (readAt), when it retries a failed read
+// (retryAt), and whether its row is stamped at that read (stamped), which only the round beside
+// the older listener reads again.
 type headWait struct {
 	failures   int
 	unrecorded int
