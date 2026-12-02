@@ -184,8 +184,10 @@ the ref job says the run is on main: a workflow_dispatch from another branch bui
 and pushes nothing, and .github/workflows/image-candidate.yaml pushes that branch's image once the
 run has ended green (.github/ci-notes/image-candidate.md).
 
-The push is `skopeo copy --all --preserve-digests` from the oci-archive to `<image>@<digest>`,
-by digest and with no tag, as each leg pushed before, and image_index adds the tag. skopeo is the
+The push is `skopeo copy --retry-times 2 --all --preserve-digests` from the OCI archive to
+`<image>@<digest>`, with no tag. Skopeo retries a transient upload failure up to twice within the
+job's existing ten-minute limit. Each attempt writes the same digest. The index job adds the tag
+only after the push and read-back succeed. Skopeo is the
 runner image's own (Skopeo 1.13.3 on ubuntu-24.04), which the credentials check does not count as
 dependency code; crane would need `./.github/actions/install-crane`, which it does. `--all` copies
 the archive's index, its platform manifest and its attestation manifest; `--preserve-digests`
