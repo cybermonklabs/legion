@@ -32,6 +32,14 @@ var agentSecretsSourceDirs = []string{"cmd/cipher", "internal/cipherclient", "in
 func TestTheAgentSecretsClientEnvironmentReadsAreListed(t *testing.T) {
 	t.Parallel()
 	probe := "cmd/cipher/probe.go"
+	const callProbe = `package main
+import "os"
+func use(...[]string) {}
+`
+	callException := []agentSecretsWholeEnvSite{{file: probe, function: "probe", recipient: "use", arg: 0}}
+	assignmentException := []agentSecretsWholeEnvSite{{file: probe, function: "probe", variable: "environ"}}
+	staleCall := probe + ": stale os.Environ exception for probe (use argument 0)"
+	const unexpected = "unexpected whole-environment reader os.Environ"
 	for _, row := range []struct {
 		name       string
 		source     string
@@ -93,18 +101,97 @@ func probe() []string { return os.Environ() }
 			want: []string{probe + ":3:", "unexpected whole-environment reader os.Environ"},
 		},
 		{
-			name: "a stale exception cannot excuse a new site",
-			source: `package main
-import "os"
-func use([]string) {}
-func probe() {
+			name: "lines inserted above the same call preserve the exception",
+			source: callProbe + `func probe() {
+
+	// The same call is now two lines lower.
 	use(os.Environ())
 }
 `,
-			exceptions: []agentSecretsWholeEnvSite{{probe, "use", 4, 0}},
+			exceptions: callException,
+		},
+		{
+			name: "a duplicate call cannot reuse an exception",
+			source: callProbe + `func probe() {
+	use(os.Environ())
+	use(os.Environ())
+}
+`,
+			exceptions: callException,
+			want:       []string{probe + ":6: " + unexpected},
+		},
+		{
+			name: "a different function leaves the call exception stale",
+			source: callProbe + `func other() {
+	use(os.Environ())
+}
+`,
+			exceptions: callException,
 			want: []string{
-				probe + ":4: stale os.Environ exception",
-				probe + ":5: unexpected whole-environment reader os.Environ",
+				staleCall,
+				probe + ":5: " + unexpected,
+			},
+		},
+		{
+			name: "a different call or argument leaves the call exception stale",
+			source: callProbe + `func probe() {
+	use(nil, os.Environ())
+	other(os.Environ())
+}
+func other([]string) {}
+`,
+			exceptions: callException,
+			want: []string{
+				staleCall,
+				probe + ":5: " + unexpected,
+				probe + ":6: " + unexpected,
+			},
+		},
+		{
+			name: "an anonymous function cannot use its enclosing function's exception",
+			source: callProbe + `func probe() {
+	func() { use(os.Environ()) }()
+}
+`,
+			exceptions: callException,
+			want: []string{
+				staleCall,
+				probe + ":5: " + unexpected,
+			},
+		},
+		{
+			name: "a direct short variable declaration can use its exception",
+			source: `package main
+import "os"
+func probe() []string {
+	environ := os.Environ()
+	return environ
+}
+`,
+			exceptions: assignmentException,
+		},
+		{
+			name: "a changed assignment leaves the declaration exception stale",
+			source: `package main
+import "os"
+func probe() {
+	var environ []string
+	environ = os.Environ()
+	snapshot := os.Environ()
+	_ = snapshot
+	{
+		environ, other := os.Environ(), 0
+		_, _ = environ, other
+	}
+	_ = environ
+}
+`,
+			exceptions: assignmentException,
+			want: []string{
+				probe + ": stale os.Environ exception for probe (environ := os.Environ())",
+				probe + ":5: " + unexpected,
+				probe + ":6: " + unexpected,
+				probe + ":9: " + unexpected,
 			},
 		},
 	} {
@@ -152,17 +239,37 @@ func probe() {
 }
 
 type agentSecretsWholeEnvSite struct {
-	file, recipient string
-	line, arg       int // Physical source line and zero-based argument position.
+	file, function, receiver string
+	// A direct argument to recipient, or the sole value in variable's short declaration.
+	recipient string
+	arg       int // Zero-based.
+	variable  string
 }
 
 var agentSecretsWholeEnvExceptions = []agentSecretsWholeEnvSite{
-	{"cmd/cipher/main.go", "prepareProxyTrustForCommand", 1447, 0}, // exec: prepare trust for the child.
-	{"cmd/cipher/main.go", "buildChildEnv", 1452, 0},               // exec: build the child's environment.
-	{"cmd/cipher/register.go", "syscall.Exec", 178, 2},             // register --exec: start the requested child.
-	{"cmd/cipher/result_grant.go", "slices.DeleteFunc", 136, 0},    // result-grant: strip OIDC request variables.
-	{"cmd/cipher/signin_renewer.go", "renewerCommand", 529, 1},     // renew --sign-in: start the detached renewer.
-	{"cmd/cipher/signin_renewer.go", "firstStageCommand", 375, 2},  // whoami/self can start the same binary's renew --sign-in; its named reads are in scope.
+	// exec: take one snapshot of the inherited environment for the command.
+	{file: "cmd/cipher/main.go", function: "cmdExec", variable: "environ"},
+	// register --exec: start the requested child.
+	{file: "cmd/cipher/register.go", function: "cmdRegister", recipient: "syscall.Exec", arg: 2},
+	// result-grant: strip OIDC request variables.
+	{file: "cmd/cipher/result_grant.go", function: "cmdResultGrant", recipient: "slices.DeleteFunc", arg: 0},
+	// renew --sign-in: start the detached renewer.
+	{file: "cmd/cipher/signin_renewer.go", function: "detachedRenewerCommand", recipient: "renewerCommand", arg: 1},
+	// whoami and self can start the same binary's renew --sign-in.
+	{file: "cmd/cipher/signin_renewer.go", function: "startRenewer", receiver: "keptSignIn", recipient: "firstStageCommand", arg: 2},
+}
+
+func (site agentSecretsWholeEnvSite) staleError() error {
+	function := site.function
+	if site.receiver != "" {
+		function = site.receiver + "." + function
+	}
+	const stale = "%s: stale os.Environ exception for %s "
+	const advice = "; remove it or review the moved read"
+	if site.variable != "" {
+		return fmt.Errorf(stale+"(%s := os.Environ())"+advice, site.file, function, site.variable)
+	}
+	return fmt.Errorf(stale+"(%s argument %d)"+advice, site.file, function, site.recipient, site.arg)
 }
 
 func agentSecretsInventoryText(names []string) string {
@@ -370,18 +477,9 @@ func scanAgentSecretsEnvReads(root string, exceptions []agentSecretsWholeEnvSite
 			switch reader {
 			case "os.Environ", "syscall.Environ", "os.ExpandEnv":
 				if direct && reader == "os.Environ" && len(call.Args) == 0 {
-					outerUse, outer := agentSecretsExprUse(call, ancestors[:slices.Index(ancestors, ast.Node(call))])
-					if recipient, ok := outer.(*ast.CallExpr); ok {
-						site := agentSecretsWholeEnvSite{
-							file:      src.path,
-							recipient: src.callLabel(recipient.Fun, ancestors),
-							line:      fset.PositionFor(expr.Pos(), false).Line,
-							arg:       slices.Index(recipient.Args, outerUse),
-						}
-						if !seen[site] && slices.Contains(exceptions, site) {
-							seen[site] = true
-							return true
-						}
+					if site, ok := src.wholeEnvSite(call, ancestors); ok && !seen[site] && slices.Contains(exceptions, site) {
+						seen[site] = true
+						return true
 					}
 				}
 				report(expr, "unexpected whole-environment reader "+reader)
@@ -410,7 +508,7 @@ func scanAgentSecretsEnvReads(root string, exceptions []agentSecretsWholeEnvSite
 	}
 	for _, site := range exceptions {
 		if !seen[site] {
-			problems = append(problems, fmt.Errorf("%s:%d: stale os.Environ exception for %s; remove it or review the moved read", site.file, site.line, site.recipient))
+			problems = append(problems, site.staleError())
 		}
 	}
 	return slices.Sorted(maps.Keys(names)), errors.Join(problems...)
@@ -510,6 +608,54 @@ func agentSecretsExprUse(expr ast.Expr, ancestors []ast.Node) (ast.Expr, ast.Nod
 	return expr, nil
 }
 
+func agentSecretsEnclosingFunc(ancestors []ast.Node) *ast.FuncDecl {
+	for _, ancestor := range slices.Backward(ancestors) {
+		switch n := ancestor.(type) {
+		case *ast.FuncLit:
+			return nil // An anonymous function cannot use an enclosing declaration's exception.
+		case *ast.FuncDecl:
+			return n
+		}
+	}
+	return nil
+}
+
+func (f agentSecretsSourceFile) wholeEnvSite(call *ast.CallExpr, ancestors []ast.Node) (agentSecretsWholeEnvSite, bool) {
+	fn := agentSecretsEnclosingFunc(ancestors)
+	if fn == nil {
+		return agentSecretsWholeEnvSite{}, false
+	}
+	site := agentSecretsWholeEnvSite{file: f.path, function: fn.Name.Name}
+	if fn.Recv != nil {
+		if len(fn.Recv.List) != 1 {
+			return agentSecretsWholeEnvSite{}, false
+		}
+		receiver, ok := ast.Unparen(fn.Recv.List[0].Type).(*ast.Ident)
+		if !ok {
+			return agentSecretsWholeEnvSite{}, false
+		}
+		site.receiver = receiver.Name
+	}
+	use, parent := agentSecretsExprUse(call, ancestors[:slices.Index(ancestors, ast.Node(call))])
+	switch outer := parent.(type) {
+	case *ast.CallExpr:
+		site.arg = slices.Index(outer.Args, use)
+		if site.arg >= 0 {
+			site.recipient = f.callLabel(outer.Fun, ancestors)
+			return site, site.recipient != ""
+		}
+	case *ast.AssignStmt:
+		if outer.Tok != token.DEFINE || len(outer.Lhs) != 1 || len(outer.Rhs) != 1 || outer.Rhs[0] != use {
+			break
+		}
+		if name, ok := outer.Lhs[0].(*ast.Ident); ok && name.Name != "_" {
+			site.variable = name.Name
+			return site, true
+		}
+	}
+	return agentSecretsWholeEnvSite{}, false
+}
+
 func (f agentSecretsSourceFile) callLabel(expr ast.Expr, ancestors []ast.Node) string {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.Ident:
@@ -587,15 +733,7 @@ func agentSecretsParameter(params *ast.FieldList, index int) (*ast.Field, *ast.I
 // These wrappers forward a parameter at their first statement, before it can be replaced.
 // The caller contributes the name. Other reads in those functions must resolve as usual.
 func (f agentSecretsSourceFile) forwardsOwnKey(call *ast.CallExpr, arg ast.Expr, reader string, ancestors []ast.Node) bool {
-	var fn *ast.FuncDecl
-	for i := len(ancestors) - 1; i >= 0 && fn == nil; i-- {
-		switch n := ancestors[i].(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.FuncDecl:
-			fn = n
-		}
-	}
+	fn := agentSecretsEnclosingFunc(ancestors)
 	if fn == nil || fn.Recv != nil || fn.Body == nil || len(fn.Body.List) == 0 {
 		return false
 	}
