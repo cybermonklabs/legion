@@ -78,7 +78,7 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 			ctx := testwait.Context(t)
 			// The copy's hour ended a minute ago and its sender is owed a dead letter for it.
 			pastItsHour := func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }
-			handover, err := handOverKeptRole(ctx, harness.config, role, pastItsHour)
+			handover, err := handOverKeptLane(ctx, harness.config, keptLane{role: role}, pastItsHour, true)
 			if err != nil {
 				t.Fatalf("hand over role %s's kept lane: %v\n%s", role, err, harness.logs.String())
 			}

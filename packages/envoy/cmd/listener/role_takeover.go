@@ -418,7 +418,7 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 
 // runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
 // role's guard and the handover's window, it runs the passes of the role's takeover records
-// (passRecords, runTakeoverPasses) and always hands its kept lane over (handOverKeptRole). An edge
+// (passRecords, runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole). An edge
 // listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which
 // its grant publishes neither of (natsgrant.Edge).
 func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
@@ -442,7 +442,7 @@ func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
 			slog.String("error", err.Error()))
 	}
 	runTakeoverPasses(ctx, cfg, records)
-	_, err = handOverKeptRole(ctx, cfg, role, cfg.now)
+	err = handOverKeptRole(ctx, cfg, role, cfg.now)
 	reportKeptRoleDrain(cfg, role, err)
 }
 
@@ -956,7 +956,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
 	msgID := takenFrameMsgID(key, role, seq)
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, bus.KeptRoleSubject(role), kept, msgID, 0)
+		return cfg.keepPublish(ctx, bus.KeptRoleSubject(role), kept, msgID, 0, "")
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
@@ -1062,7 +1062,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 					return bus.StoredAck{}, err
 				}
 			}
-			return cfg.keepPublish(publishCtx, subject, mark, msgID, 0)
+			return cfg.keepPublish(publishCtx, subject, mark, msgID, 0, "")
 		})
 		if err != nil {
 			cancel()
@@ -1091,14 +1091,13 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return false, failed
 }
 
-// keptMarkAt reports whether the message stored at seq on role's kept lane is a withdrawal mark
+// keptMarkAt reports whether the message stored at seq on one of role's kept lanes is a withdrawal mark
 // (isWithdrawnFrame) rather than a takeover copy: a message there that does not decode is taken
 // for a mark, since answering it delivered would lose the message. A read that fails, or finds
 // nothing at seq, is the error, which withdrawLateForward takes for the mark and a duplicate of a
 // late frame answers with the 503 that asks again (lateFrameWithdrawn).
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
-	subject := bus.KeptRoleSubject(role)
-	stored, err := readStoredAt(ctx, cfg.client, subject, seq)
+	stored, _, err := readKeptRoleAt(ctx, cfg.client, role, seq)
 	if err != nil {
 		return false, err
 	}

@@ -227,7 +227,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			return
 		}
 	}
-	if refusal := keptLaneRefusal(*d.delivery, item.Role); refusal != nil {
+	if refusal := keptLaneRefusal(*d.delivery, item.Role, keepFor); refusal != nil {
 		record.refuseBusUnavailable(w, refusal)
 		return
 	}

@@ -141,9 +141,17 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 // read is the one SessionConsumers makes (streamState), over a subject the listener's and
 // Dispatch's grants both hold.
 func (c *Client) StreamID(ctx context.Context) (string, error) {
+	id, _, err := c.StreamIDAndLastSequence(ctx)
+	return id, err
+}
+
+// StreamIDAndLastSequence reads the stream's identity and the scan bound from the same
+// STREAM.INFO response. A stream with no identity still returns its sequence with ErrNoStreamID.
+func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
 	state, err := c.readStreamState(ctx)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return state.streamID()
+	id, err := state.streamID()
+	return id, state.lastSeq, err
 }

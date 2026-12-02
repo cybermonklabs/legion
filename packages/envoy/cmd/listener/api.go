@@ -2411,7 +2411,7 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 //
 // A claim that landed also hands the role over to its new holder (runTakenRoleDrain): it runs the
 // passes of the role's takeover records, which copy what a previous holder did not read to the
-// role's kept lane. It then calls handOverKeptRole, which reads the lane before resolving the
+// role's kept lanes. It then calls handOverKeptRole, which reads each lane before resolving the
 // holder. An empty lane costs its stream reads but no resolution. Copies go to the current
 // holder, even if another claim superseded this one. The handover runs in a goroutine with
 // its own context, so the claim returns the same status and body without waiting for it.
@@ -3742,13 +3742,13 @@ func (d *listenerDeps) registerPass(
 // the copies of a role whose claim names this session, whichever process the claim names, are
 // forwarded to this session, which reads live once this registration's entry is written; the
 // copies of a role whose claim names another live session are that holder's to take; and a role
-// whose claim names no live session has its lane walked with no holder.
+// whose claim names no live session has its lanes walked with no holder.
 //
 // It costs one handover per role in the set, and only on a registration that returns its session
 // (registeredSession.returning): a heartbeat of a session that was live already starts none and
-// costs nothing it did not cost before. A handover reads the lane's head before it resolves the
-// holder (readKeptLaneHead, two stream reads), so a role with nothing kept for it costs those two
-// reads, and a cache that trails the bucket and reads a live session as not live costs at worst a
+// costs nothing it did not cost before. A handover discovers the keep-time lanes and reads each
+// lane's head before it resolves the holder (readKeptLaneHead), so a role with nothing kept for it
+// costs no holder read, and a cache that trails the bucket and reads a live session as not live costs at worst a
 // handover that finds nothing to do. Each runs in a goroutine under a context of its own, so this
 // answer waits for none of it.
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {

@@ -930,9 +930,9 @@ func TestSenderLimitCost(t *testing.T) {
 		t.Cleanup(func() { rig.deps.delivery = original })
 		delivery := *original
 		sends := 0
-		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration) (bus.StoredAck, error) {
+		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration, keepKey string) (bus.StoredAck, error) {
 			sends++
-			ack, err := original.keepPublish(ctx, subject, item, msgID, keepFor)
+			ack, err := original.keepPublish(ctx, subject, item, msgID, keepFor, keepKey)
 			if sends == 1 && err == nil {
 				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
 					fmt.Errorf("%w: nats: duplicate message id is in process", bus.ErrDuplicateInProcess))

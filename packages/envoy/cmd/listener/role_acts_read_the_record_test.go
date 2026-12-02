@@ -240,11 +240,12 @@ func (r *roleActRig) keep(t *testing.T, role, key string) contracts.Envelope {
 func (r *roleActRig) walk(t *testing.T, role, holder string) (roleKeepDrainResult, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	head, err := readKeptLaneHead(ctx, r.harness.client, role)
+	lane := keptLane{role: role}
+	head, err := readKeptLaneHead(ctx, r.harness.client, lane)
 	if err != nil || !head.left {
 		t.Fatalf("read role %s's kept lane head: %+v, %v; want a copy left on it", role, head, err)
 	}
-	return walkKeptRole(ctx, r.cfg, role, holder, liveRoleActEntry, head, time.Now)
+	return walkKeptRole(ctx, r.cfg, lane, holder, liveRoleActEntry, head, time.Now)
 }
 
 // handOver starts a handover of role's kept lane (drainKeptRole) on a copy of the rig's

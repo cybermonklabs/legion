@@ -96,9 +96,23 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if err := json.Unmarshal(answer.Body.Bytes(), &kept); err != nil || answer.Code != http.StatusAccepted || !kept.Kept || kept.DedupeKey != wantKey {
 						t.Fatalf("keep response = %d %s (%v), want 202 kept under %s", answer.Code, answer.Body.String(), err, wantKey)
 					}
-					copies := rig.stored(bus.KeptRoleSubject(role))
+					subject := "notifications.envoy.kept.for.180.role." + role
+					cursorSubject := "notifications.envoy.kept.for.180.cursor." + role
+					lane := keptLane{role: role, keepFor: 3 * time.Hour}
+					copies := rig.stored(subject)
 					if len(copies) != 1 {
 						t.Fatalf("kept lane has %d copies, want one", len(copies))
+					}
+					if defaults := rig.stored("notifications.envoy.kept.role." + role); len(defaults) != 0 {
+						t.Fatalf("the default lane has %d copies, want none", len(defaults))
+					}
+					readCursor := func() bus.KeptRoleCursor {
+						t.Helper()
+						stored, err := rig.client().ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject)
+						if err != nil {
+							t.Fatalf("read the 180-minute lane's cursor: %v", err)
+						}
+						return stored.Cursor
 					}
 					copy := copies[0]
 					if want := copy.Time.Add(3 * time.Hour).UnixMilli(); kept.KeptUntil != want {
@@ -111,17 +125,20 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if got := raw.Header.Get(bus.KeptKeepForHeader); got != "3h0m0s" {
 						t.Fatalf("Envoy-Keep-For = %q, want 3h0m0s", got)
 					}
+					if got := raw.Header.Get("Envoy-Keep-Key"); got != wantKey || copy.KeepKey != wantKey {
+						t.Fatalf("Envoy-Keep-Key = %q, decoded %q, want %q", got, copy.KeepKey, wantKey)
+					}
 					rig.settle(role)
 					rig.holdClock(copy.Time.Add(2*time.Hour + 30*time.Minute))
 					sweep := newKeptRoleSweep()
 					sweepAgain(t, listener.cfg, sweep)
-					if sweep.from != copy.Sequence || rig.cursor(role).Kept >= copy.Sequence || len(rig.expiryNotices(role)) != 0 {
-						t.Fatalf("the sweep did not leave the walk at the copy still inside its keep: from %d, cursor %+v, copy %d", sweep.from, rig.cursor(role), copy.Sequence)
+					if cursor := readCursor(); sweep.from != copy.Sequence || cursor.Kept >= copy.Sequence || len(rig.expiryNotices(role)) != 0 {
+						t.Fatalf("the sweep did not leave the walk at the copy still inside its keep: from %d, cursor %+v, copy %d", sweep.from, cursor, copy.Sequence)
 					}
-					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), role, copy.Sequence, rig.now(), 1); err != nil || !wakes {
+					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, rig.now(), 1); err != nil || !wakes {
 						t.Fatalf("copy's wake at 2h30m = %t, %v; want true", wakes, err)
 					}
-					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), role, copy.Sequence, copy.Time.Add(2*time.Hour+41*time.Minute), 1); err != nil || wakes {
+					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, copy.Time.Add(2*time.Hour+41*time.Minute), 1); err != nil || wakes {
 						t.Fatalf("copy's wake at 2h41m = %t, %v; want false", wakes, err)
 					}
 					if end == "forward" {
@@ -131,26 +148,31 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 						if got := expectFrames(t, frames, 1)[0]; got.EventID != kept.EventID {
 							t.Fatalf("holder received %s, want kept event %s", got.EventID, kept.EventID)
 						}
-						rig.waitPassed(role, copy.Sequence)
 						rig.settle(role)
+						if passed := readCursor().Kept; passed < copy.Sequence {
+							t.Fatalf("the 180-minute cursor passed %d, want it to pass copy %d", passed, copy.Sequence)
+						}
 						return
 					}
 					// A repeat's own duration cannot cut the first copy's keep short or extend it.
 					fields["keep_for"] = "30m"
 					repeated := postMessage(mux, tc.path, token, mustJSON(t, fields))
 					var repeat hourAnswer
-					if err := json.Unmarshal(repeated.Body.Bytes(), &repeat); err != nil || repeated.Code != http.StatusAccepted || !repeat.Kept || repeat.KeptUntil != kept.KeptUntil || len(rig.stored(bus.KeptRoleSubject(role))) != 1 {
+					if err := json.Unmarshal(repeated.Body.Bytes(), &repeat); err != nil || repeated.Code != http.StatusAccepted || !repeat.Kept || repeat.KeptUntil != kept.KeptUntil || len(rig.stored(subject)) != 1 || len(rig.stored("notifications.envoy.kept.for.30.role."+role)) != 0 {
 						t.Fatalf("repeat = %d %s (%v), want the first copy's keep ending at %d", repeated.Code, repeated.Body.String(), err, kept.KeptUntil)
 					}
 					rig.settle(role)
 					expiredAt := copy.Time.Add(3*time.Hour + time.Minute)
 					if tc.path == "send" {
-						// A stale copy still owes Dispatch a notice.
+						// Even a copy over one hour past its deadline still owes Dispatch a notice.
 						expiredAt = expiredAt.Add(time.Hour)
 					}
 					rig.holdClock(expiredAt)
 					sweepAgain(t, listener.cfg, sweep)
-					if cursor := rig.cursor(role); cursor.Kept < copy.Sequence || cursor.Claiming != 0 {
+					if stale := rig.lines(hourDropLine, map[string]any{"role": role, "stale": true}); len(stale) != 0 {
+						t.Fatalf("timed copy was reported stale: %v", stale)
+					}
+					if cursor := readCursor(); cursor.Kept < copy.Sequence || cursor.Claiming != 0 {
 						t.Fatalf("cursor after expiry = %+v, want the ended copy at %d passed", cursor, copy.Sequence)
 					}
 					notices := rig.expiryNotices(role)
@@ -162,8 +184,8 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if tc.post {
 						wantKind = bus.KeptCopyDispatchDelivery
 					}
-					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != wantKey || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence) {
-						t.Fatalf("expiry notice = %s, id %q; want %s at %d, kind %v, kept for 3h0m0s", notice.stored.Data, notice.stored.MsgID, wantKey, copy.Sequence, wantKind)
+					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != copy.KeepKey || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence) {
+						t.Fatalf("expiry notice = %s, id %q; want key %s from the header at %d, kind %v, kept for 3h0m0s", notice.stored.Data, notice.stored.MsgID, copy.KeepKey, copy.Sequence, wantKind)
 					}
 				})
 			}
@@ -173,14 +195,15 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 	t.Run("sweep warns one hour after the keep ends", func(t *testing.T) {
 		rig.moveClock(0)
 		const role = "keep-for-held-sweep"
+		const laneSubject = "notifications.envoy.kept.for.180.role." + role
 		publish := listener.cfg.keepPublish
 		t.Cleanup(func() { listener.cfg.keepPublish = publish })
 		var keepForSeen time.Duration
-		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration) (bus.StoredAck, error) {
-			if subject == bus.KeptRoleSubject(role) {
+		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration, keepKey string) (bus.StoredAck, error) {
+			if subject == laneSubject {
 				keepForSeen = keepFor
 			}
-			return publish(ctx, subject, item, msgID, keepFor)
+			return publish(ctx, subject, item, msgID, keepFor, keepKey)
 		}
 		answer := postMessage(mux, "publish", token, mustJSON(t, map[string]any{
 			"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "For the next holder", "keep_for": "3h",
@@ -191,13 +214,15 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		if keepForSeen != 3*time.Hour {
 			t.Fatalf("the keep publisher saw %s, want 3h", keepForSeen)
 		}
-		copies := rig.stored(bus.KeptRoleSubject(role))
+		copies := rig.stored(laneSubject)
 		if len(copies) != 1 {
 			t.Fatalf("kept lane has %d copies, want one", len(copies))
 		}
 		copy := copies[0]
 		rig.settle(role)
-		unreadableLaneHead(t, rig.client(), role)
+		if _, err := rig.client().PublishCursorAt(rig.ctx, "notifications.envoy.kept.for.180.cursor."+role, []byte("{"), 0); err != nil {
+			t.Fatalf("write an unreadable 180-minute cursor: %v", err)
+		}
 		sweep := newKeptRoleSweep()
 		warnings := func() []map[string]any {
 			return linesIn(listener.harness.logs.String(), sweepHeldBackLine, map[string]any{"role": role, "level": "WARN"})
@@ -236,8 +261,8 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		if want := copy.Time.Add(time.Hour).UnixMilli(); kept.KeptUntil != want {
 			t.Fatalf("default kept_until = %d, want %d (store time plus one hour)", kept.KeptUntil, want)
 		}
-		if copy.KeepFor != 0 {
-			t.Fatalf("default keep duration in the header = %s, want none", copy.KeepFor)
+		if copy.KeepFor != 0 || copy.KeepKey != "" {
+			t.Fatalf("default keep headers = %s, %q, want none", copy.KeepFor, copy.KeepKey)
 		}
 	})
 }

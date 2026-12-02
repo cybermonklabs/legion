@@ -548,11 +548,12 @@ func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	rig.claim(rig.mux, a, second)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	head, err := readKeptLaneHead(ctx, cfg.client, second)
+	lane := keptLane{role: second}
+	head, err := readKeptLaneHead(ctx, cfg.client, lane)
 	if err != nil || !head.left {
 		t.Fatalf("read the second role's kept copy: head=%+v err=%v", head, err)
 	}
-	if _, err := walkKeptRole(ctx, cfg, second, a, liveRoleActEntry, head, rig.clock.Now); err != nil {
+	if _, err := walkKeptRole(ctx, cfg, lane, a, liveRoleActEntry, head, rig.clock.Now); err != nil {
 		t.Fatalf("a permanent key conflict stopped the drain: %v", err)
 	}
 	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 0 {

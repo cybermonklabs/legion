@@ -4,19 +4,18 @@
 // not a session claims the role. It is the backstop behind the handovers a running listener starts
 // for itself - the claim route's, for a claim it grants and for each role of a claimant it read not
 // live before its refresh (roleSetHandler), the keep's (role_keep.go), and the registration's that
-// makes a holder live again (subscribeHandler): it ends each copy whose hour ended, and it raises
+// makes a holder live again (subscribeHandler): it ends each copy whose keep window ended, and it raises
 // the role's wake report again while a copy the listener kept waits for a live holder.
 
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -25,8 +24,8 @@ import (
 )
 
 // roleKeepSweepHandovers is how many handovers one listener's sweep runs at once. A pass reads
-// the head of every lane its walk found, and a lane with copies left costs a goroutine for its
-// handover, which can run for roleKeepHandoverWindow when its holder's bus is not answering; a
+// the head of every lane its walk found, and a role with copies left costs a goroutine for its
+// handover of those lanes, which can run for roleKeepHandoverWindow when its holder's bus is not answering; a
 // deployment that gathered copies on hundreds of lanes would otherwise start hundreds at once on
 // the first pass after a restart, which walks every kept copy the stream holds. Sixteen keep a pass
 // of short handovers - most of them a walk with no holder that reads one copy and stops - well
@@ -67,8 +66,8 @@ const roleKeepWakeMargin = 20 * time.Minute
 // cfg's bounds and pauses run on (cfg.clk), not on the clock a copy's age is measured by (cfg.now).
 //
 // An edge listener runs none (cfg.edge) and returns a channel closed already: it hands no lane
-// over (drainKeptRole). The shared listeners' sweeps hand over every lane, the lane of a role held
-// at the edge among them, whose holder's session consumer at the edge delivers the forward.
+// over (drainKeptRole). The shared listeners' sweeps hand over every lane, the lanes of a role held
+// at the edge among them, whose holder's session consumer at the edge delivers each forward.
 func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, interval, phase time.Duration) <-chan struct{} {
 	if cfg.edge != nil {
 		done := make(chan struct{})
@@ -126,15 +125,15 @@ func newKeptRoleSweep() *keptRoleSweep {
 	return &keptRoleSweep{slots: make(chan struct{}, roleKeepSweepHandovers)}
 }
 
-// sweepKeptRoleLanes is one pass of sweep's loop. It hands over every role whose lane holds a kept
+// sweepKeptRoleLanes is one pass of sweep's loop. It hands over every lane that holds a kept
 // copy at or after the copy sweep's walk starts at that its cursor has not finished, and every role
 // a takeover record that is not finished names (bus.TakeoverRecords). It settles where its walk
-// starts (keptRoleSweep.begin), reads the newest kept sequence, and walks from its start through
-// that sequence (walkKeptCopies), one stream read per copy. It also reads the takeover records.
-// A role the walk found costs two reads of its lane head (readKeptLaneHead). A taken role's
-// record passes run before its handover, even if the walk found no copies. For a lane the walk
-// did not find, the sweep reads its head only if a takeover pass may have stored a copy there
-// (handOverSweptLane). JetStream counts a read of an empty lane as an API error, so a failed walk
+// starts (keptRoleSweep.begin), then walks both kept copy families up to the same stream bound
+// (walkKeptCopies), one stream read per copy. It also reads the takeover records.
+// A lane the walk found costs two reads of its head (readKeptLaneHead). A taken role's record
+// passes run before its handover, even if the walk found no copies. For a lane the walk did not
+// find, the sweep reads its head only if a takeover pass may have stored a copy there
+// (handOverSweptRole). JetStream counts a read of an empty lane as an API error, so a failed walk
 // leaves unreached taken lanes to the next pass unless a takeover pass may have stored a copy.
 // The next walk can also find copies published after this walk's bound. The handover resolves
 // whether the role has a live holder.
@@ -151,7 +150,7 @@ func newKeptRoleSweep() *keptRoleSweep {
 // The pass waits for a slot of sweep's pool, which its loop shares across passes, before it takes a
 // role's guard: a pass whose pool is full waits for the sweep's work on a role to end, or for ctx,
 // and holds no guard while it waits, so a handover of a role that the claim route, a keep or a
-// registration started waits only for the sweep's read of that role's lane head and for the
+// registration started waits only for the sweep's reads of that role's lane heads and for the
 // handover the sweep starts on it, never for the whole pool nor for the wake read after that
 // handover. A role whose handover is already running on this listener is left to it: the sweep
 // takes that role's guard or passes the role over, and it never waits for one
@@ -161,13 +160,13 @@ func newKeptRoleSweep() *keptRoleSweep {
 // and the next pass reads it again. A lane its cursor has finished costs its two reads and no
 // goroutine. Each of those gives its guard and its slot back at once.
 //
-// A lane with copies left is handed over in a goroutine of its own, under the guard and the slot
-// the sweep took. The handover reads the lane head again rather than taking this one, as each of
-// its passes opens by reading it (handOverKeptRole). Each handover runs within
-// roleKeepHandoverWindow, a deadline on the real clock (handOverSweptLane). The goroutine gives the
-// role's guard back once the handover has ended, and only then reads for the role's wake report,
-// which it raises again when the handover found no live holder (raiseKeptRoleWake): that read, of
-// up to roleKeepDrainWindow, and the report's publish hold no guard, so a handover of the role
+// The lanes of one role with copies left are handed over in a goroutine of their own, under the
+// guard and the slot the sweep took. Each lane's handover reads its head again rather than taking
+// this one, as each of its passes opens by reading it (handOverKeptLane). The role's handover runs
+// within roleKeepHandoverWindow, a deadline on the real clock (handOverSweptRole). The goroutine
+// gives the role's guard back once its handover has ended, and only then reads each waiting lane
+// for the role's wake report, which it raises again when a handover found no live holder
+// (raiseKeptRoleWake): each read, of up to roleKeepDrainWindow, and the report's publish hold no guard, so a handover of the role
 // that the claim route, a keep or a registration started waits for the sweep's handover alone.
 // The goroutine gives its slot back last, after the wake read and the report: the pool bounds the
 // sweep's own work, the wake read included, and a pass that has every slot of its pool back knows
@@ -175,10 +174,11 @@ func newKeptRoleSweep() *keptRoleSweep {
 // starts is decided from the pass's own lane-head reads, before any handover it started has ended,
 // never from what a handover did.
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	if !sweep.begin(ctx, cfg) {
+	last, ok := sweep.begin(ctx, cfg)
+	if !ok {
 		return
 	}
-	walk, err := walkKeptCopies(ctx, cfg.client, sweep.from)
+	walk, err := walkKeptCopies(ctx, cfg.client, sweep.from, last)
 	cfg.roleKeptSweepWalked.Add(int64(walk.copies))
 	walked := err == nil
 	if err != nil && ctx.Err() == nil {
@@ -188,15 +188,32 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			slog.String("error", err.Error()))
 	}
 	taken := takenRoles(ctx, cfg)
-	lanes := slices.Collect(maps.Keys(walk.lanes))
+	lanes := make([]keptLane, 0, len(walk.lanes)+len(taken))
+	for lane := range walk.lanes {
+		lanes = append(lanes, lane)
+	}
 	for role := range taken {
-		if _, found := walk.lanes[role]; !found {
-			lanes = append(lanes, role)
+		// Also visit a role found only in takeover records. The placeholder has no walked copies.
+		lane := keptLane{role: role}
+		if _, found := walk.lanes[lane]; !found {
+			lanes = append(lanes, lane)
 		}
 	}
-	slices.Sort(lanes)
+	slices.SortFunc(lanes, func(a, b keptLane) int {
+		if a.role != b.role {
+			return cmp.Compare(a.role, b.role)
+		}
+		return cmp.Compare(a.keepFor, b.keepFor)
+	})
 	var hold keptSweepHold
-	for _, role := range lanes {
+	for len(lanes) != 0 {
+		role := lanes[0].role
+		n := 1
+		for n < len(lanes) && lanes[n].role == role {
+			n++
+		}
+		group := lanes[:n:n]
+		lanes = lanes[n:]
 		if ctx.Err() != nil {
 			return
 		}
@@ -206,10 +223,14 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return
 		}
 		release, held := cfg.roleKeepDrains.tryHold(role)
-		copies := walk.lanes[role]
-		left := laneHasCopiesLeft(ctx, cfg, role, copies, &hold)
+		left := group[:0]
+		for _, lane := range group {
+			if laneHasCopiesLeft(ctx, cfg, lane, walk.lanes[lane], &hold) {
+				left = append(left, lane)
+			}
+		}
 		records, takenRole := taken[role]
-		if !held || (!takenRole && !left) {
+		if !held || (!takenRole && len(left) == 0) {
 			if held {
 				release()
 			}
@@ -217,10 +238,10 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			continue
 		}
 		go func() {
-			from := handOverSweptLane(ctx, cfg, role, records, len(copies) != 0)
+			waiting := handOverSweptRole(ctx, cfg, role, records, left)
 			release()
-			if from != 0 {
-				raiseKeptRoleWake(ctx, cfg, role, from)
+			if len(waiting) != 0 {
+				raiseKeptRoleWake(ctx, cfg, role, waiting)
 			}
 			<-sweep.slots
 		}()
@@ -238,42 +259,57 @@ type walkedKeptCopy struct {
 	window time.Duration
 }
 
-// keptCopyWalk is what one walk of the kept copies read (walkKeptCopies): each role's copies, in
-// stream order, how many copies it read, and the last.
+// keptCopyWalk is what one walk of the kept copies read (walkKeptCopies): each lane's copies, in
+// stream order, how many copies it read, and the newest copy across both families.
 type keptCopyWalk struct {
-	lanes  map[string][]walkedKeptCopy
+	lanes  map[keptLane][]walkedKeptCopy
 	copies int
 	last   walkedKeptCopy
 }
 
-// walkKeptCopies reads kept copies in stream order, from sequence from through the newest
-// matching sequence at the start of the walk. An empty prefix or a bound before from costs
-// no next-message read. If retention removes the rest, the walk ends at the last copy it read.
-// Any other read failure returns the copies already walked with its error.
-func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64) (keptCopyWalk, error) {
+// walkKeptCopies reads both kept copy families from the same position through the stream
+// sequence read at the start of the pass. Two disjoint filters cost one bound read per family
+// instead of reading every cursor write and expiry notice under the kept prefix. Each lane's
+// copies are read in sequence order; across lanes only the newest copy matters to the position.
+// An empty family or a bound before from costs no next-message read. If retention removes the
+// rest, the walk ends at the last copy it read. Any other read failure returns the copies already
+// walked with its error.
+func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint64) (keptCopyWalk, error) {
 	var walk keptCopyWalk
-	subject := bus.KeptRoleSubject(">")
-	last, err := client.LastStoredSequence(ctx, subject)
-	if err != nil {
-		return walk, fmt.Errorf("read the end of the kept copies: %w", err)
-	}
-	if last == 0 || last < from {
+	if through == 0 || through < from {
 		return walk, nil
 	}
-	walk.lanes = make(map[string][]walkedKeptCopy)
-	for next := from; next <= last; {
-		stored, err := nextStoredThrough(ctx, client, subject, next, last)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			return walk, nil
-		}
+	for _, filter := range [...]string{bus.KeptRoleSubject(">"), bus.KeptRoleForSubjects(">")} {
+		last, err := client.LastStoredSequence(ctx, filter)
 		if err != nil {
-			return walk, fmt.Errorf("read the kept copies from %d: %w", next, err)
+			return walk, fmt.Errorf("read the end of the kept copies on %s: %w", filter, err)
 		}
-		walked := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
-		walk.copies++
-		walk.last, next = walked, stored.Sequence+1
-		if role, ok := strings.CutPrefix(stored.Subject, bus.KeptRoleSubjectPrefix); ok && role != "" {
-			walk.lanes[role] = append(walk.lanes[role], walked)
+		if last == 0 {
+			continue
+		}
+		last = min(last, through)
+		for next := from; next <= last; {
+			stored, err := nextStoredThrough(ctx, client, filter, next, last)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				break
+			}
+			if err != nil {
+				return walk, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
+			}
+			next = stored.Sequence + 1
+			lane, ok := keptLaneOf(stored.Subject)
+			if !ok {
+				continue
+			}
+			walked := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
+			walk.copies++
+			if walked.seq > walk.last.seq {
+				walk.last = walked
+			}
+			if walk.lanes == nil {
+				walk.lanes = make(map[keptLane][]walkedKeptCopy)
+			}
+			walk.lanes[lane] = append(walk.lanes[lane], walked)
 		}
 	}
 	return walk, nil
@@ -347,7 +383,7 @@ func (h *keptSweepHold) finished(cursor walkedKeptCopy) {
 	}
 }
 
-// laneHasCopiesLeft reports whether role's kept lane holds a copy past its drain cursor, which a
+// laneHasCopiesLeft reports whether the lane holds a copy past its drain cursor, which a
 // handover would offer its holder (readKeptLaneHead), read within roleKeepDrainWindow, and holds the
 // next pass's walk (hold) at the oldest of walked, the lane's copies this pass's walk read in stream
 // order, that the read cannot say is finished: the oldest past the cursor, and the oldest of all of
@@ -355,20 +391,20 @@ func (h *keptSweepHold) finished(cursor walkedKeptCopy) {
 // logged at debug, and the next pass reads it again. The hold is taken from the cursor whatever the
 // head read says is left: a head read that a stream leader answered from older state than the walk
 // read can say a lane holds nothing past its cursor while a walked copy is past it, and that copy
-// holds the walk until a pass reads the lane whole. A role the walk read no copy of costs no
+// holds the walk until a pass reads the lane whole. A lane the walk read no copy of costs no
 // head read here and holds nothing. A cursor that found a walked copy finished is recorded in hold
 // (keptSweepHold.finished), for keptRoleSweep.mark.
-func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, walked []walkedKeptCopy, hold *keptSweepHold) bool {
+func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, hold *keptSweepHold) bool {
 	if len(walked) == 0 {
 		return false
 	}
 	headCtx, cancelHead := context.WithTimeout(ctx, roleKeepDrainWindow)
-	head, err := readKeptLaneHead(headCtx, cfg.client, role)
+	head, err := readKeptLaneHead(headCtx, cfg.client, lane)
 	cancelHead()
 	if err != nil {
-		hold.at(role, keptSweepHoldUnread, walked[0])
+		hold.at(lane.role, keptSweepHoldUnread, walked[0])
 		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep could not read a role's kept lane",
-			slog.String("role", role),
+			slog.String("role", lane.role),
 			slog.String("error", err.Error()))
 		return false
 	}
@@ -376,13 +412,13 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		hold.finished(walkedKeptCopy{seq: head.cursorSeq, stored: head.written})
 	}
 	if first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return c.seq > head.cursor.Kept }); first >= 0 {
-		hold.at(role, keptSweepHoldLeft, walked[first])
+		hold.at(lane.role, keptSweepHoldLeft, walked[first])
 	}
 	if !head.left {
 		return false
 	}
 	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep found copies left on a role's kept lane",
-		slog.String("role", role),
+		slog.String("role", lane.role),
 		slog.Uint64("kept", head.cursor.Kept),
 		slog.Uint64("last", head.last))
 	return true
@@ -395,32 +431,32 @@ func (s *keptRoleSweep) reset() {
 }
 
 // begin settles where this pass's walk starts, by keptRoleSweep.from's rules: one read of the
-// stream's identity (bus.Client.StreamID), and, while from is above 0, one read back of mark
-// (readBackStands). A stream that carries no identity (bus.ErrNoStreamID) is walked from its first
+// stream's identity and scan bound (bus.Client.StreamIDAndLastSequence), and, while from is above 0,
+// one read back of mark (readBackStands). A stream that carries no identity (bus.ErrNoStreamID) is walked from its first
 // copy each pass, under a WARN, until a program that keeps the stream gives it one again; a mark the
 // stream no longer holds resets the start under a WARN too. begin reports false, under a WARN, when
 // a read does not answer, and the pass then reads nothing more, with from and mark as they were.
-func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) bool {
-	stream, err := cfg.client.StreamID(ctx)
+func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, bool) {
+	stream, last, err := cfg.client.StreamIDAndLastSequence(ctx)
 	switch {
 	case errors.Is(err, bus.ErrNoStreamID):
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream carrying no identity, so it walks every kept copy",
 			slog.Uint64("from", s.from))
 		s.reset()
 		s.stream = ""
-		return true
+		return last, true
 	case err != nil:
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the stream's identity",
 				slog.String("error", err.Error()))
 		}
-		return false
+		return 0, false
 	case stream != s.stream:
 		s.reset()
 		s.stream = stream
-		return true
+		return last, true
 	case s.from == 0:
-		return true
+		return last, true
 	}
 	stands, err := readBackStands(ctx, cfg.client, s.mark)
 	if err != nil {
@@ -429,7 +465,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 				slog.Uint64("sequence", s.mark.seq),
 				slog.String("error", err.Error()))
 		}
-		return false
+		return 0, false
 	}
 	if !stands {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk start rests on a message the stream no longer holds at its sequence (its sequences went back, or the message left at its age), so it walks every kept copy",
@@ -438,7 +474,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 			slog.String("stream", stream))
 		s.reset()
 	}
-	return true
+	return last, true
 }
 
 // advance moves from and mark after a pass that completed its bounded walk and whose context
@@ -482,34 +518,47 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 		slog.Uint64("next", s.from))
 }
 
-// handOverSweptLane is one handover the sweep started, for a caller holding role's guard: it hands
-// role's kept lane over (handOverKeptRole) within roleKeepHandoverWindow, a deadline on the real
+// keptLaneWait names the copy a lane's handover stopped at while waiting for a live holder.
+type keptLaneWait struct {
+	lane keptLane
+	from uint64
+}
+
+// handOverSweptRole is one handover the sweep started, for a caller holding role's guard: it
+// hands over the lanes with copies left within roleKeepHandoverWindow, a deadline on the real
 // clock (context.WithTimeout), after the passes of records, the role's takeover records that are
-// not finished as the sweep listed them. It reads the head only if the walk saw the lane
-// or a takeover pass may have stored a copy there. It logs failures (reportKeptRoleDrain) and
-// returns the sequence the role's wake read starts from
-// (raiseKeptRoleWake), 0 for a handover after which the role's wake report is not raised again.
-// That sequence is the copy inside its keep window the handover's walk with no holder stopped
-// at, when the handover's last pass resolved no live holder - roles.Unclaimed or roles.Lapsed
-// (roleKeepable). A resolution that did not answer raises none, since it says nothing about
-// whether the role has a live holder; the handovers the claim route, a keep and a registration
-// start raise none either, so the reports that follow the one a keep raises are the sweep's
-// alone, one for each interval. It makes no read for the wake itself: its caller gives the role's
-// guard back first, so no handover of the role waits on that read, and keeps its sweep slot
-// through the read and gives it back after it (sweepKeptRoleLanes).
-func handOverSweptLane(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, sawLane bool) uint64 {
+// not finished as the sweep listed them. It discovers the role's lanes again only if a takeover
+// pass may have stored a copy on a lane the sweep did not read. It logs failures
+// (reportKeptRoleDrain) and returns each lane's sequence to start reading for the role's wake
+// (raiseKeptRoleWake), only for the lanes that stopped at a copy inside its window after a
+// resolution found no live holder - roles.Unclaimed or roles.Lapsed (roleKeepable).
+// A resolution that did not answer raises none, since it says nothing about whether the role
+// has a live holder; the handovers the claim route, a keep and a registration start raise none
+// either, so the reports that follow the one a keep raises are the sweep's alone, one for each
+// interval. It makes no read for the wake itself: its caller gives the role's guard back first,
+// so no handover of the role waits on that read, and keeps its sweep slot through the read and
+// gives it back after it (sweepKeptRoleLanes).
+func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, lanes []keptLane) []keptLaneWait {
 	handoverCtx, cancel := context.WithTimeout(ctx, roleKeepHandoverWindow)
 	defer cancel()
-	mayHaveCopied := runTakeoverPasses(handoverCtx, cfg, records)
-	if !sawLane && !mayHaveCopied {
-		return 0
+	if runTakeoverPasses(handoverCtx, cfg, records) {
+		discovered, err := keptRoleLanes(handoverCtx, cfg.client, role)
+		reportKeptRoleDrain(cfg, role, err)
+		if len(discovered) == 0 {
+			discovered = []keptLane{{role: role}}
+		}
+		if err == nil || len(lanes) == 0 {
+			lanes = discovered
+		}
 	}
-	handover, err := handOverKeptRole(handoverCtx, cfg, role, cfg.now)
+	var waiting []keptLaneWait
+	err := handOverKeptLanes(handoverCtx, cfg, lanes, cfg.now, func(lane keptLane, outcome keptRoleHandover) {
+		if outcome.waiting != 0 && roleKeepable(roles.Resolution{State: outcome.resolved}) {
+			waiting = append(waiting, keptLaneWait{lane: lane, from: outcome.waiting})
+		}
+	})
 	reportKeptRoleDrain(cfg, role, err)
-	if !roleKeepable(roles.Resolution{State: handover.resolved}) {
-		return 0
-	}
-	return handover.waiting
+	return waiting
 }
 
 // takenRoles is the takeover records that are not finished (passRecords), by the role each
@@ -534,51 +583,57 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 	return taken
 }
 
-// raiseKeptRoleWake raises role's wake report again when role's kept lane, read from the copy at
-// from - the first copy still inside its keep window, where the handover's walk with no holder
-// stopped - holds a copy the listener kept with at least twenty minutes of its keep window left
-// (keptLaneWakesItsRole). The report is published once, under the message id of the interval the
-// listener's clock falls in (publishSweptRoleWake), so every listener that sweeps the lane in that
-// interval names the same report and the stream stores one. A lane whose copies read nothing that
-// answers is passed over under a debug line, and the next sweep reads it again. It runs after the
+// raiseKeptRoleWake raises role's wake report again when any waiting lane, read from the first
+// copy still inside its keep window where that lane's handover with no holder stopped, holds a
+// copy the listener kept with at least twenty minutes of its keep window left (keptLaneWakesItsRole).
+// The report is published once, under the message id of the interval the listener's clock falls in
+// (publishSweptRoleWake), so every listener that sweeps the role in that interval names the same
+// report and the stream stores one. A lane whose copies read nothing that answers is passed over
+// under a debug line, and the next sweep reads it again. It runs after the
 // sweep's handover of the role has given back the role's guard, so neither this read, which can
 // take up to roleKeepDrainWindow, nor the report's publish holds up a handover of the role that
 // the claim route, a keep or a registration started; it runs under that handover's sweep slot,
 // which is given back after it (sweepKeptRoleLanes).
-func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, from uint64) {
+func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, waiting []keptLaneWait) {
 	now := cfg.now()
-	readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
-	wakes, err := keptLaneWakesItsRole(readCtx, cfg.client, role, from, now, cfg.keptScanBound())
-	cancel()
-	if err != nil {
-		if ctx.Err() == nil {
-			cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep could not read the copies that wake a role",
-				slog.String("role", role),
-				slog.String("error", err.Error()))
+	wakes := false
+	for _, wait := range waiting {
+		if ctx.Err() != nil {
+			return
 		}
-		return
+		readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
+		laneWakes, err := keptLaneWakesItsRole(readCtx, cfg.client, wait.lane, wait.from, now, cfg.keptScanBound())
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep could not read the copies that wake a role",
+					slog.String("role", role),
+					slog.String("error", err.Error()))
+			}
+			continue
+		}
+		wakes = wakes || laneWakes
 	}
 	if wakes {
 		publishSweptRoleWake(ctx, cfg.client, cfg.logger, role, now)
 	}
 }
 
-// keptLaneWakesItsRole reports whether role's kept lane holds, from the copy stored at from on and
+// keptLaneWakesItsRole reports whether the lane holds, from the copy stored at from on and
 // within scanMax copies, the configuration's scan bound (keptScanBound), a copy the listener kept
 // (any kind but bus.KeptCopyOutbox) whose age at now is at most its keep window less
 // roleKeepWakeMargin, clamped at zero. Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery)
 // and a copy kept for a time Dispatch chose (bus.KeptCopyDispatchKept) both qualify, since the
 // route's keep raised the role's wake for both. The read goes forward because the stream reads
-// no message before a sequence, and ends at the first copy that wakes the role. A lane's copies
-// grow younger along it, but their wake deadlines may not: each copy has its own window.
+// no message before a sequence, and ends at the first copy that wakes the role.
 // An outbox copy wakes nothing, as the outbox's own keep raises no report, and a copy whose
 // role no read can tell (readRoleFrame) wakes nothing either, as the walk ends it, nor does a
 // withdrawal mark (isWithdrawnFrame), which the walk ends and forwards to no one. A copy is read
 // field by field, as the walk reads it
 // (roleFrame.envelope), so a copy the walk forwards wakes the role, an expects_reply word this
 // build does not know among it.
-func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, from uint64, now time.Time, scanMax int) (bool, error) {
-	subject := bus.KeptRoleSubject(role)
+func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane, from uint64, now time.Time, scanMax int) (bool, error) {
+	subject := lane.subject()
 	next := from
 	for range scanMax {
 		stored, err := client.NextStoredMessage(ctx, subject, next)
@@ -586,7 +641,7 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, 
 			return false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("read role %s's kept lane from %d: %w", role, next, err)
+			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, err)
 		}
 		next = stored.Sequence + 1
 		if now.Sub(stored.Time) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
@@ -596,7 +651,7 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, 
 		if err != nil {
 			continue
 		}
-		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.KeepFor) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
+		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.KeepFor) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
 			return true, nil
 		}
 	}

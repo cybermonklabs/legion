@@ -3031,12 +3031,15 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 }
 
 // PublishStoredAckKeptFor publishes like PublishStoredAck and stores a positive keep time
-// on the kept copy (KeptKeepForHeader) without changing the envelope the next live holder sees.
-func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration) (StoredAck, error) {
+// and the send's dedupe key in the keep headers, without changing the envelope.
+func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration, keepKey string) (StoredAck, error) {
 	if keepFor <= 0 {
 		return c.PublishStoredAck(ctx, subject, item, msgID)
 	}
-	return c.publishStoredAck(ctx, subject, item, msgID, nats.Header{KeptKeepForHeader: {keepFor.String()}})
+	return c.publishStoredAck(ctx, subject, item, msgID, nats.Header{
+		KeptKeepForHeader: {keepFor.String()},
+		KeptKeepKeyHeader: {keepKey},
+	})
 }
 
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,

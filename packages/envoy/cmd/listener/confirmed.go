@@ -509,7 +509,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	keepable := s.keep && roleKeepable(result)
 	tellsNobody := keepable && s.keepTellsNobody()
 	if keepable && !tellsNobody {
-		if refusal := keptLaneRefusal(*s.d.delivery, s.role); refusal != nil {
+		if refusal := keptLaneRefusal(*s.d.delivery, s.role, s.keepFor); refusal != nil {
 			s.keepNotSent(refusal)
 			return
 		}

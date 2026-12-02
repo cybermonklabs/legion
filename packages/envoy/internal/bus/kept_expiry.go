@@ -27,6 +27,10 @@ const KeptRoleWindowMax = 3 * time.Hour
 // for. It lives on the kept copy alone, so a forwarded envelope needs no new field.
 const KeptKeepForHeader = "Envoy-Keep-For"
 
+// KeptKeepKeyHeader carries the send's own dedupe key so its expiry notice can name it even
+// when a takeover gives the stored copy a different key.
+const KeptKeepKeyHeader = "Envoy-Keep-Key"
+
 // ParseKeepFor reads a Go duration in whole minutes from one minute through KeptRoleWindowMax,
 // from either a request or a kept copy's header. It returns zero and false when the duration
 // cannot be used.
