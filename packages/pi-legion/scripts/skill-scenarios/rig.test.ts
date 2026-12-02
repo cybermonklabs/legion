@@ -66,6 +66,47 @@ const withoutDocker = skipWithout("docker");
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
 const root = path.resolve(import.meta.dir, "../../../..");
 const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+
+/** Read the view's binds (mode, source and destination) and the other arguments with operands. */
+function viewOf(lines: string[]) {
+  const binds: { mode: string; source: string; dest: string }[] = [];
+  const others: string[] = [];
+  for (let at = 0; at < lines.length; ) {
+    const option = lines[at] ?? "";
+    if (/^--(?:dev-bind(?:-try)?|(?:ro-)?bind(?:-try|-data)?)$/.test(option)) {
+      binds.push({ mode: option, source: lines[at + 1] ?? "", dest: lines[at + 2] ?? "" });
+      at += 3;
+    } else {
+      const n = /^--symlink$/.test(option)
+        ? 2
+        : Number(/^--(?:dev|proc|tmpfs|chdir|perms)$/.test(option));
+      others.push(lines.slice(at, at + n + 1).join(" "));
+      at += n + 1;
+    }
+  }
+  return { binds, others };
+}
+
+/** What system_view binds: the system directories and parents of external /etc link targets. */
+function systemMountSources() {
+  const sources = ["/usr"];
+  for (const dir of ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"])
+    if (existsSync(dir) && !lstatSync(dir).isSymbolicLink()) sources.push(dir);
+  sources.push("/etc");
+  for (const name of readdirSync("/etc")) {
+    const link = path.join("/etc", name);
+    if (!lstatSync(link).isSymbolicLink()) continue;
+    let target: string;
+    try {
+      target = realpathSync(link);
+    } catch {
+      continue;
+    }
+    if (!/^\/(etc|usr|proc|dev)\//.test(target)) sources.push(path.dirname(target));
+  }
+  return sources;
+}
+
 /**
  * The directory this file's work directory goes in: memoryRoot, so /dev/shm where the machine has
  * a tmpfs there, unless its real path holds a character other than letters, digits and `/._-`, or
@@ -435,6 +476,7 @@ describe("a setup that fails after install_model_route", () => {
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
+        "worker_omp_digest",
         "cmd_profile",
       ].map(fn),
       "checkout_commit() { printf 'fixture parents=base\\n'; }",
@@ -1886,12 +1928,16 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
 });
 
 describe("judge-omp without Docker", () => {
-  function judgeHost(withBwrap: boolean, memory?: string) {
+  function judgeHost(
+    withBwrap: boolean,
+    memory?: string,
+    stage?: (dirs: { bin: string; rigWork: string; parent: string }) => Record<string, string>
+  ) {
     const rigWork = freshDir("judge-no-docker");
     const bin = freshDir("judge-path");
     const parent = freshDir("judge-cgroup");
     const home = freshDir("judge-private-home");
-    const dir = path.join(rigWork, "runs/run/judges/ask");
+    const dir = path.join(rigWork, "judging/run/ask");
     const agent = path.join(rigWork, "judge-profiles/ste/home/.omp/profiles/judge-ste/agent");
     const keys = `${dir}.key`;
     const key = keyFile(0o600);
@@ -1924,7 +1970,9 @@ describe("judge-omp without Docker", () => {
       "rmdir",
       "sed",
       "sha256sum",
+      "sleep",
       "sort",
+      "timeout",
       "touch",
       "xargs",
     ]) {
@@ -1995,6 +2043,7 @@ exec "\${argv[@]}"
         { mode: 0o755 }
       );
     }
+    const env = stage?.({ bin, rigWork, parent });
     const result = childSpawn(
       { ...JUDGE_OMP, part: "rig.sh judge-omp without Docker" },
       ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", "ste", dir, "answer.json"],
@@ -2009,6 +2058,7 @@ exec "\${argv[@]}"
         LEGION_E2E_MODEL_ROUTE: "key-file",
         LEGION_E2E_ANTHROPIC_KEY_FILE: key,
         ...(memory === undefined ? {} : { SKILL_SCENARIOS_CGROUP: parent }),
+        ...env,
       }
     );
     return { ...result, read, dir, parent, rigWork, agent, keys, key, ompBin };
@@ -2034,21 +2084,27 @@ exec "\${argv[@]}"
     expect(view).toMatch(/^--unshare-user\n--unshare-pid\n--die-with-parent$/m);
     expect(view).toMatch(/^--tmpfs\n\/tmp$/m);
     expect(view).toMatch(/^--tmpfs\n\/home\/judge$/m);
-    const mounts = [...view.matchAll(/^(--(?:ro-)?bind)\n(.*)\n(.*)$/gm)].map(
-      ([, mode, source, dest]) => ({ source, dest, readOnly: /^--ro-bind$/.test(mode ?? "") })
+    const { binds } = viewOf(view.split("\n").filter(Boolean));
+    expect(binds.filter(({ mode, source }) => /^--dev-bind/.test(mode) || source === "/")).toEqual(
+      []
     );
-    expect(mounts).toEqual(
-      expect.arrayContaining([
-        { source: dir, dest: dir, readOnly: true },
-        { source: `${dir}/answer.json`, dest: `${dir}/answer.json`, readOnly: false },
-        { source: `${dir}/sessions`, dest: `${dir}/sessions`, readOnly: false },
-        { source: keys, dest: "/opt/key", readOnly: true },
-        { source: key, dest: key, readOnly: true },
-        { source: agent, dest: "/opt/profile", readOnly: true },
-        { source: ompBin, dest: "/opt/omp", readOnly: true },
-      ])
-    );
-    expect(mounts.some(({ source }) => dir.startsWith(`${source}/`))).toBe(false);
+    const system = systemMountSources();
+    const own = binds.filter(({ mode, source, dest }) => {
+      const index = system.indexOf(source);
+      if (!/^--ro-bind$/.test(mode) || source !== dest || index < 0) return true;
+      system.splice(index, 1);
+      return false;
+    });
+    const ro = (source: string, dest = source) => ({ mode: /--ro-bind/.source, source, dest });
+    expect(own).toEqual([
+      ro(dir),
+      { mode: /--bind/.source, source: `${dir}/sessions`, dest: `${dir}/sessions` },
+      { mode: /--bind/.source, source: `${dir}/answer.json`, dest: `${dir}/answer.json` },
+      ro(ompBin, "/opt/omp"),
+      ro(agent, "/opt/profile"),
+      ro(keys, "/opt/key"),
+      ro(key),
+    ]);
 
     const command = read("sandbox-command");
     expect(command).toContain("\nHOME=/home/judge\n");
@@ -2071,6 +2127,75 @@ exec "\${argv[@]}"
       ])
     );
     expect(answer).not.toContain("HOST_ONLY=");
+  });
+
+  test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
+    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin }) => {
+      writeFileSync(
+        path.join(bin, "bwrap"),
+        "#!/bin/bash\ntrap '' TERM\necho started\nexec /bin/sleep 4\n"
+      );
+      return { SKILL_SCENARIOS_DOCKER_TIMEOUT: "1", SKILL_SCENARIOS_TIMEOUT: "1" };
+    });
+    expect(exitCode).toBe(1);
+    expect(stderr.toString()).toBe(
+      "skill-scenarios: judge-omp: bwrap did not end within its bound of 2 s (SKILL_SCENARIOS_DOCKER_TIMEOUT + SKILL_SCENARIOS_TIMEOUT)\n"
+    );
+    expect(read("out.txt")).toBe("started\nexit=137\n");
+  });
+
+  test("a judge refuses a bind that holds a label checkout", () => {
+    const { exitCode, stderr, dir, rigWork } = judgeHost(true, "memory\n", ({ rigWork }) => {
+      const label = path.join(rigWork, "maps/profiles/label");
+      mkdirSync(label, { recursive: true });
+      writeFileSync(path.join(label, "checkout"), `${rigWork}/install/bin/checkout\n`);
+      return {};
+    });
+    expect(exitCode).toBe(1);
+    expect(stderr.toString()).toContain(
+      `label checkout ${rigWork}/install/bin/checkout is under ${rigWork}/install/bin, which the judge's view binds`
+    );
+    expect(existsSync(path.join(dir, "bwrap-pid"))).toBe(false);
+  });
+
+  test("the judge refuses system mounts that hold its rig work or run directory", () => {
+    const work = freshDir("judge-work");
+    const dir = `${work}/judging/run/ask`;
+    const run = `${work}/runs/run`;
+    const check = (source: string) =>
+      bash(
+        `${defs("fail", "judge_check_system_view")}\nwork=$1 bound=("$2")\njudge_check_system_view "$3"`,
+        [work, source, dir]
+      );
+    for (const [source, message] of [
+      ["/", `/ holds the rig's work directory ${work}`],
+      [`${work}/runs`, `${work}/runs holds the run directory ${run}`],
+      [`${run}/sessions`, `${run}/sessions is under the run directory ${run}`],
+    ] as const) {
+      const result = check(source);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(message);
+    }
+    expect(check(`${work}/runs/another`).code).toBe(0);
+  });
+
+  test("the judge records a failed cgroup join without starting bubblewrap", () => {
+    const { exitCode, read, dir, parent } = judgeHost(true, "memory\n", ({ bin, parent }) => {
+      const mkdir = path.join(bin, "mkdir");
+      rmSync(mkdir);
+      writeFileSync(
+        mkdir,
+        `#!/bin/bash\n/usr/bin/mkdir "$@" || exit\ncase \${!#} in "${parent}"/judge-*) /usr/bin/mkdir "\${!#}/cgroup.procs";; esac\n`,
+        { mode: 0o755 }
+      );
+      return {};
+    });
+    expect(exitCode).toBe(1);
+    expect(read("out.txt")).toContain("cgroup.procs: Is a directory\n");
+    expect(read("out.txt")).toMatch(
+      new RegExp(`cannot join cgroup ${parent}/judge-\\d+\nexit=1\n$`)
+    );
+    expect(existsSync(path.join(dir, "bwrap-pid"))).toBe(false);
   });
 
   test.each([
@@ -2203,7 +2328,7 @@ describe("launch", () => {
     writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
     writeFileSync(
       path.join(bin, "systemctl"),
-      '#!/bin/sh\n[ "$*" = "--user show-environment" ]\n',
+      '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]\n',
       { mode: 0o755 }
     );
     writeFileSync(path.join(bin, "id"), "#!/bin/sh\necho 1000\n", { mode: 0o755 });
@@ -2216,7 +2341,7 @@ describe("launch", () => {
     // namespace keeps, then the view, then runs the command after its `--`.
     writeFileSync(
       path.join(bin, "bwrap"),
-      `#!/bin/bash\ntr '\\0' '\\n' </proc/$$/environ >"${run}/bwrap-env"\n: >"${run}/view"\nif [ "$1" = --args ]; then tr '\\0' '\\n' <&"$2" >>"${run}/view"; shift 2; fi\nwhile [ "$1" != -- ]; do printf '%s\\n' "$1" >>"${run}/view"; shift; done\nshift\nexec "$@"\n`,
+      `#!/bin/bash\ntr '\\0' '\\n' </proc/$$/environ >"${run}/bwrap-env"\nif [ -f "${run}/before-view" ]; then source "${run}/before-view"; fi\n: >"${run}/view"\nif [ "$1" = --args ]; then tr '\\0' '\\n' <&"$2" >>"${run}/view"; shift 2; fi\nwhile [ "$1" != -- ]; do printf '%s\\n' "$1" >>"${run}/view"; shift; done\nshift\nexec "$@"\n`,
       { mode: 0o755 }
     );
     before?.({ run, profile, bin, tools });
@@ -2237,6 +2362,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       "key_command_file",
       "fresh_gateway_key",
       "agent_view",
+      "view_check_checkouts",
       "cgroup2",
       "memory_cap_refuse",
       "memory_cap",
@@ -2245,7 +2371,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       "launch",
     ];
     const result = bash(
-      `${functions.map(fn).join("\n")}\n${standIns}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args}\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
+      `${defs(...functions)}\n${standIns}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args}\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
       [run, profile, work, release?.pin ?? "omp@pin", release?.digest ?? "5".repeat(64)],
       {
         PATH: `${bin}:${callerPath}`,
@@ -2259,48 +2385,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     return { ...result, run, bin, read, work, profile, checkout, tools, data };
   }
 
-  /** The view's bubblewrap arguments, read back: each bind (`--bind` or `--ro-bind`, a source
-   *  and a destination) and, apart, every other argument with its operands. */
-  function viewOf(lines: string[]) {
-    const binds: { mode: string; source: string; dest: string }[] = [];
-    const others: string[] = [];
-    const operands: Record<string, number> = {
-      "--symlink": 2,
-      "--dev": 1,
-      "--proc": 1,
-      "--tmpfs": 1,
-      "--chdir": 1,
-    };
-    for (let at = 0; at < lines.length; ) {
-      const option = lines[at] ?? "";
-      if (option === "--bind" || option === "--ro-bind" || option === "--dev-bind") {
-        binds.push({ mode: option, source: lines[at + 1] ?? "", dest: lines[at + 2] ?? "" });
-        at += 3;
-      } else {
-        const n = operands[option] ?? 0;
-        others.push(lines.slice(at, at + n + 1).join(" "));
-        at += n + 1;
-      }
-    }
-    return { binds, others };
-  }
-
-  /** What launch binds of the system: /usr, /etc, each directory at / that is no link, and the
-   *  directory of each file outside /etc and /usr that a link of /etc names. */
-  const systemSources = new Set(["/usr", "/etc"]);
-  for (const dir of ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"])
-    if (existsSync(dir) && !lstatSync(dir).isSymbolicLink()) systemSources.add(dir);
-  for (const name of readdirSync("/etc")) {
-    const link = path.join("/etc", name);
-    if (!lstatSync(link).isSymbolicLink()) continue;
-    let target: string;
-    try {
-      target = realpathSync(link);
-    } catch {
-      continue;
-    }
-    if (!/^\/(etc|usr|proc|dev)\//.test(target)) systemSources.add(path.dirname(target));
-  }
+  const systemSources = new Set(systemMountSources());
 
   // Catches: a later turn that reads the previous turn's `exit=` line as its own and returns at
   // once, and extra omp arguments placed anywhere but after the prompt.
@@ -2343,19 +2428,13 @@ sleep() { open_gate; command sleep 0.05; }`;
         mkdirSync(child); // A previous turn left an empty cgroup at the same path.
         // The kernel removes control files with the cgroup. Snapshot the plain files and remove
         // them in the stand-in before the rig's real rmdir runs.
-        const bwrap = path.join(dirs.bin, "bwrap");
-        const stub = readFileSync(bwrap, "utf8");
         writeFileSync(
-          bwrap,
-          stub.replace("\n: >", () =>
-            [
-              "",
-              `printf '%s\\n' "$$" >"${dirs.run}/pane-pid"`,
-              `cp -r -- "${child}" "${dirs.run}/control"`,
-              `rm -- "${child}"/{cgroup.procs,memory.max,memory.swap.max,memory.oom.group}`,
-              ": >",
-            ].join("\n")
-          )
+          path.join(dirs.run, "before-view"),
+          [
+            `printf '%s\\n' "$$" >"${dirs.run}/pane-pid"`,
+            `cp -r -- "${child}" "${dirs.run}/control"`,
+            `rm -- "${child}"/{cgroup.procs,memory.max,memory.swap.max,memory.oom.group}`,
+          ].join("\n")
         );
       });
       expect(code).toBe(0);
@@ -2371,6 +2450,24 @@ sleep() { open_gate; command sleep 0.05; }`;
       expect(read("launch.sh")).not.toContain(parent);
     }
   );
+
+  test("launch records a failed cgroup join without starting bubblewrap", () => {
+    const parent = freshDir("delegated-cgroup");
+    writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory\n");
+    const { code, run, read } = launchRun("", { SKILL_SCENARIOS_CGROUP: parent }, (dirs) => {
+      cgroupStat(dirs);
+      const child = path.join(parent, path.basename(dirs.run));
+      writeFileSync(
+        path.join(dirs.bin, "mkdir"),
+        `#!/bin/bash\n/usr/bin/mkdir "$@" || exit\nif [ "\${!#}" = "${child}" ]; then /usr/bin/mkdir "${child}/cgroup.procs"; fi\n`,
+        { mode: 0o755 }
+      );
+    });
+    expect(code).toBe(0);
+    expect(read("seen")).toContain("cgroup.procs: Is a directory\n");
+    expect(read("seen")).toEndWith(`cannot join cgroup ${parent}/${path.basename(run)}\nexit=1\n`);
+    expect(existsSync(path.join(run, "bwrap-env"))).toBe(false);
+  });
 
   function expectCapRefusal(
     result: { code: number | null; stderr: string; run: string },
@@ -2561,8 +2658,9 @@ sleep() { open_gate; command sleep 0.05; }`;
     // mise by the path the view binds.
     expect(read("launch.sh")).not.toContain(checkout);
     expect(read("launch.sh")).toContain(
-      ` -- env -i ${bin}/bwrap --args 3 -- "$BASH" "$0" clean 3<${work}/views/0123456789abcdef >`
+      ` -- env -i ${bin}/bwrap --args 3 -- "$BASH" "$0" clean 3<${work}/views/0123456789abcdef\n`
     );
+    expect(read("launch.sh")).toContain(`exec >${run}/out.txt 2>&1\n`);
     expect(read("launch.sh")).toContain(`exec env -u SHLVL ${real(`${bin}/mise`)} x omp@pin -- `);
   });
 
@@ -3482,7 +3580,7 @@ describe("label_tree", () => {
     );
     // The tree's profile copies the record's manifest lines into built-from.
     const profile = bash(
-      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile every-verb "$2" >/dev/null`,
+      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "worker_omp_digest", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile every-verb "$2" >/dev/null`,
       [work, tree],
       { SKILL_SCENARIOS_MODEL: "standin" }
     );

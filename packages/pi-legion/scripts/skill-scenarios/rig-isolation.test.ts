@@ -197,7 +197,11 @@ for (const name of ["systemd-run", "bwrap"])
     ),
     0o755
   );
-put(path.join(bin, "systemctl"), '#!/bin/sh\n[ "$*" = "--user show-environment" ]\n', 0o755);
+put(
+  path.join(bin, "systemctl"),
+  '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]\n',
+  0o755
+);
 put(
   path.join(bin, "pin", "bin", "omp"),
   [

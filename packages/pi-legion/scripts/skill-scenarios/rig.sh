@@ -249,7 +249,10 @@
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
 #   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
-#                             cgroup.subtree_control; unset uses a systemd user scope
+#                             cgroup.subtree_control. The caller must be able to move a process
+#                             into it: cgroup v2 checks write access to the common ancestor's
+#                             cgroup.procs file.
+#                             If unset, use a systemd user scope.
 #   SKILL_SCENARIOS_MEMORY_MAX  memory cap for the agent's own cgroup or user scope, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
 #   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
@@ -531,6 +534,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 # run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
+owned_cgroup=''
 S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
 
 # label_dir LABEL prints the profile directory the map's link <work>/maps/profiles/LABEL points at,
@@ -792,6 +796,10 @@ checkout_commit() {
   printf '%s parents=%s%s\n' "$head" "${parents// /,}" "${status:+ dirty}"
 }
 
+worker_omp_digest() {
+  sed -n 's/^ARG OMP_SHA256=//p' "$1"
+}
+
 cmd_profile() {
   local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
   [ $# = 2 ] || [ $# = 4 ] || fail "$usage"
@@ -836,7 +844,7 @@ cmd_profile() {
   # The sha256 of the release archive the checkout's .omp-pin names: its worker image's
   # ARG OMP_SHA256, read as .github/actions/install-omp reads it. rig_omp holds SKILL_SCENARIOS_OMP
   # to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
-  digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile") ||
+  digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   # The label's installers run the Oh My Pi mise installed for its pin, or the one
   # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
@@ -1219,7 +1227,7 @@ fresh_gateway_key() {
 #     jq, git and python3 (the eval tool's kernel among them) beyond the system's own commands.
 # It fails when a label's checkout holds a path the view binds, or lies under one.
 agent_view() {
-  local omp=$1 mise=${2:-} dir link target key_file record checkout pane_path data tool agent_tools=(git jj jq python3)
+  local omp=$1 mise=${2:-} dir link target key_file pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
   system_view
   view_bind --bind "$R"
@@ -1259,12 +1267,17 @@ agent_view() {
   pane_path=$(sed -n 's/^PATH=//p' "$R/pane.env" | tail -n 1)
   data=$(sed -n 's/^MISE_DATA_DIR=//p' "$R/pane.env" | tail -n 1)
   for tool in "${agent_tools[@]}"; do view_tool "$tool" "$pane_path" "$data"; done
+  view_check_checkouts agent
+}
+
+view_check_checkouts() {
+  local who=$1 record checkout dir
   for record in "$maps"/profiles/*/checkout; do
     [ -f "$record" ] || continue
     checkout=$(<"$record")
     for dir in "${bound[@]}"; do
-      case $dir/ in "$checkout"/*) fail "label checkout $checkout holds $dir, which the agent's view binds" ;; esac
-      case $checkout/ in "$dir"/*) fail "label checkout $checkout is under $dir, which the agent's view binds" ;; esac
+      case $dir/ in "${checkout%/}/"*) fail "label checkout $checkout holds $dir, which the $who's view binds" ;; esac
+      case $checkout/ in "${dir%/}/"*) fail "label checkout $checkout is under $dir, which the $who's view binds" ;; esac
     done
   done
 }
@@ -1274,7 +1287,10 @@ cgroup2() {
 }
 
 memory_cap_refuse() {
-  fail "${cap_context:+$cap_context: }$1${cap_context:+. $judge_isolation}"
+  if [ "$cap_owner" = judge ]; then
+    fail "judge-omp: $1. $judge_isolation"
+  fi
+  fail "$1"
 }
 
 # memory_cap LIMIT NAME selects a cap for the whole process tree, outside the caller's scope.
@@ -1291,7 +1307,10 @@ memory_cap() {
       memory_cap_refuse "SKILL_SCENARIOS_CGROUP '$parent' does not have memory enabled in cgroup.subtree_control"
     parent=$(realpath -e -- "$parent") || memory_cap_refuse "cannot resolve SKILL_SCENARIOS_CGROUP '$SKILL_SCENARIOS_CGROUP'"
     cgroup=$parent/$name
-    join='printf "%s\n" "$$" >"$1/cgroup.procs" || exit 1'
+    join='if ! printf "%s\n" "$$" >"$1/cgroup.procs"; then
+  printf "cannot join cgroup %s\n" "$1" >&2
+  exit 1
+fi'
   else
     scope=$(command -v systemd-run) || memory_cap_refuse "systemd-run is not on PATH: $cap_help"
     if ! manager_error=$(systemctl --user show-environment 2>&1 >/dev/null); then
@@ -1302,15 +1321,30 @@ memory_cap() {
 }
 
 memory_cap_remove() {
-  # A process can still be exiting when its caller stops waiting. A busy cgroup is not a failure.
-  [ -z "$1" ] || rmdir -- "$1" 2>/dev/null || true
+  local group=$1 attempt pid
+  [ -d "$group" ] || return 0
+  if [ -e "$group/cgroup.kill" ]; then
+    { printf '1\n' >"$group/cgroup.kill"; } 2>/dev/null || true
+  fi
+  # Wait at most half a second for the processes to exit. A busy cgroup is not a failure.
+  for ((attempt = 0; attempt < 10; attempt++)); do
+    if [ -e "$group/cgroup.events" ]; then
+      grep -Fxq 'populated 0' "$group/cgroup.events" 2>/dev/null && break
+    elif [ ! -e "$group/cgroup.procs" ] || ! read -r pid 2>/dev/null <"$group/cgroup.procs"; then
+      break
+    fi
+    command sleep 0.05 2>/dev/null || break
+  done
+  rmdir -- "$group" 2>/dev/null || true
 }
 
 memory_cap_create() {
   local limit=$1
   [ -n "$cgroup" ] || return 0
-  memory_cap_remove "$cgroup"
+  # A previous turn may have left an empty cgroup. Do not kill in a cgroup we did not create.
+  rmdir -- "$cgroup" 2>/dev/null || true
   mkdir -- "$cgroup" || memory_cap_refuse "cannot create the ${cap_owner:-agent}'s cgroup at $cgroup"
+  owned_cgroup=$cgroup
   if ! { printf '%s\n' "$limit" >"$cgroup/memory.max" &&
     printf '0\n' >"$cgroup/memory.swap.max" &&
     printf '1\n' >"$cgroup/memory.oom.group"; }; then
@@ -1336,7 +1370,7 @@ memory_cap_create() {
 # exports each pane line and execs the launcher with the pane's lines as its whole environment.
 launch() {
   local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local cgroup='' join='' cap=() cap_command='' cap_context='' cap_owner=agent
+  local cgroup='' join='' cap=() cap_command='' cap_owner=agent
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   # As install_superpowers runs it: the pin's own install under `mise x`, mise named by the path the
   # view binds, and the binary SKILL_SCENARIOS_OMP names alone, with no mise.
@@ -1368,8 +1402,9 @@ launch() {
   cat >"$R/launch.sh" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" != clean ]; then
+  exec >$(printf %q "$R/out.txt") 2>&1
   $join
-  exec ${cap_command}env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
+  exec ${cap_command}env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}")
 fi
 cd $(printf %q "$R/cwd")
 export -n PWD OLDPWD
@@ -1447,9 +1482,14 @@ stop_run() {
   for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
-  [ -z "$session" ] || stop_panes "$session"
+  [ -z "$session" ] || stop_panes "$session" || {
+    pid=$?
+    memory_cap_remove "$owned_cgroup"
+    return "$pid"
+  }
   [ -z "$R" ] || stop_env_processes "$R"
   [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
+  memory_cap_remove "$owned_cgroup"
 }
 
 # on_exit HANDLER runs HANDLER at the command's exit, INT, TERM and HUP included.
@@ -2246,7 +2286,7 @@ cmd_judge_image() {
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} docker_late=''
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-image: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
-  command -v docker >/dev/null || fail "judge-image: docker is not on PATH; each judge runs in a container"
+  command -v docker >/dev/null || fail "judge-image: docker is not on PATH. judge-image pulls the image that only the Docker judge needs."
   judge_image_present judge-image
 }
 
@@ -2333,11 +2373,28 @@ judge_docker() {
   return "$code"
 }
 
+# Check only system_view's sources here, before adding the judge's own binds.
+judge_check_system_view() {
+  local dir=$1 run_dir='' source
+  case $dir/ in
+    "$work"/judging/*/*/) run_dir=${dir#"$work"/judging/} ;;
+    "$work"/runs/*/*/) run_dir=${dir#"$work"/runs/} ;;
+  esac
+  [ -z "$run_dir" ] || run_dir=$(realpath -m -- "$work/runs/${run_dir%%/*}")
+  for source in "${bound[@]}"; do
+    source=$(realpath -m -- "$source")
+    case $work/ in "${source%/}/"*) fail "judge-omp: $source holds the rig's work directory $work, which the judge's view must not bind" ;; esac
+    [ -n "$run_dir" ] || continue
+    case $run_dir/ in "${source%/}/"*) fail "judge-omp: $source holds the run directory $run_dir, which the judge's view must not bind" ;; esac
+    case $source/ in "$run_dir/"*) fail "judge-omp: $source is under the run directory $run_dir, which the judge's view must not bind" ;; esac
+  done
+}
+
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge docker_late=''
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500}
-  local bwrap='' cgroup='' join='' cap=() cap_context=judge-omp cap_owner=judge judge_memory=4G
+  local bwrap='' cgroup='' join='' cap=() cap_owner=judge judge_memory=4G bwrap_late=''
   local judge_isolation='A judge runs in Docker or under bwrap with a memory cap.'
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
@@ -2355,8 +2412,8 @@ cmd_judge_omp() {
   else
     bwrap=$(command -v bwrap) || fail "judge-omp: docker and bwrap are not on PATH. $judge_isolation"
     memory_cap "$judge_memory" "judge-$$"
+    on_exit 'memory_cap_remove "$owned_cgroup"'
     memory_cap_create "$judge_memory"
-    on_exit "$(printf 'memory_cap_remove %q' "$cgroup")"
     # Profile setup has its own EXIT trap for unready keys. Keep the cap's trap in this shell.
     (judge_profiles)
   fi
@@ -2365,7 +2422,7 @@ cmd_judge_omp() {
   local route=() host ip
   keys=$dir.key
   rm -rf -- "$keys"
-  on_exit "$(printf 'memory_cap_remove %q; rm -rf -- %q' "$cgroup" "$keys")"
+  on_exit "$(printf 'memory_cap_remove "$owned_cgroup"; rm -rf -- %q' "$keys")"
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
   if [ -z "$bwrap" ]; then
     route=(-v "$keys:/opt/key:ro")
@@ -2385,7 +2442,7 @@ cmd_judge_omp() {
     if [ -n "${SKILL_SCENARIOS_OMP:-}" ]; then
       [ "$pin" = "$(<"$root/.omp-pin")" ] ||
         fail "judge-omp: $work/judge-profiles/pin does not match $root/.omp-pin. Remove the judge profiles to rebuild them for SKILL_SCENARIOS_OMP."
-      digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$root/packages/daemon/docker/worker.Dockerfile") ||
+      digest=$(worker_omp_digest "$root/packages/daemon/docker/worker.Dockerfile") ||
         fail "judge-omp: cannot read the pin's ARG OMP_SHA256 from packages/daemon/docker/worker.Dockerfile"
     fi
     omp=$(rig_omp "$pin" "$digest") || exit 1
@@ -2417,6 +2474,7 @@ cmd_judge_omp() {
   else
     local view=() bound=()
     system_view
+    judge_check_system_view "$dir"
     view+=(--perms 01777 --tmpfs /tmp --perms 0700 --tmpfs "$h")
     view_bind --ro-bind "$dir"
     view_bind --bind "$dir/sessions"
@@ -2425,19 +2483,30 @@ cmd_judge_omp() {
     view_bind --ro-bind "$agent" /opt/profile
     view_bind --ro-bind "$keys" /opt/key
     [ -z "$key_file" ] || view_bind --ro-bind "$key_file"
+    local index
+    for index in "${!bound[@]}"; do bound[index]=$(realpath -m -- "${bound[index]}"); done
+    view_check_checkouts judge
     pid_view
     view+=(--chdir "$dir")
     if [ -n "$cgroup" ]; then
       cap=(bash -c "$join"$'\nshift\nexec "$@"' - "$cgroup")
     fi
-    "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
-      "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
+    # Use the same hard bound as docker run. Kill the process group, not just the cap launcher.
+    # Bubblewrap's PID namespace dies with it. Cleanup also kills the delegated cgroup's tree.
+    local bound_seconds=$((docker_timeout + omp_timeout)) started=${EPOCHREALTIME/./}
+    {
+      timeout -s KILL "$bound_seconds" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
+        "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
+    } 2>/dev/null # Do not print bash's Killed notice for the timeout monitor.
+    [ "$status" != 137 ] || ((${EPOCHREALTIME/./} - started < bound_seconds * 1000000)) || bwrap_late=1
   fi
   echo "exit=$status" >>"$dir/out.txt"
   rm -rf -- "$keys"
   memory_cap_remove "$cgroup"
   [ -z "$docker_late" ] ||
     fail "judge-omp: docker run $judge_image did not end within its bound of $((docker_timeout + omp_timeout)) s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
+  [ -z "$bwrap_late" ] ||
+    fail "judge-omp: bwrap did not end within its bound of $bound_seconds s (SKILL_SCENARIOS_DOCKER_TIMEOUT + SKILL_SCENARIOS_TIMEOUT)"
   return "$status"
 }
 
