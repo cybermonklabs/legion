@@ -387,6 +387,14 @@ func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T
 		t.Fatalf("the schema has no %s; the scope this test names is stale", outOfScope)
 	}
 	delete(columns, outOfScope)
+	// pending_task_deliveries.fix, the fix a delivery starts (20261130205630_fix_beside_steps), is
+	// out of scope too while no claim write sends it: the store's write of a delivery names no such
+	// column yet.
+	const unsent = "pending_task_deliveries.fix"
+	if _, ok := columns[unsent]; !ok {
+		t.Fatalf("the schema has no %s; the scope this test names is stale", unsent)
+	}
+	delete(columns, unsent)
 	if len(columns) == 0 {
 		t.Fatal("the schema has no integer column a claim write sends; the read found nothing to check")
 	}
