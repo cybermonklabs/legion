@@ -476,12 +476,15 @@ func TestListInterestsMapsListenerRowsAndDefaultsMissingTopics(t *testing.T) {
 		if r.URL.Path != "/v1/interests/" || r.Method != http.MethodGet {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
+		if r.URL.RawQuery != "" {
+			t.Errorf("whole list request has query %q", r.URL.RawQuery)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[{"session_id":"s1","topics":["notifications.dispatch.issue.T-1","notifications.dispatch.issue.T-1.>"],"updated_at":1700000000000},{"session_id":"s2","updated_at":1700000000001}]`))
 	}))
 	defer listener.Close()
 
-	interests, err := New(listener.URL).ListInterests(context.Background())
+	interests, err := New(listener.URL).ListInterests(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +507,7 @@ func TestListInterestsReportsUnavailableListener(t *testing.T) {
 	}))
 	defer failing.Close()
 
-	if _, err := New(failing.URL).ListInterests(context.Background()); !errors.Is(err, ErrUnavailable) {
+	if _, err := New(failing.URL).ListInterests(context.Background(), ""); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 }
@@ -520,7 +523,7 @@ func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 			return err
 		},
 		"interests": func(c *Client) error {
-			_, err := c.ListInterests(context.Background())
+			_, err := c.ListInterests(context.Background(), "")
 			return err
 		},
 	}
@@ -1712,7 +1715,7 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 			return err
 		},
 		"interests": func(client *Client) error {
-			_, err := client.ListInterests(context.Background())
+			_, err := client.ListInterests(context.Background(), "")
 			return err
 		},
 		"unsubscribe": func(client *Client) error {

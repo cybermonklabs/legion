@@ -18,15 +18,9 @@ import {
   useState,
 } from "react";
 
-import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  cardHoverBorder,
-  selectedCardBg,
-  selectedCardBorder,
-  textOptionDescription,
-} from "../../theme/classes";
-import { card, textMutedOnSurface } from "../../theme/shell-classes";
+import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
@@ -171,14 +165,7 @@ function RefRow({
         <RefKindIcon kind={row.kind} />
         <span className="flex min-w-0 flex-1 flex-col">
           <RefRowLabel row={row} />
-          {item.description === undefined ? null : (
-            <TruncatedText
-              className={`self-stretch text-xs ${textOptionDescription}`}
-              title={item.description}
-            >
-              <RefRowDetail row={row} />
-            </TruncatedText>
-          )}
+          <RefRowDetail className="self-stretch" row={row} />
         </span>
         <RefPartsControl picker={picker} row={row} />
         <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
@@ -224,34 +211,19 @@ function DoorBody({
   picker: RefPicker;
   pickerQuery: string | undefined;
 }): ReactNode {
-  const { close, highlightIndex, highlightedIndex, items, open, query } =
-    unstable_useTriggerPopoverScopeContext();
-  const previousItems = useRef(items);
+  const { close, highlightedIndex, items, open, query } = unstable_useTriggerPopoverScopeContext();
   useEffect(() => {
     onQuery(door, open ? query : undefined);
   }, [door, onQuery, open, query]);
   // The door closing takes its rows with it.
   useEffect(() => () => onQuery(door, undefined), [door, onQuery]);
-  // Keep the highlighted ID across list replacements before the browser can accept a pick.
   useLayoutEffect(() => {
-    if (!open) {
-      previousItems.current = items;
-      return;
-    }
+    if (!open) return;
     if (pickerQuery === query && !picker.open) {
-      previousItems.current = items;
       highlighted.current = undefined;
       onDismiss(door);
       close();
       return;
-    }
-    if (previousItems.current !== items) {
-      const retained = items.findIndex((item) => item.id === highlighted.current);
-      previousItems.current = items;
-      if (retained >= 0 && retained !== highlightedIndex) {
-        highlightIndex(retained);
-        return;
-      }
     }
     highlighted.current = items[highlightedIndex]?.id;
   }, [
@@ -259,7 +231,6 @@ function DoorBody({
     door,
     highlighted,
     highlightedIndex,
-    highlightIndex,
     items,
     onDismiss,
     open,

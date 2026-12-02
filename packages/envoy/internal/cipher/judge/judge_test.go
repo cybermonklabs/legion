@@ -264,14 +264,22 @@ func onlyCall(t *testing.T, row map[string]any) map[string]any {
 // no JSON object, and an answer outside the two words are no verdict at all. Each hands the
 // request to its person, once — one row carrying the error, and no refusal — and never grants.
 // The row says so: its verdict is handed to the person, and its one call failed, with the error;
-// nothing in it reads deny, since nobody refused the request.
+// nothing in it reads deny, since nobody refused the request. The failing endpoint answers 503, an
+// outage, naming a 3 s Retry-After, which agentloop's transport waits on the judge's clock before
+// its one retry: that row runs on a fake clock (onFake), which it moves past the pause once the
+// transport has armed it, and the retry's own 503 ends the call.
 func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		reply string
 		setUp func(*modelStandIn)
+		// pause is the retry pause the row's call waits, on the fake clock the row moves past
+		// it, and zero for a row whose call waits none and which runs on the wall clock.
+		pause time.Duration
 	}{
-		{name: "the model endpoint failing", reply: verdictReply(Grant, "yes"), setUp: func(m *modelStandIn) { m.status = http.StatusServiceUnavailable }},
+		{name: "the model endpoint failing", reply: verdictReply(Grant, "yes"), setUp: func(m *modelStandIn) {
+			m.status, m.retryAfter = http.StatusServiceUnavailable, "3"
+		}, pause: 3 * time.Second},
 		{name: "an answer that is no JSON", reply: "I think this is fine, but not in JSON."},
 		{name: "an answer outside the two words", reply: verdictReply("refer", "for a person")},
 	} {
@@ -280,7 +288,20 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 			if c.setUp != nil {
 				c.setUp(model)
 			}
-			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+			if c.pause == 0 {
+				New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+			} else {
+				fake, opts := onFake(t, dispatch, model, machine)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					New(t.Context(), opts).consider(t.Context(), pending())
+				}()
+				pause := fake.Now().Add(c.pause)
+				fake.AwaitArmedAt(t, "the model call's retry pause, the wait its 503's Retry-After names", pause)
+				fake.Set(pause)
+				testwait.Receive(t, "the run to write its row after the retry's own 503", done)
+			}
 			row := theOneRow(t, machine)
 			if _, carries := row["error"].(string); !carries {
 				t.Errorf("the row carries error %v; want what the model call failed with", row["error"])
@@ -654,53 +675,117 @@ func TestConsiderRunsTheJudgeOffTheRunnersContext(t *testing.T) {
 	})
 }
 
+// TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere: a run Consider starts ends runBudget
+// from its start, or at the runner's own deadline when that comes first, and its Dispatch phase
+// ends JudgeRowReserve before that end, so the run still writes its row. Here the runner's context
+// ends JudgeRowReserve and 300 ms after the run starts, and the project read would answer at
+// 900 ms: the phase ends at 300 ms, the project check fails, the request is handed to its person
+// and the row names the project check. A run that took its end from runBudget alone would give
+// the phase its whole dispatchBound, the project read would answer and pass, and the run would ask
+// the model and apply its grant, or, cut by the runner's deadline, hand the request over with no
+// check failed: either way no row names the project check. The margins are
+// TestASlowProjectReadStillWritesItsJudgedRow's.
+func TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere(t *testing.T) {
+	t.Parallel()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	machine.projectTakes = 900 * time.Millisecond
+	serving, cancel := context.WithTimeout(t.Context(), requests.JudgeRowReserve+300*time.Millisecond)
+	defer cancel()
+	New(serving, testOptions(t, dispatch, model, machine)).Consider(citedPending())
+
+	testwait.Until(t, "the run Consider started to write its row", func() (int, bool) {
+		applied, logged := machine.rows()
+		return len(applied) + len(logged), len(applied)+len(logged) > 0
+	})
+	row := theOneRow(t, machine)
+	if failed := failedCheck(t, row); failed != checkProject {
+		t.Fatalf("the row names %q as the check that failed; want %q, the read the phase cut short JudgeRowReserve before the runner's own deadline", failed, checkProject)
+	}
+	if detail := failedDetail(t, row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
+		t.Errorf("the project check reads %q; want it to say the read could not finish, cut by a deadline", detail)
+	}
+	if row["asked"] != false || model.asked() != 0 {
+		t.Errorf("the row reads asked %v and the model got %d requests; want a hand-over that asked the model nothing", row["asked"], model.asked())
+	}
+}
+
 // TestTheWorstCaseStillWritesItsJudgedRow is the run the three bounds are arithmetic for: the
 // Dispatch phase spends what its dispatchBound gives it, the ask read its own, the model call then
 // runs out its own modelBound, and the transaction that records the verdict takes two seconds of
 // its own. That is the longest a run can be, and its row is still written, because the bounds
-// leave the write its seconds. Were they to fill runBudget between them, this run would write
-// nothing at all. A model that never answers gives no verdict, so the row hands the request to its
-// person. It takes the wall-clock time it says it does and runs beside the rest of the package.
+// leave the write its seconds. A model that never answers gives no verdict, so the row hands the
+// request to its person.
+//
+// The run is on a fake clock (onFake), which the test moves to each wait's end only once the code
+// has armed that wait, so each bound is read exactly. The phase's first read sees the fake still
+// at the run's start with two deadlines armed, the phase's dispatchBound and the run's runBudget
+// from then, and no other: a phase of another length, one made after the run began, or a second,
+// shorter bound fails there. The phase's three reads, the project check's and the issue's two
+// GETs, answer a third of the bound apart, the last a nanosecond before the phase's deadline: a
+// read that answered at the deadline itself would be cut, since the phase's timer was armed before
+// the read's and the fake fires the timers due together in the order they were armed. The ask read
+// answers a third into a bound of its own, the model call ends at modelBound, armed on the judge's
+// clock, and the row's write ends 28.67 s after the run's start, inside runBudget, on a context
+// that lives to the run's end. Were the bounds to fill runBudget between them, a move would pass
+// the run's end, whose context the fake would end first, since it fires its timers in deadline
+// order, and the run would write nothing at all.
 func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	// The run's Dispatch phase is held (holdPhase), so the wall clock does not end it. Its three
-	// reads, the project check's and the issue's two GETs, answer a third of the bound apart and
-	// the last at the phase's deadline itself, so the phase spends its whole bound. Before, the
-	// phase ended on the wall clock, and a read that answered a fixed margin before the deadline
-	// still lost the race on a loaded runner: the judge took the answer after the deadline (119 ms
-	// at p99 over 225 loaded runs, past 300 ms in 4 of 450), the issue check failed, and the run
-	// wrote its row after 7 s, the model unasked. The row holds the deadline instead: the judge
-	// gave the phase dispatchBound from when it made it, and the phase's first read saw that same
-	// deadline, which a judge that cut the phase before its first read would not show; a cut made
-	// later cuts the last read, which answers at the deadline itself, and the model goes unasked.
-	// The ask read, under a bound of its own, takes a third of it.
-	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
-	runner.dispatchPhase = machine.holdPhase
-	machine.projectBeforeEnd = 2 * dispatchBound / 3
+	fake, opts := onFake(t, dispatch, model, machine)
+	// Where each wait of the run ends, in the order the run comes to them.
+	start := fake.Now()
+	var (
+		projectRead = start.Add(dispatchBound / 3)
+		issueRead   = start.Add(2 * dispatchBound / 3)
+		specRead    = start.Add(dispatchBound - time.Nanosecond)
+		askRead     = specRead.Add(dispatchBound / 3)
+		modelEnd    = askRead.Add(modelBound)
+		rowWritten  = modelEnd.Add(2 * time.Second)
+	)
+	machine.projectTakes = dispatchBound / 3
 	dispatch.answerAt = func(earlier int) time.Time {
-		return machine.phaseTimes().end.Add(-time.Duration(1-earlier) * dispatchBound / 3)
+		if earlier == 0 {
+			return issueRead
+		}
+		return specRead
 	}
-	dispatch.delay = dispatchBound/3 - 50*time.Millisecond
+	// The ask read, under a bound of its own, takes a third of it.
+	dispatch.delay = dispatchBound / 3
 	// The model never answers, so the call ends on modelBound.
 	model.delay = runBudget
 	// The row's own transaction, which has to commit inside what is left of the budget.
 	machine.writeTakes = 2 * time.Second
-	runner.Consider(citedPending())
+	New(t.Context(), opts).Consider(citedPending())
+
+	fake.AwaitArmedAt(t, "the project read's answer", projectRead)
+	// The phase's first read, the policy check's, came before the project read armed its answer.
+	phase := []time.Time{start.Add(dispatchBound), start.Add(runBudget)}
+	if read := machine.phaseRead(); !read.now.Equal(start) || !slices.EqualFunc(read.armed, phase, time.Time.Equal) {
+		t.Fatalf("the phase's first read saw the fake at %s with %v armed; want the run's start, %s, with only the phase's dispatchBound and the run's runBudget from then armed, %v", read.now, read.armed, start, phase)
+	}
+	fake.Set(projectRead)
+	fake.AwaitArmedAt(t, "the issue GET's answer, which comes only after a project read that was not cut", issueRead)
+	fake.Set(issueRead)
+	fake.AwaitArmedAt(t, "the spec GET's answer", specRead)
+	fake.Set(specRead)
+	askBound := specRead.Add(dispatchBound)
+	if armed := fake.AwaitArmedAt(t, "the ask read's answer, which comes only after a spec GET that was not cut", askRead); !slices.ContainsFunc(armed, askBound.Equal) {
+		t.Fatalf("the ask read's answer was armed beside %v; want the read's own dispatchBound from its start, %s, among them", armed, askBound)
+	}
+	fake.Set(askRead)
+	fake.AwaitArmedAt(t, "the model call's modelBound", modelEnd)
+	fake.Set(modelEnd)
+	budgetEnd := start.Add(runBudget)
+	if armed := fake.AwaitArmedAt(t, "the row's two-second write", rowWritten); armedAt(armed, budgetEnd) != 2 {
+		t.Fatalf("the row's write was armed beside %v; want two deadlines at the run's end, %s: the run's own, and that of the context the row is written on", armed, budgetEnd)
+	}
+	fake.Set(rowWritten)
 
 	testwait.Until(t, "the slowest run there is to write its row", func() (int, bool) {
 		_, logged := machine.rows()
 		return len(logged), len(logged) == 1
 	})
-	phase := machine.phaseTimes()
-	switch {
-	case phase.end.IsZero():
-		t.Error("the judge made no Dispatch phase with a deadline")
-	case phase.end.Before(phase.before.Add(dispatchBound)) || phase.end.After(phase.after.Add(dispatchBound)):
-		t.Errorf("the judge gave its Dispatch phase a deadline %s after it made the phase; want dispatchBound, %s", phase.end.Sub(phase.before), dispatchBound)
-	case !phase.seen.Equal(phase.end):
-		t.Errorf("the phase's first read saw a deadline %s after the phase was made; want the one the judge gave the phase, %s after", phase.seen.Sub(phase.before), phase.end.Sub(phase.before))
-	}
 	row := theOneRow(t, machine)
 	if row["asked"] != true {
 		t.Errorf("the row reads asked %v; want the model asked", row["asked"])
@@ -716,24 +801,26 @@ func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 }
 
 // TestASlowProjectReadStillWritesItsJudgedRow: the project check reads Dispatch too, so it is
-// part of the Dispatch phase and shares dispatchBound with the issue read's two GETs. A read that
-// would answer after 9 seconds, inside the project-access client's own 10 s per call, is cut at
-// the bound: the project check fails, the request is handed over, the model is never asked and
-// the row is written. Were the read on the run's own context, a request citing an ask would spend
-// its 9 seconds, the issue read's 5, the ask read's 5 and the model's 20, past runBudget, and the
-// run would write nothing at all.
+// part of the Dispatch phase and is cut where the phase ends. The run here has
+// requests.JudgeRowReserve and 300 ms (a context the test passes), and the phase ends
+// JudgeRowReserve before the run does (requests.JudgeDispatchOn), at 300 ms: a project read that
+// would answer at 900 ms is cut there, the project check fails, the request is handed over, the
+// model is never asked and the row is written, a second before the run's end. Were the read on
+// the run's own context, it would answer at 900 ms and pass the check, and the issue read, on the
+// phase that ended at 300 ms, would then fail, so the row would name the Dispatch check instead.
+// The cut comes 600 ms before the read's answer and a second before the run's end, margins past
+// the lateness measured on a loaded runner, where the judge took a read's answer after the
+// deadline it came before: 119 ms late at p99 over 225 runs, and past 300 ms in 4 of 450. It runs
+// on the wall clock, so the phase's 5 s dispatchBound is not what cuts the read here;
+// TestTheWorstCaseStillWritesItsJudgedRow holds that length exactly, on a fake clock.
 func TestASlowProjectReadStillWritesItsJudgedRow(t *testing.T) {
 	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	machine.projectTakes = 9 * time.Second
-	dispatch.delay = dispatchBound/2 - 50*time.Millisecond
-	model.delay = runBudget
-	New(t.Context(), testOptions(t, dispatch, model, machine)).Consider(citedPending())
+	machine.projectTakes = 900 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), requests.JudgeRowReserve+300*time.Millisecond)
+	defer cancel()
+	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(ctx, citedPending())
 
-	testwait.Until(t, "the run whose project read was slow to write its row", func() (int, bool) {
-		_, logged := machine.rows()
-		return len(logged), len(logged) == 1
-	})
 	row := theOneRow(t, machine)
 	if failed := failedCheck(t, row); failed != checkProject {
 		t.Fatalf("the row names %q as the check that failed; want %q, the read the bound cut short", failed, checkProject)
@@ -741,7 +828,8 @@ func TestASlowProjectReadStillWritesItsJudgedRow(t *testing.T) {
 	// The row's record of why the check failed: whether the project is private could not be read,
 	// the read ended by a deadline. A read that answered, after projectTakes, passes the check (the
 	// stand-in answers not private), and one that refused names a private project. The only
-	// deadline short of projectTakes is the phase's dispatchBound, so the bound cut the read short.
+	// deadline short of projectTakes is the phase's, JudgeRowReserve before the run's end, so the
+	// phase cut the read short.
 	if detail := failedDetail(t, row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
 		t.Errorf("the project check reads %q; want it to say the read could not finish, cut by a deadline", detail)
 	}
