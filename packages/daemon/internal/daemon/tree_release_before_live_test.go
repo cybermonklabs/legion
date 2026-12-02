@@ -94,8 +94,8 @@ type treeWorld struct {
 	Issues map[string]string `json:"issues,omitempty"`
 	// Claims is each claim a session registered, by its token, with what the session acts with.
 	Claims map[claim.Token]treeClaim `json:"claims,omitempty"`
-	// OutboxKinds is every kind the release before's own outbox_kind_check admits, read from the
-	// database that release migrated (k44).
+	// OutboxKinds is every kind the release before runs: its own outbox_kind_check admits it
+	// and its record package defines it in a lane (k44).
 	OutboxKinds []string `json:"outboxKinds,omitempty"`
 	// Queued is the id of the effect of each of OutboxKinds the head driver queued (k44).
 	Queued map[string]int64 `json:"queued,omitempty"`
@@ -763,8 +763,9 @@ func treeCleanups(rt *fake.Runtime) []string {
 	return trees
 }
 
-// outboxKinds is every kind the outbox_kind_check of the database admits, read off the
-// constraint's own text.
+// outboxKinds intersects the migrated database's outbox_kind_check with the release before's
+// lane definitions. Main's check admits close_read, close_wait_publish and merge_read ahead of
+// their code; the release before runs no effect of a kind it has not defined.
 func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var definition string
@@ -772,16 +773,22 @@ func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
 		Scan(&definition); err != nil {
 		t.Fatalf("read the outbox's kind check: %v", err)
 	}
+	defined := make(map[string]struct{})
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			defined[string(kind)] = struct{}{}
+		}
+	}
 	var kinds []string
-	for _, part := range strings.Split(definition, "'")[1:] {
-		if part != "" && !strings.ContainsAny(part, " ,()[]:") {
+	for part := range strings.SplitSeq(definition, "'") {
+		if _, ok := defined[part]; ok {
 			kinds = append(kinds, part)
 		}
 	}
 	slices.Sort(kinds)
 	kinds = slices.Compact(kinds)
 	if len(kinds) == 0 {
-		t.Fatalf("the outbox's kind check %q names no kind", definition)
+		t.Fatalf("the outbox's kind check %q admits none of the kinds the release before runs", definition)
 	}
 	return kinds
 }
@@ -916,8 +923,7 @@ func (r *treeDaemon) labelLaunches() {
 //     closed.
 //
 // It also names the `legion.dev/tree` label of each issue's pod the release before made (Labels)
-// and every kind the release before's outbox_kind_check admits, read from the database it
-// migrated (OutboxKinds).
+// and the kinds its outbox runs on the database it migrated (OutboxKinds).
 func TestTreeRollbackReleaseBefore(t *testing.T) {
 	// Not parallel: a part of a live proof whose daemon runs on the one NATS server
 	// LEGION_E2E_NATS_URL names, and which writes the world file LEGION_E2E_TREE_WORLD names and the
@@ -975,7 +981,7 @@ func TestTreeRollbackReleaseBefore(t *testing.T) {
 		r.world.Migrations = append(r.world.Migrations, migration.Version)
 	}
 	r.world.save(t, path)
-	t.Logf("the release before left %v, with %d claims registered; its outbox admits %v", r.world.Issues, len(r.world.Claims), r.world.OutboxKinds)
+	t.Logf("the release before left %v, with %d claims registered; its outbox runs %v", r.world.Issues, len(r.world.Claims), r.world.OutboxKinds)
 }
 
 // activity is a claim's report of what its session does, in the shape every contract since the

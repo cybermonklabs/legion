@@ -161,8 +161,8 @@ type treeEffect struct {
 
 // treeEffects is an effect of each outbox kind the release before runs, in this release's shape,
 // acting on w, a root at work whose architect is its one claim, at run generation, whose document
-// is artifact, in project. A kind the release before's check admits that this map has no effect of
-// fails the proof: the list follows that check, so it cannot fall behind it.
+// is artifact, in project. A kind the release before runs on its migrated database that has no
+// effect in this map fails the proof.
 func treeEffects(t *testing.T, project, w string, architect claim.Token, artifact string, generation uint64) map[string]treeEffect {
 	t.Helper()
 	now := time.Now().UTC()
@@ -183,6 +183,7 @@ func treeEffects(t *testing.T, project, w string, architect claim.Token, artifac
 		string(record.OutboxKindIssueSuspend):       {w, record.IssueSuspend{Tree: w, TreeGeneration: generation}},
 		string(record.OutboxKindWorkspaceRemove):    {w, record.WorkspaceRemove{Linger: generation, Tree: w}},
 		string(record.OutboxKindIssueBranch):        {w, record.IssueBranch{}},
+		string(record.OutboxKindTaskBranch):         {w, record.TaskBranch{Generation: generation, Task: "tree-proof-no-such-task"}},
 		string(record.OutboxKindCheckWake):          {w, record.CheckWakeDue{Look: 1, Reason: body}},
 		string(record.OutboxKindCheckLook):          {w, record.CheckLook{Look: 1}},
 		string(record.OutboxKindCheckBound):         {w, record.CheckBound{}},
