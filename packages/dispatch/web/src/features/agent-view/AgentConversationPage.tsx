@@ -462,11 +462,6 @@ export function AgentConversationPage({
             Could not check the live session list — Envoy listener unreachable.
           </span>
         )}
-        {/* The header holds the session's name and its state (R6); where it runs and what it
-            runs on are the row under the message box. A session that has missed its heartbeats
-            is listed and named as such, and over a connection that stands this is the header's
-            whole word on it (`livePresence`): the difference between waiting for it and giving
-            up on it. */}
         {agent === undefined ? null : (
           <AgentUnresponsiveNote
             lastSeen={agent.last_seen}

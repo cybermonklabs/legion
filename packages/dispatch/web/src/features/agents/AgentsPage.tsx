@@ -769,8 +769,6 @@ function AgentRow({
           data-agent-dir=""
           title={machineAndDir}
         >
-          {/* Only the machine is a link: the span still reads `<machine> · <directory>` whole,
-              and the machine's own page is one click from a row that names it. */}
           <Link
             className={machineLink}
             data-agent-machine={agent.host}

@@ -494,7 +494,6 @@ export function InPlaceField({
           <span>{draft === "" ? placeholder : draft}</span>
         </button>
       )}
-      {/* The suggestions of an open box: a chip draws no input that could offer them. */}
       {listId === undefined || (closed !== undefined && !opened) ? null : (
         <datalist id={listId}>
           {(options ?? []).map((option) => (
