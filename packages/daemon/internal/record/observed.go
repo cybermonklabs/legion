@@ -69,9 +69,13 @@ type IssueObservation struct {
 	StepRole  string
 }
 
-// ObservationOf is what Dispatch observes of issue (IssueObservation). It is the one definition of
-// those four values: the state route's projection builds each issue's view from it, and PutIssue
-// compares it before and after each write to decide which fields a state event names.
+// ObservationOf is what Dispatch observes of issue (IssueObservation), read from the record: the
+// state route's projection builds each issue's view from it. The step role is named where the
+// issue stands at step (StandsAt), the reading the write of observed_step_role takes too
+// (putIssueSQL). A state event's values are not read from it: PutIssue compares the observation it
+// scans from the issues row before and after the write (scanObservedIssue), which reads the phase,
+// the tree and the wait as this does and takes the step role from observed_step_role, since the
+// role lives in the plan rows the workflow moves before it writes the issue.
 func ObservationOf(issue Issue) IssueObservation {
 	observed := IssueObservation{Phase: issue.Phase}
 	if issue.Tree != "" {
@@ -81,7 +85,7 @@ func ObservationOf(issue Issue) IssueObservation {
 	if issue.AwaitingPerson() {
 		observed.WaitingOn = waitingOnOf(*issue.Awaiting)
 	}
-	if issue.Phase == phase.Step || issue.Hold != nil && issue.Hold.From == phase.Step {
+	if StandsAt(issue) == phase.Step {
 		observed.StepRole = string(issue.StepRole)
 	}
 	return observed
