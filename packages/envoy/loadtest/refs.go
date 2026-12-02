@@ -10,7 +10,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -256,7 +255,7 @@ func refSourceKey(issue string) string { return "refs-s-" + issue }
 // does not finish alone at the end: g.Go blocks while the limit is reached, so the targets start
 // in that order. One target's versions are written in order by one goroutine.
 func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
-	start := time.Now()
+	start, lg := time.Now(), newLogger("seed-refs")
 	total := 0
 	for _, t := range p.targets {
 		total += t.versions
@@ -311,7 +310,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 					return fmt.Errorf("write %s version %d on %s: no artifact id in %s", name, v+1, t.issue, trunc(res.body))
 				}
 				if n := written.Add(1); n%refProgressEvery == 0 {
-					log.Printf("seed-refs: %d/%d versions, %d targets done, %s", n, total, done.Load(), time.Since(start).Round(time.Second))
+					lg.Printf("%d/%d versions, %d targets done, %s", n, total, done.Load(), time.Since(start).Round(time.Second))
 				}
 			}
 			done.Add(1)
@@ -321,7 +320,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 	if err := g.Wait(); err != nil {
 		return 0, err
 	}
-	log.Printf("seed-refs: wrote %d targets, %d versions in %s", len(p.targets), written.Load(), time.Since(start).Round(time.Second))
+	lg.Printf("wrote %d targets, %d versions in %s", len(p.targets), written.Load(), time.Since(start).Round(time.Second))
 	return int(written.Load()), nil
 }
 
@@ -396,7 +395,7 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 	if err := g.Wait(); err != nil {
 		return 0, 0, err
 	}
-	log.Printf("seed-refs: wrote %s on %d of %d LGA issues, citing %d targets in %s", refSourceName, issues, len(p.lga), cites, time.Since(start).Round(time.Second))
+	newLogger("seed-refs").Printf("wrote %s on %d of %d LGA issues, citing %d targets in %s", refSourceName, issues, len(p.lga), cites, time.Since(start).Round(time.Second))
 	return issues, cites, nil
 }
 

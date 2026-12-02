@@ -86,7 +86,7 @@ func runReplayFetch(args []string) error {
 		api:  newAPI(base, strings.TrimSpace(string(tok)), *conc),
 		raw:  filepath.Join(*out, bundleRawDir),
 		conc: *conc,
-		lg:   log.New(os.Stderr, "replay-fetch ", log.LstdFlags),
+		lg:   newLogger("replay-fetch"),
 	}
 	counts, err := f.run(context.Background(), *project, at.UTC(), until.UTC(), *out, subset)
 	if err != nil {

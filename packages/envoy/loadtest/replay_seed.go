@@ -120,7 +120,7 @@ func runReplaySeed(args []string) error {
 	s := &replaySeeder{
 		b: b, api: newAPI(ep.dispatch, ep.token, *workers*2+2), pool: pool, rngSeed: *rngSeed,
 		dispatchPID: ep.pids["dispatch"], workers: *workers,
-		lg: log.New(os.Stderr, "replay-seed ", log.LstdFlags), start: time.Now(), pause: time.Sleep,
+		lg: newLogger("replay-seed"), start: time.Now(), pause: time.Sleep,
 		marks: map[string]int{}, counts: map[string]int{}, rules: map[string]int{}, skipped: map[string]int{},
 	}
 	if *opsLog != "" {

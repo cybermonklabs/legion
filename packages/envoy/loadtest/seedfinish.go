@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -210,7 +209,7 @@ func runSeedFinish(args []string) error {
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
 		now:   time.Now,
 		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
-		lg:    log.New(os.Stderr, "loadgen seed-finish: ", 0),
+		lg:    newLogger("seed-finish"),
 	}
 	if f.url != "" {
 		fin.coverage = dispatchCoverage{a: newAPI(f.url, f.token, 2)}

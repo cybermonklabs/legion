@@ -482,7 +482,7 @@ func sampleVMs(ctx context.Context, args []string) error {
 		interval: *interval,
 		silence:  vmSampleSilence,
 		now:      time.Now,
-		lg:       log.New(os.Stderr, "loadgen vm-sample: ", log.LstdFlags),
+		lg:       newLogger("vm-sample"),
 		out:      f,
 	}
 	roles := 0

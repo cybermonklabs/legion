@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"math"
 	"math/rand/v2"
@@ -830,7 +829,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		return err
 	}
 	defer logf.Close()
-	lg := log.New(io.MultiWriter(os.Stderr, logf), "", log.LstdFlags|log.Lmicroseconds)
+	lg := newLogger("run", os.Stderr, logf)
 	nonce := newMarkerNonce()
 	schedText := "none"
 	if len(cfg.schedule) > 0 {

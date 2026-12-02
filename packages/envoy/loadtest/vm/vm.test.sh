@@ -11,10 +11,11 @@
 # (docker, nc, curl, tar, sh, loadgen) is the fake or the real one on this PATH; `docker` keeps
 # a container registry per ssh target, computing from each `run` the NanoCpus, Memory, network
 # mode, entrypoint and state that docker itself would record, which its `inspect` and `logs`
-# then answer, so a reading the test wants to differ is one file to rewrite; `curl` answers the
-# metadata server, the token mint, the OS Login key import and login profile, the Cloud SQL
-# Admin API, the Compute API, Dispatch's /healthz, the profiling port and, only while the fake
-# tunnel of that port runs, a read through the step's profiling tunnel, refuses the second of
+# then answer, so a reading the test wants to differ is one file to rewrite; `gcloud` answers
+# `gcloud auth print-access-token`, the driver's own token; `curl` answers the token mint, the OS
+# Login key import and login profile, the Cloud SQL Admin API, the Compute API, Dispatch's
+# /healthz, the profiling port and, only while the fake tunnel of that port runs, a read through
+# the step's profiling tunnel, refuses the second of
 # two overlapping `profile?seconds=` reads in the 500 Go's own handler answers one with, and
 # holds a read of that port open for a case that wants one in flight; `psql` keeps a database
 # list and makes the database a `create database` names, and does not answer at all -- as a psql
@@ -433,7 +434,6 @@ url=${!#}
 printf 'curl\t%s\n' "$url" >>"$FAKE_DIR/actions.log"
 printf '%s\n' "$*" >>"$FAKE_DIR/curl.argv"
 case $url in
-  *metadata*) printf '{"access_token": "fake-token", "expires_in": 3600}\n' ;;
   *generateAccessToken)
     [ ! -f "$FAKE_DIR/mint-refuses" ] ||
       { printf 'curl: (22) The requested URL returned error: 403\n' >&2; exit 22; }
@@ -691,6 +691,14 @@ f=$FAKE_DIR/nc/$host-$port
 [ -f "$f" ] || exit 1
 read -r code <"$f"
 exit "$code"
+EOF
+
+printf '#!%s\n' "$BASH" >"$bin/gcloud"
+cat >>"$bin/gcloud" <<'EOF'
+# The fake gcloud: the driver's own access token, the one thing vm.sh asks of gcloud.
+set -u
+[ "$*" = "auth print-access-token" ] || { echo "fake gcloud: no answer for gcloud $*" >&2; exit 2; }
+printf 'fake-token\n'
 EOF
 
 cat >"$bin/loadgen" <<EOF
@@ -1125,7 +1133,6 @@ jq -n --arg remote "$remote" --arg loadgen "$bin/loadgen" --arg tunnel "$bin/ppr
   --arg dispatch "$dispatch_image" --arg listener "$listener_image" \
   --arg proxy "$proxy_image" --arg nats "$nats_image" '{
   project: "example-project", zone: "us-west1-a",
-  token_url: "http://metadata.example/token",
   sqladmin: "https://sqladmin.googleapis.com",
   compute: "https://compute.googleapis.com",
   iamcredentials: "https://iamcredentials.googleapis.com",
@@ -3010,7 +3017,7 @@ done < <(grep -oE '[0-9]+(\.[0-9]+){3}' "$example")
 
 while read -r host; do
   case $host in
-    10.* | 127.* | metadata.google.internal | sqladmin.googleapis.com | compute.googleapis.com | iamcredentials.googleapis.com | oslogin.googleapis.com) ;;
+    10.* | 127.* | sqladmin.googleapis.com | compute.googleapis.com | iamcredentials.googleapis.com | oslogin.googleapis.com) ;;
     *) fail "deployment.example.json reaches the host $host, which is no placeholder and no public Google endpoint" ;;
   esac
 done < <(grep -oE '"[a-z]+://[^/"]+' "$example" | sed -E 's|^.*://||; s|^.*@||; s|:[0-9]+$||')

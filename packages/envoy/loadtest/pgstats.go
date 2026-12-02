@@ -719,7 +719,7 @@ func runPGStatements(args []string) error {
 	if *out == "" {
 		*out = filepath.Join(*step, pgStatementsFileName)
 	}
-	lg := log.New(os.Stderr, "loadgen pg-statements: ", log.LstdFlags|log.LUTC)
+	lg := newLogger("pg-statements")
 
 	// The step ends the watcher with a signal, as it ends the cgroup sampler (vm/vm.sh).
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

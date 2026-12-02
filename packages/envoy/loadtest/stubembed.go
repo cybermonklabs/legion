@@ -425,7 +425,7 @@ func runStubEmbed(args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.lg = log.New(os.Stderr, "loadgen stub-embed: ", log.LstdFlags)
+	opts.lg = newLogger("stub-embed")
 	stub, err := newStubEmbed(opts)
 	if err != nil {
 		return err
