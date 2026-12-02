@@ -1412,7 +1412,7 @@ services_down() {
 # run_database_url (scripts/e2e/lib/loopback-dsn.sh) on the URL read from that file, with the run's
 # database as its dbname. Dispatch's pgx driver reads the resulting keyword/value connection string.
 own_dispatch() {
-  local seed=$1 database=run_${R##*/} pg_port postgres url
+  local seed=$1 database=run_${R##*/} pg_port postgres url event_start event_sql
   database=${database//-/_}
   # Postgres folds an unquoted name to lower case, and a URL's name is read as written.
   database=${database,,}
@@ -1437,6 +1437,24 @@ own_dispatch() {
     url="postgres://postgres:ci@127.0.0.1:$pg_port/$database?sslmode=disable"
   fi
   start_dispatch "$url" "${2:-}" "${@:3}"
+  # The batch's NATS stream keeps each message ID for its duplicate window. Dispatch uses the
+  # event ID in its envelope ID, so runs that share the stream must not reuse event IDs.
+  event_start=$(date +%s%6N) || fail "could not read the first event ID for $database"
+  event_sql="SELECT setval(pg_get_serial_sequence('events', 'id'), $event_start, false)"
+  if [ -f "$services_postgres" ]; then
+    # The last dbname wins in libpq. Find the query past the user info, where a '?' is literal.
+    local location=${pg_url#*://} separator='?'
+    [[ ${location%%/*} != *@* ]] || location=${location#*@}
+    if [[ $location == *\?* ]]; then
+      case ${location#*\?} in
+        '' | *\&) separator='' ;;
+        *) separator='&' ;;
+      esac
+    fi
+    pg_sql "${pg_url}${separator}dbname=$database" "$event_sql"
+  else
+    docker exec "$tag-pg" psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -qc "$event_sql"
+  fi >>"$R/fixture.log" 2>&1 || fail "could not set the events ID sequence in $database; see $R/fixture.log"
   jq -n --arg postgres "$postgres" --arg database "$database" --argjson port "$dispatch_port" \
     '{postgres:$postgres, database:$database, port:$port, url:("http://127.0.0.1:" + ($port|tostring))}' >"$R/dispatch.json"
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$seed") >>"$R/fixture.log" 2>&1 ||

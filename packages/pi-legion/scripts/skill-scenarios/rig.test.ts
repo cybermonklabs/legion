@@ -2701,6 +2701,63 @@ DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE=fake-token-file exec "$DISPATC
   expect(result.stdout).toBe("listener port: 1\nlistener port: 1234\nbatch bearer and NATS\n");
 });
 
+test("own_dispatch gives each run a different event ID sequence before seeding", () => {
+  const batch = freshDir("dispatch-event-ids");
+  const login = "postgres://rig@127.0.0.1:5999/postgres?sslmode=disable&dbname=postgres";
+  writeFileSync(path.join(batch, "given"), `${login.replace("rig@", "rig:pw@")}\n`);
+  const result = bash(
+    [
+      "set -euo pipefail",
+      '. "$1"',
+      defs("fail", "safe_url", "pg_sql", "own_dispatch"),
+      "root=$2 here=$2/packages/pi-legion/scripts/skill-scenarios batch=$3 tag=t",
+      'run_database_url() { printf -v "$1" "%s" "$4"; }',
+      `record() { echo "\${R##*/} $*" >>"$batch/calls"; }`,
+      "start_dispatch() { record start; dispatch_port=1; }",
+      `psql() { [ "$PGPASSWORD" = pw ] || return 1; record "psql $1 \${*: -1}"; }`,
+      `docker() {
+        case $1 in
+          port) echo "127.0.0.1:5999" ;;
+          inspect) echo container-id ;;
+          exec) record "\${@:3}" ;;
+          *) return 1 ;;
+        esac
+      }`,
+      "bun() { record seed; }",
+      'date() { echo "$((1760000000000000 + n * 1000000))"; }',
+      "for backend in given container; do",
+      "  services_postgres=$batch/$backend",
+      "  for n in 1 2; do",
+      "    R=$batch/$backend-$n",
+      '    mkdir "$R"',
+      "    own_dispatch project /label/checkout with-comments",
+      "  done",
+      "done",
+    ].join("\n"),
+    [path.join(root, "packages/envoy/scripts/lib/pg-url.sh"), root, batch]
+  );
+  expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+
+  const seen = readFileSync(path.join(batch, "calls"), "utf8").trimEnd().split("\n");
+  for (const n of [1, 2]) {
+    const sql = `SELECT setval(pg_get_serial_sequence('events', 'id'), ${1760000000000000 + n * 1000000}, false)`;
+    const given = `given-${n}`;
+    const container = `container-${n}`;
+    expect(seen.filter((line) => line.startsWith(`${given} `))).toEqual([
+      `${given} psql ${login} CREATE DATABASE run_given_${n}`,
+      `${given} start`,
+      `${given} psql ${login}&dbname=run_given_${n} ${sql}`,
+      `${given} seed`,
+    ]);
+    expect(seen.filter((line) => line.startsWith(`${container} `))).toEqual([
+      `${container} psql -U postgres -v ON_ERROR_STOP=1 -qc CREATE DATABASE run_container_${n}`,
+      `${container} start`,
+      `${container} psql -U postgres -d run_container_${n} -v ON_ERROR_STOP=1 -qc ${sql}`,
+      `${container} seed`,
+    ]);
+  }
+});
+
 // A batch given SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, as scored-job.sh gives
 // it the runner pod's own: services_up, then own_dispatch in each run. Its guards read the URL with
 // libpq through python3, as the services_up rows above do.
