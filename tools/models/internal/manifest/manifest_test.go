@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -234,6 +235,18 @@ func TestGoSeedMustFitUint64(t *testing.T) {
 	}
 }
 
+func TestModelsExposeDecimalSeedsForBothDepths(t *testing.T) {
+	f := newFixture(t)
+	f.depth("ci")["seeds"] = []string{"0x51a7", "00020", "0O17", "0B101"}
+	model := f.load().Models()[0]
+	if got, want := model.Depths["ci"].Seeds, []string{"20903", "20", "15", "5"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ci seeds = %v, want %v", got, want)
+	}
+	if deep, ok := model.Depths["deep"]; !ok || len(deep.Seeds) != 0 {
+		t.Fatalf("deep seeds = %v, depth present = %t", deep.Seeds, ok)
+	}
+}
+
 func TestDeepSimulateRefusesFixedSeed(t *testing.T) {
 	f := newFixture(t)
 	f.depth("deep")["simulate"].(fields)["seed"] = "0x51a7"
@@ -293,6 +306,14 @@ func TestLeanProofsAcceptUniversalNewlines(t *testing.T) {
 	f.addLean()
 	f.write(fixtureDir+"/Proofs.lean", "-- note\rtheorem verified : True := by trivial\r\n")
 	f.valid(2)
+}
+
+func TestLinesNormalizesLineEndings(t *testing.T) {
+	got := slices.Collect(Lines("first\r\nsecond\r\n\rthird\nlast\n"))
+	want := []string{"first", "second", "", "third", "last"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
 }
 
 func TestLeanProofsWithInvalidUTF8NameField(t *testing.T) {

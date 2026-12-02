@@ -38,7 +38,7 @@ func newStubBroker(t *testing.T, refusal string) *stubBroker {
 
 // newStubBrokerFixingASession is newStubBroker for a broker whose entry for this machine fixes
 // the session fixed: a trade naming any other name is refused exactly as the exchange's
-// resolveSession refuses it (ErrSessionMismatch, invalid_request, naming the session the entry's
+// ResolveSession refuses it (ErrSessionMismatch, invalid_request, naming the session the entry's
 // tokens carry), and a trade naming that one is taken.
 func newStubBrokerFixingASession(t *testing.T, refusal, fixed string) *stubBroker {
 	t.Helper()
