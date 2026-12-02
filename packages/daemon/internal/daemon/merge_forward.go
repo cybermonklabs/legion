@@ -38,6 +38,12 @@ import (
 // What follows - a claim that failed or retired, the design gate, the wake and the publish - is
 // deliverHeld's, as it is a merge-queue removal's.
 //
+// An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
+// The row ends undelivered at a launch below that number. The workflow knows no live launch of
+// the claim, so it sends an ask at reopen at the launch after the last one told. This avoids
+// telling a launch twice when the merge may still be running. A resend at launch ready uses that
+// launch's number, and the claim cannot move to an earlier launch. The act's ask sets no minimum.
+//
 // A row of an ask ends in a transaction of its own that holds the fact lock (endMergeForwardAsk),
 // whether it ends undelivered or delivered, because the ready of a launch of the asked role sends
 // the ask only where no row of it is queued, and leaves the ask to such a row (the workflow's
@@ -74,7 +80,8 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "step", payload.Step, "head", payload.Head}
 	var end func(context.Context, bool, uint64) error
-	if payload.Step == record.MergeForwardAsk {
+	ask := payload.Step == record.MergeForwardAsk
+	if ask {
 		end = func(ctx context.Context, delivered bool, told uint64) error {
 			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, attributes)
 		}
@@ -90,20 +97,22 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, pr.Repo),
 		attributes: attributes,
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox merge-forward message delivered", end: end})
+		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
+		creditUnnamedHolder: ask,
+		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
 }
 
 // endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock
 // (intake.SerializeFacts): it deletes the row under the lease this attempt holds
 // (record.Store.FinishLeasedOutbox), reads the asked role's claim there, and hands the workflow
 // the row's payload, whether the row was delivered, told, the launch the delivery reached (0 for
-// a row that ends undelivered, and for a delivery the listener named no holder of), and the
-// claim's launch as read under the lock, 0 where the claim has failed or retired or the daemon
-// supervises none (workflow.MergeForwardAskEnded). A ready applied before the lock was taken is
-// one the claim read shows the launch of, since a launch's ready comes after the decision that
-// relaunched the claim published that launch (supervise.Machine.View); one applied after it finds
-// the row gone. The settle that follows finds the row finished. A lease another attempt took since
-// is record.ErrOutboxLeaseLost, and that attempt ends the row.
+// a row that ends undelivered), and the claim's launch as read under the lock, 0 where the claim
+// has failed or retired or the daemon supervises none (workflow.MergeForwardAskEnded). A ready
+// applied before the lock was taken is one the claim read shows the launch of, since a launch's
+// ready comes after the decision that relaunched the claim published that launch
+// (supervise.Machine.View); one applied after it finds the row gone. The settle that follows finds
+// the row finished. A lease another attempt took since is record.ErrOutboxLeaseLost, and that
+// attempt ends the row.
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool

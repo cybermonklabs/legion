@@ -84,7 +84,7 @@ check "a zero field and a field past 9 are plain: fix bumps 0.0.9 to 0.0.10" "$(
 
 echo
 echo "Case 2: a previous version that is not X.Y.Z is refused, and nothing in it runs"
-refused() { # refused <description> <prev-version> [<range>, the breaking-change one by default]
+refused() {
   local range=${3:-$feat..$breaking}
   rm -f "$repo/pwned"
   bump "$2" "$range"

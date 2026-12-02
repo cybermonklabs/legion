@@ -9,6 +9,7 @@ import { pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { compareTimestamps } from "../../lib/timestamps";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -18,8 +19,7 @@ import {
   secondaryButtonCompact,
   surfaceBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -472,7 +472,6 @@ export function SessionGroupsEditor({
               .join(" · ");
             return (
               <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm" key={session}>
-                {/* The checkbox's label keeps the name; the agent's live link sits beside it. */}
                 <AgentName
                   className="flex min-w-0 flex-1 basis-40 items-center"
                   control={(agentName) => (

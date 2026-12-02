@@ -235,6 +235,9 @@ export async function expectLoadSettled(traffic: ApiRequests): Promise<void> {
   await expect
     .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
       message: "the page never went quiet, so its first load has no settled cost",
+      // The predicate reads only local state. Avoid the default one-second
+      // polling backoff after the required quiet window has elapsed.
+      intervals: [100],
       timeout: 30_000,
     })
     .toBe(true);
