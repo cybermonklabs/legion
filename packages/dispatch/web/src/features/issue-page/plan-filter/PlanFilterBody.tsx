@@ -1,13 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import {
-  type ComponentProps,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useId,
-  useMemo,
-  useState,
-} from "react";
+import { type ComponentProps, type ReactNode, useId, useMemo, useState } from "react";
 
 import { artifactBlocksQuery } from "../../../api/queries";
 
@@ -34,7 +26,7 @@ import {
   STATE_LINES,
   sentenceCase,
 } from "../page-words";
-import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import { FailedReadLine } from "../slots/failed-read-line";
 import { CycleLine, cycleIds, PlanChart } from "./PlanChart";
 import { chartPlaces, planChart, planOrder, taskDocumentIds, writtenOrder } from "./plan-order";
 
@@ -260,33 +252,16 @@ export function PlanFilterBody({
   // slot's line, which describes the tree.
   const saysEmpty = empty && answered && emptyLine !== undefined;
   const emptyLineId = useId();
-  // A copy of `FailedReadLine`'s ref callback (`slots/failed-read-line.tsx`), for a box that is
-  // no failed line: when the empty tree leaves the page with the focus on it - a reader rested
-  // there, then tasks came - it calls the failed-line context (`FailedLineLeaves`) as a failed
-  // line leaving with the focus does, and leans on the stage's order of fallbacks for that line
-  // (`slots/stage.tsx`'s `StageBox`) to put the focus back in the view: on the tree's tab-stop
-  // row, since no Retry is left once tasks came. It stays a copy until that ref callback is
-  // exported for other boxes.
-  const leaves = useContext(FailedLineLeaves);
-  const treeBox = useCallback(
-    (element: HTMLDivElement | null) =>
-      element === null
-        ? undefined
-        : () => {
-            if (element.contains(document.activeElement)) leaves?.();
-          },
-    [leaves]
-  );
   const drawnBody = (
     <div
       className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
     >
       {/* Each line, one in the page's words with a Retry that asks its read alone again, over
-          the tree (`FailedReadLine`), each in an element that names its read. The stage the view
-          is drawn in keeps the focus in the view when a line leaves with the focus in it, and
-          hands a focus on the empty tree to a Retry or to the rows once they come
-          (`slots/stage.tsx`). */}
+          the tree (`FailedReadLine`), each in an element that names its read. A line the
+          reader's own Retry takes away with the focus in it hands the focus on inside the view,
+          and one a read nobody asked for takes away leaves it on the page's body
+          (`slots/stage.tsx`'s `StageBox`). */}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
@@ -309,7 +284,7 @@ export function PlanFilterBody({
         // tree in the view to put the focus on. It reads busy while a read is out, still waiting
         // for its first answer or running again (`PlanReads`' `out`), and not while each read
         // not yet answered is refused and waits, for its Retry or for the network.
-        <div className="mb-3 flex min-w-0 flex-col" ref={treeBox}>
+        <div className="mb-3 flex min-w-0 flex-col">
           <div
             aria-busy={reads.state === "waiting" || (reads.state === "failed" && reads.out)}
             aria-describedby={saysEmpty ? emptyLineId : undefined}

@@ -171,9 +171,9 @@ export function IssuePresets({
   };
   const activeSignal = drawnSignal(active);
   // How many of the row's parts give way to keep it one line (`YIELDING`), read from the row's
-  // own width after every draw (`useGivingWay`). A part's widths are its own while the words it
-  // holds stay the same; a part drawn small is measured small at every draw, so the icon's box,
-  // which a finger widens, is always read as drawn.
+  // own width and its controls' once the browser has laid them out (`useGivingWay`). A part's
+  // widths are its own while the words it holds stay the same; a part drawn small is measured
+  // small at every reading, so the icon's box, which a finger widens, is always read as drawn.
   const stateWord = filterStateOf(states, stateOn)?.state.word ?? "";
   const given = useGivingWay(wrapper, {
     filter: stateWord,
@@ -377,6 +377,9 @@ export function IssuePresets({
                 const signal = drawn?.signal;
                 return (
                   // Named by its name and any signal it draws; checked where it is the one on.
+                  // One line of the list from 600 px, where the menu widens to its widest item
+                  // (Threads with its count of new replies passes the 260 px it is at least);
+                  // on a phone it wraps rather than run past the screen's edge.
                   <button
                     aria-checked={preset === active}
                     aria-labelledby={
@@ -384,7 +387,7 @@ export function IssuePresets({
                         ? nameId(preset)
                         : `${nameId(preset)} ${signalId(preset)}`
                     }
-                    className={`${pageViewRowMenuItem} flex items-baseline gap-1.5`}
+                    className={`${pageViewRowMenuItem} flex items-baseline gap-1.5 min-[600px]:whitespace-nowrap`}
                     key={preset}
                     onClick={() => {
                       setOpen(undefined);
@@ -418,7 +421,9 @@ export function IssuePresets({
   }
 
   return (
-    <div className="flex min-w-0 items-end gap-x-2" ref={wrapper} {...filterRow}>
+    // Over the heading line that hangs under it (`heading-line.tsx`): the toggles end at the
+    // row's lower edge, and by touch their 44 px hit areas reach 4 px under it (design part 4).
+    <div className="relative z-[1] flex min-w-0 items-end gap-x-2" ref={wrapper} {...filterRow}>
       {/* 2 px up, as the small controls are, so its box stands level with a tab's. */}
       {outline === undefined ? null : (
         <div className="mb-0.5" {...{ [ROW_YIELDS_ATTRIBUTE]: "outline" }}>
@@ -784,11 +789,15 @@ export function nextGiven({
 
 /**
  * How many of the view row's parts give way (`YIELDING`, `nextGiven`), read from the row's own
- * width and its controls' as they are drawn, never from the window's: after every draw of the
- * row, before the browser paints it, and whenever the row's width changes (a `ResizeObserver`)
- * or the document's fonts finish loading, which draws every word at another width. Each part's
- * widths are kept for what it holds (`keys`), so a part that changes its words is measured
- * again. A row laid out at no width - a document that lays out nothing - gives nothing way.
+ * width and its controls' as the browser laid them out, never from the window's, and never in
+ * the commit that draws them, where the page around the row may not have taken its place yet: a
+ * `ResizeObserver` reads the row once it has settled, and again whenever the row or one of its
+ * controls changes size - a part drawn whole or small, a control whose words or count change, the
+ * row's own width - or the document's fonts finish loading, which draws every word at another
+ * width. So a reading taken while the page was still laying itself out is read again once it
+ * has, and a part that gave way then comes back where the row has room for it. Each part's widths
+ * are kept for what it holds (`keys`), so a part that changes its words is measured again. A row
+ * laid out at no width - a document that lays out nothing - gives nothing way.
  */
 function useGivingWay(
   row: RefObject<HTMLElement | null>,
@@ -820,24 +829,24 @@ function useGivingWay(
     const next = nextGiven({ given, needed, parts, room });
     if (next !== given) setGiven(next);
   };
-  // The row's element is the row of seven's or the one control's, whichever is drawn, so it is
-  // watched anew where the shape changed.
-  const watched = useRef<{ readonly element: Element; readonly sizes: ResizeObserver } | undefined>(
-    undefined
-  );
+  // One observer for the row's life, watching the row - the row of seven's or the one control's,
+  // whichever is drawn - each control in it and each part that gives way: after every draw the
+  // elements drawn now are watched, and the ones gone are let go. A newly watched element is read
+  // as soon as the browser has laid it out.
+  const sizes = useRef<ResizeObserver | undefined>(undefined);
+  const watched = useRef<ReadonlySet<Element>>(new Set());
   useLayoutEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    sizes.current ??= new ResizeObserver(() => fit.current());
     const element = row.current;
-    if (
-      element !== null &&
-      watched.current?.element !== element &&
-      typeof ResizeObserver !== "undefined"
-    ) {
-      watched.current?.sizes.disconnect();
-      const sizes = new ResizeObserver(() => fit.current());
-      sizes.observe(element);
-      watched.current = { element, sizes };
-    }
-    fit.current();
+    const now = new Set<Element>(
+      element === null
+        ? []
+        : [element, ...element.children, ...element.querySelectorAll(`[${ROW_YIELDS_ATTRIBUTE}]`)]
+    );
+    for (const gone of watched.current) if (!now.has(gone)) sizes.current.unobserve(gone);
+    for (const drawn of now) if (!watched.current.has(drawn)) sizes.current.observe(drawn);
+    watched.current = now;
   });
   useEffect(() => {
     const fonts = "fonts" in document ? document.fonts : undefined;
@@ -848,7 +857,9 @@ function useGivingWay(
     fonts?.addEventListener("loadingdone", loaded);
     return () => {
       fonts?.removeEventListener("loadingdone", loaded);
-      watched.current?.sizes.disconnect();
+      sizes.current?.disconnect();
+      sizes.current = undefined;
+      watched.current = new Set();
     };
   }, []);
   return given;

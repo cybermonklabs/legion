@@ -165,10 +165,9 @@ export interface KnownReferences {
    *  whole, and a whole document by the page's word for it (`ReferenceNameReading.chipWord`).
    *  A chip cuts it to its room where it draws it: one drawn in place in a node's words
    *  (`issue-page/row-references.ts`), a tie's naming a block (`issue-page/NodeRow.tsx`'s
-   *  `Chip`), the Plan chart's needs and serves (`issue-page/plan-filter/PlanFilterBody.tsx`'s
-   *  `chipLine`), and a check's "Also under" line in the Verification view
-   *  (`issue-page/verification-filter/VerificationFilterBody.tsx`'s `AlsoUnder`). None for any
-   *  other target. */
+   *  `Chip`), the Plan chart's needs and serves (`issue-page/plan-filter/PlanChart.tsx`'s
+   *  `chipLine`), and a statement a decision informs in the Decisions view
+   *  (`issue-page/decisions-filter/DecisionsFilterBody.tsx`). None for any other target. */
   readonly lines: ReadonlyMap<string, string>;
   readonly names: ReadonlyMap<string, string>;
   /** What a text that points at a post by words that are no address of it reads the post by,

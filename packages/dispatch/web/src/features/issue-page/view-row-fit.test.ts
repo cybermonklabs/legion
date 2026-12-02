@@ -6,12 +6,12 @@ import { nextGiven, type PartWidths } from "./IssuePresets";
  * The view row's fit (design part 5, root R2 and R18): where its controls do not fit its one
  * line, the one control's signal gives way first, then the Filter control's words, then the
  * Outline control's word, one at a time, read from the row's own width (`nextGiven`, which the
- * row runs after every draw). Each case settles a row of measured widths as the row does, and
- * reads how many parts gave way. The widths are the design's, by touch, where a control in its
- * icon form is a 36 px box: the Outline control 96 px with its word, Verification's one control
- * 221 px with its signal and 124 px without, "Filter" 86 px and "Filter · Could not read"
- * 192 px, 8 px between two controls; the row is the window less the page's 14 px insets below
- * 768 px.
+ * row runs each time it reads its laid-out widths). Each case settles a row of measured widths as
+ * the row does, and reads how many parts gave way. The widths are the design's, by touch, where a
+ * control in its icon form is a 36 px box: the Outline control 96 px with its word, Verification's
+ * one control 221 px with its signal and 124 px without, "Filter" 86 px and "Filter · Could not
+ * read" 192 px, 8 px between two controls; the row is the window less the page's 14 px insets
+ * below 768 px.
  */
 
 /** One control of the row: its width drawn whole and, for a part that gives way, drawn small,

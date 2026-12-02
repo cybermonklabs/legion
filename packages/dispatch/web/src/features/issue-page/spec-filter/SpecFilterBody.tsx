@@ -1642,36 +1642,43 @@ function Statement({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
+      {/* Each part of the first line stands a space from the next in the row's text - the number,
+          the state's word, the checks' link and the words - so a screen reader, find in page and
+          a copy read them as words apart; the floats and the flex box lay out no such space. */}
       {number === undefined ? null : (
-        <span
-          className={`float-left mr-2 text-[15px] leading-6 font-semibold ${context ? pageQuietText : pageInkText}`}
-          data-spec-number=""
-          {...authorText}
-        >
-          {number}
-        </span>
+        <>
+          <span
+            className={`float-left mr-2 text-[15px] leading-6 font-semibold ${context ? pageQuietText : pageInkText}`}
+            data-spec-number=""
+            {...authorText}
+          >
+            {number}
+          </span>{" "}
+        </>
       )}
       {marked || toChecks !== undefined ? (
-        <span
-          className="float-right ml-3 flex max-w-full flex-wrap items-center justify-end gap-x-3 text-xs leading-6"
-          data-spec-standing=""
-        >
-          {marked ? (
-            <span
-              className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${MARK_TONES[statement.mark]}`}
-              data-spec-state={statement.mark}
-            >
-              {/* The word beside it names the shape. */}
-              <span aria-hidden="true" className="inline-flex">
-                <NodeGlyph className="size-3.5 shrink-0" token={markToken(statement.mark)} />
+        <>
+          <span
+            className="float-right ml-3 flex max-w-full flex-wrap items-center justify-end gap-x-3 text-xs leading-6"
+            data-spec-standing=""
+          >
+            {marked ? (
+              <span
+                className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${MARK_TONES[statement.mark]}`}
+                data-spec-state={statement.mark}
+              >
+                {/* The word beside it names the shape. */}
+                <span aria-hidden="true" className="inline-flex">
+                  <NodeGlyph className="size-3.5 shrink-0" token={markToken(statement.mark)} />
+                </span>
+                <span {...pageChrome}>{sentenceCase(markWord(statement.mark))}</span>
               </span>
-              <span {...pageChrome}>{sentenceCase(markWord(statement.mark))}</span>
-            </span>
-          ) : null}
-          {toChecks === undefined || checks === undefined ? null : (
-            <CheckCount checks={checks} counted={marked} to={toChecks} />
-          )}
-        </span>
+            ) : null}{" "}
+            {toChecks === undefined || checks === undefined ? null : (
+              <CheckCount checks={checks} counted={marked} to={toChecks} />
+            )}
+          </span>{" "}
+        </>
       ) : null}
       <div
         className={`text-[15px] leading-6 ${context ? pageQuietText : pageWordsText}`}

@@ -946,10 +946,9 @@ const ROW = `min-w-0 border-t px-1.5 py-2 ${pageLineBorder}`;
  * 480 px each fact on a line of its own under its name (`NodeFacts.tsx`'s two columns become
  * one), so no fact is squeezed beside its name. The command's code breaks only where a shell lets
  * a word break, at a space, and inside a word only where the word alone is longer than the line
- * (design part 5.3, survey V5).
+ * (`NodeFacts.tsx`'s `Command`; design part 5.3, survey V5).
  */
-const FACTS =
-  "mt-1 min-w-0 @max-[30rem]:[&_dl]:grid-cols-[minmax(0,1fr)] [&_code]:break-words [&_code]:[word-break:normal]";
+const FACTS = "mt-1 min-w-0 @max-[30rem]:[&_dl]:grid-cols-[minmax(0,1fr)]";
 
 /** A group's control for the checks its pages do not draw yet ("10 more"): the page's control
  *  (design part 4), quiet, as the line of earlier results is. */

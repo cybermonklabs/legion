@@ -287,11 +287,13 @@ export function NodeRow({
   const edges = node.alsoUnder.length > 0 || node.chips.length > 0 || node.gaps.length > 0;
   // The node's ties, its gap words and a focused branch's count, at the end of its words, on
   // their line, as the prototype's `.trail` stands inside its `.body` (ruling 5). Where the words
-  // are being edited, they stand under them instead, so the editor never hides one.
+  // are being edited, they stand under them instead, so the editor never hides one. By touch a
+  // line of them that wraps stands 20 px under the one above it, so the 36 px chips of two lines
+  // stand 8 px apart and their 44 px hit areas meet and do not overlap (design part 4).
   const trail =
     !edges && count === null ? null : (
       <span
-        className={`${trailUnderWords ? "" : "ml-1.5 "}inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
+        className={`${trailUnderWords ? "" : "ml-1.5 "}inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 any-pointer-coarse:gap-y-5 ${pageQuietText}`}
         data-node-trail=""
       >
         {count}
@@ -423,7 +425,7 @@ export function NodeRow({
           {trailUnderWords ? (
             sized || node.parentLine !== undefined || (!oneLine && trail !== null) ? (
               <div
-                className={`mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-6 ${pageQuietText}`}
+                className={`mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-6 any-pointer-coarse:gap-y-5 ${pageQuietText}`}
                 data-node-trail-line=""
               >
                 {sized ? (
@@ -1206,7 +1208,9 @@ export function RowActs({
   const reference = node.reference;
   if (acts.length === 0 && reference === undefined) return null;
   return (
-    <p className={`${pageRowActs} ${STICKY_ROW_ACTS}`} data-row-acts="">
+    // By touch 8 px under the body's last control, Keep open, so their 44 px hit areas meet and
+    // the line, which stands over what it passes, cuts none of Keep open's (design part 4).
+    <p className={`${pageRowActs} ${STICKY_ROW_ACTS} any-pointer-coarse:mt-2`} data-row-acts="">
       {acts.map(({ act, label, run }) => (
         <button
           className={ROW_ACT}

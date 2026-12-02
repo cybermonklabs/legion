@@ -179,6 +179,11 @@ function shownText(shown: FilterShown): string {
  * pane. It hangs from the row's lower edge and takes no room of the page's, so the rows under it
  * do not move as it comes and goes; a group's first line passing under the row is what brings it
  * (`headingAt`), read again on every scroll, every resize and every change of the page's rows.
+ *
+ * By touch its press stands 8 px under the row's edge, as two controls one above the other stand
+ * (design part 4): from 1280 px the row's toggles end at that edge, and their 44 px hit areas,
+ * which the row draws over the line (`IssuePresets.tsx`), reach 4 px under it, where the press's
+ * own begins.
  */
 export function HeadingLine(props: SlotProps): ReactNode {
   const { issue } = props;
@@ -289,7 +294,7 @@ export function HeadingLine(props: SlotProps): ReactNode {
       </div>
       {at === undefined || words === undefined || drawn === undefined ? null : (
         <div
-          className={`border-b py-1 ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg}`}
+          className={`border-b py-1 any-pointer-coarse:pt-2 ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg}`}
           data-heading-line={at.id}
           style={at.push < 0 ? { transform: `translateY(${at.push}px)` } : undefined}
         >

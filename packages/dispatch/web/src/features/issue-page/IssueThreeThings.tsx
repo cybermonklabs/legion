@@ -2,7 +2,7 @@ import { type ReactNode, useId, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { pageInkBg, pageStateText } from "../../theme/classes";
+import { pageInkBg, pageListLine, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
@@ -226,7 +226,7 @@ function InShortBody({
           ))}
         </ul>
       ) : null}
-      <div className="mt-2.5 grid gap-1.5">
+      <div className="mt-1.5 flex min-w-0 flex-col">
         <BriefRow
           detail={counts === undefined ? undefined : <PlanCount plan={counts.plan} />}
           filter="plan"
@@ -245,11 +245,18 @@ function InShortBody({
 }
 
 /**
- * One of the two rows (the prototype's `.brow`): its label, which is the control's name, a line of
- * its own in the ink and underlined, and under it what the row counts, in the muted ink. It is a
- * button, one tab stop, that turns `filter` on as the view row's control for it does
+ * One of the two rows (the prototype's `.brow`): its label, which is the control's name, in the
+ * ink and underlined, and after it on the same line what the row counts, in the muted ink. It is
+ * a button, one tab stop, that turns `filter` on as the view row's control for it does
  * (`presetPath`), and is named by its label alone, with the counts as its description
  * (`aria-describedby`), as that control is, so the name a voice user says is the word they read.
+ *
+ * It is a line of a list that is its own target (dispatch://INFRA-6968's design part 4): one
+ * line, 32 px tall with a mouse and 44 px by touch, the whole line its target. Its label stands
+ * whole, and its counts after it as far as the line holds them, each count whole: one the line
+ * has no room for goes to a second line, which the row does not draw, so the line is cut between
+ * two counts and never inside one. The press goes to the view that draws them all, and the row's
+ * description holds them all, so each stays one press away (R2l).
  */
 function BriefRow({
   detail,
@@ -257,7 +264,7 @@ function BriefRow({
   issueKey,
   label,
 }: {
-  /** What stands under the label, or undefined while the counts may not be drawn. */
+  /** What stands after the label, or undefined while the counts may not be drawn. */
   detail: ReactNode | undefined;
   filter: "plan" | "verification";
   issueKey: string;
@@ -269,11 +276,7 @@ function BriefRow({
     <button
       aria-describedby={detail === undefined ? undefined : `${id}-counts`}
       aria-labelledby={`${id}-label`}
-      // Below 1280 px every button takes `styles.css`'s 44 px floor, in no layer. A row is two
-      // lines of 18 px, past the 24 px a target needs (WCAG 2.2's 2.5.8), so `min-h-0!` takes the
-      // height off, and `items-start!` keeps the column's left edge, which the floor's
-      // `align-items: center` would take.
-      className={`group flex min-h-0! w-full flex-col items-start! text-left text-[13px] leading-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageMutedText}`}
+      className={`group flex w-full min-w-0 items-center gap-x-2 text-left text-[13px] leading-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageListLine} ${pageMutedText}`}
       data-brief-row={filter}
       onClick={() => navigate(presetPath(issueKey, filter))}
       // A press leaves the focus where it is, as the view row's controls do.
@@ -281,14 +284,18 @@ function BriefRow({
       type="button"
     >
       <span
-        className={`block font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-focus-visible:decoration-page-ink ${pageInkText}`}
+        className={`shrink-0 font-semibold whitespace-nowrap underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-focus-visible:decoration-page-ink ${pageInkText}`}
         id={`${id}-label`}
         {...pageChrome}
       >
         {label}
       </span>
       {detail === undefined ? null : (
-        <span className="block min-w-0" data-brief-counts="" id={`${id}-counts`}>
+        <span
+          className="flex h-[18px] min-w-0 flex-1 flex-wrap items-center gap-x-3.5 overflow-hidden"
+          data-brief-counts=""
+          id={`${id}-counts`}
+        >
           {detail}
         </span>
       )}
@@ -297,16 +304,22 @@ function BriefRow({
 }
 
 /** The Plan control's count and noun as it draws them ("13 steps"), or the page's line for a
- *  plan with no task. */
+ *  plan with no task: one count, held whole on the row's line. */
 function PlanCount({ plan }: { plan: PresetSignal | undefined }): ReactNode {
-  if (plan === undefined) return <span {...pageChrome}>{EMPTY_STATE_LINES.plan}</span>;
+  if (plan === undefined) {
+    return (
+      <span className="whitespace-nowrap" {...pageChrome}>
+        {EMPTY_STATE_LINES.plan}
+      </span>
+    );
+  }
   return (
-    <>
+    <span className="whitespace-nowrap">
       <span {...authorText}>{plan.count}</span>
       {plan.unit === undefined ? null : (
         <span {...pageChrome}> {FILTER_SIGNAL_WORDS[plan.unit]}</span>
       )}
-    </>
+    </span>
   );
 }
 
@@ -321,17 +334,27 @@ function stateTone(state: CheckState): string {
 }
 
 /** The number of the issue's checks and its noun ("6 checks", "1 check"), then each state that
- *  holds a check as its shape, its count and its word, or the page's line for an issue with no
- *  check. */
+ *  holds a check as its shape, its count and its word, each a count held whole on the row's line
+ *  (`BriefRow`), or the page's line for an issue with no check. */
 function CheckCounts({ checks }: { checks: BriefCounts["checks"] }): ReactNode {
-  if (checks === undefined) return <span {...pageChrome}>{EMPTY_STATE_LINES.verification}</span>;
+  if (checks === undefined) {
+    return (
+      <span className="whitespace-nowrap" {...pageChrome}>
+        {EMPTY_STATE_LINES.verification}
+      </span>
+    );
+  }
   return (
-    <span className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
-      <span data-brief-total="">
+    <>
+      <span className="whitespace-nowrap" data-brief-total="">
         <ChecksNumber count={checks.count} />
       </span>
       {checks.states.map(({ count, state }) => (
-        <span className="inline-flex items-center gap-[5px]" data-brief-state={state} key={state}>
+        <span
+          className="inline-flex items-center gap-[5px] whitespace-nowrap"
+          data-brief-state={state}
+          key={state}
+        >
           <NodeGlyph
             className={`size-3 shrink-0 ${stateTone(state)}`}
             token={GLYPH_TOKENS.states.check[state]}
@@ -340,7 +363,7 @@ function CheckCounts({ checks }: { checks: BriefCounts["checks"] }): ReactNode {
           <span {...pageChrome}>{NODE_STATE_WORDS.check[state]}</span>
         </span>
       ))}
-    </span>
+    </>
   );
 }
 

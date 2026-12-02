@@ -55,10 +55,12 @@ export interface FailedReadLineProps {
  * reader says it again even in the same words; it keys the alert alone, so Retry stays the same
  * button, with its focus.
  *
- * When the line leaves the page with the focus in it, its read answered or out again, the box the
- * stage draws the view or the outline in (`StageBox`) puts the focus on the next failed read's
- * Retry, on the tree's tab-stop row where rows came, or on the tree itself while a read is out,
- * unless something else took the focus in that render.
+ * When the line leaves the page with the focus in it, its read answered or out again, it tells
+ * the box the stage draws the view or the outline in (`StageBox`), which hands the focus on only
+ * where the reader's own press of this Retry took the line away: to the next failed read's
+ * Retry, the tree's tab-stop row where rows came, or the tree itself while a read is out, unless
+ * something else took the focus in that render. A line a read nobody asked for takes away leaves
+ * the focus on the page's body (R4, decision 645).
  */
 export function FailedReadLine({
   failure,

@@ -237,10 +237,11 @@ export function FoldMark({ open }: { open: boolean }): ReactNode {
  * A section's heading line (design part 3.2): a button named by the section, with
  * `aria-expanded`, that folds and opens it for the load (`useSectionFold`), at the page's
  * control height with its hit area by touch (part 4), and whatever else the line holds at its
- * right (Contents' Focus branch). In the pane and the sheet it sticks right under the head while
- * its section is in the scroller's view, over the entries that pass under it, so its section's
- * element must be its parent; above the view's first row it stands in its place (`sticky`
- * false).
+ * right (Contents' Focus branch). By touch the line is 44 px, 4 px above and below its 36 px
+ * controls, so neither the head it sticks under nor what stands above it cuts their hit areas.
+ * In the pane and the sheet it sticks right under the head while its section is in the
+ * scroller's view, over the entries that pass under it, so its section's element must be its
+ * parent; above the view's first row it stands in its place (`sticky` false).
  */
 export function SectionLine({
   children,
@@ -259,8 +260,8 @@ export function SectionLine({
     <div
       className={`flex min-w-0 shrink-0 items-center justify-between gap-2 ${
         sticky
-          ? `sticky ${UNDER_THE_HEAD} z-[1] h-8 px-2 any-pointer-coarse:h-10 ${pagePaneBg}`
-          : "py-0.5"
+          ? `sticky ${UNDER_THE_HEAD} z-[1] h-8 px-2 any-pointer-coarse:h-11 ${pagePaneBg}`
+          : "py-0.5 any-pointer-coarse:py-1"
       }`}
       data-section-line=""
     >
@@ -769,7 +770,8 @@ export interface IndexPart {
  * One line of the view's index (design part 3.2): one group of the view, in the view's order, as
  * a link to the group. `lead` is what stands first in bold, a statement's number; `words` the
  * group's words as a node's first line is cut from (`lineWordsRaw`), cut at a word to the line's
- * width; `after` what stands at the line's right end, which is never cut.
+ * width; `after` what stands at the line's right end, each part whole, which gives way from its
+ * end where the line has no room for it beside the words (`IndexSection`).
  */
 export interface IndexLine {
   readonly after: readonly IndexPart[];
@@ -791,11 +793,14 @@ const INDEX_ROW = { gap: 6, margins: 12, padding: 20 };
 /**
  * The view's index (design part 3.2), the section between In short and Contents under Spec,
  * Verification and Decisions: its heading line, which folds and opens it for the load, and one
- * line for each group of the view (`lines`), each a link to its group, 32 px with a mouse and
- * 44 px by touch (part 4), its words cut at a word to the line's width as an entry's are
- * (`oneLineCut`). A press on a line hands it to `onChosen`, which closes the sheet and brings
- * the group to the top of the column; a press with a key that opens the address elsewhere is the
- * browser's.
+ * line for each group of the view (`lines`), each a link to its group, one line, 32 px with a
+ * mouse and 44 px by touch (part 4). Its words are cut at a word to the line's width as an
+ * entry's are (`oneLineCut`); where the parts after them leave the words no word, those parts
+ * give way first, the last first, as the heading line's counts do (part 5), and the first stays,
+ * so a Verification statement's line keeps as many of its counts as its width holds and the
+ * group's heading draws them all. A press on a line hands it to `onChosen`, which closes the
+ * sheet and brings the group to the top of the column; a press with a key that opens the address
+ * elsewhere is the browser's.
  */
 export function IndexSection({
   heading,
@@ -820,22 +825,31 @@ export function IndexSection({
           box === undefined ? 0 : box.widthOf(text, rem, weight);
         const before =
           line.lead === undefined ? 0 : measure(line.lead, ROW_TEXT_REM, 600) + INDEX_ROW.gap;
-        const after = line.after.reduce(
-          (total, part) => total + INDEX_ROW.gap + measure(part.words, MARK_TEXT_REM, 500),
-          0
-        );
-        const cut =
+        const cutWith = (parts: number) =>
           box === undefined
             ? undefined
             : oneLineCut({
-                after,
+                after: line.after
+                  .slice(0, parts)
+                  .reduce(
+                    (total, part) =>
+                      total + INDEX_ROW.gap + measure(part.words, MARK_TEXT_REM, 500),
+                    0
+                  ),
                 before,
                 room: box.width - INDEX_ROW.margins - INDEX_ROW.padding,
                 text: words,
                 widthOf: (text) => measure(references.named(text), ROW_TEXT_REM),
               });
+        let parts = line.after.length;
+        let cut = cutWith(parts);
+        while (cut !== undefined && (cut.under || cut.wraps) && parts > 1) {
+          parts -= 1;
+          cut = cutWith(parts);
+        }
         const cutLine = cut ?? { ...firstLineOf(words), under: false, wraps: false };
         return {
+          after: line.after.slice(0, parts),
           line,
           under: cutLine.under || cutLine.wraps,
           words: references.named(drawnLine(cutLine)),
@@ -847,7 +861,7 @@ export function IndexSection({
     <section className="flex min-w-0 shrink-0 flex-col pb-2" data-contents-section="index">
       <SectionLine label={heading} onToggle={toggle} open={open} />
       <div className="flex min-w-0 flex-col" hidden={!open} ref={list}>
-        {drawn.map(({ line, under, words }) => (
+        {drawn.map(({ after, line, under, words }) => (
           <a
             className={`mx-1.5 flex min-w-0 items-center ${pageListLine} ${
               under ? "flex-wrap gap-x-1.5" : "gap-1.5"
@@ -883,7 +897,7 @@ export function IndexSection({
             >
               {words}
             </span>
-            {line.after.map((part) => (
+            {after.map((part) => (
               <span
                 className={`shrink-0 text-xs leading-5 font-medium ${part.tone ?? pageQuietText}`}
                 key={part.key}

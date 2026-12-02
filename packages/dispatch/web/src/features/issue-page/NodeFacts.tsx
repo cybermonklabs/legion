@@ -110,20 +110,34 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
 
 /** A command, in a monospace block a reader can read and copy whole: it wraps inside the body
  *  rather than scrolling, since a row has to fit the screen after every move of the keyboard
- *  (R1, R17). The copy control takes no tab stop in the outline - the tree's one tab stop is its
- *  rows - and one in a view with `tabStops`; it carries no `title`, because a reader on a phone
- *  or on the keyboard never sees one (R2). It is the page's control, at its height and with its
- *  hit area by touch (design part 4). */
+ *  (R1, R17), and only where a shell lets a word break, at a space (design part 5.3, survey V5):
+ *  each word stands in a box of its own, which breaks no word that fits the line - a browser
+ *  would break one after a hyphen or a slash - and breaks one longer than the line inside it. The
+ *  copy control takes no tab stop in the outline - the tree's one tab stop is its rows - and one
+ *  in a view with `tabStops`; it carries no `title`, because a reader on a phone or on the
+ *  keyboard never sees one (R2). It is the page's control, at its height and with its hit area by
+ *  touch (design part 4). */
 function Command({ command, tabStops }: { command: string; tabStops: boolean }): ReactNode {
   const { copy, status } = useCopyFeedback();
   return (
     <span className="flex min-w-0 items-start gap-1">
       <code
-        className={`min-w-0 flex-1 rounded px-1 font-mono break-all whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
+        className={`min-w-0 flex-1 rounded px-1 font-mono whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
         data-node-command=""
         {...authorText}
       >
-        {command}
+        {command.split(/(\s+)/).map((part, at) =>
+          // The split keeps each run of spaces, at the odd places, as text, so the code's text is
+          // the command's, character for character; each word between them takes a box.
+          at % 2 === 1 || part === "" ? (
+            part
+          ) : (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a word is its place in the command; two may read the same.
+            <span className="inline-block max-w-full [overflow-wrap:anywhere]" key={at}>
+              {part}
+            </span>
+          )
+        )}
       </code>
       <button
         aria-label={CONTROL_LABELS.copy_command}

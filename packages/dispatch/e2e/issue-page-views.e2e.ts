@@ -79,13 +79,16 @@
  *   `[data-plan-track]` on its track cell, at most 16 characters ("No estimate", "after 12",
  *   an issue's key); no dashed box (part 5.5).
  * - `[data-other-parents]`: the one line of links of a row's other parents, "Also under …",
- *   which wraps (part 5.1).
+ *   which wraps (part 5.1); A1 and A2 read its links as links inside a sentence, which part 4's
+ *   last row leaves as they are.
  * - Conversation: every level drawn at every width, a child's words at least 16 px right of its
  *   parent's (24 px in a column of 480 px or more), and `button` "Fold" or "Unfold"
  *   (`CONTROL_LABELS.fold`, `unfold`) on every row that holds rows (part 5.1).
  * - The 44 px hit area of part 4: `elementFromPoint` at each corner of the 44 px square centred
  *   on a control, 1 px inside, answers the control, by touch; a list line (a Contents or index
- *   entry, a menu item, a Filter state, a chart row) is 32 px with a mouse and 44 px by touch.
+ *   entry, a menu item, a Filter state, a chart row, a row of In short `[data-brief-row]`) is
+ *   32 px with a mouse and 44 px by touch. With a layer open over the page - the Outline sheet,
+ *   the view menu, the Filter menu - A1 and A2 read that layer's controls and lines alone.
  *
  * What these rows read that the base draws, which the build keeps: `[data-issue-page]`,
  * `[data-filter-row]`, `[data-node-row]` with `data-node-id`, `data-node-type`, `aria-level` and
@@ -257,23 +260,36 @@ interface ControlsRead {
   readonly missing: string[];
 }
 
+/** The layers A1's states open over the page, each of which covers the page's controls under it:
+ *  the Outline sheet below 1024 px, the view menu below 1280 px and the Filter menu, a dialog. */
+const LAYERS = {
+  filter: '[role="dialog"]',
+  menu: '[role="menu"]',
+  sheet: '[data-testid="issue-outline-sheet"]',
+} as const;
+
 /** Reads every control and list line of A1's states at `size`: Conversation with the pane or the
  *  Outline sheet open, Spec, Verification with a check's facts open, Plan's chart and Steps,
- *  Decisions, and the view menu and the Filter menu each of them opens. */
+ *  Decisions, and the view menu and the Filter menu each of them opens. In a state with a layer
+ *  open, only the layer's own controls and lines are read: the layer covers the page's controls
+ *  under it, so an `elementFromPoint` at their corners answers the layer, and each of them is read
+ *  in the state the layer opened from, which draws the same page without it. */
 async function readEveryControl(
   page: Page,
   seed: ViewsSeed,
   size: ViewSize
 ): Promise<ControlsRead> {
   const read: ControlsRead = { controls: [], lines: [], missing: [] };
-  const take = async (state: string) => {
-    const controls = await controlTargets(page);
+  const take = async (state: string, layer?: string) => {
+    const controls = await controlTargets(page, layer === undefined ? undefined : [layer]);
+    const lines = await listLines(page, layer);
+    // A menu holds lines of its list alone (part 4's fourth row), and no control of the first.
     expect(
-      controls.length,
-      `no control of part 4's first row stands in ${state} at ${sizeName(size)}`
+      controls.length + lines.length,
+      `no control of part 4's first row and no list line stands in ${state} at ${sizeName(size)}`
     ).toBeGreaterThan(0);
     read.controls.push(...controls.map((control) => ({ ...control, state })));
-    read.lines.push(...(await listLines(page)).map((line) => ({ ...line, state })));
+    read.lines.push(...lines.map((line) => ({ ...line, state })));
   };
   const menus = async (view: View) => {
     if (size.width < 1280) {
@@ -283,7 +299,7 @@ async function readEveryControl(
       );
       await chooser.click();
       await expect(page.getByRole("menu"), `the view menu did not open on ${view}`).toBeVisible();
-      await take(`${view}'s view menu`);
+      await take(`${view}'s view menu`, LAYERS.menu);
       await page.keyboard.press("Escape");
       await expect(page.getByRole("menu")).toHaveCount(0);
     }
@@ -299,7 +315,7 @@ async function readEveryControl(
     }
     await filterControl(page).click();
     await expect(filterMenu(page), `the Filter menu did not open on ${view}`).toBeVisible();
-    await take(`${view}'s Filter menu`);
+    await take(`${view}'s Filter menu`, LAYERS.filter);
     await page.keyboard.press("Escape");
     await expect(filterMenu(page)).toHaveCount(0);
   };
@@ -310,7 +326,7 @@ async function readEveryControl(
   if (size.width < 1024) {
     await outlineControl(page).click();
     await expect(sheet(page), `the Outline sheet did not open at ${sizeName(size)}`).toBeVisible();
-    await take("the Outline sheet");
+    await take("the Outline sheet", LAYERS.sheet);
     await page.keyboard.press("Escape");
     await expect(sheet(page)).toHaveCount(0);
   }
@@ -766,8 +782,13 @@ test("A8 each row of Spec, Verification, Steps and Decisions takes the column's 
   ).toEqual([]);
 });
 
-/** A9's places in each view: the page's middle, then rows of the seed by their node ids. */
-function headingPlaces(seed: ViewsSeed, view: View): readonly (readonly [string, string | null])[] {
+/** A9's places in each view: the page's middle, then rows of the seed by their node ids, each
+ *  with the group whose next page is drawn first where the row stands past the group's first 50
+ *  (part 5's pages, row A18). */
+function headingPlaces(
+  seed: ViewsSeed,
+  view: View
+): readonly (readonly [string, string | null, string?])[] {
   const middle = ["the page's middle", null] as const;
   switch (view) {
     case "conversation":
@@ -792,7 +813,8 @@ function headingPlaces(seed: ViewsSeed, view: View): readonly (readonly [string,
         middle,
         ["the covered statement's checks", seed.checks[30]?.id ?? ""],
         ["a check of no statement", seed.checks[100]?.id ?? ""],
-        ["the last checks of no statement", seed.checks[144]?.id ?? ""],
+        // The 85th check of "Serve no statement", which stands behind its "35 more" (A18).
+        ["the last checks of no statement", seed.checks[144]?.id ?? "", NO_STATEMENT_GROUP],
       ];
     case "plan":
       return [
@@ -821,7 +843,7 @@ test("A9 the heading line under the view row names the group at the column's top
   for (const size of [PHONE, DESKTOP]) {
     await withViews(browser, seed, size, async (page) => {
       for (const view of EVERY_VIEW) {
-        for (const [place, row] of headingPlaces(seed, view)) {
+        for (const [place, row, paged] of headingPlaces(seed, view)) {
           const where = `${view === "plan" ? "Steps" : view} at ${place}, ${sizeName(size)}`;
           await openView(page, seed, view);
           if (view === "plan") {
@@ -833,7 +855,17 @@ test("A9 the heading line under the view row names the group at the column's top
             );
           }
           if (row === null) await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
-          else await scrollRowToTop(page, row);
+          else {
+            if (paged !== undefined) {
+              const more = group(page, paged).getByRole("button", { name: /^\d+ more$/ });
+              await expect(
+                more,
+                `the group of ${where} draws no control for its rest`
+              ).toBeVisible();
+              await settleAfter(page, () => more.click());
+            }
+            await scrollRowToTop(page, row);
+          }
           const heading = await headingReading(page, view);
           expect(heading.expected, `no row stands at the column's top in ${where}`).not.toBeNull();
           expect(

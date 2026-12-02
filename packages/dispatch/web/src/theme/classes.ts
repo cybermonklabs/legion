@@ -856,6 +856,18 @@ export const pageStateText = {
 } as const;
 
 /**
+ * A control's hit area by touch (part 4): a box of at least 44 by 44 px centred on the control,
+ * drawn by its `::after`, so a press anywhere in the box presses the control while its drawn box
+ * stays 36 px. Each edge of the box stands `min(0px, 50% - 22px)` outside the control's own: 4 px
+ * for a 36 px control, and nothing on a side where the control is already 44 px or more. The
+ * control is `relative`, so the box stands on it. With a mouse there is none. An element that
+ * clips its overflow cuts the box: a control stands at least 4 px inside the edge of an element
+ * that scrolls, and one that cuts its own words does so inside itself (`TruncatedText`).
+ */
+export const pageControlHitArea =
+  "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-[min(0px,calc(50%-22px))]";
+
+/**
  * The issue page's one place to write, at the foot of its outline (the prototype's `#composer`
  * and `.cbox`): a box on the paper inside the hairline, its ink rule while the caret is in it,
  * and while it answers a question the waiting colour around it and on the line naming the
@@ -865,13 +877,15 @@ export const pageStateText = {
  * caret is in the box. Every word in it says what it is, so the colours repeat what is written
  * (R6). A phone here is a window 760 px wide or narrower, the prototype's breakpoint; Tailwind
  * builds `max-[761px]:` as a width under 761 px, so it holds 760 px (decision 72 of
- * dispatch://INFRA-1196/artifact/part-decisions-md).
+ * dispatch://INFRA-1196/artifact/part-decisions-md). By touch a kind's chip and Send are the
+ * page's 36 px controls with their 44 px hit areas, 8 px apart (dispatch://INFRA-6968's design
+ * part 4), and the foot's 8 px under the box keeps Send's hit area on the screen.
  */
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-ink",
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
+  chip: `inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold any-pointer-coarse:h-9 max-[761px]:hidden max-[761px]:group-focus-within:inline-flex ${pageControlHitArea}`,
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -880,7 +894,7 @@ export const pageComposer = {
     ask: "border-page-question bg-page-question text-page-paper",
     comment: "border-page-ink bg-page-ink text-page-paper",
   },
-  controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
+  controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px any-pointer-coarse:gap-2",
   // The placeholder is one line, cut by its box: the field grows with what is typed and reads
   // its own scroll height for that (`MentionComposer`'s autosize), which a wrapped placeholder
   // would count, so the empty box at rest would be as tall as its hint (162 px at 390 px).
@@ -899,7 +913,7 @@ export const pageComposer = {
 } as const;
 /** Send as the composer draws it (`#csend`): the ink, the waiting colour's text shade while it
  *  sends an answer, and the hairline grey while it refuses (`RefusableButton`'s `page-send`). */
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
+const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper any-pointer-coarse:h-9 refused:cursor-default refused:bg-page-hair refused:text-page-muted ${pageControlHitArea} ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 
@@ -944,18 +958,6 @@ export const pageMenuItem = `min-h-11 py-[7px] md:min-h-0 ${pageMenuItemLook}`;
  * it centres what it holds itself (`inline-flex items-center`, or a flex box of its own).
  */
 export const pageControlHeight = "dispatch-page-control h-7 any-pointer-coarse:h-9";
-
-/**
- * A control's hit area by touch (part 4): a box of at least 44 by 44 px centred on the control,
- * drawn by its `::after`, so a press anywhere in the box presses the control while its drawn box
- * stays 36 px. Each edge of the box stands `min(0px, 50% - 22px)` outside the control's own: 4 px
- * for a 36 px control, and nothing on a side where the control is already 44 px or more. The
- * control is `relative`, so the box stands on it. With a mouse there is none. An element that
- * clips its overflow cuts the box: a control stands at least 4 px inside the edge of an element
- * that scrolls, and one that cuts its own words does so inside itself (`TruncatedText`).
- */
-export const pageControlHitArea =
-  "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-[min(0px,calc(50%-22px))]";
 
 /** The 8 px between two controls side by side, with a mouse and by touch (part 4), on the
  *  element that holds them: by touch the 44 px hit areas of two 36 px controls then meet and

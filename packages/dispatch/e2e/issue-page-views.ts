@@ -340,11 +340,13 @@ export const CONTROL_REGIONS = [
 ] as const;
 
 /** A line of a list that is its own target (part 4's fourth row): a Contents or index entry, a
- *  menu item, a state of the Filter menu, and a row of Plan's chart. */
+ *  menu item, a state of the Filter menu, a row of Plan's chart, and the two rows of In short,
+ *  "How it gets done" and "What you will be shown", each one line of its list whose whole line is
+ *  its target (`[data-brief-row]`). */
 const LIST_LINES =
   '[data-contents-entry], [data-index-entry], [role="menuitem"], [role="menuitemradio"], ' +
   '[role="menuitemcheckbox"], [role="option"], [role="dialog"] [role="radio"], ' +
-  "[data-plan-chart] [data-node-row]";
+  "[data-plan-chart] [data-node-row], [data-brief-row]";
 
 /** Part 4's first row, found by role: a button, a chip, a toggle and a menu's control, and the
  *  Outline control, Hide, Close and a section's heading, which are buttons. */
@@ -355,6 +357,13 @@ const FIRST_ROW_CONTROLS =
 /** What is no part of the views: the header, which INFRA-6758 draws, and Details. */
 const OUTSIDE_THE_VIEWS =
   '[data-issue-header], [data-testid="desktop-margin-shell"], [data-details]';
+
+/** A line of links inside a sentence, which part 4's last row leaves as today: a row's other
+ *  parents, "Also under 7, 8, 9, 21", one line of links that wraps (part 5.1). WCAG 2.2's 2.5.5
+ *  and 2.5.8 do not count a link inside a sentence, and two-character links a comma apart cannot
+ *  each hold a 44 px square, so its links are no control of part 4's first row. A chip in a row's
+ *  trail outside that line ("Statement 13 of the views…") is still one. */
+const IN_A_SENTENCE = "[data-other-parents]";
 
 /** One control of part 4's first row, as A1 and A2 read it. */
 export interface ControlTarget {
@@ -368,14 +377,20 @@ export interface ControlTarget {
 }
 
 /**
- * Every control of part 4's first row the page draws now, in the parts `CONTROL_REGIONS` names,
+ * Every control of part 4's first row the page draws now, in the parts `regions` names - the
+ * views' page and every layer drawn over it (`CONTROL_REGIONS`), or, while a layer is open, that
+ * layer alone, since it covers the page's controls under it, which the state without it reads -
  * each brought to the middle of the screen and measured there: its drawn box, and
  * `elementFromPoint` at the four corners of the 44 px square centred on it, 1 px inside. A line
- * of a list, and a control inside one, is read by `listLines` instead.
+ * of a list, and a control inside one, is read by `listLines` instead, and a link inside a
+ * sentence is read by neither (`IN_A_SENTENCE`).
  */
-export function controlTargets(page: Page): Promise<ControlTarget[]> {
+export function controlTargets(
+  page: Page,
+  regions: readonly string[] = CONTROL_REGIONS
+): Promise<ControlTarget[]> {
   return page.evaluate(
-    ({ controls, lists, outside, regions }) => {
+    ({ controls, lists, outside, regions, sentence }) => {
       const seen = new Set<Element>();
       const found: { control: string; height: number; missed: string[] }[] = [];
       const words = (element: Element) =>
@@ -388,7 +403,13 @@ export function controlTargets(page: Page): Promise<ControlTarget[]> {
           for (const control of scope.querySelectorAll<HTMLElement>(controls)) {
             if (seen.has(control)) continue;
             seen.add(control);
-            if (control.closest(outside) !== null || control.closest(lists) !== null) continue;
+            if (
+              control.closest(outside) !== null ||
+              control.closest(lists) !== null ||
+              control.closest(sentence) !== null
+            ) {
+              continue;
+            }
             if (!control.checkVisibility({ visibilityProperty: true })) continue;
             control.scrollIntoView({ block: "center", inline: "center" });
             const box = control.getBoundingClientRect();
@@ -422,7 +443,8 @@ export function controlTargets(page: Page): Promise<ControlTarget[]> {
       controls: FIRST_ROW_CONTROLS,
       lists: LIST_LINES,
       outside: OUTSIDE_THE_VIEWS,
-      regions: [...CONTROL_REGIONS],
+      regions: [...regions],
+      sentence: IN_A_SENTENCE,
     }
   );
 }
@@ -433,11 +455,13 @@ export interface ListLine {
   readonly line: string;
 }
 
-/** Every line of a list the page draws now (`LIST_LINES`), each brought on screen and measured. */
-export function listLines(page: Page): Promise<ListLine[]> {
+/** Every line of a list the page draws now (`LIST_LINES`), each brought on screen and measured:
+ *  inside `scope`, the whole document, or the layer open over the page, which covers the rest. */
+export function listLines(page: Page, scope = "body"): Promise<ListLine[]> {
   return page.evaluate(
-    ({ lists, outside }) =>
-      [...document.querySelectorAll<HTMLElement>(lists)]
+    ({ lists, outside, scope }) =>
+      [...document.querySelectorAll(scope)]
+        .flatMap((root) => [...root.querySelectorAll<HTMLElement>(lists)])
         .filter(
           (line) =>
             line.closest(outside) === null && line.checkVisibility({ visibilityProperty: true })
@@ -448,7 +472,7 @@ export function listLines(page: Page): Promise<ListLine[]> {
           const words = (line.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
           return { height: Math.round(box.height * 10) / 10, line: `"${words}"` };
         }),
-    { lists: LIST_LINES, outside: OUTSIDE_THE_VIEWS }
+    { lists: LIST_LINES, outside: OUTSIDE_THE_VIEWS, scope }
   );
 }
 
@@ -1346,7 +1370,17 @@ export const PART_SIX_PRESSES: readonly {
 }[] = [
   {
     name: "the Filter menu",
-    press: (page) => pressWhereDrawn(page, filterControl(page), "the Filter control"),
+    press: async (page) => {
+      // Part 6 moves the words box (b.1 #8) from the Outline sheet's head to the view row's
+      // Filter menu, a control of the page. In the state with the sheet open, the sheet stands
+      // over the whole screen from its top below 600 px (part 3.2) and covers that control, so
+      // the reader closes it first, by Escape (part 3.3), and presses the Filter control.
+      if ((await sheet(page).count()) > 0) {
+        await page.keyboard.press("Escape");
+        await expect(sheet(page), "Escape did not close the Outline sheet").toHaveCount(0);
+      }
+      return pressWhereDrawn(page, filterControl(page), "the Filter control");
+    },
   },
   {
     name: "a decision line's focus",
@@ -1378,33 +1412,71 @@ export const PART_SIX_MOVES: readonly {
   readonly to: string;
 }[] = [
   {
-    // e.1 #6 to #11: the chips All, Met, Not met and Unknown are the Filter menu's states.
-    carried: (reading, recorded) =>
-      recorded.kind === "control" &&
-      reading.controls.some(
-        (entry) =>
-          entry.role === "radio" && entry.name.split(" ")[0] === recorded.control.name.split(" ")[0]
-      ),
+    // e.1 #6 to #11: the chips All, Met, Not met and Unknown, and their words, are the Filter
+    // menu's states, each a radio named by its word and then its count.
+    carried: (reading, recorded) => {
+      const name = recorded.kind === "control" ? recorded.control.name : recorded.line.text;
+      return reading.controls.some(
+        (entry) => entry.role === "radio" && entry.name.split(" ")[0] === name.split(" ")[0]
+      );
+    },
     moves: (recorded) =>
-      recorded.kind === "control" &&
-      recorded.control.role === "button" &&
+      (recorded.kind === "words" ||
+        (recorded.kind === "control" && recorded.control.role === "button")) &&
       [VERIFICATION_WORDS.all, ...Object.values(VERIFICATION_WORDS.states)].some((word) =>
-        new RegExp(`^${escaped(word)}(?: \\d+)?$`).test(recorded.control.name)
+        new RegExp(`^${escaped(word)} \\d+$`).test(
+          recorded.kind === "control" ? recorded.control.name : recorded.line.text
+        )
       ),
     to: "a state of the Filter menu (part 6, e.1 #6 to #11)",
   },
   {
-    // e.1 #20: "N more checks elsewhere" is "N checks of child issues, not drawn here".
+    // e.1 #14 to #17: the statement's card, its text cut at six lines and its "more · N words",
+    // go; its text is Spec's, drawn whole there, and the group's heading is a link to it in Spec.
+    carried: (reading) => reading.links.some((link) => /\/spec#b-/.test(link.address)),
+    moves: (recorded) =>
+      new RegExp(
+        `^${escaped(CONTROL_LABELS.read_more)} · [\\d,]+ ${escaped(CONTROL_LABELS.read_more_words)}$`
+      ).test(recorded.kind === "control" ? recorded.control.name : recorded.line.text),
+    to: "the statement's text in Spec, a link away (part 6, e.1 #14 to #17)",
+  },
+  {
+    // e.1 #20: "N more checks elsewhere" is "N checks of child issues, not drawn here". The base
+    // recorded it with its count, which no page word holds, so it is read by its words.
     carried: (reading) =>
-      reading.words.some((line) => /checks? of child issues, not drawn here$/.test(line.text)),
+      reading.words.some((line) =>
+        new RegExp(
+          `(?:${escaped(VERIFICATION_WORDS.children_many)}|${escaped(VERIFICATION_WORDS.children_one)})$`
+        ).test(line.text)
+      ),
     moves: (recorded) =>
       recorded.kind === "words" &&
-      recorded.line.ids.some((id) => id.startsWith("VERIFICATION_WORDS.elsewhere")),
+      (recorded.line.ids.some((id) => id.startsWith("VERIFICATION_WORDS.elsewhere")) ||
+        new RegExp(
+          `^[\\d,]+ (?:${escaped(VERIFICATION_WORDS.elsewhere_many)}|${escaped(VERIFICATION_WORDS.elsewhere_one)})$`
+        ).test(recorded.line.text)),
     to: "the group's last line (part 6, e.1 #20)",
   },
   {
+    // e.1 #26: "Also under" on a check is "Also serves" on its 12 px line.
+    carried: (reading) =>
+      reading.words.some((line) => line.text === VERIFICATION_WORDS.also_serves),
+    moves: (recorded) =>
+      recorded.kind === "words" && recorded.line.text === CONTROL_LABELS.also_under,
+    to: "a check's 12 px line (part 6, e.1 #26)",
+  },
+  {
+    // f.1 E6, E7 and H4: the chart's cards drew a step's other parents, "Also under"; Steps draws
+    // them on the one line of links under each step, one press of the Chart and Steps switch away.
+    carried: (reading) =>
+      reading.controls.some((entry) => entry.role === "button" && entry.name === PLAN_WORDS.steps),
+    moves: (recorded) =>
+      recorded.kind === "words" && recorded.line.text === CONTROL_LABELS.also_under,
+    to: "Steps' line of links under each step (part 6, f.1 E6, E7, H4)",
+  },
+  {
     // f.1 E3: "No size" on every row is "No estimate" in the track.
-    carried: (reading) => reading.words.some((line) => line.text === "No estimate"),
+    carried: (reading) => reading.words.some((line) => line.text === PLAN_WORDS.no_estimate),
     moves: (recorded) =>
       recorded.kind === "words" && recorded.line.ids.includes("PLAN_WORDS.no_size"),
     to: "the track cell's words (part 6, f.1 E3)",
@@ -1413,19 +1485,39 @@ export const PART_SIX_MOVES: readonly {
     // d.1 #16: "No decision shaped these statements" is "No decision" at a statement's end, or
     // once in the header where no statement has a decision.
     carried: (reading) =>
-      reading.words.some((line) => line.text.startsWith("No decision")) || reading.header,
+      reading.words.some((line) => line.text.startsWith(SPEC_WORDS.no_decision)) || reading.header,
     moves: (recorded) =>
       recorded.kind === "words" &&
       recorded.line.ids.some((id) => id.startsWith("EMPTY_STATE_LINES.spec_no_decision")),
     to: "a statement's end or the header (part 6, d.1 #16)",
   },
   {
+    // d.1 #15 to #28: the decision cell beside a run of statements and its "because:" line, with
+    // "informed by" and the "whole answer" and "whole decision" links, are one line for each
+    // decision under the statement it shaped, its whole answer or text on the line's focus.
+    carried: (reading) =>
+      reading.words.some((line) =>
+        [SPEC_WORDS.said_you, SPEC_WORDS.said_person, SPEC_WORDS.said_agent].some(
+          (words) => words === line.text
+        )
+      ),
+    moves: (recorded) =>
+      recorded.kind === "words" &&
+      (recorded.line.ids.includes("SPEC_WORDS.because") ||
+        [SPEC_WORDS.informed_by, SPEC_WORDS.whole_answer, SPEC_WORDS.whole_decision].some(
+          (words) => recorded.line.text.replace(/^· | ›$/g, "") === words
+        )),
+    to: "a decision's line under its statement (part 6, d.1 #15 to #28)",
+  },
+  {
     // d.1 #7, #8, e.1 #6 to #12, f.1 D2, D5: the legends, the covered count, the commit and the
-    // columns' heads go to the view's header, whose counts say what the rows are.
+    // columns' heads go to the view's header, whose counts say what the rows are. The base drew
+    // the heads in capitals, which the inventory recorded with no page word's id, so a head is
+    // read by its words as well, whatever their case.
     carried: (reading) => reading.header,
     moves: (recorded) =>
       recorded.kind === "words" &&
-      recorded.line.ids.some((id) =>
+      (recorded.line.ids.some((id) =>
         [
           "SPEC_WORDS.decided_by",
           "SPEC_WORDS.no_check",
@@ -1435,7 +1527,16 @@ export const PART_SIX_MOVES: readonly {
           "VERIFICATION_WORDS.latest_result",
           "PLAN_WORDS.serves",
         ].includes(id)
-      ),
+      ) ||
+        [
+          SPEC_WORDS.decided_by,
+          VERIFICATION_WORDS.checks,
+          VERIFICATION_WORDS.latest_result,
+          PLAN_WORDS.serves,
+          PLAN_WORDS.steps,
+          // The base's head of the statements' column in Spec and in Verification.
+          "statement",
+        ].some((words) => words.toLowerCase() === recorded.line.text.toLowerCase())),
     to: "the view's header (part 6, d.1 #7, #8, e.1 #6 to #12, f.1 D2, D5)",
   },
   {
