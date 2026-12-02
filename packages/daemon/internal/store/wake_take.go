@@ -279,6 +279,12 @@ func (p *PodRecords) StartQueued(ctx context.Context, tx pgx.Tx, issue string, r
 	return startQueued(ctx, tx, issue, role, generation)
 }
 
+// StartQueuedTx is StartQueued through tx for a caller that holds no PodRecords: the daemon's exit
+// wake of a delivery reads it in a read-only transaction of its own before it resumes a claim.
+func StartQueuedTx(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, generation uint64) (bool, error) {
+	return startQueued(ctx, tx, issue, role, generation)
+}
+
 // startQueued is StartQueued through tx, which the delivery wake reads in its own transaction too
 // (Store.TakeDeliveryWake).
 func startQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, generation uint64) (bool, error) {

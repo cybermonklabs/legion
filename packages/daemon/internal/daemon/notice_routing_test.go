@@ -17,11 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // holderPublisher is the listener as a role publish meets it: a role topic in absent has no live
@@ -683,12 +686,23 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 // the controller suspended stays suspended, and its notice is held for it. While a project's pause
 // stands, the exit-suspended root is not resumed either, and its notice is held. With exitWake
 // taken away, the notice of an exit-suspended root is held and the claim stays suspended.
+//
+// While a start that brings the architect back is queued, as the wake of a role message queues one
+// (workflow's listenerWakeExited), the attempt resumes nothing and the row waits 30 seconds for
+// that start, a routine wait, as the delivery for a released role waits for a queued start. A
+// resume made then would leave the start to hand its task, that the architect's own exit stopped
+// its session and this wake starts it again, to a session already running. Once no start is
+// queued, the row's next attempt resumes the claim. With exitWake's read of the queued start taken
+// away, the first attempt resumes the claim under the start.
 func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		source          supervise.SuspendSource
 		paused, lingers bool
+		// startQueued is whether a start that brings the architect back is queued when the notice's
+		// first attempt runs, and has finished without acting by its next.
+		startQueued bool
 		// resumed is whether the notice's attempt resumes the claim.
 		resumed bool
 	}{
@@ -697,6 +711,7 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 		{name: "the controller", source: supervise.SuspendedByController},
 		{name: "its own exit while the project is paused", source: supervise.SuspendedByExit, paused: true},
 		{name: "its own exit in a lingering tree", source: supervise.SuspendedByExit, lingers: true},
+		{name: "its own exit while a start of the architect is queued", source: supervise.SuspendedByExit, startQueued: true, resumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -714,12 +729,42 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 				project: "legion", now: func() time.Time { return clock }}
 
-			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("run the notice: %v", err)
-			}
 			machine, found := sup.Machine(token)
 			if !found {
 				t.Fatalf("no machine supervises %s", token)
+			}
+			if tc.startQueued {
+				// The start the wake of a role message queues for the architect (workflow's wakeRow),
+				// due an hour on: it is still to run on its own lane, and no attempt here runs it.
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.SuperviseRequest{
+					Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
+					Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit),
+				}, clock.Add(time.Hour)))
+				_, _, err := runner.wakeForDelivery(context.Background(), token, "a notice of LEGION-2", 0)
+				if at, until := wait.UntilAt(err); !until || !at.Equal(clock.Add(deliveryWakeInRelease)) || !routineWait(err) ||
+					!strings.Contains(err.Error(), "waits for the start queued for LEGION-1's architect") {
+					t.Fatalf("the wake while a start of the architect is queued: %v; want a routine wait of %s for that start", err, deliveryWakeInRelease)
+				}
+				if err := runner.RunOnce(context.Background()); err != nil {
+					t.Fatalf("run the notice while a start of the architect is queued: %v", err)
+				}
+				var due time.Time
+				if err := pool.QueryRow(context.Background(), "select next_at from outbox where kind = $1", string(record.OutboxKindNotice)).Scan(&due); err != nil {
+					t.Fatalf("read when the notice's row is due after its attempt: %v", err)
+				}
+				held := machine.View()
+				if _, delivered := publisher.snapshot(); !held.ExitSuspended() || len(delivered) != 0 || due.Sub(clock).Round(time.Millisecond) != deliveryWakeInRelease {
+					t.Fatalf("while a start of the architect is queued: the claim is %s by %q, delivered %+v, the row due %s after its attempt; want the claim still suspended by its exit, none delivered and the row due %s on",
+						held.State, held.SuspendedBy, delivered, due.Sub(clock), deliveryWakeInRelease)
+				}
+				// The start finishes without acting, and its lane deletes the row it finished.
+				if _, err := pool.Exec(context.Background(), "delete from outbox where kind = $1", string(record.OutboxKindSupervise)); err != nil {
+					t.Fatalf("finish the queued start: %v", err)
+				}
+				clock = clock.Add(deliveryWakeInRelease)
+			}
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run the notice: %v", err)
 			}
 			held := machine.View()
 			if suspended := held.State == supervise.StateSuspended; suspended == tc.resumed {
