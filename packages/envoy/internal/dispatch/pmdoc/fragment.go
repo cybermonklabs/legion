@@ -149,25 +149,33 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // an image's alt text, is one the whole hit's tree marks none of, and so, in a body, is a match
 // inside an HTML comment, since a body draws no comment: such a match asks nothing of the answer.
 //
-// In the checks that pick the answer, only the headline's sentinels count as matches. A source can
-// hold a sentinel's character as text of its own, which a tree counts as it counts a match: in
-// `Earlier \uE000 note.` outside the cut it is a match the whole hit's tree marks and no cut can,
-// which would send the hit to the whole source; and in a body's cut `<!--zqai--!><b>bold</b>\uE000x`,
-// whose tree loses the match with the comment `<!--zqai--!>`, of which a body draws nothing, it
-// would count for the match lost. So where the source holds start or stop, the hit is cut with
-// stand-ins for them set in the headline: the first two characters of the private-use area that
-// neither the headline nor the source holds (sentinelStandIns). Every rule of the cut and of the
-// display read reads the characters of that area alike, by their Unicode category, private use,
-// and their three bytes, so the checks count each stand-in where they would count its sentinel
-// and none of the source's own characters. The answer sets the stand-ins back to start and stop:
+// In the checks that pick the answer, of the characters the source holds as written, only the
+// headline's sentinels count as matches. A source can hold the start sentinel's character as text
+// of its own, which a tree counts as it counts a match: in `Earlier \uE000 note.` outside the cut
+// it is a match the whole hit's tree marks and no cut can, which would send the hit to the whole
+// source; and in a body's cut `<!--zqai--!><b>bold</b>\uE000x`, whose tree loses the match with
+// the comment `<!--zqai--!>`, of which a body draws nothing, it would count for the match lost. A
+// stop sentinel's character the source holds counts no match, but the balancing reads it, so where
+// the source holds start or stop, the hit is cut with stand-ins for them set in the
+// headline: the first two characters of the private-use area that neither the headline nor the
+// source holds (sentinelStandIns). Every rule of the cut and of the display read reads the
+// characters of that area alike, by their Unicode category, private use, and their three bytes,
+// so the checks count each stand-in where they would count its sentinel and none of the
+// characters the source holds as written. The answer sets the stand-ins back to start and stop:
 // since neither text held them, each one it holds is one the headline's sentinels were turned
 // into. The answer holds the source's own characters as the source writes them, so the snippet's
 // tree (DisplaySnippetJSON) and its HTML (api's markSnippet) still read a start the source holds
-// as the start of a highlight. A sentinel's character that the headline holds is a sentinel of the
-// headline's all the same, since nothing in the headline tells the source's own character from a
-// match's. Where the source holds neither sentinel, nothing stands in, and none is needed; where
-// the two texts leave fewer than two of the area's characters free, nothing stands in, and the
-// checks count a sentinel's character of the source as a match.
+// as the start of a highlight. A numeric character reference that names the start sentinel or the
+// stand-in for it, such as `&#xE000;` or `&#57344;`, is no such character as the source writes it:
+// the display read decodes it into the character it names, so the checks count it as a match, one
+// that no cut marks where the reference stands outside the cut, and such a hit can take the whole
+// source. A sentinel's character that the headline holds is read as a sentinel: the headline's
+// plain text drops it, so where the headline holds one of the source's own, the headline is found
+// in the source only where its text stands there without that character, and such a hit is
+// otherwise read alone, its tags as spaces. Where the source holds neither sentinel, nothing
+// stands in, and none is needed; where the two texts leave fewer than two of the area's
+// characters free, nothing stands in, and the checks count a start sentinel's character of the
+// source as a match.
 //
 // The cut can draw code where the source draws none because it reads alone what the source reads
 // in its line or its block: a code span after a comment that starts the line is the text of a
