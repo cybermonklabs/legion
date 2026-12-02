@@ -269,6 +269,11 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 				if _, cached := rig.registry.Cached(target); cached != row.cached {
 					t.Fatalf("%s's interest record cached = %t, want %t", target, cached, row.cached)
 				}
+				// The control DELETE of a session answers before its consumer delete runs
+				// (deleteAfterAnswer), and that delete's calls go through the relay with a bound
+				// on fake, so one still running at the freeze would stall until the rig's cleanup
+				// waits it out (awaitConsumerDeletesAtEnd). It ends here, on the bus that answers.
+				awaitConsumerDeletes(t, rig.consumers, "the relay freezes")
 
 				rig.relay.arm(target, 1)
 				req := httptest.NewRequest(row.method, row.path(target), strings.NewReader(row.body(target)))
