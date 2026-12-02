@@ -437,6 +437,27 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 			},
 		},
 		{
+			// The landing answers an issue in three places: the shell's pinned issues, the issue
+			// page's issue and the board's issues, each read by its own route's loader.
+			name: "GET /api/v1/landing",
+			run: func(t *testing.T) {
+				issuePage := readLanding(t, handler, "/api/v1/landing?page=issue&key="+key)
+				var pinned []map[string]json.RawMessage
+				if err := json.Unmarshal(issuePage.Shell["pinned_issues"], &pinned); err != nil {
+					t.Fatalf("decode the landing's shell.pinned_issues: %v", err)
+				}
+				assertDueDateMember(t, findRow(t, pinned, "landing shell.pinned_issues"), want, "GET /api/v1/landing shell.pinned_issues")
+				issue := membersOf(t, "page.issue.issue", issuePage.partOf(t, "issue")["issue"])
+				assertDueDateMember(t, issue, want, "GET /api/v1/landing page.issue.issue")
+				board := readLanding(t, handler, "/api/v1/landing?page=board&project=ACME").partOf(t, "board")
+				var rows []map[string]json.RawMessage
+				if err := json.Unmarshal(board["issues"], &rows); err != nil {
+					t.Fatalf("decode the landing's page.board.issues: %v", err)
+				}
+				assertDueDateMember(t, findRow(t, rows, "landing page.board.issues"), want, "GET /api/v1/landing page.board.issues")
+			},
+		},
+		{
 			name: "POST /api/v1/issues",
 			run: func(t *testing.T) {
 				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
