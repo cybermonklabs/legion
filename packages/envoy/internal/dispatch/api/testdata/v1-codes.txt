@@ -308,6 +308,7 @@ LEGION_STATUS_SCOPE_REQUIRED 403 # #4601, only the Legion daemon and a person wr
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
+OPENED_HIT_NOT_AT_RANK 409 # INFRA-5536, the command bar records the hit a person opens from a search
 PARENT_STATUS_CONFLICT 409 # #4631, a parent and child would break the status rule
 PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
@@ -326,6 +327,9 @@ SEARCH_BUSY 503 # #6358, meaning search refuses work above its concurrent reques
 SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_NOT_FILLED 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_TIMEOUT 503 # #4378, the search coverage route reads two indexes under a 10 s bound
+SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400 # INFRA-5536, a read of the search records spans at most one day
+SEARCH_RECORD_NOT_FOUND 404 # INFRA-5536, the command bar records the hit a person opens from a search
+SEARCH_RECORD_NOT_YOURS 403 # INFRA-5536, the command bar records the hit a person opens from a search
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
