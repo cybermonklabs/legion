@@ -1257,6 +1257,12 @@ const WRITES_STEPS: readonly Marker[] = [
   {
     file: DAEMON_OUTBOX,
     text: "return record.LaneOf(kind) == record.LaneRecord || kind == record.OutboxKindRoleHoldersPublish",
+    // Main's #6622 added the project controller's publication to the same lanes, and gofmt broke
+    // the line there.
+    or: {
+      file: DAEMON_OUTBOX,
+      text: "return record.LaneOf(kind) == record.LaneRecord ||\n\t\tkind == record.OutboxKindRoleHoldersPublish || kind == record.OutboxKindProjectControllerPublish",
+    },
   },
   {
     file: STEPS_GO,
