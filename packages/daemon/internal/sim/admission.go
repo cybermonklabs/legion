@@ -87,10 +87,6 @@ const (
 // record.Issue.StartsNow).
 const priorityP0 = "P0"
 
-// allowanceCrossing names the back-off's own crossing among the signals' (signals.Crossing): the
-// moment its allowance next rises, which is no signal's reading.
-const allowanceCrossing = "allowance"
-
 // The names of the priority rules the recorded releases and the daemon ran their line in: the
 // recorded releases banded no priority, and ordered the work that came back first and the
 // rest by the board's rank (`rank`); the daemon's line bands by the priority admission reads
@@ -181,8 +177,8 @@ func (r slotRule) WaitStopsPhase() bool { return r.waitStopsPhase }
 // Any other candidate the line reads as P0 starts outside the cap under a rule that says so,
 // while fewer P0 issues than the bound in force hold a slot, or always where no bound is in
 // force. Every other candidate starts while the holders the cap counts leave a slot free, which
-// under a rule that admits by signals is the ceiling, or the back-off's allowance, with each
-// signal that has a limit under it. A cap that admits nothing starts nothing at all.
+// under a rule that admits by signals is the ceiling, with each signal that has a limit under
+// it. A cap that admits nothing starts nothing at all.
 func (r slotRule) Pass(p Pass) Decision {
 	var decision Decision
 	capped, urgent := 0, 0
@@ -239,10 +235,9 @@ func (r slotRule) recordedChoices() []RecordedChoice {
 }
 
 // NextDeadline is the earliest moment at which a signal r sets a limit on would next cross it
-// with no new fact of the window, and the moment the back-off's allowance next rises under a
-// rule that backs off: the pass a rule that admits by signals asks for, so that a start held
-// only by a signal is made when the signal falls rather than at the next fact. A rule that
-// admits by no signal asks for none.
+// with no new fact of the window: the pass a rule that admits by signals asks for, so that a
+// start held only by a signal is made when the signal falls rather than at the next fact. A
+// rule that admits by no signal asks for none.
 func (r slotRule) NextDeadline(p Pass) time.Time {
 	if r.signals == signals.Off {
 		return time.Time{}
@@ -255,11 +250,6 @@ func (r slotRule) NextDeadline(p Pass) time.Time {
 		}
 		if moment, due := p.Signals.Next(name, limit); due {
 			crossings = append(crossings, signals.Crossing{Signal: name, At: moment})
-		}
-	}
-	if r.signals == signals.Backoff {
-		if moment, due := signals.NextRise(r.ceiling(p), p.Signals.Setbacks(), p.At); due {
-			crossings = append(crossings, signals.Crossing{Signal: allowanceCrossing, At: moment})
 		}
 	}
 	earliest, due := signals.Earliest(crossings)
@@ -320,8 +310,8 @@ func (r slotRule) lets(kind PassKind, snapshot signals.Snapshot, capped, ceiling
 }
 
 // snapshot is what the pass reads of the signals under r: the value the run read of each signal
-// r sets a limit on, with that limit, and the memory guard's kills for a rule that backs off. A
-// signal r sets no limit on is left out, since it holds no start.
+// r sets a limit on, with that limit. A signal r sets no limit on is left out, since it holds
+// no start.
 func (r slotRule) snapshot(p Pass) signals.Snapshot {
 	snapshot := signals.Snapshot{Mode: r.signals, At: p.At, Readings: make(map[string]signals.Reading, len(r.limits))}
 	for _, name := range signals.Names() {
@@ -330,9 +320,6 @@ func (r slotRule) snapshot(p Pass) signals.Snapshot {
 			continue
 		}
 		snapshot.Readings[name] = signals.Reading{Value: p.Signals.Value(name), Limit: &limit}
-	}
-	if r.signals == signals.Backoff {
-		snapshot.Setbacks = p.Signals.Setbacks()
 	}
 	return snapshot
 }
@@ -505,7 +492,7 @@ func (r slotRule) with(given Params) (AdmissionRule, error) {
 	}
 	if len(limits) > 0 {
 		if r.signals == signals.Off {
-			return nil, fmt.Errorf("it sets a limit on %s and admits by no signal; give signals=ceiling or signals=backoff",
+			return nil, fmt.Errorf("it sets a limit on %s and admits by no signal; give signals=ceiling",
 				list(slices.Sorted(maps.Keys(limits))))
 		}
 		r.limits = limits
@@ -543,17 +530,16 @@ func waitsGivingBack(value string) (link, children bool, err error) {
 	return link, children, nil
 }
 
-// modeNamed is the mode of admission by signals that value names.
+// modeNamed is the mode of admission by signals that value names: the modes the daemon's own
+// signals package has, which are the modes a run can be asked for.
 func modeNamed(value string) (signals.Mode, error) {
 	switch value {
 	case "off":
 		return signals.Off, nil
 	case string(signals.Ceiling):
 		return signals.Ceiling, nil
-	case string(signals.Backoff):
-		return signals.Backoff, nil
 	}
-	return "", fmt.Errorf("signals is %q; it names off, ceiling or backoff", value)
+	return "", fmt.Errorf("signals is %q; it names off or ceiling", value)
 }
 
 // limitsGiven is the limit set on each signal by the parts `limit.<signal>=<value>` of a rule's
@@ -589,7 +575,7 @@ func admissionParams() []Param {
 		{Name: "cap", Doc: "the most slots below P0 the rule gives at once, in place of the window's own cap"},
 		{Name: "p0bound", Doc: "the most P0 issues holding a slot outside the cap, in place of the window's own bound"},
 		{Name: "waits", Doc: "which waits on another issue give the slot back: none, link, children or link,children"},
-		{Name: "signals", Doc: "how a start below P0 is admitted by the signals: off, ceiling or backoff"},
+		{Name: "signals", Doc: "how a start below P0 is admitted by the signals: off or ceiling"},
 	}
 	for _, name := range signals.Names() {
 		params = append(params, Param{

@@ -34,15 +34,6 @@ func (s Signals) Value(name string) signals.Value {
 	return s.run.signals.value(s.run, name, s.at)
 }
 
-// Setbacks is each moment the memory guard killed a process of the project, with how many it
-// killed there, in time order: what the back-off's allowance folds (signals.Allowance).
-func (s Signals) Setbacks() []signals.Setback {
-	if s.run == nil {
-		return nil
-	}
-	return s.run.signals.setbacks
-}
-
 // Next is the next moment after the pass at which the signal name would cross limit if no new
 // fact came, and whether one is due: the moment a rule that admits by signals asks for a pass
 // at, so that a start held only by a signal is made when the signal falls.
@@ -72,10 +63,9 @@ type signalsRun struct {
 	// they reach.
 	series  signals.Series
 	through time.Time
-	// kills is the moment of each kill of the memory guard, in order, and setbacks the same
-	// kills folded to one entry a moment, which the back-off reads.
-	kills    []time.Time
-	setbacks []signals.Setback
+	// kills is the moment of each kill of the memory guard, in order, which the kills signal
+	// reads.
+	kills []time.Time
 	// asks is each event of an ask in time order, read how many of them the fold has applied,
 	// and approvals the fold itself.
 	asks      []askFact
@@ -108,14 +98,8 @@ func newSignalsRun(w window.Window) *signalsRun {
 	s.series, s.through = providerSeries(w.Signals.Provider, s.coverage[signals.Provider])
 	for _, kill := range w.Signals.Kills {
 		s.kills = append(s.kills, kill.At)
-		if last := len(s.setbacks) - 1; last >= 0 && s.setbacks[last].At.Equal(kill.At) {
-			s.setbacks[last].Count++
-			continue
-		}
-		s.setbacks = append(s.setbacks, signals.Setback{At: kill.At, Count: 1})
 	}
 	slices.SortFunc(s.kills, time.Time.Compare)
-	slices.SortStableFunc(s.setbacks, func(a, b signals.Setback) int { return a.At.Compare(b.At) })
 	for _, ask := range w.Signals.Asks {
 		s.asks = append(s.asks, askFact{at: ask.Opened, event: signals.AskEvent{
 			Kind: signals.AskOpened, Ask: ask.ID, Issue: ask.Issue, AskedOfSet: true, AskedOf: ask.AskedOf,

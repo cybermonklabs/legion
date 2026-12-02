@@ -133,14 +133,14 @@ type PassGiven struct {
 }
 
 // PassTaken is one slot a pass took back: the issue and the path that took it (past_review,
-// link_wait, children_wait, out_of_work, tree_lingers, …).
+// link_wait, children_wait, out_of_work, tree_lingers, root_readmitted, …).
 type PassTaken struct {
 	Issue  string `json:"issue"`
 	Reason string `json:"reason"`
 }
 
 // PassPassed is one candidate the pass went past: the issue, the kind of entry it stood as, its
-// place in the line counted from 1, and why (cap, waits, held_key, signal, …).
+// place in the line counted from 1, and why (cap, p0_bound, waits, held_key, signal, …).
 type PassPassed struct {
 	Issue  string `json:"issue"`
 	Kind   string `json:"kind"`

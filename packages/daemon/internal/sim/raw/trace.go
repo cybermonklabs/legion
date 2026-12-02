@@ -982,6 +982,12 @@ func (b *traceBuilder) slotMoved(m slotMove) {
 	b.t.slots = append(b.t.slots, m)
 }
 
+// passMoved takes the slots one pass moved from its record line: each slot it took back, with the
+// reason that took it, and each slot it gave out, with the kind of entry its issue stood as, in
+// the pass's own order, the releases first. A release is a release whatever took it, the slots of
+// a tree whose own root is admitted again (root_readmitted) among them. The candidates the pass
+// passed over took no slot and gave none back — one the P0 bound held (p0_bound) waited in the
+// line as one the cap or a signal held does — so the line's third list moves nothing here.
 func (b *traceBuilder) passMoved(l PassMovedSlots) {
 	consume := func(issue string, given bool) {
 		if i := slices.IndexFunc(b.buffered, func(m slotMove) bool { return m.issue == issue && m.given == given }); i >= 0 {
@@ -1747,6 +1753,13 @@ func (b *traceBuilder) personWaitEnds(iss *issueTrace) {
 	}
 }
 
+// forWait marks each slot the record took back for a wait of its issue on another issue, which a
+// rule gives back only where its waits say so. The pass line's reason says it where the line
+// gives one: a link or a children wait, and the idle return of the releases that wrote one. Every
+// other reason took the slot for something else and leaves the slot unmarked — a phase that keeps
+// none past the review, work out of the workflow, a tree left lingering, or a tree whose own root
+// is admitted again and gives back every slot of its generation before (root_readmitted). A slot
+// an older line took back with no reason is read from the waits of the issue standing at its end.
 func (b *traceBuilder) forWait(iss *issueTrace) {
 	for i := range iss.slots {
 		s := &iss.slots[i]
