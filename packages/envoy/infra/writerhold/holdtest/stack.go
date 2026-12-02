@@ -15,6 +15,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
@@ -86,15 +88,17 @@ type tokenTable struct {
 	life     time.Duration
 }
 
-func (tt *tokenTable) verify(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+// verify answers a stack's raw token as the in-cluster account the table names for it, issued five
+// seconds ago and living tt.life.
+func (tt *tokenTable) verify(_ context.Context, raw string) (identity.Caller, error) {
 	tt.mu.Lock()
 	defer tt.mu.Unlock()
 	account, ok := tt.accounts[raw]
 	if !ok {
-		return "", false, time.Time{}, time.Time{}, fmt.Errorf("holdtest: %q is no token of the stack", raw)
+		return identity.Caller{}, fmt.Errorf("holdtest: %q is no token of the stack", raw)
 	}
 	issued := time.Now().Add(-5 * time.Second)
-	return account, false, issued, issued.Add(tt.life), nil
+	return identity.Caller{Account: identity.Account{Kind: kubernetes.Kind, Address: account}, IssuedAt: issued, Expiry: issued.Add(tt.life)}, nil
 }
 
 // The raw tokens of the stack's measurement job and listeners. The operator's is holdrecordtest's,

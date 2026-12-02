@@ -60,14 +60,15 @@ jobs:
     # ubuntu-24.04, whose entry was eleven days old and held no darwin objects. 1059 s and the
     # 206 s the race compile added at most come to 1265 s, about 21 minutes, and half again is
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
-    # the one it ran under. The writer hold's two forced-order steps run here too, a slow suite
+    # the one it ran under. The writer hold's three forced-order steps run here too, a slow suite
     # like the live tests: each runs under forced-order.sh's -timeout of 10 minutes and is given
-    # 15, as the envoy-go-race job's are. So are the writer hold's packages (writerhold, buckets),
+    # 15, as the envoy-go-race job's are (at 67ead489fc each took under a minute: run 46781149870,
+    # job 143121793458). So are the writer hold's packages (writerhold, buckets),
     # whose rows run on the broker's real hold routes over this job's Postgres, each a 3-server
     # cluster whose every server a hold restarts: 15 to 70 s a row on a dev box without -race, about
     # 40 rows, one after another. With no measurement of them here yet, the hold step is given
-    # race-unit.sh's -timeout of 40 minutes. 32 + 2 x 15 + 40 = 102.
-    timeout-minutes: 102
+    # race-unit.sh's -timeout of 40 minutes. 32 + 3 x 15 + 40 = 117.
+    timeout-minutes: 117
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -86,7 +87,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 102 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 117 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
       # The broker's store, which the writer hold's rows open (holdrecordtest.Start). Without it
       # they skip, and the hold step fails rather than count a skip as a pass (race-unit.sh hold).
@@ -144,13 +145,17 @@ jobs:
       # this module with -C): every TestForcedOrderHold test of writerhold and streams'
       # TestForcedOrderCensusBarrier, built with -tags odatrace and -race against a nats-server
       # whose own code carries the hold points internal/testnats/hooks.go drives. The first step
-      # hooks the nats-server the module links, the second v2.10.29; the script fails a package that
-      # declares no such test. Neither step sets an environment variable: check-ci-filters.sh
-      # reduces no go command of a job one of whose steps sets a GO* name.
-      - name: Writer hold forced-order tests on the hooked nats-server the module links
+      # hooks the nats-server the module links, the second v2.15.3, which the clustered hub runs,
+      # the third v2.10.29; the script fails a package that declares no such test. No step sets an
+      # environment variable: check-ci-filters.sh reduces no go command of a job one of whose steps
+      # sets a GO* name.
+      - name: Forced-order tests of the writer hold on the hooked nats-server the module links
         run: ../scripts/forced-order.sh -C . ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
-      - name: Writer hold forced-order tests on the hooked nats-server v2.10.29
+      - name: Forced-order tests of the writer hold on the hooked nats-server v2.15.3
+        run: ../scripts/forced-order.sh -C . -server 2.15.3 ./writerhold/ ./streams/
+        working-directory: packages/envoy/infra
+      - name: Forced-order tests of the writer hold on the hooked nats-server v2.10.29
         run: ../scripts/forced-order.sh -C . -server 2.10.29 ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.

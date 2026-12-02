@@ -4,12 +4,11 @@
 # INFRA_RACE_UNIT_SCRIPT's hold mode over INFRA_HOLD_PACKAGES under -race, which envoy-infra-build's
 # unit step leaves out (INFRA_PLAIN_PATTERN), and fails on any skipped test. The forced-order steps
 # run writerhold's TestForcedOrderHold tests and streams' TestForcedOrderCensusBarrier through
-# forced-order.sh, once on the nats-server the module links and once on v2.10.29, each under -tags
-# odatrace and -race.
-INFRA_FORCED_ORDER_STEPS = [envoy_forced_order_step(server, "Writer hold forced-order tests") for server in ("", "2.10.29")]
-GATE = gate("envoy_infra_go", "envoy-infra-go", runs=[
-    forced_order_run("envoy-infra-go", step, INFRA, ["./writerhold/", "./streams/"]) for step in INFRA_FORCED_ORDER_STEPS
-], exact=[
+# forced-order.sh, one per key of INFRA_FORCED_ORDER_PKGS (the nats-server the module links, v2.15.3
+# and v2.10.29), each under -tags odatrace and -race.
+INFRA_FORCED_ORDER_RUNS, INFRA_FORCED_ORDER_READS = forced_order_steps(
+    "envoy-infra-go", INFRA_FORCED_ORDER_PKGS, INFRA, of="of the writer hold ")
+GATE = gate("envoy_infra_go", "envoy-infra-go", runs=INFRA_FORCED_ORDER_RUNS, exact=[
     # One go test per package, each running only what the natslive tag adds to it: the
     # untagged tests of the three are envoy-infra-build's unit step's (TAG_RUNS).
     pinned_step("envoy-infra-go", INFRA_NATSLIVE_STEP, INFRA, INFRA_NATSLIVE_SCRIPT, [
@@ -28,7 +27,7 @@ GATE = gate("envoy_infra_go", "envoy-infra-go", runs=[
     (TAGGED_TESTS, f"{at('envoy-infra-go', INFRA_NATSLIVE_STEP)} takes each call's -run from it"),
 ) + setup_go("envoy-infra-go", f"{INFRA}/go.mod") + install_gotestsum("envoy-infra-go") + go_test_events("envoy-infra-go")
   + service_settings_reads("envoy-infra-go")
-  + [read for step in INFRA_FORCED_ORDER_STEPS for read in forced_order_reads("envoy-infra-go", step)])
+  + INFRA_FORCED_ORDER_READS)
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/delivery/**', "filter envoy_infra_go held packages/envoy/internal/dispatch/delivery/** by hand before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/dispatch/pmdoc/**', "filter envoy_infra_go held packages/envoy/internal/dispatch/pmdoc/** by hand before the filters were computed: it selected 278 file(s) no other read of this gate declares", but=('**/*_test.go',)),

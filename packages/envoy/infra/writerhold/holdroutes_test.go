@@ -25,7 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
@@ -175,7 +176,9 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 	const dispatchAccount = "system:serviceaccount:holdtest:dispatch"
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "nats-key")
-	verifier, err := oidc.New(ctx, issuer.URL(), audience)
+	keys, err := oidc.NewKeys(ctx, issuer.URL())
+	require.NoError(t, err)
+	provider, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
 	require.NoError(t, err)
 	services, err := config.ParseNATSServices(strings.Join([]string{
 		"operator/-/*=" + holdtest.OperatorAccount, "listener/hub-a/*=" + listenerAccount, "dispatch/dispatch/*=" + dispatchAccount,
@@ -189,12 +192,12 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 	}
 	var schema string
 	require.NoError(t, b.Pool.QueryRow(ctx, `select current_schema()`).Scan(&schema))
-	tokens := natscallout.PlatformTokens{K8sIssuer: issuer.URL(), K8s: enroll.K8sPodVerifier{Verifier: verifier}}
+	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{audience})}}
 	mux := http.NewServeMux()
 	api.Register(mux, api.Deps{
 		AccountLimit: &ratelimit.Limit{Every: time.Microsecond, Burst: 1 << 20},
 		NATSHold: api.NATSHold{Pool: b.Pool, Schema: schema, Keys: []ed25519.PublicKey{b.VerifyKey},
-			OperatorToken: tokens.Verify, OperatorAccount: operatorEntry.Account, OperatorGoogle: operatorEntry.Google},
+			OperatorToken: tokens.Verify, OperatorAccount: operatorEntry.Account},
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
