@@ -19,8 +19,8 @@ headroom, plus those 1050 s where the script sources one of those two files, dir
 a library it sources, written as the whole minute strictly above the sum (the Budgets note of
 `.github/ci-budgets.md` says why equal is not enough). A script that sources
 neither Go helper and carries no retry term of its own (every other hosted script except
-shared-clone-kind.sh and issue-pod-start-kind.sh, each with its own download term below, and
-issue-pod-start-small-kind.sh, which runs the second) gets its own measured figure as its limit
+shared-clone-kind.sh, issue-pod-start-kind.sh and cache-remake-kind.sh, each with its own
+download term below, and issue-pod-start-small-kind.sh, which runs the second) gets its own measured figure as its limit
 all the same, as the next whole minute above it, so a proof that hangs ends on its own step.
 
 Each row's measured figure is the one its `timeout_minutes` starts from (the comment of
@@ -62,14 +62,20 @@ Each row's measured figure is the one its `timeout_minutes` starts from (the com
   void, and git's reads of the repository's tip are one attempt each. Main's #5882 added those
   reads after the download gate moved to dispatch://INFRA-6158, which decides whether they retry
   (dispatch://INFRA-1545, round 83).
+- cache-remake-kind.sh, whose run makes the same five downloads through
+  scripts/e2e/lib/kind-sandbox.sh at the same 60 s: kind once, among its prerequisites, and Agent
+  Sandbox's manifest and gVisor's tarball once in each of its two arms, base and then head: main's
+  120 minutes plus 5 x (5 x 60 + 150) = 2250 s, 7200 + 2250 = 9450 s -> 158 min. Its ghcr.io
+  reads, GitHub's compare answer and git's fetch of a missing merge base are one attempt each,
+  as issue-pod-start-kind.sh's are.
 
 The Go module download before the proof has retry arithmetic of 1050 s.
 It is shorter than the slowest retried step in rows that select `jj`, `bun` or `apt`.
 install-omp's fetch of the release archive, which a row whose `omp` is true runs after install-jj,
 is 5 x 60 + 150 = 450 s, shorter still, so it sizes no row.
 shared-clone-kind.sh's job limit is derived in this file's section "The Kind row's job limit".
-issue-pod-start-kind.sh's and issue-pod-start-small-kind.sh's are derived below, after main's
-other rows.
+issue-pod-start-kind.sh's, issue-pod-start-small-kind.sh's and cache-remake-kind.sh's are derived
+below, after main's other rows.
 Every row's job limit stays above its step's: `.github/scripts/select-e2e-proofs.sh` refuses one
 that does not, so the pairs are read from `.github/e2e-scripts.json` and not copied here.
 plan-ratings.sh's row had a `timeout_minutes` of 25, its measured figure alone, though its `jj` is
@@ -152,6 +158,12 @@ step, at most 46 s in the first row's runs (job 140992651647) and 41 s in the se
 140711545182), plus the module download's 1050 s, a bound, since none of those runs had that
 step, plus the step's rounded 9480 s, is 46 + 1050 + 9480 = 10576 s and 41 + 1050 + 9480 =
 10571 s, each -> 177 min.
+
+Main's #6341 added cache-remake-kind.sh the same way, `dispatch_only` with its `jj` and `bun`
+false, at 120 minutes and with no `run_timeout_minutes`, so its 120 minutes are its measured
+figure too. No e2e.yaml run has made a job of it yet, so none of its runs is measured. Its step
+carries the bullet's 7200 + 2250 = 9450 s -> 158 min, and its job, by the same rule as the two
+rows above, 1500 + 9450 = 10950 s -> 183 min.
 
 Every figure here is derived by hand. What holds them is
 `.github/scripts/select-e2e-proofs.sh`, which refuses a row whose `run_timeout_minutes` is
