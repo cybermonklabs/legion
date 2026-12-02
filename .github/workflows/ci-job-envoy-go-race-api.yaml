@@ -106,19 +106,22 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # internal/dispatch/api's TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce dumps a
-      # database of the service with pg_dump -Fc and restores it with pg_restore, both from PATH,
-      # and fails where either's major is below the service's, since pg_dump N dumps servers up to
-      # N (packages/envoy/deploy/scripts/autodeploy.sh). The service is PostgreSQL 18 (the
-      # pgvector row of .github/ci-images.yaml), and the runner image's own client, where it has
-      # one, is older (the x64 image's is 16, as daemon-go's leg 4 step says), so this installs
-      # postgresql-client-18 from apt.postgresql.org as that step installs postgresql-18
-      # (.github/workflows/ci-job-daemon-go.yaml): it holds apt.postgresql.org's signing key to the
-      # SHA-256 the worker image pins, read from
+      # database of the service with pg_dump -Fc and restores it with pg_restore, and fails where
+      # neither PATH nor a /usr/lib/postgresql/<major>/bin directory gives both of the service's
+      # major or later, since pg_dump N dumps servers up to N
+      # (packages/envoy/deploy/scripts/autodeploy.sh). The service is PostgreSQL 18 (the pgvector
+      # row of .github/ci-images.yaml), and the runner image's own client is older: run 46914941722
+      # printed pg_dump 16.16 from PATH after postgresql-client-18 installed, since
+      # postgresql-common's pg_wrapper, which /usr/bin/pg_dump is, ran the image's own 16. So this
+      # installs postgresql-client-18 from apt.postgresql.org as daemon-go's leg 4 step installs
+      # postgresql-18 (.github/workflows/ci-job-daemon-go.yaml): it holds apt.postgresql.org's
+      # signing key to the SHA-256 the worker image pins, read from
       # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index
-      # that key signs, and writes the source list itself. postgresql-common's pg_wrapper runs the
-      # newest client installed, so the check that pg_dump and pg_restore each print 18 is the
-      # step's verdict that the test runs those. It runs in leg 2 alone, the leg whose group of
-      # .github/go-legs/packages/envoy/internal/dispatch/api.yaml holds the test
+      # that key signs, and writes the source list itself. The test takes the two from
+      # /usr/lib/postgresql/18/bin where PATH's are older (requireR3RestoreTools), so the check
+      # that the pg_dump and pg_restore there each print 18 is the step's verdict that the test
+      # runs those; the step sets nothing a later step inherits. It runs in leg 2 alone, the leg
+      # whose group of .github/go-legs/packages/envoy/internal/dispatch/api.yaml holds the test
       # (`.github/scripts/ci_job_reads.py#RACE_API_RESTORE_LEG` holds the two to each other), and
       # its 5-minute bound holds the key's fetch, the update and the install.
       - name: Install the PostgreSQL 18 client (the API's restore test)
@@ -141,10 +144,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-18
           for tool in pg_dump pg_restore; do
-            version=$("$tool" --version)
+            version=$("/usr/lib/postgresql/18/bin/$tool" --version)
             echo "$version"
             if ! [[ $version =~ \(PostgreSQL\)\ 18\. ]]; then
-              echo "::error::$tool on PATH is '$version', not 18, the major of the service the API's restore test dumps" >&2
+              echo "::error::/usr/lib/postgresql/18/bin/$tool is '$version', not 18, the major of the service the API's restore test dumps" >&2
               exit 1
             fi
           done

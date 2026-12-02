@@ -1995,8 +1995,9 @@ RACE_API_SCRIPT = legs_script(ENVOY, RACE_API.job,
 
 # The API's restore test,
 # `packages/envoy/internal/dispatch/api/search_text_versions_rule_test.go#TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce`,
-# dumps a database of the service with pg_dump and restores it with pg_restore, both from PATH,
-# and fails where either is of an older major than the service's. The legs job's step
+# dumps a database of the service with pg_dump and restores it with pg_restore, the two PATH gives
+# where both are of the service's major or later, else the two of the newest
+# /usr/lib/postgresql/<major>/bin that are, and fails where neither gives both. The legs job's step
 # RACE_API_CLIENT_STEP installs a client of the service's major in one leg alone,
 # RACE_API_RESTORE_LEG (its `if: matrix.leg == 2`), the leg whose group of the package's tests
 # (.github/go-legs/packages/envoy/internal/dispatch/api.yaml) names the test. The three are held to
