@@ -14,13 +14,13 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   secondaryButtonCompact,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsFieldLabel, settingsMonoInput, wholeValue } from "./classes";
