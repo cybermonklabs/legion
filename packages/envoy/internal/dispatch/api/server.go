@@ -2926,6 +2926,13 @@ func (s *server) messageClaimFreeSQL() string {
 // (apiWriteLimit). A request's entry only probed the limit, holding nothing of it, so a request
 // whose body is still arriving holds no slot (holdWriteLimit).
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
+	return s.beginTx(ctx, pgx.TxOptions{})
+}
+
+// beginTx is begin for a transaction that names its own options, such as the issue PATCH's
+// ReadCommitted isolation (writeIssue): it holds a slot of the write limit as every other
+// transaction of the API does.
+func (s *server) beginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
@@ -2933,7 +2940,7 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.deps.Store.Pool.Begin(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, options)
 	if err != nil {
 		release()
 		return nil, fmt.Errorf("begin transaction: %w", err)
