@@ -1073,3 +1073,134 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 		t.Errorf("POST /api/v2/projects answers 201 the members %v, without default_assignee, the default the create stored", created)
 	}
 }
+
+// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
+// describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
+// fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
+// required.
+func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
+	t.Parallel()
+	const dayPattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		var document map[string]any
+		if err := json.Unmarshal(committedOpenAPIOf(t, version), &document); err != nil {
+			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		}
+		resolve := func(schema map[string]any) map[string]any {
+			for {
+				ref, ok := schema["$ref"].(string)
+				if !ok {
+					return schema
+				}
+				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, openAPISchemaPrefix))
+			}
+		}
+		prefix := versionPrefix(version)
+		for _, op := range []struct {
+			path   string
+			method string
+		}{
+			{path: prefix + "/issues", method: "post"},
+			{path: prefix + "/issues/{key}", method: "patch"},
+		} {
+			bodySchema := resolve(openAPIAt(document, "paths", op.path, op.method, "requestBody", "content", "application/json", "schema"))
+			dueDate := openAPIAt(bodySchema, "properties", "due_date")
+			if dueDate == nil {
+				t.Errorf("%s %s requestBody has no due_date property", strings.ToUpper(op.method), op.path)
+				continue
+			}
+			anyOf, ok := dueDate["anyOf"].([]any)
+			if !ok || len(anyOf) != 2 {
+				t.Errorf("%s %s due_date = %v, want anyOf of the openAPIDay fragment and null (never {})", strings.ToUpper(op.method), op.path, dueDate)
+				continue
+			}
+			foundDay, foundNull := false, false
+			for _, arm := range anyOf {
+				m, _ := arm.(map[string]any)
+				if m["type"] == "null" {
+					foundNull = true
+				}
+				if m["type"] == "string" && m["format"] == "date" && m["pattern"] == dayPattern {
+					foundDay = true
+				}
+			}
+			if !foundDay || !foundNull {
+				t.Errorf("%s %s due_date anyOf = %v, want string(format=date,pattern=%s) and null", strings.ToUpper(op.method), op.path, anyOf, dayPattern)
+			}
+		}
+
+		for _, name := range []string{"Issue", "IssueSummary"} {
+			schema := openAPIAt(document, "components", "schemas", name)
+			if schema == nil {
+				t.Errorf("components.schemas has no %s", name)
+				continue
+			}
+			dueDate := openAPIAt(schema, "properties", "due_date")
+			if dueDate == nil {
+				t.Errorf("components.schemas.%s has no due_date property", name)
+				continue
+			}
+			if !openAPITypeHolds(dueDate["type"], "string") || !openAPITypeHolds(dueDate["type"], "null") {
+				t.Errorf("components.schemas.%s.properties.due_date = %v, want nullable string", name, dueDate)
+			}
+			if required := openAPIRequiredOf(t, name, schema); !slices.Contains(required, "due_date") {
+				t.Errorf("components.schemas.%s.required does not list due_date: %v", name, required)
+			}
+		}
+	})
+}
+
+// The fixtures of TestARawFieldRowIsToldToTheStructThatDeclaresItsField. rawFieldTwiceC reaches
+// rawFieldTwiceE twice, itself and through rawFieldTwiceD, so encoding/json writes its x once.
+// rawFieldShadowG declares an n that shadows rawFieldShadowF's with the same Go name, type, tag
+// and index, so the match cannot tell the two apart.
+type (
+	rawFieldTwiceE struct {
+		X json.RawMessage `json:"x"`
+	}
+	rawFieldTwiceD struct{ rawFieldTwiceE }
+	rawFieldTwiceC struct {
+		rawFieldTwiceE
+		rawFieldTwiceD
+	}
+	rawFieldShadowF struct {
+		Z string          `json:"z"`
+		N json.RawMessage `json:"n"`
+	}
+	rawFieldShadowG struct {
+		rawFieldShadowF
+		N json.RawMessage `json:"n"`
+	}
+)
+
+// TestARawFieldRowIsToldToTheStructThatDeclaresItsField holds rawFieldMatch to its three answers
+// for a property its carrier reaches more than once: one struct reached twice takes its row once;
+// a shadow alike its embedded field is refused, naming both structs, where a row names either; and
+// the same shadow takes no row, and is no refusal, where no row names either.
+func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
+	t.Parallel()
+	row := rawField{Fragment: openAPITimestamp, Nullable: true}
+	twiceE, twiceC := reflect.TypeOf(rawFieldTwiceE{}), reflect.TypeOf(rawFieldTwiceC{})
+	shadowF, shadowG := reflect.TypeOf(rawFieldShadowF{}), reflect.TypeOf(rawFieldShadowG{})
+
+	key, named, err := rawFieldMatch(twiceC, "x", twiceE.Field(0), map[rawFieldKeyOf]rawField{{twiceE, "x"}: row})
+	if err != nil || !named || key != (rawFieldKeyOf{twiceE, "x"}) {
+		t.Errorf("rawFieldTwiceC's x answered (%v, %v, %v), want the row of rawFieldTwiceE's x and no error", key, named, err)
+	}
+
+	_, named, err = rawFieldMatch(shadowG, "n", shadowG.Field(1), map[rawFieldKeyOf]rawField{{shadowF, "n"}: row})
+	if err == nil || named {
+		t.Errorf("rawFieldShadowG's n with a row of rawFieldShadowF's answered (named %v, error %v), want a refusal", named, err)
+	} else {
+		for _, declarer := range []reflect.Type{shadowF, shadowG} {
+			if !strings.Contains(err.Error(), declarer.String()) {
+				t.Errorf("the refusal %q does not name %s", err, declarer)
+			}
+		}
+	}
+
+	key, named, err = rawFieldMatch(shadowG, "n", shadowG.Field(1), map[rawFieldKeyOf]rawField{})
+	if err != nil || named || key != (rawFieldKeyOf{}) {
+		t.Errorf("rawFieldShadowG's n with no row answered (%v, %v, %v), want no row and no error", key, named, err)
+	}
+}

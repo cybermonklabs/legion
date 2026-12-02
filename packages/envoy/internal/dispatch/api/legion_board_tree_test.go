@@ -466,7 +466,7 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	// reads that issue's phase work.
 	bottom := seedClimbingLegionBoard(t, rig.handler, rig.database, "INFRA", "http://legion-infra.internal:13370")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := rig.hub.server.readLegionBoard(t.Context(), rig.database.Pool, "INFRA"); err == nil {
+	if _, err := rig.hub.server.readLegionBoard(t.Context(), rig.database.Pool, "INFRA", time.Now().UTC()); err == nil {
 		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
 	}
 

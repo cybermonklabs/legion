@@ -675,8 +675,9 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		running, stop := context.WithCancel(ctx)
 		t.Cleanup(stop)
 		opts := issueSandboxOptions(t, rig.st, quietLogger())
-		opts.Sandbox = sandbox.SandboxConfig{Type: sandbox.SandboxMicroVM,
-			MicroVM: &sandbox.MicroVM{ComputeClass: "example-microvm", StorageClass: "example-microvm-rwo", KeepVolume: true}}
+		opts.Sandbox = sandbox.SandboxConfig{Type: sandbox.SandboxMicroVM, MicroVM: &sandbox.MicroVM{
+			ComputeClass: "example-microvm", StorageClass: "example-microvm-rwo", RuntimeClass: "microvm", DefaultMemory: 256, KeepVolume: true,
+		}}
 		opts.BootTimeout, opts.TerminationGrace = 300*time.Millisecond, 100*time.Millisecond
 		rt, err := sandbox.New(running, sandboxRESTConfig(server.URL), opts)
 		if err != nil {

@@ -131,11 +131,11 @@ func (r *RawPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 // connection per statement one after another, so under ~240 agent requests a minute the API holds
 // all sixteen and every other request waits seconds for one.
 //
-// It is 48 of one connection budget of 121 (ConnectionsPerProcess) that every pool of a process
+// It is 48 of one connection budget of 122 (ConnectionsPerProcess) that every pool of a process
 // shares, partitioned rather than grown: requests 48, background 6 (Background), live 4 (Live),
 // settlements 4 (Settlements), rooms 4, the rooms' appends 8 (RoomAppends), health 1, the five
 // listener connections (the listener pool's one dial is one of them redialling), leases
-// LeasePoolSize (32), outbox 2, compaction 2 (Compaction), the display tree fill 2 (TextTrees),
+// LeasePoolSize (33), outbox 2, compaction 2 (Compaction), the display tree fill 2 (TextTrees),
 // the event horizon 2 (Horizon) and the server process registry's own 1 (registryPoolSize). The
 // background loops and the live-update readers wait on pools of their own, so neither they nor
 // the requests can starve the other; the settlements pool is set aside for the document
@@ -395,7 +395,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // verify request to answer, beside a reconcile pass that holds its own for minutes), the
 // architecture import, the delivery reconcile, the edit-notice sweep, the
 // document settlement resumption (docs.Service.RunSettlementResumption), the repair of closed and
-// reopened issues' asks (api.RunIssueAskRepair), one per durable for its intake's take-over
+// reopened issues' asks (api.RunIssueAskRepair), the per-issue Legion facts (legionfacts.Lease, a
+// pass on each of its three feeds' wakes, one PassRetry after a pass that failed and one soon
+// after a pass whose safe horizon held an event back), one per durable for its intake's take-over
 // (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
 // intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
 // embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the display tree fill
@@ -422,15 +424,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
 // runs the fill's batches and reads on this pool, one statement or one batch's transaction at a
 // time, and the hold's renewal goroutine renews it beside them, so a renewal never waits behind a
-// batch: that is two more callers (textversions.ReserveLeases), thirty in all.
+// batch: that is two more callers (textversions.ReserveLeases), thirty-one in all.
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
-// one more and the merge window reconcile one more, and the default tier's 500 connections less
-// PostgreSQL's 3 reserved slots still admit four app pods holding a process's budget at once (484
-// of 497, ConnectionsPerProcess) and still refuse five (605), so none of them moves a replica
-// boundary. A deployment on another tier reads SHOW max_connections against its own roll, as
+// one more, the per-issue Legion facts one more and the merge window reconcile one more, and the
+// default tier's 500 connections less PostgreSQL's 3 reserved slots still admit four app pods
+// holding a process's budget at once (488 of 497, ConnectionsPerProcess) and still refuse five
+// (610), so none of them moves a replica boundary. A deployment on another tier reads SHOW max_connections against its own roll, as
 // SharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
@@ -444,7 +446,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const leaseCallerConnections = 30
+const leaseCallerConnections = 31
 
 // leaseSpareConnections is the lease pool's connections beyond its callers', for what holds one
 // without being a reserved caller's statement: pgxpool's own health check and lifetime expiry
@@ -598,7 +600,7 @@ const registryPoolSize = 1
 const listenerConnections = 5
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres, the
-// budget of 121 SharedPoolSize describes: every pool's size, the registry's own pool
+// budget of 122 SharedPoolSize describes: every pool's size, the registry's own pool
 // (processes.Register) and the event horizon's (Horizon) among them, and one connection per
 // listener it may hold at once, which the listener pool dials and hands off rather than holds (its
 // one dial in flight is one of those listeners redialling, so it is not counted twice).

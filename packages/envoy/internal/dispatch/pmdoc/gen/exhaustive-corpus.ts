@@ -29,8 +29,6 @@ const file = openSync(output, "w");
 let chunk: string[] = [];
 let id = 0;
 for (let length = 1; length <= max; length++) {
-  // digits counts in base alphabet.length, most significant first: each step is the next string
-  // of this length in the arguments' order.
   const digits = new Array<number>(length).fill(0);
   for (;;) {
     const text = digits.map((digit) => alphabet[digit]).join("");
