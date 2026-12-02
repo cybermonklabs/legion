@@ -58,12 +58,17 @@ import (
 // a pull request that is not open, an issue where no merge forward stands on line, the phases its
 // task walks (classify.MergeForwardStands: implementing or a phase after it), and a tree that
 // lingers (record.TreeLingers, where every role is suspended) are asked nothing.
-// Until D1 the fourth argument is the walk or its line, so a caller of the release before —
-// one in a slice above this one — still compiles and reads the line it always read.
+// Until W5 the fourth argument is the walk or its line, so callers of both shapes compile; any
+// other type panics.
 func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, walkOrLine any, pr *record.PullRequest, why record.ConflictWhy) error {
-	line, _ := walkOrLine.([]phase.Phase)
-	if w, ok := walkOrLine.(Walk); ok {
-		line = w.Line
+	var line []phase.Phase
+	switch v := walkOrLine.(type) {
+	case Walk:
+		line = v.Line
+	case []phase.Phase:
+		line = v
+	default:
+		panic(fmt.Sprintf("mergeForward: want Walk or []phase.Phase, got %T", walkOrLine))
 	}
 	at := record.StandsAt(issue)
 	if pr.State != record.PullRequestOpen || !classify.MergeForwardStands(issue, line) {
@@ -162,6 +167,12 @@ func owedMerge(pr *record.PullRequest, head string) *record.MergeForward {
 		return nil
 	}
 	return asked
+}
+
+// fixOwns says whether owner names fix of task in issue's generation: the fix that took a merge
+// forward (record.MergeForward.Fix) is of the task a completion reports on.
+func fixOwns(owner *record.MergeForwardFix, issue record.Issue, task string) bool {
+	return owner != nil && owner.Generation == issue.Generation && owner.Task == task
 }
 
 // mergeForwardOnEntry applies the merge policy of the phase the transition just entered.
@@ -817,34 +828,13 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // move, at the head it reviewed, and a landed merge forward asks it for no new review, so a
 // refusal would lose the report of that review for good.
 // It answers false where it does not refuse.
-// Until D1 mergedForwardRefusal takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func mergedForwardRefusal(issue record.Issue, rest ...any) (mergedForwardFence, bool) {
-	var role claim.Role
-	_ = role
-	var reported phase.Phase
-	_ = reported
-	var commit string
-	_ = commit
-	var pr *record.PullRequest
-	_ = pr
-	var task string
-	_ = task
-	_ = rest
-	if len(rest) == 5 {
-		task, _ = rest[0].(string)
-		role, _ = rest[1].(claim.Role)
-		reported, _ = rest[2].(phase.Phase)
-		commit, _ = rest[3].(string)
-		pr, _ = rest[4].(*record.PullRequest)
-	}
-	if len(rest) == 4 {
-		role, _ = rest[0].(claim.Role)
-		reported, _ = rest[1].(phase.Phase)
-		commit, _ = rest[2].(string)
-		pr, _ = rest[3].(*record.PullRequest)
-	}
+//
+// A merge forward a fix of task took as its own (record.MergeForward.Fix, fixOwns) makes no fence:
+// the fix pushed it with its one end push, and the steps beside the fix judged the head the fix
+// started at, which the fix's way reads (afterFix). The fence still stands for every merge no fix
+// took, among the earlier landings too, so a completion at a head such a merge replaced is
+// refused as before.
+func mergedForwardRefusal(issue record.Issue, task string, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
 	switch reported {
 	case phase.Planning, phase.Testing, phase.Reviewing, phase.Retro:
 	default:
@@ -856,15 +846,19 @@ func mergedForwardRefusal(issue record.Issue, rest ...any) (mergedForwardFence, 
 	asked := pr.MergeForward
 	fence := mergedForwardFence{Issue: issue.Key, Role: role, Reported: reported, Number: pr.Number, Head: pr.HeadSHA, Base: asked.Base}
 	if commit == "" {
-		fence.Landed = asked.Landed
-		if fence.Landed == "" && len(asked.Earlier) > 0 {
-			fence.Landed = asked.Earlier[len(asked.Earlier)-1].Landed
+		if asked.Landed != "" && !fixOwns(asked.Fix, issue, task) {
+			fence.Landed = asked.Landed
+		}
+		for i := len(asked.Earlier) - 1; fence.Landed == "" && i >= 0; i-- {
+			if !fixOwns(asked.Earlier[i].Fix, issue, task) {
+				fence.Landed = asked.Earlier[i].Landed
+			}
 		}
 		if fence.Landed == "" {
 			return mergedForwardFence{}, false
 		}
 	} else {
-		replaced, ok := mergedForwardOf(asked, commit)
+		replaced, ok := mergedForwardOf(asked, commit, func(owner *record.MergeForwardFix) bool { return fixOwns(owner, issue, task) })
 		if !ok {
 			return mergedForwardFence{}, false
 		}
@@ -932,23 +926,15 @@ func (f mergedForwardFence) Result() intake.Result {
 
 // mergedForwardOf is the merge forward of the record's stretch of work that replaced commit: the
 // ask the record holds, when it landed and commit is its head, or else the newest of the merge
-// forwards that landed before it (record.MergeForward.Earlier) whose head commit is. It answers
-// false where no merge forward the record keeps replaced commit.
-// Until D1 mergedForwardOf takes what it took before and the rest as a variadic, so a caller
-// of the release before — one in a slice above this one — still compiles and reads
-// what it read.
-func mergedForwardOf(asked *record.MergeForward, commit string, rest ...any) (record.LandedMergeForward, bool) {
-	var owned func(*record.MergeForwardFix) bool
-	_ = owned
-	_ = rest
-	if len(rest) == 1 {
-		owned, _ = rest[0].(func(*record.MergeForwardFix) bool)
-	}
-	if asked.Landed != "" && asked.Head == commit {
-		return record.LandedMergeForward{Head: asked.Head, Landed: asked.Landed}, true
+// forwards that landed before it (record.MergeForward.Earlier) whose head commit is, leaving out
+// each that a fix of the completion's task took as its own (owned). It answers false where no
+// other merge forward the record keeps replaced commit.
+func mergedForwardOf(asked *record.MergeForward, commit string, owned func(*record.MergeForwardFix) bool) (record.LandedMergeForward, bool) {
+	if asked.Landed != "" && asked.Head == commit && !owned(asked.Fix) {
+		return record.LandedMergeForward{Head: asked.Head, Landed: asked.Landed, Fix: asked.Fix}, true
 	}
 	for i := len(asked.Earlier) - 1; i >= 0; i-- {
-		if asked.Earlier[i].Head == commit {
+		if asked.Earlier[i].Head == commit && !owned(asked.Earlier[i].Fix) {
 			return asked.Earlier[i], true
 		}
 	}
