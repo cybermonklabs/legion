@@ -319,27 +319,32 @@ func TestTheLastLooksPendingIsOnlyForAnIssueWithNoneOfThoseRequirements(t *testi
 	}
 }
 
-// A defect a look finds is routed as the tester's prompt routes it (prompts/go/tester.md) and as
-// skill://legion-worker/references/findings.md says: a defect goes to the controller
-// of the project its repository maps to, and to the tester's own project's controller only where
-// Dispatch maps the repository to none, and an ask covers a defect that needs a person's decision,
-// a deploy window or work much larger than the tester's own, and any other finding that needs a
-// person's authority, taste or risk appetite. The task is the text in front of the tester at every
-// look, so a task that sent every such defect to the tester's own controller, or that kept the ask
-// for a decision alone, would overrule the prompt it comes with.
+// A defect with a clear fix goes to the controller of the project its repository maps to.
+// If Dispatch maps it to none, it goes to the tester's own controller. The task describes
+// the effect an upgrade can have on live work and leaves routine deploy timing and order to
+// the roles doing the work. A dispatch ask is only for a decision a person must make.
+// Check both the ordinary and the last look, since each gives the tester its instructions.
 func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	t.Parallel()
 	for _, last := range []bool{false, true} {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
-			"a defect that needs a person's decision, a deploy window or work much larger than your own, and any other finding that needs a person's authority, taste or risk appetite, is a dispatch ask",
-			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
+			"a defect with a clear fix goes to the controller of the project that repository maps to, or to your own project's controller",
+			"An upgrade of Legion or another tool can restart or replace a daemon, running sessions or pods.",
+			"Plan routine deploy timing and apply order around the work the deploy affects.",
+			"Use a dispatch ask only for a decision a person must make.",
+			"Examples include approving a high-impact deploy, taking on much larger work, or accepting a risk only they can judge.",
 		} {
 			if !strings.Contains(task, want) {
 				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)
 			}
 		}
-		for _, retired := range []string{"the controller's role token from your Legion addressing line", "only a defect that needs a decision"} {
+		for _, retired := range []string{
+			"the controller's role token from your Legion addressing line",
+			"only a defect that needs a decision",
+			"a deploy window or work much larger than your own",
+			"It takes no ask.",
+		} {
 			if strings.Contains(task, retired) {
 				t.Errorf("the check task (last %t) still says %q", last, retired)
 			}

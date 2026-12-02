@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The role prompts and the production check's task say that an upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask. A defect that needs the deploy window of any other change still goes to a person as an ask.
+  The role prompts and production-check task say to plan routine deploy timing and apply order around the work a deploy affects. An upgrade can restart or replace the daemon, sessions or pods. Ask a person only for a decision they must make.
 time: 2026-11-29T11:51:07Z
 custom:
     Issue: INFRA-6594

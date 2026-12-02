@@ -703,13 +703,14 @@ head as `expectedHeadOid`, and watches the pull request until GitHub merges it o
 the queue. Merging at a named head is how bors and Prow's Tide merge only what they tested: a push
 that lands under the merger is refused instead of merged unseen.
 
-The merge carries a message the merger writes itself,
-`--subject '<pull request title> (#<n>)' --body ''`. GitHub's own default
-(`squash_merge_commit_message` of `COMMIT_MESSAGES`) joins every commit message of the branch into
-the squash commit, which would put the tree's Dispatch keys and its `Omp-Session:` and
-`Legion-Role:` trailers on your default branch. `enqueuePullRequest` can carry no message, so on a
-merge-queue base whose repository setting still joins them the merger enqueues nothing and tells
-the architect: only a person can change that setting, to `PR_BODY` or `BLANK`.
+For a direct merge, the merger writes `--subject '<pull request title> (#<n>)' --body ''`.
+`enqueuePullRequest` takes no message. On a merge-queue base, GitHub writes the squash message using the repository's `squash_merge_commit_message` setting:
+
+- `COMMIT_MESSAGES`, GitHub's default, joins the branch's commit messages. The tree's `Dispatch:`, `Omp-Session:` and `Legion-Role:` trailers can reach the base.
+- `PR_BODY` takes the pull request body. The merger puts `Dispatch:` in that body before enqueueing if the line is missing.
+- `BLANK` uses the configured title and omits the pull request body, including its `Dispatch:` line.
+
+The merger enqueues at the head it read under all three settings. Its completion summary includes the merge commit SHA, so the issue and merge remain associated even without a trailer.
 
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
