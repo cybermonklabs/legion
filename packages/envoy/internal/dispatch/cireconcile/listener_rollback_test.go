@@ -269,7 +269,6 @@ func TestAProcessThatClearedBesideTheOlderListenerClearsAgainAfterItsPassesBesid
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	advance := h.clockAt(time.Now())
-	const unstampLine = "ci reconcile reads every open head again: it runs beside a listener that marks no record"
 	h.pass()
 	if cleared := len(h.lines(unstampLine)); cleared != 1 {
 		t.Fatalf("P's first pass beside a listener that writes no mark cleared the stamps %d times, want once", cleared)

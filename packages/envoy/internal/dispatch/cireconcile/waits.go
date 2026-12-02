@@ -38,8 +38,8 @@ import "time"
 //     reached such a head only in its next round. As it begins beside the older listener while a
 //     clear is owed, the pass leaves every open head unread again (unstampOpenHeads), so the round
 //     reaches the heads stamped beside a listener that marks records too. That round is bound by
-//     each pass's own bound and by RequestPace, about what the
-//     listing pass spent: some 200 heads a pass, so some 2,700 open heads in about 70 minutes.
+//     each pass's own bound and by RequestPace, about what the listing pass spent: some 200 heads a
+//     pass, so some 2,700 open heads in about 70 minutes.
 //
 // Beside a listener that marks records, a head is stamped once a read, or the pass's look before
 // one, finds its record carrying it: a webhook marked it, and it holds a check run, finished or

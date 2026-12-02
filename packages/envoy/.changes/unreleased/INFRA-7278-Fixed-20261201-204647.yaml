@@ -29,8 +29,8 @@ body: |-
   writes a mark makes the next pass make the older listener's round. A pass whose read of the
   marks fails goes on with what the reads before it found; an hour of failed reads by a process
   that tried one in every period leaves the marking listener's mode an hour after the newest mark
-  it read, and clears. A process none of whose reads has succeeded, and one that did not serve
-  the hour before its failed read, reads every unread head in turn and clears no stamp.
+  it read, and clears. A process none of whose reads has succeeded, and one that served no period
+  of the last hour before its failed read, reads every unread head in turn and clears no stamp.
   A GitHub Actions suite that completed `action_required` with no pull request listed, a fork's
   workflow run waiting for a person to approve it, is now written with the status `waiting`, its
   conclusion and `no_pull_request` kept. A listener of the release before keeps a suite's status

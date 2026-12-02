@@ -395,8 +395,8 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 // its last read that succeeded began less than MarkWindow ago, or where it has tried a read of the
 // marks in every period since that read and every one of those reads failed (marksUnbroken), an
 // hour of failed reads that leaves the marking listener's mode and clears; and false otherwise, for
-// a process none of whose reads has succeeded and one that did not serve the last MarkWindow, which
-// clears no stamp.
+// a process none of whose reads has succeeded and one that served no period of the last MarkWindow,
+// which clears no stamp.
 func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bool {
 	now := r.clock()
 	unbroken := r.marksUnbroken && r.followsLastRead(now)
