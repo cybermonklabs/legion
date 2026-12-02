@@ -52,7 +52,7 @@ func TestAFlushStoresTheRoomsHeldUpdateOnceWithItsCredit(t *testing.T) {
 			return err
 		}
 		var err error
-		if state, point, _, err = service.readPoint(artifactID, live, nil); err != nil {
+		if state, point, _, err = service.readPoint(artifactID, live); err != nil {
 			return err
 		}
 		ledger := ledgerFrom(ctx)
@@ -109,7 +109,7 @@ func TestAReadPointOfARecoveringReplicaIsExact(t *testing.T) {
 	stopped := replica.seq
 	replica.mu.Unlock()
 
-	state, point, _, err := service.readPoint(artifactID, live, nil)
+	state, point, _, err := service.readPoint(artifactID, live)
 	if err != nil {
 		t.Fatalf("read the recovering room: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestAReadPointOfARecoveringReplicaIsExact(t *testing.T) {
 	}
 
 	releaseBob := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
-	state, point, _, err = service.readPoint(artifactID, live, nil)
+	state, point, _, err = service.readPoint(artifactID, live)
 	if err != nil {
 		t.Fatalf("read the room past Bob's commit: %v", err)
 	}

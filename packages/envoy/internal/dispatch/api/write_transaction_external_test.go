@@ -14,6 +14,7 @@ import (
 var transactionExternalExceptions = map[guardSite]string{}
 
 func TestNoCallLeavesPostgresInsideAWriteTransaction(t *testing.T) {
+	t.Parallel()
 	s := newWriteGuardGraph(t)
 	var checked []*lockFunction
 	for _, fn := range s.functions {
@@ -25,6 +26,7 @@ func TestNoCallLeavesPostgresInsideAWriteTransaction(t *testing.T) {
 }
 
 func TestTheExternalCallCheckSeesWhatItGuards(t *testing.T) {
+	t.Parallel()
 	s := newWriteGuardGraph(t)
 	got := s.externalInTransaction(s.fixtureFunctions(), nil)
 	assertGuardFinds(t, got,

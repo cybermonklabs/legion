@@ -217,6 +217,7 @@ type lockGraph struct {
 	root         string
 	packages     map[string]*types.Package
 	testPackages map[string]bool
+	serverDeps   []string
 	info         *types.Info
 	// constants is the module's string constants (stringConstants), which a statement's SQL is
 	// read through.
@@ -233,8 +234,10 @@ type lockGraph struct {
 	stored map[*types.Var][]*lockFunction
 	// concrete are this module's named types that are not interfaces, the candidates for an
 	// interface method call.
-	concrete        []types.Type
-	implementations map[interfaceDispatch][]*lockFunction
+	concrete []types.Type
+	// Parallel guards share the graph and may resolve new interface calls.
+	implementationsMu sync.Mutex
+	implementations   map[interfaceDispatch][]*lockFunction
 }
 
 type interfaceDispatch struct {
@@ -296,9 +299,8 @@ func (m *moduleImporter) Import(path string) (*types.Package, error) {
 	return pkg, nil
 }
 
-// sharedCopyLockGraph is the graph the guard's tests read, built once per test binary: building it
-// runs go list and type-checks the Dispatch server. A failed build's error is kept and reported by
-// each test that asks for the graph.
+// sharedCopyLockGraph is built once per test binary: it runs go list and type-checks Dispatch's
+// packages, including test support and the guard fixtures. Each test reports any build error.
 var sharedCopyLockGraph = sync.OnceValues(buildCopyLockGraph)
 
 func copyLockGraph(t *testing.T) *lockGraph {
@@ -418,6 +420,7 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 	graph := &lockGraph{
 		root:            root,
 		packages:        modules.checked,
+		serverDeps:      modules.listed[guardModule+"cmd/dispatch"].Deps,
 		testPackages:    map[string]bool{},
 		info:            modules.info,
 		sources:         modules.sources,
@@ -432,7 +435,7 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 		// A test support package is a source root too, but its doubles cannot implement an
 		// interface in the running server. Keep its files and omit it from dispatch targets.
 		if slices.Contains(modules.listed[pkg.Path()].Deps, "testing") &&
-			!slices.Contains(modules.listed["github.com/sjawhar/envoy/cmd/dispatch"].Deps, pkg.Path()) {
+			!slices.Contains(graph.serverDeps, pkg.Path()) {
 			graph.testPackages[pkg.Path()] = true
 			continue
 		}
@@ -646,6 +649,8 @@ func (g *lockGraph) funcTargetsAt(fn *types.Func, receiver types.Type) []*lockFu
 		return nil
 	}
 	key := interfaceDispatch{fn, receiver}
+	g.implementationsMu.Lock()
+	defer g.implementationsMu.Unlock()
 	if implementations, ok := g.implementations[key]; ok {
 		return implementations
 	}

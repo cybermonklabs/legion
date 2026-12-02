@@ -480,7 +480,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 			return nil, errForkReleased
 		}
 		var err error
-		if fork, _, _, err = s.forkPoint(write.artifactID, live, write.clientID, &write.point, write.attempt); err != nil {
+		if fork, _, _, err = s.forkPoint(write.artifactID, live, write.clientID, &write.point); err != nil {
 			return nil, err
 		}
 	}
@@ -615,7 +615,7 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 // replica outlives the read.
 func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
-	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil, write.attempt)
+	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -968,7 +968,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	write.releaseFork()
 	if !s.roomHeld(write.artifactID) {
 		if len(write.updates) > 0 {
-			s.scheduleSettleForAttempt(write.artifactID, write.attempt)
+			s.scheduleSettle(write.artifactID)
 		}
 		s.recordPublishedLoss(write)
 		return
@@ -1075,7 +1075,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	state.liveWriter = nil
 	if state.settleDeferred {
 		state.settleDeferred = false
-		s.scheduleSettleLocked(write.artifactID, state, write.attempt)
+		s.scheduleSettleLocked(write.artifactID, state)
 	}
 	s.unlockState(write.artifactID, state)
 	close(write.done)

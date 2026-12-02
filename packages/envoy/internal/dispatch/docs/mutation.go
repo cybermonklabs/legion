@@ -2439,7 +2439,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 				fromStore = true
 				return
 			}
-			read, point, _, readErr = s.readPoint(room, live, store.AttemptFrom(ctx))
+			read, point, _, readErr = s.readPoint(room, live)
 		})
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr

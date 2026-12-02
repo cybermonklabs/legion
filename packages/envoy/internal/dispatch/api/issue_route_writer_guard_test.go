@@ -276,26 +276,24 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 const serverImportsNone = "and which no request reaches: no package of the server imports it"
 
 // TestNoServerPackageImportsTheFixtureWriters checks the one writer exempted in
-// statusLabelsOrParentWriters because no server package imports it. No function of the server's
-// call graph (copyLockGraph, every package of the module that `go list -deps ./cmd/dispatch`
-// lists, read from its source) is declared in the directory of that writer's file. A server
-// package that imported it would let a request reach writes R26 never judges.
+// statusLabelsOrParentWriters because no server package imports it. Read only the dependencies
+// of ./cmd/dispatch from go list without -test; the shared graph also loads fixture packages as
+// roots for other guards. A server import would expose writes R26 never judges.
 func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 	t.Parallel()
 	graph := copyLockGraph(t)
+	if !slices.Contains(graph.serverDeps, guardDispatch+"api") {
+		t.Fatal("the listed dependencies of ./cmd/dispatch omit the Dispatch API")
+	}
 	exempt := 0
 	for _, writer := range statusLabelsOrParentWriters {
 		if !strings.HasSuffix(writer.reason, serverImportsNone) {
 			continue
 		}
 		exempt++
-		dir := filepath.Join(graph.root, filepath.FromSlash(filepath.Dir(writer.path))) + string(filepath.Separator)
-		for _, fn := range graph.functions {
-			if strings.HasPrefix(fn.source.path, dir) {
-				t.Errorf("the server's call graph holds %s, declared in %s's package, which statusLabelsOrParentWriters exempts as imported by no package of the server",
-					fn.name, writer.path)
-				break
-			}
+		pkg := guardModule + filepath.ToSlash(filepath.Dir(writer.path))
+		if slices.Contains(graph.serverDeps, pkg) {
+			t.Errorf("the server imports %s, which statusLabelsOrParentWriters exempts as a fixture writer (%s)", pkg, writer.path)
 		}
 	}
 	if exempt != 1 {

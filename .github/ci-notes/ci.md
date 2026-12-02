@@ -3757,7 +3757,9 @@ and the pins' call adds about a quarter more cold time
 (.github/workflows/ci-job-text-checks.yaml's header).
 
 The Dispatch write guards share one typed call graph, which loads all of `internal/dispatch`, `cmd/dispatch`, and the guard fixtures explicitly.
-Their tests reject raw request transactions and calls outside Postgres while a write transaction is open, and require a reason for each repeatable effect and a launch record or join for each hand-off.
+Their tests reject raw request transactions and calls outside Postgres while a write transaction is open.
+They require a reason for each repeatable effect and a launch record or join for each hand-off, except for named document-room maintenance and recovery that the attempt runner waits for.
+The fixture-import guard uses only the non-test dependencies of `cmd/dispatch`, not every package the shared graph loads.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

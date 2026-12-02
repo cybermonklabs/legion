@@ -77,10 +77,12 @@ type writeGuardGraph struct {
 	calls           map[*lockFunction][]*ast.CallExpr
 	values          map[*types.Var][]ast.Expr
 	incoming        map[*types.Var][]guardArgument
-	flows           map[*lockFunction]*cfg.CFG
 	batches         map[*types.Var][]*ast.CallExpr
 	queuedCallbacks map[*ast.CallExpr][]ast.Expr
 	returns         map[*lockFunction][]ast.Expr
+	// Parallel guards share control-flow graphs built on demand.
+	flowsMu sync.Mutex
+	flows   map[*lockFunction]*cfg.CFG
 }
 
 var sharedWriteGuardGraph = sync.OnceValues(buildWriteGuardGraph)
@@ -415,6 +417,8 @@ func (s *writeGuardGraph) batchQueries(expr ast.Expr, seen map[*types.Var]bool) 
 }
 
 func (s *writeGuardGraph) flow(fn *lockFunction) *cfg.CFG {
+	s.flowsMu.Lock()
+	defer s.flowsMu.Unlock()
 	if flow := s.flows[fn]; flow != nil {
 		return flow
 	}

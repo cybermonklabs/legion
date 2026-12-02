@@ -358,13 +358,13 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		return a.service.appendFailed(ctx, room, class.instance, err)
 	}
 	if flush.storedContentChange() {
-		a.service.scheduleSettleAfterAppend(room, store.AttemptFrom(ctx))
+		a.service.scheduleSettleAfterAppend(room)
 	}
 	if class.cursor.takeReplaced() {
 		a.service.closeRoomOnReplacedHistory(room, class.instance)
 	}
 	if slices.Contains(flush.cut, class) {
-		a.service.refuseClosedIssueAppend(room, class.instance, store.AttemptFrom(ctx))
+		a.service.refuseClosedIssueAppend(room, class.instance)
 	}
 	return nil
 }
@@ -374,7 +374,7 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 // other error fails the room and is returned.
 func (s *Service) appendFailed(ctx context.Context, room string, instance *roomInstance, err error) error {
 	if errors.Is(err, ErrIssueClosed) {
-		s.refuseClosedIssueAppend(room, instance, store.AttemptFrom(ctx))
+		s.refuseClosedIssueAppend(room, instance)
 		return nil
 	}
 	s.failRoomForAttempt(room, err, store.AttemptFrom(ctx))
@@ -750,7 +750,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.unsettled = false
 	}
 	if state.failed == nil && owed && !state.settleWarming {
-		s.scheduleSettleLocked(room, state, nil)
+		s.scheduleSettleLocked(room, state)
 	}
 	s.unlockState(room, state)
 	// The log is opened before the observer is registered and before ygo hands the room to anyone

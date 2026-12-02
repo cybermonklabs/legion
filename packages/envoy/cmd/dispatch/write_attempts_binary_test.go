@@ -39,9 +39,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 	t.Run("a_edit_before_first_write", func(t *testing.T) {
 		_, artifact := issue(t, "Edit refused before the first write")
 		path := "/api/v1/artifacts/" + artifact + "/edits"
-		// Clear the seed's pending settlement timer. A write that takes over an armed
-		// timer rearms it on exit even if the edit fails, which prevents a retry.
-		process.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
 		before := readAttemptDocument(t, database, artifact)
 		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "before_first_write")
 		const key = "first-write-edit"

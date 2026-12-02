@@ -12,7 +12,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A room's updates are stored in the order the room committed them. The room's update
@@ -73,13 +72,13 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 // the replica then encodes; a document whose load listed no replica has its state taken under
 // the document's own lock instead (atPoint). The updates the drain classified arm the
 // room's settlement, as their update observers would have.
-func (s *Service) readPoint(room string, live *crdt.Doc, attempt *store.Attempt) ([]byte, roomPoint, replicaRead, error) {
+func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, replicaRead, error) {
 	var encoded []byte
 	copied, point, read, settles, err := s.atPoint(room, live, func(_ roomPoint, doc *crdt.Doc) {
 		encoded = crdt.EncodeStateAsUpdateV1(doc, nil)
 	})
 	if settles {
-		s.scheduleSettleForAttempt(room, attempt)
+		s.scheduleSettle(room)
 	}
 	if err != nil {
 		return nil, roomPoint{}, replicaRead{}, err
@@ -114,7 +113,7 @@ func (s *Service) readPoint(room string, live *crdt.Doc, attempt *store.Attempt)
 // drains the room to another point clones nothing and answers errForkReleased, so the replica's
 // lock is held for no clone its caller throws away. The caller holds no state lock and is not
 // inside a Yjs transaction on live.
-func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint, attempt *store.Attempt) (*crdt.Doc, roomPoint, replicaRead, error) {
+func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint) (*crdt.Doc, roomPoint, replicaRead, error) {
 	var fork *crdt.Doc
 	copied, point, read, settles, err := s.atPoint(room, live, func(point roomPoint, doc *crdt.Doc) {
 		if at == nil || *at == point {
@@ -122,7 +121,7 @@ func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, a
 		}
 	})
 	if settles {
-		s.scheduleSettleForAttempt(room, attempt)
+		s.scheduleSettle(room)
 	}
 	switch {
 	case err != nil:
@@ -189,7 +188,7 @@ func stateTree(state []byte) (*pmdoc.Node, error) {
 // the room has moved pays for the copy only then. A point of another room instance, or of none,
 // is one the room has moved past, and so is any point of a room whose load listed no replica,
 // which cannot say. The caller holds no state lock and is not inside a Yjs transaction on live.
-func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint, attempt *store.Attempt) bool {
+func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) bool {
 	if point.cursor == nil || point.cursor != s.cursorOf(live) {
 		return true
 	}
@@ -199,7 +198,7 @@ func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint, a
 	}
 	seq, settles := replica.drainedSeq(room)
 	if settles {
-		s.scheduleSettleForAttempt(room, attempt)
+		s.scheduleSettle(room)
 	}
 	return seq != point.seq
 }

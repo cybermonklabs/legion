@@ -107,7 +107,7 @@ func writeUpdate(t *testing.T, fork *crdt.Doc, write func(*crdt.Transaction)) []
 // It returns how many writes it made on each fork, which the test that drives it reports.
 func compareForkReads(t *testing.T, at corpusRoom) int {
 	t.Helper()
-	state, point, read, err := at.service.readPoint(at.room, at.live, nil)
+	state, point, read, err := at.service.readPoint(at.room, at.live)
 	if err != nil {
 		t.Fatalf("%s: read the room's point: %v", at.stage, err)
 	}
@@ -115,7 +115,7 @@ func compareForkReads(t *testing.T, at corpusRoom) int {
 	if err != nil {
 		t.Fatalf("%s: decode the read point's state: %v", at.stage, err)
 	}
-	got, gotPoint, gotRead, err := at.service.forkPoint(at.room, at.live, forkWriteClient, nil, nil)
+	got, gotPoint, gotRead, err := at.service.forkPoint(at.room, at.live, forkWriteClient, nil)
 	if err != nil {
 		t.Fatalf("%s: fork the room: %v", at.stage, err)
 	}
@@ -221,7 +221,7 @@ func TestAClonedForkAndItsReplicaAreIndependent(t *testing.T) {
 		t.Fatal("the replica holds no state after the room's commit, so the fork below is no clone of it")
 	}
 
-	fork, _, _, err := service.forkPoint("room", live, forkWriteClient, nil, nil)
+	fork, _, _, err := service.forkPoint("room", live, forkWriteClient, nil)
 	if err != nil {
 		t.Fatalf("fork the room: %v", err)
 	}

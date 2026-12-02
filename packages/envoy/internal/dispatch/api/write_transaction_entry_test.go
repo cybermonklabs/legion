@@ -33,6 +33,7 @@ var rawWriteExceptions = map[guardSite]string{
 }
 
 func TestEveryWriteTransactionComesFromTheType(t *testing.T) {
+	t.Parallel()
 	s := newWriteGuardGraph(t)
 	reached := s.writeRouteReach(writeRouteRoots(t, s))
 	var checked []*lockFunction
@@ -45,6 +46,7 @@ func TestEveryWriteTransactionComesFromTheType(t *testing.T) {
 }
 
 func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
+	t.Parallel()
 	s := newWriteGuardGraph(t)
 	reached := s.writeRouteReach([]*lockFunction{s.named["writeguards.RawHandler"], s.named["writeguards.InterfaceHandler"]})
 	got := s.oneWayIn(s.fixtureFunctions(), reached, map[guardSite]string{

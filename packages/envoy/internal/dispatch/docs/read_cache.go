@@ -411,8 +411,6 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		return read, nil, nil
 	}
 	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row
-	// A canceled caller can leave the shared fold running for other readers.
-	store.AttemptFrom(ctx).RecordLaunch("cold document fold")
 	flight := s.reads.flights.DoChan(key, func() (any, error) {
 		fold, err := s.foldDocument(ctx, artifactID)
 		if err != nil {
