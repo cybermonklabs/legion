@@ -64,12 +64,12 @@ function liveOnTheLine(key: string): (write: Write) => boolean {
 }
 
 /** Which issues the list draws where a move of this board still not done put them: those with a
- *  board move out (`boardMovesOf`'s `moving`) - its PATCH or its place, or its dry run or its
- *  question - whose list entry keeps the rank and the status the issue stood at until that move's
- *  answer comes (`withAnsweredRank`). Sorting one by that rank would draw the reader's drop
- *  undone, so `inRankOrder` leaves it where it is drawn. Any other write of an issue - a priority
- *  pick, a field, a status written on the issue page - draws it nowhere it does not stand, so the
- *  issue is drawn in Dispatch's order. */
+ *  board move out (`boardMovesOf`'s `moving`) - its PATCH or its place, its chosen change after
+ *  its question closed, or its dry run or its question - whose list entry keeps the rank the
+ *  issue stood at until that move's answer comes (`withAnsweredRank`). Sorting one by that rank
+ *  would draw the reader's drop undone, so `inRankOrder` leaves it where it is drawn. Any other
+ *  write of an issue - a priority pick, a field, a status written on the issue page - draws it
+ *  nowhere it does not stand, so the issue is drawn in Dispatch's order. */
 function heldByMoves(queryClient: QueryClient): (issue: IssueSummary) => boolean {
   const moves = boardMovesOf(queryClient);
   return (issue) => moves.moving(issue.key);
@@ -88,6 +88,22 @@ interface ScopeTurn {
 export interface BoardMoveVariables {
   readonly input: UpdateIssueInput;
   readonly key: string;
+}
+
+/** A plain move's PATCH as the board's scope holds it until its turn (`patch`): the move, and the
+ *  login of the person who pressed it, read at that press (`commit`). */
+interface ScopedMoveVariables extends BoardMoveVariables {
+  readonly login: string | undefined;
+}
+
+/** The refusal of a turn of the board's scope that came while another person than the one who
+ *  pressed its move is signed in (`patch`): nothing of the move went out, and nothing of it is
+ *  said or drawn under the other person's login (`place`). */
+class PressedByAnother extends Error {
+  constructor() {
+    super("The person who made this move is no longer the one signed in.");
+    this.name = "PressedByAnother";
+  }
 }
 
 /** One PATCH of a move, made by a keyed write of the board's. */
@@ -297,7 +313,17 @@ export function useBoardMoves(
     request: ({ input, key }: BoardMoveVariables) => issuePatchRequest(key, input),
     mutationKey: boardMoveMutationKey(project),
   };
-  const patch = useKeyedWrite({ ...write, scope: { id: `board:${project}` } });
+  // A plain move's PATCH waits in the board's scope for its turn, and its request is built only
+  // then: it is refused, with nothing sent and nothing kept, where the person who pressed the
+  // move is no longer the one signed in, as every turn of that scope is (`check`).
+  const patch = useKeyedWrite({
+    ...write,
+    request: ({ input, key, login }: ScopedMoveVariables) => {
+      if (signedInLogin(queryClient) !== login) throw new PressedByAnother();
+      return issuePatchRequest(key, input);
+    },
+    scope: { id: `board:${project}` },
+  });
   // The same write, for a move made inside a check that holds the board's scope already: one of
   // its own in that scope would wait for the check that waits for it. It carries the status a
   // move writes where its press read no standing to hold a place to, which goes alone
@@ -325,8 +351,8 @@ export function useBoardMoves(
   // question and the writes that follow, or a chosen change's late place (`placeOnceChanged`).
   // It carries the board's move key, so a read of the list that starts meanwhile waits for it,
   // as it waits for a PATCH. A turn runs only while the person who pressed its move is the one
-  // signed in: where that person's session lapsed and someone else signed in in this tab before
-  // the turn came, it runs nothing. Every write of the person who pressed it was dropped at that
+  // signed in, as a plain move's PATCH does (`patch`): where that person's session lapsed and
+  // someone else signed in in this tab before the turn came, it runs nothing. Every write of the person who pressed it was dropped at that
   // sign-in (`Writes`), so the move is not kept, and nothing of it - no dry run, no status, no
   // place, no word of it - goes out or shows under the other person's login.
   const check = useMutation({
@@ -376,10 +402,11 @@ export function useBoardMoves(
       },
     [placeInTurn, placedMove]
   );
-  /** The ending of a place that could plan nothing (`why`): the board's list was gone, taken out
-   *  by the end of the person's session while the place waited its turn (`app.tsx`'s
-   *  `removeQueries`) or not read at a late place's landing (`unlisted`), or both cards its drop
-   *  fell between had left the cell (`unanchored`, `insertionIndexAt`). It still goes, as a place
+  /** The ending of a place that could plan nothing (`why`): the card was no longer in the board's
+   *  list (`gone`, `planDrop`), the board's list was gone, taken out by the end of the person's
+   *  session while the place waited its turn (`app.tsx`'s `removeQueries`) or not read at a late
+   *  place's landing (`unlisted`), or both cards its drop fell between had left the cell
+   *  (`unanchored`, `insertionIndexAt`). It still goes, as a place
    *  of its own that is refused before anything goes out (`unplanned`, `placeAttempt`), so the
    *  board says it was not kept while it is drawn and the shell's Pending changes says it once the
    *  board has gone, with Discard and no Retry, since it records no standing (`at` is `null`,
@@ -419,20 +446,19 @@ export function useBoardMoves(
         await placeUnplanned(key, "unlisted");
         return { landed: false };
       }
-      const outcome = plan(previous);
-      switch (outcome.kind) {
+      const moved = plan(previous);
+      switch (moved.kind) {
         case "write":
           break;
         case "placed":
         case "yielded":
           return { landed: false };
         case "notKept":
-          await placeUnplanned(key, outcome.why);
+          await placeUnplanned(key, moved.why);
           return { landed: false };
         default:
-          return outcome satisfies never;
+          return moved satisfies never;
       }
-      const moved = outcome;
       // Not awaited: the cancel takes effect synchronously, and the write must land in this
       // tick so a second move computes from it. The refetch after it restores what it drops.
       void queryClient.cancelQueries({ queryKey, exact: true });
@@ -451,6 +477,10 @@ export function useBoardMoves(
         }
         return { landed: true };
       } catch (cause) {
+        // A move whose turn came under another person's login sent nothing (`patch`): the list
+        // it would put back is the one the person who pressed it read, so it is left to the read
+        // that follows, and nothing of the move is said.
+        if (cause instanceof PressedByAnother) return { landed: false };
         const landedStatus =
           cause instanceof PlaceNotKept && cause.why === "outstanding"
             ? (moved.input.status ?? undefined)
@@ -577,8 +607,15 @@ export function useBoardMoves(
         const held = new QueryObserver(queryClient, { ...listQuery, enabled: false }).subscribe(
           () => {}
         );
+        // The move is not done while its chosen change is out, after the question closed: the
+        // card is drawn where the reader dropped it, which its list entry does not hold, so
+        // another card's landing leaves it there (`heldByMoves`). At the landing it is done until
+        // the place's own turn: that draw puts the card where Dispatch holds it.
+        const moves = boardMovesOf(queryClient);
+        const waiting = moves.isNewest(key, plan) ? moves.begin(key, plan).end : () => {};
         void end.landing
           .then(async (landing) => {
+            waiting();
             if (landing.kind === "refused") {
               setError(landing.reason);
               return;
@@ -598,15 +635,15 @@ export function useBoardMoves(
             // draw the card as it stood before, so it is given up, and the lists are read again
             // once a move of the card is placed - this one at its turn, or a newer one.
             void queryClient.cancelQueries({ queryKey, exact: true });
-            const writing = heldByMoves(queryClient);
+            const moving = heldByMoves(queryClient);
             queryClient.setQueryData<IssueSummary[]>(queryKey, (issues) =>
               issues === undefined
                 ? issues
                 : withCardStatus(
-                    [...withStatusChange(issues, key, landing.answer, writing)],
+                    [...withStatusChange(issues, key, landing.answer, moving)],
                     key,
                     status,
-                    writing
+                    moving
                   )
             );
             // That draw moves the card to the column of its new status, which remounts it, so
@@ -619,11 +656,20 @@ export function useBoardMoves(
               login,
               run: async () => {
                 if (!newest()) return;
-                await placeAfterChange(key, plan, landing.answer, send, onPlaced);
+                // Its place is out until it is answered, drawn where the reader dropped the card.
+                const turn = boardMovesOf(queryClient).begin(key, plan);
+                try {
+                  await placeAfterChange(key, plan, landing.answer, send, onPlaced);
+                } finally {
+                  turn.end();
+                }
               },
             });
           })
-          .finally(held);
+          .finally(() => {
+            waiting();
+            held();
+          });
       }
     },
     [inScope, labels, placeAfterChange, placeUnplanned, project, queryClient, queryKey, sendPlace]
@@ -704,21 +750,21 @@ export function useBoardMoves(
       // made at the press finds the cards its drop fell between in this very list.
       const card = previous?.find((issue) => issue.key === key);
       // Who pressed the move: each turn of it in the board's scope runs only while they are the
-      // one signed in (`check`).
+      // one signed in (`check`, `patch`).
       const login = signedInLogin(queryClient);
-      const outcome = previous === undefined || card === undefined ? undefined : plan(previous);
-      if (outcome?.kind !== "write" || card === undefined) {
+      const moved = previous === undefined || card === undefined ? undefined : plan(previous);
+      if (moved?.kind !== "write" || card === undefined) {
         onPlaced?.();
         return;
       }
-      const moved = outcome;
+      const sendPatch: MoveWrite = (variables) => patchMove({ ...variables, login });
       setError(undefined);
       const { earlier, end } = boardMovesOf(queryClient).begin(key, plan);
       try {
         // The status the move writes, where it moves the card to another column.
         const status = moved.input.status ?? undefined;
         if (status === undefined) {
-          const { landed } = await place(key, () => moved, patchMove, onPlaced);
+          const { landed } = await place(key, () => moved, sendPatch, onPlaced);
           await refetch(landed);
           return;
         }
@@ -730,7 +776,7 @@ export function useBoardMoves(
           await inScope({ login, run: () => checked(key, status, plan, at, login, onPlaced) });
           return;
         }
-        const { landed, refusal } = await place(key, () => moved, patchMove, onPlaced);
+        const { landed, refusal } = await place(key, () => moved, sendPatch, onPlaced);
         if (!isParentStatusConflict(refusal)) {
           await refetch(landed);
           return;
@@ -759,8 +805,8 @@ export function useBoardMoves(
    *  reader never dropped at. A plan that finds no card - it has left the board's list, as when
    *  its label is taken off a labelled board - is not kept (`gone`), and so is one whose drop has
    *  both its cards gone from the cell (`unanchored`). A card that stands already where the drop
-   *  puts it is placed, and writes nothing. A board with lanes names the drop's `lane`; one
-   *  without names none. */
+   *  puts it is placed, and writes nothing, and so is a lane move that cannot place it
+   *  (`moveIssueToLane`). A board with lanes names the drop's `lane`; one without names none. */
   const planDrop = useCallback(
     (
       key: string,

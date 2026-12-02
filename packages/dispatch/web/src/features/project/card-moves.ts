@@ -5,8 +5,8 @@ import type { UnplannedWhy } from "./board-place";
 
 /** What a move's plan answers of the list it reads, which is one of four kinds and no other:
  *  - `write`: the list with the card placed, and the change the PATCH sends;
- *  - `placed`: the card stands already where the move puts it, as Dispatch holds it, so nothing
- *    is written;
+ *  - `placed`: the card stands already where the move puts it, as Dispatch holds it, or a lane
+ *    move cannot place it (`moveIssueToLane`), so nothing is written;
  *  - `yielded`: the reader moved the card again since, and that newer move places it
  *    (`isNewest`), so this one writes nothing and says nothing;
  *  - `notKept`: no place the reader chose can be written, for `why`, which the board says
@@ -33,9 +33,10 @@ export interface CardMoves {
   ) => { readonly earlier: boolean; readonly end: () => void };
   /** Whether `plan` is the newest move of the card `key` still: no move of it began since. */
   readonly isNewest: (key: string, plan: MovePlan) => boolean;
-  /** Whether a move of the card `key` is not done yet: its PATCH or its place still out, or its
-   *  dry run or its question still open. The board draws such a card where the move put it,
-   *  which its list entry does not hold until the move's answer comes (`withAnsweredRank`). */
+  /** Whether a move of the card `key` is not done yet: its PATCH or its place still out, its
+   *  chosen change still out after its question closed, or its dry run or its question still
+   *  open. Once it draws the move, the board draws such a card where the move put it, at a rank
+   *  its list entry does not hold until the move's answer comes (`withAnsweredRank`). */
   readonly moving: (key: string) => boolean;
 }
 
