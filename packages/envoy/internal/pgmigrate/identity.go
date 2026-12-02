@@ -404,7 +404,8 @@ type versionTable interface {
 // the runner creates its tables in (VersionTableColumns). A table without an identity column, as
 // every runner before identities left it, reads null for that column, so its rows record no name,
 // and a table that does not exist reads as no row, so a read-only check can read any database; the
-// runners add the columns before they read (each store's migrate).
+// runners add the columns before they read (each store's migrate), and judge the rows with
+// ReconcileRecorded, which reads no column list.
 func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, error) {
 	columns, err := VersionTableColumns(ctx, q, table)
 	if err != nil || len(columns) == 0 {
@@ -417,7 +418,14 @@ func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, err
 			selected[i] = column
 		}
 	}
-	rows, err := q.Query(ctx, "select version, "+strings.Join(selected, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version")
+	return recordedRows(ctx, q, table, selected)
+}
+
+// recordedRows reads every row of the version table table on q, in version order: its version,
+// and the three expressions identity names for its identity columns, in IdentityColumnNames'
+// order, each a column of the table or null::text (recordedRow).
+func recordedRows(ctx context.Context, q Querier, table string, identity []string) ([]Recorded, error) {
+	rows, err := q.Query(ctx, "select version, "+strings.Join(identity, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", table, err)
 	}
@@ -436,10 +444,18 @@ func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, err
 }
 
 // ReconcileRecorded is a runner's judgment of its version table table before it applies anything,
-// on q, which holds the runner's advisory lock: it reads every row (ReadRecorded), judges them
-// against migrations (Reconcile) and, where it refuses none, writes each fix. It answers the rows
-// the table recorded before the fixes, and the fixes it wrote, for LogFixes once that
-// transaction commits. A refusal writes nothing.
+// on q, which holds the runner's advisory lock: it reads every row, judges them against
+// migrations (Reconcile) and, where it refuses none, writes each fix. It answers the rows the
+// table recorded before the fixes, and the fixes it wrote, for LogFixes once that transaction
+// commits. A refusal writes nothing.
+//
+// It reads the rows with the identity columns named (IdentityColumnNames), not through
+// ReadRecorded's read of the table's columns from information_schema.columns: each runner creates
+// the table and gives it the columns it lacks (EnsureIdentityColumns) in the same transaction
+// before it calls this, and RecheckRecorded's own first statement names them already. A runner
+// that applies each migration in a transaction of its own, as Dispatch's does, calls this through
+// RecheckRecorded before each migration it applies, so naming the columns saves one catalog read
+// for each migration of a cold migration.
 //
 // The rows it answers have two uses. A runner that applies its whole set in the same transaction
 // reads them there. A runner that applies each migration in a transaction of its own, as
@@ -450,7 +466,7 @@ func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, err
 // of a null name, both under the advisory lock. A row an operator deletes by hand, as a `.down`
 // file's text does, is applied again at the next boot, which is what that text promises.
 func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Recorded, []Fix, error) {
-	recorded, err := ReadRecorded(ctx, q, table)
+	recorded, err := recordedRows(ctx, q, table, IdentityColumnNames)
 	if err != nil {
 		return nil, nil, err
 	}

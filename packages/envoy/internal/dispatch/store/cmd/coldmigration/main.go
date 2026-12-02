@@ -65,45 +65,45 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	switch {
 	case flags.NArg() > 0:
 		// The arguments are not printed: a URL given without its flag would be one of them.
-		fmt.Fprintf(stderr, "cold migration: it takes no argument but its two flags, and was given %d\n", flags.NArg())
+		_, _ = fmt.Fprintf(stderr, "cold migration: it takes no argument but its two flags, and was given %d\n", flags.NArg())
 		return exitUnmeasured
 	case *serverURL == "":
-		fmt.Fprintln(stderr, "cold migration: --database-url is required: the URL of the Postgres server to make the empty database on")
+		_, _ = fmt.Fprintln(stderr, "cold migration: --database-url is required: the URL of the Postgres server to make the empty database on")
 		return exitUnmeasured
 	case *bound <= 0:
-		fmt.Fprintln(stderr, "cold migration: --bound is required: the longest the migration may take, a duration above zero such as 20s")
+		_, _ = fmt.Fprintln(stderr, "cold migration: --bound is required: the longest the migration may take, a duration above zero such as 20s")
 		return exitUnmeasured
 	}
 	server, err := serverOf(*serverURL)
 	if err != nil {
-		fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
 	migrations, err := store.MigrationCount()
 	if err != nil {
-		fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
 	ctx := context.Background()
 	name, err := createEmptyDatabase(ctx, *serverURL)
 	if err != nil {
-		fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
 	defer func() {
 		if err := dropDatabase(ctx, *serverURL, name); err != nil {
-			fmt.Fprintf(stderr, "cold migration: %v; drop it by hand\n", err)
+			_, _ = fmt.Fprintf(stderr, "cold migration: %v; drop it by hand\n", err)
 			code = exitUnmeasured
 		}
 	}()
 	took, err := timeMigrate(ctx, testdb.DatabaseURL(server, name))
 	if err != nil {
-		fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
 	within, lines := verdict(migrations, took, *bound)
 	for _, line := range lines {
-		fmt.Fprintln(stdout, line)
+		_, _ = fmt.Fprintln(stdout, line)
 	}
 	if !within {
 		return exitOver
@@ -200,7 +200,7 @@ func admin(ctx context.Context, serverURL, statement string) error {
 	if err != nil {
 		return pgdsn.ConnectError(urlFlag, serverURL, err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	_, err = conn.Exec(ctx, statement)
 	return err
 }

@@ -5,13 +5,14 @@
 // give each version one file, and both run a migration's statements under locks that production's
 // reads and writes queue behind. Load refuses a set either runner would apply other than as
 // written, before the runner opens a transaction, and LoadBuilt, which Dispatch's runner reads its
-// embedded set with, makes every check of Load's but the parse of a non-transactional statement,
-// which ExecNonTransactional makes before it runs one; Reconcile refuses, before the runner applies
-// anything, a database whose version table records a version under an identity other than the
-// file's own and other than one the file replaces; Exec applies each migration with its lock waits
-// bounded by LockTimeout, and names the lock a migration gave up on and the sessions that held
-// it; Census reads, before a deployment applies the migrations a database has not, what they
-// would lock and the rows their own censuses count, and writes nothing.
+// embedded set with, makes every check of Load's but the libpg_query parse of a non-transactional
+// statement, whose head ExecNonTransactional reads with this package's scanner before it runs one
+// (scanConcurrentIndex); Reconcile refuses, before the runner applies anything, a database whose
+// version table records a version under an identity other than the file's own and other than one
+// the file replaces; Exec applies each migration with its lock waits bounded by LockTimeout, and
+// names the lock a migration gave up on and the sessions that held it; Census reads, before a
+// deployment applies the migrations a database has not, what they would lock and the rows their
+// own censuses count, and writes nothing.
 package pgmigrate
 
 import (
@@ -99,6 +100,10 @@ type Migration struct {
 // and that every version above them is a real UTC instant is the repository's rule about handing
 // identifiers out, which migrationid.Check holds Dispatch's set to and
 // pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
+//
+// A runner reads its set with LoadBuilt rather than this, and reads a marked migration's
+// statement when it applies it with this package's own scanner (ExecNonTransactional,
+// scanConcurrentIndex), not with the libpg_query parse this makes: LoadBuilt says why.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
@@ -107,13 +112,19 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 // and which a test of the runner's package holds to Load at every change. It makes every check
 // Load makes but one: it does not parse each non-transactional migration's statement with
 // libpg_query (concurrentIndex), which runs as WebAssembly in this process and compiles that
-// module on its first parse, about 1.7 s of CPU and 220 MiB of heap: Load paid that at every
-// start of the runner, whether or not the database owed a migration. ExecNonTransactional parses
-// the statement, and refuses it, before it runs (TestExecNonTransactionalRefusesWhatLoadRefuses),
-// so a migration this admits is applied only as Load would admit it. What a runner gives up is
-// Load's refusal of the whole set before it applies anything: a bad marked migration is refused
-// at its turn, after the pending migrations before it have been applied. The runner's package
-// test makes the whole check of the embedded set instead, so such a set does not ship.
+// module on its first parse, about 1.7 s of CPU and 220 MiB of heap at a boot, and about ten
+// times that time under -race: Load paid that at every start of the runner, whether or not the
+// database owed a migration. Nor does the runner parse the statement when it applies it:
+// ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
+// compiles nothing, and refuses, before anything of it runs, each shape Load refuses
+// (TestExecNonTransactionalRefusesWhatLoadRefuses), so a migration this admits is applied only as
+// Load would admit it. The scanner reads the statement's head alone; what Postgres's grammar
+// refuses after it, Postgres refuses when it runs the statement, and
+// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each
+// marked migration of Dispatch's set to libpg_query's. What a runner gives up is Load's refusal of
+// the whole set before it applies anything: a bad marked migration is refused at its turn, after
+// the pending migrations before it have been applied. The runner's package test makes the whole
+// check of the embedded set instead, so such a set does not ship.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }

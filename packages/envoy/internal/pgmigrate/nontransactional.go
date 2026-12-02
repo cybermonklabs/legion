@@ -26,6 +26,10 @@ type indexStatement struct {
 // build validates existing rows and must not receive this mode's census size exception. Keeping
 // this mode idempotent makes a successful statement safe to repeat if recording its version
 // fails: unlike a transactional migration, the statement and version cannot commit atomically.
+// It reads the statement with libpg_query, for Load and for the census. A runner reads a marked
+// migration with scanConcurrentIndex instead (ExecNonTransactional says why), and
+// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes and
+// TestTheScannerRefusesEachShapeConcurrentIndexRefuses hold the two readings to one answer.
 func concurrentIndex(sql string) (index indexStatement, err error) {
 	defer func() {
 		if recover() != nil {
@@ -71,6 +75,13 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 }
 
 // ExecNonTransactional runs a marked, single concurrent index build on an idle connection.
+// It reads the statement with this package's own scanner (scanConcurrentIndex), not with
+// libpg_query (concurrentIndex), whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of
+// heap to compile at its first parse in a process, and about ten times that time under -race: a
+// runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
+// migration gets at a boot. It refuses, before it touches the session, every statement that is
+// not one CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>, as Load refuses it,
+// and takes the index's name and its table from that head for the leftover check below.
 // It takes no first lock: a concurrent index build cannot run inside a transaction that holds one.
 // Its own lock waits, and the drop's below, run under l's IndexBuildTimeout (IndexBuildLockTimeout
 // says why), which it sets for the session once the session is pinned (PinSession).
@@ -105,7 +116,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	index, err := concurrentIndex(migration.SQL)
+	index, err := scanConcurrentIndex(migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
