@@ -35,6 +35,19 @@ ENVOY_GO_RACE = ".github/workflows/ci-job-envoy-go-race.yaml"
 ENVOY_UNIT_STEP = "Unit test envoy Go package"
 ENVOY_RACE_STEP = ("Race-test delivery, the store, the bus, the listener, the registry store, the session cache, "
                    "kvwatch, the NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers")
+# envoy-go-alone's run of the production build's tests, untagged (.github/ci-gates/envoy-go.py's
+# PRODUCTION_TESTS), and the requirement its rows that another step runs under the module's base
+# tag, testhooks, answer.
+PRODUCTION_STEP = (ENVOY_GO, "Test the production build untagged")
+PRODUCTION_TWICE = (
+    "R4 (dispatch://INFRA-7385/spec): CI runs the untagged tests of the production refusals and of "
+    "the `!testhooks` bodies. Every go test of the envoy module in CI builds under its base tag, "
+    "testhooks, where a hook's own code answers, so envoy-go-alone's step \"Test the production "
+    "build untagged\" runs each of these rows again with no tag: the row takes the production "
+    "path through the `!testhooks` twin and passes only on the twin's production answer, a path "
+    "no tagged build compiles. The two runs are two builds of the package, each holding the other "
+    "build's code out."
+)
 
 
 EXCEPTIONS = (
@@ -213,5 +226,34 @@ EXCEPTIONS = (
             "table failed to read there while it passed in envoy-go's unit step. The two runs "
             "answer different questions."
         ),
+    ),
+    Exception_(
+        steps=frozenset({(".github/workflows/ci-job-envoy-go-race-api.yaml", "Race-test the Dispatch API"), PRODUCTION_STEP}),
+        package="github.com/sjawhar/envoy/internal/dispatch/api",
+        functions=("TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
+                   "TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+                   "TestThePublicDocumentsHoldNoTestHook"),
+        requirement=PRODUCTION_TWICE,
+    ),
+    Exception_(
+        steps=frozenset({(".github/workflows/ci-job-envoy-go-race-docs.yaml", "Race-test the document service"),
+                         PRODUCTION_STEP}),
+        package="github.com/sjawhar/envoy/internal/dispatch/docs",
+        functions=("TestARolledBackWriteIsNoAuthorOfTheNextVersion", "TestFailedLiveWritesReloadTheDurableDocument",
+                   "TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened"),
+        requirement=PRODUCTION_TWICE,
+    ),
+    Exception_(
+        steps=frozenset({(ENVOY_GO, ENVOY_UNIT_STEP), PRODUCTION_STEP}),
+        package="github.com/sjawhar/envoy/internal/dispatch/embedqueue",
+        functions=("TestTheCountsLoopRecountsAtLeastEveryElevenMinutes",),
+        requirement=PRODUCTION_TWICE,
+    ),
+    Exception_(
+        steps=frozenset({(ENVOY_GO_RACE, ENVOY_RACE_STEP), PRODUCTION_STEP}),
+        package="github.com/sjawhar/envoy/internal/session",
+        functions=("TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
+                   "TestPutClearingGapDecidesFromEachPassRecord"),
+        requirement=PRODUCTION_TWICE,
     ),
 )

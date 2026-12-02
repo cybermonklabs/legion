@@ -9,7 +9,8 @@ ENVOY_GO_RACE_API_FILE = job_file("envoy-go-race-api")
 GATE = gate("envoy_go_race_api", "envoy-go-race-api", runs=[ceiling_run(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)], exact=[
     pinned_step(RACE_API_LEGS_JOB, RACE_API.step, ENVOY, RACE_API_SCRIPT, [
         (ENVOY, race_pkgs(RACE_API),
-         f"{DATABASE_SKIPS_SCRIPT}'s go test -json -race -timeout {RACE_API.timeout} of the package", {"race": True}),
+         f"{DATABASE_SKIPS_SCRIPT}'s go test -json -race -tags testhooks -timeout {RACE_API.timeout} of the package",
+         {"race": True, "tags": "testhooks"}),
     ], workflow=ENVOY_GO_RACE_API_FILE),
 ], reads=reads(
     (DATABASE_SKIPS_SCRIPT, f"{at(RACE_API_LEGS_JOB, RACE_API.step, ENVOY_GO_RACE_API_FILE)} runs the package through it"),

@@ -171,7 +171,7 @@ jobs:
       # last in run 36508580490), and 2.2–20.7 s across four runs on a devbox at load average
       # 80, so the bound is deliberate headroom, not a build budget.
       - name: Container smoke test (testcontainers)
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/container-smoke.jsonl" --format standard-verbose --raw-command -- go test -json -tags smoke -v -timeout 5m ./internal/smoke/
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/container-smoke.jsonl" --format standard-verbose --raw-command -- go test -json -tags smoke,testhooks -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       # The envoy-infra plugin's live tests (packages/envoy/infra/host/live_test.go) apply Pulumi
       # YAML programs with the pinned Pulumi CLI (.github/actions/install-pulumi) against this

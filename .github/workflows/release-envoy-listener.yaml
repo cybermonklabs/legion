@@ -242,7 +242,7 @@ jobs:
       # budget.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-smoke-tests-5-minute-bound-covers
       - name: Container smoke test (testcontainers)
-        run: go test -tags smoke -v -timeout 5m ./internal/smoke/
+        run: go test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

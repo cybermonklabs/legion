@@ -73,7 +73,7 @@ jobs:
       - name: Two-process tests of the secrets broker
         run: |
           pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/cipherd)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/cipherd
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess,testhooks -count=1 -timeout 20m -v -run "$pattern" ./cmd/cipherd
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.

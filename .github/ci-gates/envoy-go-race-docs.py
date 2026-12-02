@@ -8,7 +8,8 @@ ENVOY_GO_RACE_DOCS_FILE = job_file("envoy-go-race-docs")
 # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
 GATE = gate("envoy_go_race_docs", "envoy-go-race-docs", runs=[ceiling_run(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE)], exact=[
     pinned_step(RACE_DOCS_LEGS_JOB, RACE_DOCS_STEP, ENVOY, RACE_DOCS_SCRIPT, [
-        (ENVOY, ["./internal/dispatch/docs/"], "go test -race -count=1 -timeout 60m ./internal/dispatch/docs/", {"race": True}),
+        (ENVOY, ["./internal/dispatch/docs/"], "go test -race -count=1 -tags testhooks -timeout 60m ./internal/dispatch/docs/",
+         {"race": True, "tags": "testhooks"}),
     ], workflow=ENVOY_GO_RACE_DOCS_FILE),
 ], reads=reads(
     (".github/scripts/race_memory.py", f"{at(RACE_DOCS_LEGS_JOB, RACE_DOCS_STEP, ENVOY_GO_RACE_DOCS_FILE)} runs the package under it"),

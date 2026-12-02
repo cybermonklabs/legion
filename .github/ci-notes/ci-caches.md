@@ -315,7 +315,7 @@ nats-server, and they compile the hooked copy and what imports it as before.
 ## The envoy-smoke family
 
 go-envoy-smoke holds what ci.yaml's envoy-smoke compiles, and no more: the smoke test
-(`go test -tags smoke ./internal/smoke/`) in the root workspace, and envoy-infra's host live tests
+(`go test -tags smoke,testhooks ./internal/smoke/`) in the root workspace, and envoy-infra's host live tests
 (`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`) in
 the infra module's go.work. Before it the job restored no build cache and compiled all three from
 nothing on every run. Over the 99 green merge-group
@@ -384,14 +384,18 @@ main. go test compiles the test main of a binary it runs and then deletes withou
 test main of a binary `-c` writes with it (cmd/go/internal/test/test.go of go1.27.3 sets the test
 main's OmitDebug to `!testC && !testNeedBinary()`), and the compile's action ID hashes that
 choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different entries of
-the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
+the build cache. The fill now runs `go test -count=1 -run '^$' -tags testhooks`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
 a test asks for one (storetest, testdb, testnats and cmdtest are lazy), so each binary starts and
 exits; the fill has no Postgres, so a TestMain that opened one at its start would fail the fill
 and say so. The natslive build covers the five packages envoy-go's natslive step tests, not
-internal/testnats alone. -count=1 keeps the fill from saving test results, as every reader passes
-it too.
+internal/testnats alone, under `-tags natslive,testhooks` as that step builds them. -count=1 keeps
+the fill from saving test results, as every reader passes it too. Every go test of the envoy
+module in CI passes its base tag, testhooks, so the fill builds under it; envoy-go-alone's step
+"Test the production build untagged", the one untagged test run, builds its six packages' untagged
+test binaries on its own runner, and the fill holds none of them: the list of untagged steps is
+ci_job_reads.py's PRODUCTION_BUILD_STEPS, which names no fill.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):

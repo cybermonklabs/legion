@@ -299,12 +299,13 @@ jobs:
         working-directory: packages/envoy
 
       # envoy-go's set, its natslive step's five packages among it, each binary built and started
-      # as envoy-go's go test does; `-run '^$'` runs no test, so no Postgres or image is needed.
+      # as envoy-go's go test does, under the module's base tag, testhooks, joined with natslive as
+      # that step joins them; `-run '^$'` runs no test, so no Postgres or image is needed.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         run: |
-          go test -count=1 -run '^$' ./...
-          go test -count=1 -run '^$' -tags natslive ./internal/testnats/ ./internal/bus/ ./internal/cipher/natscallout/ ./natsgrant/ ./cmd/listener/
+          go test -count=1 -run '^$' -tags testhooks ./...
+          go test -count=1 -run '^$' -tags natslive,testhooks ./internal/testnats/ ./internal/bus/ ./internal/cipher/natscallout/ ./natsgrant/ ./cmd/listener/
         working-directory: packages/envoy
 
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
@@ -384,12 +385,13 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-smoke-working-set"
 
       # envoy-smoke's three go commands, each in its own directory and workspace: the two test
-      # binaries started as that job's go test starts them, running no test, and the plugin's
-      # packages, built without the job's `-ldflags`.
+      # binaries started as that job's go test starts them, running no test (the smoke test's under
+      # the envoy module's base tag, testhooks, beside smoke), and the plugin's packages, built
+      # without the job's `-ldflags`.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       - name: Build and start the smoke and live test binaries, running no test, and build the plugin
         run: |
-          (cd packages/envoy && go test -count=1 -run '^$' -tags smoke ./internal/smoke/)
+          (cd packages/envoy && go test -count=1 -run '^$' -tags smoke,testhooks ./internal/smoke/)
           (cd packages/envoy/infra && go test -count=1 -run '^$' -tags pulumilive ./host/)
           (cd packages/envoy/infra && go build -o "$RUNNER_TEMP/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra)
 
@@ -446,10 +448,11 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
       # The lane's packages in ENVOY_RACE_LANE's order (check-ci-filters.sh holds this line to
-      # it), each test binary built and started as the lane's go test does, running no test.
+      # it), each test binary built and started as the lane's go test does, under the module's base
+      # tag, testhooks, running no test.
       - name: Build what the envoy race lane builds
         run: |
-          go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
+          go test -count=1 -race -tags testhooks -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
           go run ./internal/dispatch/store/cmd/connections
         working-directory: packages/envoy
 

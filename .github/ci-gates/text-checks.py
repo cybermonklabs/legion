@@ -7,7 +7,8 @@
 # that need a real linter skip unless QUALITY_REQUIRE_TOOLS=1, which no step sets.
 
 GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
-    *[step_run(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], TEXT_CHECK_TEXT, module, [TEXT_CHECK_PKG])
+    *[step_run(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], TEXT_CHECK_TEXT[module], module, [TEXT_CHECK_PKG],
+               tags=TEXT_CHECK_TAGS[module])
       for module in TEXT_CHECK_MODULES],
     step_run(TEXT_CHECK_JOB, TOOLS_TEST_STEP, "go test -count=1 ./...", "tools", ["./..."]),
 ], exact=[
@@ -16,7 +17,7 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     # run selects - so the Run is the plain go test of the package, which is why this gate
     # reads everything the API's tests read.
     pinned_step(TEXT_CHECK_JOB, GUARD_STEP, ENVOY, GUARD_SCRIPT, [
-        (ENVOY, [GUARD_PACKAGE], f"go test -run of the API's source-check tests in {GUARD_PACKAGE}", {}),
+        (ENVOY, [GUARD_PACKAGE], f"go test -run of the API's source-check tests in {GUARD_PACKAGE}", {"tags": "testhooks"}),
     ]),
     # The supervise table's two pure pins by name (SUPERVISE_TABLE_TESTS), which the
     # daemon-go plain step skips: pinned whole for the same reason, and its Run is the plain

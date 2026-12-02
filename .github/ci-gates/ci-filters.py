@@ -6,8 +6,10 @@
 GATE = gate("ci_filters", "ci-filters", runs=[
     run(DAEMON, ["./..."], f"{at('ci-filters', CHECK_STEP)}: go list over the daemon module", mode="vet", step=CHECK_STEP,
         text=".github/scripts/check-ci-filters.sh"),
+    # Under the envoy module's base tag, testhooks, as the check's own listings of that module read
+    # it (declared_tests, go_legs.go_packages, testcontainers_links.py).
     run(ENVOY, ["./..."], f"{at('ci-filters', CHECK_STEP)}: go list over the envoy module", mode="vet", step=CHECK_STEP,
-        text=".github/scripts/check-ci-filters.sh"),
+        text=".github/scripts/check-ci-filters.sh", tags="testhooks"),
     run(INFRA, ["./..."], f"{at('ci-filters', CHECK_STEP)}: go list over the envoy-infra module", mode="vet", step=CHECK_STEP,
         text=".github/scripts/check-ci-filters.sh"),
 ], reads=reads(

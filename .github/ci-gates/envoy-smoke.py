@@ -7,8 +7,8 @@
 # other side, proving the list complete; this gate proves no pattern of the filter is idle.
 GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     step_run("envoy-smoke", "Container smoke test (testcontainers)",
-             "go test -tags smoke -v -timeout 5m ./internal/smoke/",
-             ENVOY, ["./internal/smoke/"], tags="smoke"),
+             "go test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/",
+             ENVOY, ["./internal/smoke/"], tags="smoke,testhooks"),
     step_run("envoy-smoke", "Live tests of envoy-infra's host:Listener",
              "go test -tags pulumilive -v -timeout 15m ./host/",
              INFRA, ["./host/"], tags="pulumilive"),

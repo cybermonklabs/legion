@@ -1,7 +1,7 @@
 # The broker_multiprocess filter's gate: what job broker-multiprocess reads.
 GATE = gate("broker_multiprocess", "broker-multiprocess", exact=[
     pinned_step("broker-multiprocess", BROKER_MP_STEP, ENVOY, BROKER_MP_SCRIPT, [
-        (ENVOY, ["./cmd/cipherd"], "go test -tags multiprocess ./cmd/cipherd", {"tags": "multiprocess"}),
+        (ENVOY, ["./cmd/cipherd"], "go test -tags multiprocess,testhooks ./cmd/cipherd", {"tags": "multiprocess,testhooks"}),
     ]),
 ], reads=reads(
     (TAGGED_TESTS, f"{at('broker-multiprocess', BROKER_MP_STEP)} takes its -run from it"),

@@ -5,7 +5,8 @@
 # test opens the job's Postgres; the search opens none.
 GATE = gate("envoy_go_claim_model", CLAIM_MODEL_JOB, exact=[
     pinned_step(CLAIM_MODEL_JOB, CLAIM_MODEL_STEP, ENVOY, CLAIM_MODEL_SCRIPT, [
-        (ENVOY, [CLAIM_MODEL_PACKAGE], f"go test -run of the sender claim model's two tests in {CLAIM_MODEL_PACKAGE}", {}),
+        (ENVOY, [CLAIM_MODEL_PACKAGE], f"go test -run of the sender claim model's two tests in {CLAIM_MODEL_PACKAGE}",
+         {"tags": "testhooks"}),
     ]),
 ], reads=service_settings_reads(CLAIM_MODEL_JOB) + setup_go(CLAIM_MODEL_JOB, f"{ENVOY}/go.mod")
   + install_gotestsum(CLAIM_MODEL_JOB) + go_test_events(CLAIM_MODEL_JOB))

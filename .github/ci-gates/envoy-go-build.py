@@ -5,26 +5,44 @@
 # architecture-note and spec-file rules and their commands, the note check over this
 # repository's notes through the composite action, the spec-file check over its spec
 # directory through the other one, and the guard that no CI file compares the spec files with
-# the approved spec. Its gofmt step reads the whole module, so no closure stands for it.
+# the approved spec. Its gofmt step reads the whole module, so no closure stands for it. Its go
+# tests pass the module's base tag, testhooks (BASE_TAGS); the production build, its vet
+# (PRODUCTION_VET_STEP, which PRODUCTION_BUILD_STEPS names, the oracle that every file naming a
+# symbol only the test hooks' build declares carries the tag) and the first `openapi --check` pass
+# none, and the second `openapi --check` is dispatchd-test's, under -tags testhooks.
+OPENAPI_STEP = "Check the OpenAPI document is generated from the route table"
+OPENAPI_TESTHOOKS_STEP = "Check dispatchd-test's OpenAPI documents are generated from the route table"
 GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     step_run("envoy-go-build", "Build envoy services", "go build ./cmd/dispatch ./cmd/listener", ENVOY,
              ["./cmd/dispatch", "./cmd/listener"], mode="build"),
+    # The production build's vet, untagged: every package of the module, its tests included, as
+    # the build with no tag compiles them, so a file that names a tag-only symbol without the tag
+    # fails here; the `!testhooks` files are in this closure and in no tagged one.
+    step_run("envoy-go-build", PRODUCTION_VET_STEP, "go vet ./...", ENVOY, ["./..."], mode="vet"),
     # The architecture-note and spec-file rules and their commands: the closure of the five
     # packages, tests, testdata and all, built from the list `.github/go-legs.yaml#elsewhere`
     # names them in, which keeps them out of envoy-go's unit legs.
-    step_run("envoy-go-build", NOTE_AND_SPEC_STEP, NOTE_AND_SPEC_TEXT, ENVOY, NOTE_AND_SPEC_PKGS),
+    step_run("envoy-go-build", NOTE_AND_SPEC_STEP, NOTE_AND_SPEC_TEXT, ENVOY, NOTE_AND_SPEC_PKGS, tags="testhooks"),
     # LISTENERWIRE_PACKAGES' tests (listenerwire's, its clients test's type check of the daemon's
     # listener clients among them, and internal/wirecheck's), built from the list
     # `.github/go-legs.yaml#elsewhere` names them in, which keeps them out of the unit legs.
-    step_run("envoy-go-build", LISTENERWIRE_STEP, LISTENERWIRE_TEXT, ENVOY, LISTENERWIRE_PKGS),
+    step_run("envoy-go-build", LISTENERWIRE_STEP, LISTENERWIRE_TEXT, ENVOY, LISTENERWIRE_PKGS, tags="testhooks"),
 ], exact=[
-    # `go run` is not one of the three forms the reducer reads, so the step is pinned whole
-    # and this Run stands for the command it compiles.
-    pinned_step("envoy-go-build", "Check the OpenAPI document is generated from the route table", ENVOY,
+    # `go run` is not one of the three forms the reducer reads, so each step is pinned whole and
+    # its Run stands for the command it compiles: the production build's, which emits the two
+    # public documents, and dispatchd-test's, which emits them and the test hooks' own after them.
+    pinned_step("envoy-go-build", OPENAPI_STEP, ENVOY,
                 "go run ./cmd/dispatch openapi --check", [
                     (ENVOY, ["./cmd/dispatch"],
                      "go run ./cmd/dispatch openapi --check, which emits the two public documents from the "
                      "route table and compares each with its committed file", {"mode": "build"}),
+                ]),
+    pinned_step("envoy-go-build", OPENAPI_TESTHOOKS_STEP, ENVOY,
+                "go run -tags testhooks ./cmd/dispatch openapi --check", [
+                    (ENVOY, ["./cmd/dispatch"],
+                     "go run -tags testhooks ./cmd/dispatch openapi --check, which emits the two public documents "
+                     "and the test hooks' document from the route table and compares each with its committed "
+                     "file", {"mode": "build", "tags": "testhooks"}),
                 ]),
     # The guard that no CI file runs the comparison of the spec files with the approved spec:
     # `go run` again, so pinned whole, and the Run stands for the command it builds.
@@ -47,12 +65,13 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ]),
     # The display-tree fixture check: one test of pmdoc, which compiles that package.
     pinned_step("envoy-go-build", FIXTURE_STEP, ENVOY, FIXTURE_SCRIPT, [
-        (ENVOY, ["./internal/dispatch/pmdoc/"], "go test ./internal/dispatch/pmdoc/", {}),
+        (ENVOY, ["./internal/dispatch/pmdoc/"], "go test -tags testhooks ./internal/dispatch/pmdoc/", {"tags": "testhooks"}),
     ]),
     # The table tests of pmdoc in a build without inlining: the same package, compiled again
     # with -gcflags=all=-l.
     pinned_step("envoy-go-build", NO_INLINE_TABLE_STEP, ENVOY, NO_INLINE_TABLE_SCRIPT, [
-        (ENVOY, ["./internal/dispatch/pmdoc/"], "go test -gcflags=all=-l ./internal/dispatch/pmdoc/", {}),
+        (ENVOY, ["./internal/dispatch/pmdoc/"], "go test -tags testhooks -gcflags=all=-l ./internal/dispatch/pmdoc/",
+         {"tags": "testhooks"}),
     ]),
     darwin_vet("envoy-go-build", ENVOY_DARWIN_VET, ENVOY),
 ], reads=reads(
@@ -63,16 +82,21 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ("packages/contracts/scripts/dispatch-frame-corpus.ts", "`packages/contracts/scripts/gen-go-dispatch-frame.ts#dispatchFrameCorpus` imports dispatchFrameCorpus, the payloads whose verdicts --check compares with fixtures/dispatch-frame-verdicts.json"),
     (f"{FIX}/dispatch-frame-verdicts.json", "`packages/contracts/scripts/gen-go.ts#outputs` holds it, rendered by `packages/contracts/scripts/gen-go.ts#renderDispatchFrameVerdicts`: an output --check reads to compare with its render"),
     ("packages/contracts/schemas/**", "packages/contracts/scripts/gen-go.ts's envelopeFile and blockSchemaFile read schemas/, and --check reads schemas/dispatch-frame.schema.json to compare"),
-    # The pinned step above compares the emitter's bytes with this file, so an edit of it alone
-    # must start this job: the Run stands for what the command compiles, never for what it reads.
+    # The pinned steps above compare the emitter's bytes with these files, so an edit of one alone
+    # must start this job: the Runs stand for what the commands compile, never for what they read.
     ("packages/contracts/schemas/dispatch-openapi.json",
-     f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
+     f"{at('envoy-go-build', OPENAPI_STEP)} and {at('envoy-go-build', OPENAPI_TESTHOOKS_STEP)}: "
      "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` and `packages/envoy/cmd/dispatch/subcommands.go#committedOpenAPIPath`: the first reads each "
      "committed public document to compare it, and the second only builds a candidate path for it"),
     ("packages/contracts/schemas/dispatch-openapi-v2.json",
-     f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
+     f"{at('envoy-go-build', OPENAPI_STEP)} and {at('envoy-go-build', OPENAPI_TESTHOOKS_STEP)}: "
      "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` reads the committed /api/v2 document to compare it, as it reads the "
      "/api/v1 one"),
+    ("packages/contracts/schemas/dispatch-openapi-test-hooks.json",
+     f"{at('envoy-go-build', OPENAPI_TESTHOOKS_STEP)}: "
+     "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` reads the committed test hooks' document "
+     "(`packages/envoy/internal/dispatch/api/openapi.go#OpenAPITestHooksDocumentPath`) to compare it, the third "
+     "document the testhooks build renders"),
     (CONTRACTS_SRC, "packages/contracts/scripts/gen-go.ts's imports of ../src/*"),
     (f"{ENVOY}/internal/dispatch/pmdoc/gen/**", f"{at('envoy-go-build', 'Check pmdoc fixtures are up to date')} (gen.ts --check)"),
     ("packages/proof-editor/src/**", "`packages/envoy/internal/dispatch/pmdoc/gen/gen.ts#setBlockIdGenerator`, `packages/envoy/internal/dispatch/pmdoc/gen/gen.ts#createHeadlessProof` and `packages/envoy/internal/dispatch/pmdoc/gen/gen.ts#readDocument` imports @legion/proof-editor (exports -> src/lib.ts, src/lib-headless.ts, src/document-reading.ts)"),

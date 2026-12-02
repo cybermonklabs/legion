@@ -2,25 +2,76 @@
 # calls (ENVOY_GO_FILE): the unit step in the legs of envoy-go-legs, each over the packages
 # .github/go-legs.yaml lists for it, and the job's other steps beside them in envoy-go-alone,
 # envoy-go-race-impossible, envoy-go-skips and envoy-go-natslive; the job envoy-go itself only
-# restates their result. So each citation names one of those jobs.
+# restates their result. So each citation names one of those jobs. Every go test and go vet here
+# passes the module's base tag, testhooks (BASE_TAGS), joined with its own, but the step that tests
+# the production build untagged (PRODUCTION_TESTS_STEP), which PRODUCTION_BUILD_STEPS names.
+#
+# The tests of the production build, run with no tag and by name in envoy-go-alone, the job with a
+# Postgres beside the plain run's other rows that need one: every test of a `//go:build
+# !testhooks` file of the module, and each row of dispatch://INFRA-7385's table "The production
+# twins and their untagged rows", which runs a production path through a twin and passes only on
+# the twin's production answer. Their packages' other runs are tagged, so this step is the one run
+# of those twins. One go test per package, each writing its events to a report of its own, and the
+# step after it (PRODUCTION_PASSED_STEP) fails unless each name reports a pass of its own, since go
+# test passes a -run that matches nothing. That check is a step of its own because
+# go-test-step-expansion.py's reader, which go-test-step-expansion.test.sh holds to every go test
+# step, reads no other command in such a step. Each test's package is its key, in the step's order.
+PRODUCTION_TESTS = {
+    "cmd/dispatch": ["TestTheProductionBuildLinksNoTestSupportPackage", "TestTheProductionBuildRefusesEachTestSetting",
+                     "TestTheProductionBuildServesNoHook"],
+    "internal/dispatch/api": ["TestAMisnamedAbsentRowLogsInTheProductionBuild",
+                              "TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
+                              "TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+                              "TestTheProductionTableMountsNoHook", "TestThePublicDocumentsHoldNoTestHook"],
+    "internal/dispatch/docs": ["TestARolledBackWriteIsNoAuthorOfTheNextVersion",
+                               "TestFailedLiveWritesReloadTheDurableDocument",
+                               "TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened"],
+    "internal/dispatch/pmdoc": ["TestTheProductionBuildRefusesToCreateAStagedElement"],
+    "internal/dispatch/embedqueue": ["TestTheCountsLoopRecountsAtLeastEveryElevenMinutes"],
+    "internal/session": ["TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
+                         "TestPutClearingGapDecidesFromEachPassRecord"],
+}
+
+
+def production_report(package):
+    """The name of the report, under $RUNNER_TEMP/go-test-events, of the production step's go test
+    of `package`."""
+    return f"production-{package.replace('/', '-')}"
+
+
+PRODUCTION_TESTS_SCRIPT = "\n".join(
+    f"{gotestsum_prefix(production_report(package))} -count=1 -timeout 10m -run {names_pattern(names)} ./{package}/"
+    for package, names in PRODUCTION_TESTS.items())
+# The check reads the step's reports with jq: every name holds a `pass` event whose Test is that
+# name, a top-level test's, since a subtest's Test holds a `/`; else it fails naming each test
+# with no such pass. Its words name no go command, which check-ci-filters.sh would read as one.
+PRODUCTION_PASSED_STEP = "Check each test of the production build passed untagged"
+PRODUCTION_PASSED_SCRIPT = (
+    f"jq -rn --arg names '{' '.join(name for names in PRODUCTION_TESTS.values() for name in names)}' '\n"
+    + r"""  [inputs | select(.Action == "pass") | .Test // empty] as $passed
+  | [$names | splits(" ") | select(IN($passed[]) | not)]
+  | if length == 0 then "each of the \([$names | splits(" ")] | length) tests of the production build reported a pass of its own"
+    else "::error::the untagged run of the production build reported no pass of \(join(", ")): a -run that matches no test passes, so each named test must report a pass of its own, and a pass of a subtest, whose Test holds a /, is none\n" | halt_error(1) end
+' """ + " ".join(f'"$RUNNER_TEMP/go-test-events/{production_report(package)}.jsonl"' for package in PRODUCTION_TESTS))
+
 GATE = gate("envoy_go", "envoy-go", runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
-             "go test ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
-             workflow=ENVOY_GO_FILE),
-    step_run(ENVOY_SKIPS_JOB, "Vet agentloop's live proof (no model call)", "go vet -tags modellive ./agentloop/", ENVOY,
-             ["./agentloop/"], workflow=ENVOY_GO_FILE, tags="modellive", mode="vet"),
-    step_run(ENVOY_SKIPS_JOB, "Vet agent-secrets' moto run (no moto)", "go vet -tags moto ./cmd/cipher/", ENVOY,
-             ["./cmd/cipher/"], workflow=ENVOY_GO_FILE, tags="moto", mode="vet"),
+             "go test -tags testhooks ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
+             workflow=ENVOY_GO_FILE, tags="testhooks"),
+    step_run(ENVOY_SKIPS_JOB, "Vet agentloop's live proof (no model call)", "go vet -tags modellive,testhooks ./agentloop/",
+             ENVOY, ["./agentloop/"], workflow=ENVOY_GO_FILE, tags="modellive,testhooks", mode="vet"),
+    step_run(ENVOY_SKIPS_JOB, "Vet agent-secrets' moto run (no moto)", "go vet -tags moto,testhooks ./cmd/cipher/", ENVOY,
+             ["./cmd/cipher/"], workflow=ENVOY_GO_FILE, tags="moto,testhooks", mode="vet"),
     # One vet per identity provider left out of the build (cipher_no_<kind>), so a deployment that
     # ships without a provider still compiles: the registry's files are built behind those tags.
     *(step_run(ENVOY_SKIPS_JOB, f"Vet the build with no {kind} identity provider",
-               f"go vet -tags cipher_no_{kind} ./cmd/cipherd/ ./cmd/cipher/ ./cmd/cipher-helper/ ./internal/cipher/... ./internal/cipherclient/...",
+               f"go vet -tags cipher_no_{kind},testhooks ./cmd/cipherd/ ./cmd/cipher/ ./cmd/cipher-helper/ ./internal/cipher/... ./internal/cipherclient/...",
                ENVOY, ["./cmd/cipherd/", "./cmd/cipher/", "./cmd/cipher-helper/", "./internal/cipher/...", "./internal/cipherclient/..."],
-               workflow=ENVOY_GO_FILE, tags=f"cipher_no_{kind}", mode="vet")
+               workflow=ENVOY_GO_FILE, tags=f"cipher_no_{kind},testhooks", mode="vet")
       for kind in ("kubernetes", "google", "github")),
     # ADOPTER_PACKAGES' tests, -v, after install-jj, in envoy-go-skips, built from the one list
     # that also puts the package with that job in the legs file (hold_envoy_legs).
-    step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
+    step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE, tags="testhooks"),
     # Each job of the file with a Postgres service checks its ceiling in a step of its own.
     *[ceiling_run(job, ENVOY_GO_FILE)
       for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)],
@@ -31,24 +82,36 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # before this one starts (PG_STAT_STATEMENTS_TESTS) are a go test of their own, as
     # race_impossible_script writes them, so a package all of whose rows run there has only that one.
     pinned_step(ENVOY_RACE_IMPOSSIBLE_JOB, RACE_IMPOSSIBLE_STEP, ENVOY, RACE_IMPOSSIBLE_SCRIPT, [
-        (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}", {})
+        (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}", {"tags": "testhooks"})
         for under, names in RACE_IMPOSSIBLE_PACKAGES.items() if names - pg_stat_statements_packages().get(under, set())
     ] + [
         (ENVOY, [f"./{under}"], f"go test -run of the tests of ./{under} that run on the Postgres "
-                                f"{at(ENVOY_RACE_IMPOSSIBLE_JOB, PG_STAT_STATEMENTS_STEP, ENVOY_GO_FILE)} starts", {})
+                                f"{at(ENVOY_RACE_IMPOSSIBLE_JOB, PG_STAT_STATEMENTS_STEP, ENVOY_GO_FILE)} starts",
+         {"tags": "testhooks"})
         for under in pg_stat_statements_packages()
     ], workflow=ENVOY_GO_FILE),
     pinned_step(ENVOY_ALONE_JOB, RACE_IMPOSSIBLE_ALONE_STEP, ENVOY, RACE_IMPOSSIBLE_ALONE_SCRIPT, [
-        (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}, alone", {})
+        (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}, alone", {"tags": "testhooks"})
         for under in RACE_IMPOSSIBLE_ALONE_RUN
     ], workflow=ENVOY_GO_FILE),
     # The unit packages' rows whose bound is on time (UNIT_ALONE_TESTS), one go test -run per
     # package: the whole package compiles whichever tests the -run selects, so each Run is the
     # plain go test of its package.
     pinned_step(ENVOY_ALONE_JOB, UNIT_ALONE_STEP, ENVOY, UNIT_ALONE_SCRIPT, [
-        (ENVOY, [f"./{package}/"], f"go test -parallel 1 -run of the rows of ./{package}/ whose bound is on time", {})
+        (ENVOY, [f"./{package}/"], f"go test -parallel 1 -run of the rows of ./{package}/ whose bound is on time",
+         {"tags": "testhooks"})
         for package in sorted(UNIT_ALONE_TESTS)
     ], workflow=ENVOY_GO_FILE),
+    # The tests of the production build, untagged (PRODUCTION_TESTS above), one go test -run per
+    # package: each Run is the untagged go test of its package, so the `!testhooks` test files,
+    # which no other step compiles, are this job's reads.
+    pinned_step(ENVOY_ALONE_JOB, PRODUCTION_TESTS_STEP, ENVOY, PRODUCTION_TESTS_SCRIPT, [
+        (ENVOY, [f"./{package}/"], f"go test -run of the production build's untagged tests of ./{package}/", {})
+        for package in PRODUCTION_TESTS
+    ], workflow=ENVOY_GO_FILE),
+    # Its check reads the step's reports and compiles nothing; pinned whole, so its names are the
+    # step's.
+    pinned_step(ENVOY_ALONE_JOB, PRODUCTION_PASSED_STEP, ENVOY, PRODUCTION_PASSED_SCRIPT, [], workflow=ENVOY_GO_FILE),
     # The counter's test: its controls run database-skips.sh on DATABASE_SKIPS_TEST_PKGS, one
     # at a time, from packages/envoy (and the API package once more from a temporary checkout
     # of the same commit, which compiles the same files). Each run's -run moves no closure -
@@ -56,7 +119,7 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # of its package, which is why this job reads everything the API's tests read.
     pinned_step(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ".", DATABASE_SKIPS_TEST, [
         (ENVOY, DATABASE_SKIPS_TEST_PKGS,
-         "packages/envoy/scripts/database-skips.test.sh's runs of the counter on each package", {}),
+         "packages/envoy/scripts/database-skips.test.sh's runs of the counter on each package", {"tags": "testhooks"}),
     ], workflow=ENVOY_GO_FILE),
     # check-ci-filters.sh reduces only a one-line go test, so the legs' unit step is pinned whole:
     # its packages come from .github/scripts/go_legs.py through xargs into database-skips.sh
@@ -89,8 +152,8 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # skipped test is.
     pinned_step(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY, UNIT_TEST_SCRIPT, [
         (ENVOY, [f"./{p}/" for p in ENVOY_UNIT_PACKAGES],
-         f"database-skips.sh --count-table's go test -json -timeout {UNIT_TEST_TIMEOUT} over each unit leg's "
-         f"packages of {GO_LEGS}", {}),
+         f"database-skips.sh --count-table's go test -json -tags testhooks -timeout {UNIT_TEST_TIMEOUT} over each "
+         f"unit leg's packages of {GO_LEGS}", {"tags": "testhooks"}),
     ], workflow=ENVOY_GO_FILE),
     # Only what the natslive tag adds, one package at a time: the rig's own matrix, the one
     # test of internal/bus that needs a real server image, the auth service's check that the
@@ -101,11 +164,12 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # lane's packages out but those whose skips they count and those ENVOY_RACE_AND_PLAIN names,
     # and the envoy_go entry of TAG_RUNS, one entry per step, checks the testnats half alone.
     pinned_step(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY, NATS_MATRIX_SCRIPT, [
-        (ENVOY, ["./internal/testnats/"], "go test -tags natslive ./internal/testnats/", {"tags": "natslive"}),
-        (ENVOY, ["./internal/bus/"], "go test -tags natslive ./internal/bus/", {"tags": "natslive"}),
-        (ENVOY, ["./internal/cipher/natscallout/"], "go test -tags natslive ./internal/cipher/natscallout/", {"tags": "natslive"}),
-        (ENVOY, ["./natsgrant/"], "go test -tags natslive ./natsgrant/", {"tags": "natslive"}),
-        (ENVOY, ["./cmd/listener/"], "go test -tags natslive ./cmd/listener/", {"tags": "natslive"}),
+        (ENVOY, ["./internal/testnats/"], "go test -tags natslive,testhooks ./internal/testnats/", {"tags": "natslive,testhooks"}),
+        (ENVOY, ["./internal/bus/"], "go test -tags natslive,testhooks ./internal/bus/", {"tags": "natslive,testhooks"}),
+        (ENVOY, ["./internal/cipher/natscallout/"], "go test -tags natslive,testhooks ./internal/cipher/natscallout/",
+         {"tags": "natslive,testhooks"}),
+        (ENVOY, ["./natsgrant/"], "go test -tags natslive,testhooks ./natsgrant/", {"tags": "natslive,testhooks"}),
+        (ENVOY, ["./cmd/listener/"], "go test -tags natslive,testhooks ./cmd/listener/", {"tags": "natslive,testhooks"}),
     ], workflow=ENVOY_GO_FILE),
 ], reads=reads(
     (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),

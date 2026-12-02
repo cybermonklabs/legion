@@ -151,8 +151,10 @@ jobs:
       # `elsewhere`, which ci_job_reads.py holds to this step's package list, built from
       # NOTE_AND_SPEC_PACKAGES in .github/scripts/ci_job_reads.py. cmd/ci-report's tests also run
       # the steps of .github/actions/dispatch-results, with fakes of go, bun and agent-secrets.
+      # Each go test of the envoy module here passes its base tag, testhooks (ci_job_reads.py's
+      # BASE_TAGS), as every one in CI does but the production build's own steps.
       - name: Test the architecture-note and spec-file rules and their commands
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/architecture-notes-and-specs.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/dispatch/architecture/notes/ ./internal/runnerlog/ ./internal/dispatch/specgraph/ ./cmd/architecture-check/ ./cmd/spec-check/ ./cmd/ci-report/
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/architecture-notes-and-specs.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -tags testhooks ./internal/dispatch/architecture/notes/ ./internal/runnerlog/ ./internal/dispatch/specgraph/ ./cmd/architecture-check/ ./cmd/spec-check/ ./cmd/ci-report/
         working-directory: packages/envoy
       # listenerwire's tests and wirecheck's need no database, and listenerwire's clients test
       # type-checks the daemon's listener clients, so they run here, their one run, and a change to
@@ -161,13 +163,20 @@ jobs:
       # ci_job_reads.py holds to this step's package list, built from LISTENERWIRE_PACKAGES in
       # .github/scripts/ci_job_reads.py.
       - name: Test the listener's wire package, its clients and wirecheck
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-wire.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./listenerwire/ ./internal/wirecheck/
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-wire.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -tags testhooks ./listenerwire/ ./internal/wirecheck/
         working-directory: packages/envoy
       - name: Check Go contracts are generated from the shared schema
         run: bun run check:go
         working-directory: packages/contracts
+      # The production build's command renders the two public documents; dispatchd-test, the build
+      # with -tags testhooks, renders them and the test hooks' own document after them, so the
+      # second check holds the hooks' document, and holds the public ones to the same bytes in the
+      # build that serves the hooks.
       - name: Check the OpenAPI document is generated from the route table
         run: go run ./cmd/dispatch openapi --check
+        working-directory: packages/envoy
+      - name: Check dispatchd-test's OpenAPI documents are generated from the route table
+        run: go run -tags testhooks ./cmd/dispatch openapi --check
         working-directory: packages/envoy
       # No CI job compares the spec files with the approved spec: R2 of The Spec gives that
       # comparison at each push to Dispatch. The guard reads every file under .github/workflows,
@@ -189,7 +198,7 @@ jobs:
       # envoy-go's unit step skips both by the same names, both texts built from
       # WEB_FIXTURE_TESTS in .github/scripts/ci_job_reads.py.
       - name: Check the web app's display-tree fixture is up to date
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/web-display-fixture.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestWebDisplayFixture)$' ./internal/dispatch/pmdoc/ -args --check
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/web-display-fixture.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -tags testhooks -run '^(TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestWebDisplayFixture)$' ./internal/dispatch/pmdoc/ -args --check
         working-directory: packages/envoy
       # pmdoc's readers on tables in a build made without inlining, the mode of every debugger
       # build: the table tests read through the block reader, and the display fixture test reads
@@ -202,10 +211,19 @@ jobs:
       # table then failed to read in the first build and read in the second. No other step builds
       # pmdoc without inlining.
       - name: Test pmdoc's tables in a build without inlining
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/pmdoc-tables-no-inline.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -gcflags=all=-l -run '^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$' ./internal/dispatch/pmdoc/
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/pmdoc-tables-no-inline.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -tags testhooks -gcflags=all=-l -run '^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$' ./internal/dispatch/pmdoc/
         working-directory: packages/envoy
       - name: Build envoy services
         run: go build ./cmd/dispatch ./cmd/listener
+        working-directory: packages/envoy
+      # The production build's vet: every package of the module, its tests included, with no tag,
+      # as the production build compiles them. A test hook and a test seam build under
+      # `//go:build testhooks` alone, so a file that names one and does not carry the tag (or, with
+      # a tag of its own, `X && testhooks`) fails here; the `!testhooks` twins and their tests are
+      # vetted here and in no tagged step. ci_job_reads.py's PRODUCTION_BUILD_STEPS names it, so
+      # check-ci-filters.sh's rule 28 lets it pass no tag.
+      - name: Vet the production build untagged
+        run: go vet ./...
         working-directory: packages/envoy
       # A migration a database may already have run must keep its identity, or accept what such a
       # database records of it, its first identity, the base's text and every identity and text the

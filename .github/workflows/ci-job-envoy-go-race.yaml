@@ -138,12 +138,13 @@ jobs:
       # Legs 1 and 2 each run a group of cmd/listener's tests, and legs 5 and 6 a group of the
       # Dispatch store's: go_legs.py prints that group's anchored -run and the package, after it has
       # held the groups file (.github/go-legs/packages/envoy/cmd/listener.yaml,
-      # .github/go-legs/packages/envoy/internal/dispatch/store.yaml) to `go test -list . -race`,
-      # which is why it is given -race, the step's own build.
+      # .github/go-legs/packages/envoy/internal/dispatch/store.yaml) to `go test -list . -race
+      # -tags=testhooks`, which is why it is given -race and the module's base tag, the step's own
+      # build.
       - name: Race-test delivery, the store, the bus, the listener, the registry store, the session cache, kvwatch, the NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/envoy-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race -tags=testhooks | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/envoy-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -tags testhooks -timeout 30m
         working-directory: packages/envoy
       - name: Report the service's peak connections
         if: always()
@@ -163,7 +164,8 @@ jobs:
           fi
 
       # The forced-order tests (packages/envoy/scripts/forced-order.sh): every TestForcedOrder
-      # test of the packages named, built with -tags odatrace and -race against a nats-server whose
+      # test of the packages named, built with -tags odatrace,testhooks (the module's base tag
+      # joined to the script's own) and -race against a nats-server whose
       # own code carries the hold points internal/testnats/hooks.go drives. The harness runs first.
       # It runs nine cases, including five refusals: a package whose every forced-order test
       # skips, an unknown -drop point, an empty -server, an empty -C, and a module whose go.mod

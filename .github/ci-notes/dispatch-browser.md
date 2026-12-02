@@ -163,7 +163,7 @@ go-envoy is no answer: it is filled by a build of ./cmd/listener and
 ./internal/testnats/cmd/natsd alone (.github/workflows/ci-caches.yaml), so a job that restores it
 and builds these four downloads and compiles their closure on a key that hit: 115 `go:
 downloading` lines in job 129055096326 of run 42585736615. The job restored go-envoy-test before,
-which is filled by `go test -count=1 -run '^$' ./...` over the whole envoy module with cgo on, so
+which is filled by `go test -count=1 -run '^$' -tags testhooks ./...` over the whole envoy module with cgo on, so
 it carries every module these builds read but not every object: with `CGO_ENABLED=0`, net and
 os/user build other files, so every package above them has other cache keys, and on a
 go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
