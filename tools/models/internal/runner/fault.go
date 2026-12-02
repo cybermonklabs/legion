@@ -3,6 +3,7 @@ package runner
 import (
 	"cmp"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,6 +112,9 @@ func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fa
 		if err != nil {
 			return "", err
 		}
+	}
+	if refusal := manifest.AbsoluteLinkRefusal(s.Root, opts.patched); refusal != "" {
+		return "", errors.New("fault patch " + refusal)
 	}
 	opts.fault = f.Patch
 	return s.tree(ctx, m, opts)

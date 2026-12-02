@@ -370,9 +370,8 @@ type RunningStep struct {
 	Role  claim.Role
 }
 
-// BuiltinDeployment is the roles a step of this release runs as (plan.BuiltinRoles), read once:
-// the one Deployment the type of a stored step (the workflow's planSteps) and the phase it runs as
-// (Line) are read from.
+// BuiltinDeployment is the deployment of Legion's own roles of a step alone (plan.BuiltinRoles),
+// read once: the one Deployment the type of a stored step is read from (the workflow's planSteps).
 var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 
 // NamedSteps is steps as a plan names them (plan.Step), each its role and the key of the agent it
@@ -399,11 +398,11 @@ func (t *PlanTask) Block() plan.Task {
 	}
 }
 
-// Line is the line of phases a task on steps walks (plan.Line over BuiltinDeployment): the phase
-// of each step's role in the steps' order, then the retro and the merge. A step whose role runs as
-// no phase stands in it as "".
+// Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
+// as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
+// the merge.
 func Line(steps []PlanStep) []phase.Phase {
-	return plan.Line(NamedSteps(steps), BuiltinDeployment)
+	return plan.Line(NamedSteps(steps))
 }
 
 // LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge,
@@ -442,12 +441,35 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 	return phase.Admitted
 }
 
+// StepAt is the row of steps, a task's steps by place from 1, at place, and whether place is a
+// step steps hold: the retro, the merge and no act, which no plan names, hold none, and nor does a
+// step place past the task's steps. StepRoleAt reads the role the plan names there from it, and
+// the workflow's stepOfWalk the role and the type a step record names.
+func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
+	if place.Kind != PlaceStep || place.Position < 1 || place.Position > len(steps) {
+		return PlanStep{}, false
+	}
+	return steps[place.Position-1], true
+}
+
+// StepRoleAt is the role the plan names for the step at place (StepAt), and none where steps hold
+// no step there. It is the role roleAt reads beside PhaseAt's phase: Running reads both for a
+// running task's act, and the workflow's moveTask sets Issue.StepRole from it on the issue it
+// moves, as pods.StepRoleSQL reads it from the store.
+func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
+	if step, ok := StepAt(steps, place); ok {
+		return claim.Role(step.Role)
+	}
+	return ""
+}
+
 // Running is each running task of p (TaskRunning) and where it stands (RunningStep), in the order
 // of p's tasks, which is the order of their ids; nil where no task runs. The role is the one that
-// works the phase its act runs as (PhaseAt on the task's Line, phase.RoleFor). A running task at no
-// act, which PhaseAt reads as admitted and so as the architect's, at a step its steps do not hold,
-// or at a step whose role runs as no phase is an error: no plan this release takes writes one, and
-// no answer names a running task with no role.
+// works its act, by the rule Issue.RoleAt reads (roleAt): at the phase the act runs as (PhaseAt on
+// the task's Line), with the role the plan names for the step there (StepRoleAt), as Issue.StepRole
+// holds it. A running task at no act, which PhaseAt reads as admitted and so as the architect's,
+// or at a step its steps do not hold, is an error: no plan this release takes writes one, and no
+// answer names a running task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
 	for _, task := range p.Tasks {
@@ -456,7 +478,8 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		}
 		var role claim.Role
 		if task.Place.Started() {
-			role = phase.RoleFor(PhaseAt(Line(p.Steps[task.Task]), task.Place, task.State))
+			steps := p.Steps[task.Task]
+			role = roleAt(PhaseAt(Line(steps), task.Place, task.State), StepRoleAt(steps, task.Place))
 		}
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)
