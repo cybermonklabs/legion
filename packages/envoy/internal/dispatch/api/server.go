@@ -178,6 +178,13 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
+	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
+	// before it starts its keyword statement beside it, on a second connection, under what is left
+	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
+	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
+	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
+	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
+	SearchHedgeAfter time.Duration
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -208,12 +215,6 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// TestHookTimeout replaces how long a test hook waits for every process's acknowledgement
-	// (testHookTimeout, test_hooks_fanout.go). Zero keeps ten seconds; neither
-	// routes.BuildAppContext nor cmd/dispatch sets it, so every deployment with the hooks on and
-	// the browser harness run ten seconds. Only this package's tests set another, so a test
-	// proving a silent process is named does not sleep the full timeout.
-	TestHookTimeout time.Duration
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -249,15 +250,14 @@ type Deps struct {
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
-	// event stream relay's coalescing window and its wait before it reads again after a read that
-	// failed (eventRelayRetry), an events subscription's wait before the ended frame of a read that
-	// failed (endEventsAfterFailure), the event feed head's waits and the bound they run to
-	// (eventFeedHead), the delivery hub's waits before it reads its change cursor or takes its feed
-	// again (intake, seedEvents), and a boot's wait for the parent status fix's record, with the
-	// moments its log line is throttled by (RunParentStatusFixAtBoot). Nil is clock.Real(), as a
-	// deployment leaves it; only a test sets another, a clocktest fake it moves to each wait armed
-	// on it. It is not Clock, so a test that holds the server's clock still, as many of this
-	// package's do, still has these waits end on the wall clock.
+	// event feed head's waits and the bound they run to (eventFeedHead), the delivery hub's waits
+	// before it reads its change cursor or takes its feed again (intake, seedEvents), and a boot's
+	// wait for the parent status fix's record, with the moments its log line is throttled by
+	// (RunParentStatusFixAtBoot). The event stream relay's waits run on the relay's own clock
+	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
+	// holds the server's clock still, as many of this package's do, still has these waits end on
+	// the wall clock.
 	PollClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
@@ -306,12 +306,18 @@ type Deps struct {
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
-	// streamGoingAnswer), and the time each access-log line records (accesslog.HandlerOn), which a
-	// test hands AnswersLatency's clock too. This clock also runs the keyed run bound
-	// (keyedHandlerLimit), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
-	// and the slow-write hook's delay (waitSlowWrite). It runs the related-item check's meaning
-	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record and
-	// retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
+	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
+	// budget and context bound (boundedClosure), a failed feed's retry (endEventsAfterFailure), a
+	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
+	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
+	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
+	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
+	// server a fake standing at another moment than the wall clock therefore sends its marks from
+	// that fake. This clock also runs the keyed run bound (keyedHandlerLimit), the ticker for lease
+	// renewals (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay
+	// (waitSlowWrite). It runs the related-item check's meaning deadline (relatedMeaningAllowance)
+	// and cross-project grace (crossProjectGrace), its record and retry bounds
+	// (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
@@ -412,6 +418,8 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
+	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -429,9 +437,6 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// TestHookTimeout replaces the ten-second test-hook acknowledgement timeout; see
-	// Deps.TestHookTimeout.
-	TestHookTimeout time.Duration
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
@@ -543,6 +548,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
+		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
@@ -550,7 +556,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
 		HorizonStallAfter:      input.HorizonStallAfter,
 		HorizonWarnEvery:       input.HorizonWarnEvery,
-		TestHookTimeout:        input.TestHookTimeout,
 		ListenerRosterUncached: input.ListenerRosterUncached,
 		OutboxPublishes:        input.OutboxPublishes,
 		Metrics:                input.Metrics,
@@ -589,6 +594,21 @@ type server struct {
 	// cannot rebuild the hash of a guessed query. A server register did not build has none and
 	// hashes under the empty key, which only a test's server does.
 	searchLogKey []byte
+	// searchPipeline is the version of the search pipeline this process runs
+	// (searchPipelineVersion over searchPipelineInputsOf its Deps), which each search's record
+	// names: register computes it once, since every input is fixed for the process's life. A
+	// server register did not build has none, and its records name "", which only a test's server
+	// does.
+	searchPipeline string
+	// searchRecordFailures counts the search records that could not be stored
+	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
+	searchRecordFailures *metrics.Counter
+	// beforeSearchAskStates runs on a route search's request once runSearch has answered, just
+	// before the route reads its hits' ask states (attachAskStates, searchAnswer), and its error
+	// stands in for that read failing; nil, which every server the deployment builds leaves it,
+	// runs nothing. Only a test sets it: it is how a case fails a search after runSearch answered,
+	// to read that the search's record names that failure and the handler's whole time.
+	beforeSearchAskStates func(ctx context.Context) error
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots
@@ -654,6 +674,12 @@ type server struct {
 	// so a meaning deadline no load reaches is the test's choice, and what ends a wait before it
 	// can be told from that deadline without a clock (INFRA-3904).
 	meaningBound time.Duration
+	// keepLosingKeywordRead leaves running the keyword read a hedged search started and its meaning
+	// answer then beat (runHedgedMeaningSearch), which every server the deployment builds cancels.
+	// Only a test sets it: it is the control of the test that reads the cancelled read's backend
+	// in pg_stat_activity
+	// (TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead).
+	keepLosingKeywordRead bool
 	// duplicateBound overrides the bound the near-copy gate's read runs under; zero, which every
 	// server the deployment builds leaves it, means duplicateGateTimeout. Only a test sets it: a
 	// case that reads the gate's verdict gives it a bound of its own (testServerOptions'
@@ -668,6 +694,20 @@ type server struct {
 	// moment the dismissal queues never ends a correct run however long a loaded machine takes over
 	// those steps (INFRA-3904).
 	inboxStatementBound time.Duration
+	// claimWalkStatement replaces legionManagedStatusSQL as the statement the claim's
+	// Legion-managed walk runs (claimLegionManagedStatus); empty, which every server the
+	// deployment builds leaves it, runs legionManagedStatusSQL. Only a test sets it
+	// (testServerOptions' claimWalkStatement): it stands a statement Postgres refuses, or one that
+	// hangs, in for the walk on that test's own server, so the test runs beside the others rather
+	// than swapping a statement every server reads.
+	claimWalkStatement string
+	// claimWalkBound overrides the statement_timeout the claim's Legion-managed walk runs under
+	// (boundClaimWalk); zero, which every server the deployment builds leaves it, means
+	// claimWalkTimeout. Only a test sets it (testServerOptions' claimWalkBound): a case that reads
+	// the walk's answer gives it a bound past any run, so whether a loaded machine met 500 ms is
+	// not what it measures, and a case whose walk hangs gives it a short one, which the hanging
+	// statement never finishes inside.
+	claimWalkBound time.Duration
 	// beforeDuplicateRead runs at the head of the near-copy gate's read, inside its bound, and its
 	// error stands in for the read failing. Only a test sets it: it is how a case holds the read
 	// until the bound ends it, so the bound and nothing else decides that case.
@@ -685,10 +725,11 @@ type server struct {
 	// no clock a test moves can give that, since a fake fires a positive budget only once the test
 	// moves it, and the resolution looks before any move can.
 	broadcastResolveBudget time.Duration
-	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout runs
-	// under (runMeaningSearchWithFallback); zero, which every server the deployment builds leaves
-	// it, means searchTimeoutFallbackBudget. Only a test sets it, so a row whose verdict needs the
-	// fallback to run is not a race against one second of wall clock.
+	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout of a
+	// search of the present runs under (searchFallbackAllowance); zero, which every server the
+	// deployment builds leaves it, means searchTimeoutFallbackBudget. A search at a cut keeps its
+	// own share of the bound (searchBoundsAtACut). Only a test sets it, so a row whose verdict
+	// needs the fallback to run is not a race against one second of wall clock.
 	searchFallbackBudget time.Duration
 	// sweepBatch overrides deliverySweepBatch, how many attempts of each kind one pass of the
 	// delivery sweep reads (sweepBatchSize); zero, which every server the deployment builds leaves
@@ -1113,6 +1154,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.searchLogKey)
+	// Every input of the search pipeline's version is fixed for the process's life, so it is
+	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
+	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
@@ -1124,6 +1168,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
+	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)

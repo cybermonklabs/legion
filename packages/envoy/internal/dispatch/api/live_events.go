@@ -384,19 +384,19 @@ func eventSubscriptionCheck(ctx context.Context, q queryer, cursor int64, since 
 }
 
 // endEventsAfterFailure ends a subscription whose read failed, with an ended frame (behind), so its
-// page subscribes again from the last id it applied. It waits the relay's own retry first
-// (eventRelayRetry, on the server's poll clock, Deps.PollClock): a page answers the end of a feed
-// that had started by subscribing again at once, and a read that keeps failing (a database that
-// does not answer) would otherwise have the page and the subscription take turns as fast as the
-// failure comes back. An end that comes before the feed's events_start, as every end does while
-// the head cannot be read, the page answers after its own doubling backoff. A subscription whose
-// own context ended (stopped, or its socket closed) sends nothing: that is why its read failed.
+// page subscribes again from the last id it applied. It waits the relay's own retry on the server's
+// clock first: a page answers the end of a feed that had started by subscribing again at once, and
+// a read that keeps failing (a database that does not answer) would otherwise have the page and
+// the subscription take turns as fast as the failure comes back. An end that comes before the
+// feed's events_start, as every end does while the head cannot be read, the page answers after its
+// own doubling backoff. A subscription whose own context ended (stopped, or its socket closed)
+// sends nothing: that is why its read failed.
 func (s *server) endEventsAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	slog.Warn("dispatch: an events subscription could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if s.pollClock().Sleep(ctx, eventRelayRetry) != nil {
+	if s.clock().Sleep(ctx, eventRelayRetry) != nil {
 		return
 	}
 	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))

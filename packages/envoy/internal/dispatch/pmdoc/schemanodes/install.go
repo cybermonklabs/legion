@@ -27,7 +27,6 @@ const RetryInterval = 30 * time.Second
 // Run's goroutine and must not block, and reading the store blocks. RegisterWake is the whole of
 // what the server registers on the hub.
 type Installer struct {
-	// Store is read for the schema's nodes, in one transaction of its own (Read).
 	Store Beginner
 	// Wake is signalled when a supertag write announces itself. An installer with no wake
 	// reads the store once.
