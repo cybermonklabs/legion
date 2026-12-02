@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  An issue's backlinks read (`GET /api/v1/issues/{key}/references` and its `/api/v2` form) and
+  the graph edge read (`GET /api/v1/references`, `GET /api/v1/artifacts/{id}/references` and
+  their `/api/v2` forms) test each end of each link against the nodes reserved for their author
+  alone, through a new partial index of those nodes, in place of a read of each node's own row.
+  On a copy at production's size, the closure's two statements and the edge read of a document
+  read about 35% to 50% faster at p95 with their caches warm, and each answer is what it was for
+  every reader. Every other read keeps the rule as it was. Migration
+  `20261202103750_graph_nodes_reserved` builds the index `concurrently`, so it holds off no
+  write of `graph_nodes`. The edge read's statement now starts with `/* refs.Edges */`, so the
+  database's statement reports give it apart from the node loads after it.
+time: 2026-12-02T17:47:59Z
+custom:
+    Issue: INFRA-7284
