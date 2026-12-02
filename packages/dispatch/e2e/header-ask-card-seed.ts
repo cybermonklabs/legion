@@ -2061,10 +2061,16 @@ export interface SwipeItemsSeed {
   readonly asks: readonly OpenAskSeed[];
   /** The one whose question ends in a code block wider than the screen. */
   readonly code: OpenAskSeed;
+  /** The Reply row of the list: the kind of item the owner had open when a swipe to the right
+   *  took him out of it (`preview-probe-ob.mjs`, dispatch://INFRA-1196). A thread is marked
+   *  read as the reader opens it, so the list is written under the gesture, which no open
+   *  question does. */
+  readonly reply: string;
 }
 
 /** Five open questions, each taller than a phone's screen and one of them holding a code block
- *  wider than it: the Inbox a reader swipes through on a phone (c-swipe). */
+ *  wider than it, and the reader's own reply thread: the Inbox a reader swipes through on a
+ *  phone and at the middle widths (c-swipe). */
 export async function seedSwipeItems(): Promise<SwipeItemsSeed> {
   const names = ["eastern", "northern", "western", "southern", "coastal"];
   const asks: OpenAskSeed[] = [];
@@ -2077,9 +2083,16 @@ export async function seedSwipeItems(): Promise<SwipeItemsSeed> {
       })
     );
   }
-  const [, , code] = asks;
-  if (code === undefined) throw new Error("the five swiped items were not seeded");
-  return { asks, code };
+  const [first, , code] = asks;
+  if (code === undefined || first === undefined) {
+    throw new Error("the five swiped items were not seeded");
+  }
+  const thread = await seedCommentThread(
+    first.issueKey,
+    "The mirror's window moved an hour later last night, and nobody said why.",
+    "The window moves back once the ledger's cap is read."
+  );
+  return { asks, code, reply: replyRowId(thread) };
 }
 
 /** A PNG of `width` by `height`, grey and uncompressed-in-the-zlib-sense, built here because a
@@ -2131,13 +2144,33 @@ const DOCUMENT_PICTURES = [
   { height: 1180, name: "shard-map.png", width: 820 },
 ] as const;
 
-/** One section of the long document: prose, then the part the section is about. A section is
- *  about 2,000 px tall at 1440 px, so `LONG_DOCUMENT_SECTIONS` of them make a document of the
- *  order the owner reads (INFRA-481's, 85,156 px at 1440).  */
-function documentSection(index: number, picture: string | undefined): string {
+/** The title of the issue the long document's references name, long enough that its drawn name
+ *  - the key, then the title - is far wider than the key the document holds for it, which is
+ *  how a reference whose read lands late moves everything under it. */
+const CITED_TITLE =
+  "The mirror's move to the new region, shard by shard, with every freeze held under its cap";
+
+/** What a section's references name: the issue the step sits under, the comment that decided
+ *  it, and the document it is written against, as a real spec names them. */
+interface DocumentReferences {
+  readonly comment: string;
+  readonly document: string;
+  readonly issueKey: string;
+}
+
+/** One section of the long document: prose, the references the step rests on, the formula that
+ *  bounds it and the command that runs it. A section is about 2,000 px tall at 1440 px, so
+ *  `LONG_DOCUMENT_SECTIONS` of them make a document of the order the owner reads (INFRA-481's,
+ *  85,156 px at 1440).  */
+function documentSection(
+  index: number,
+  picture: string | undefined,
+  cited: DocumentReferences
+): string {
   const parts = [
     `## Step ${index}: the ${index % 2 === 0 ? "eastern" : "northern"} shard drains`,
     `The drain of shard ${index} holds the ledger's cap through the night, and the replica waits ${index % 7} hours after it. The mirror is read twice: once as the drain begins and once as the freeze lands, and the two readings are compared against the cap the project set.`,
+    `Step ${index} sits under ${cited.issueKey}, after the window ${cited.issueKey} holds, and was decided in ${cited.comment}, against ${cited.document}; ${cited.issueKey} says what the freeze costs.`,
     `The cost of step ${index} is bounded by the formula c(${index}) = (${index} x 4 + 7) / 12, which is the share of the window the shard takes, and by the one before it: c(${index}) <= c(${index - 1}) + 1.`,
     ["```sh", `legion-ledger drain --shard=${index} --window=02:00-04:00 --cap=12000`, "```"].join(
       "\n"
@@ -2154,6 +2187,9 @@ const LONG_DOCUMENT_SECTIONS = 120;
 const PICTURE_SECTIONS: readonly number[] = [1, 4, 8];
 
 export interface LongDocumentSeed extends OpenAskSeed {
+  /** What the document's references name: the issue, the comment and the document each
+   *  section cites. */
+  readonly cited: DocumentReferences;
   /** The document the request covers. */
   readonly specId: string;
   /** Each picture the document draws, by the reference its markdown names. */
@@ -2168,10 +2204,12 @@ export interface LongDocumentSeed extends OpenAskSeed {
  * code block under it, three pictures of their own sizes among them, approved at version 1 and
  * then written again, with the request over the new version and two replies under it.
  *
- * The parts that draw late are the pictures: each lands after the document is drawn, and the
- * document grows by what it then takes unless the page gave it its height first (c-fixes row
- * 26; the fault INFRA-1196's architect read at 1440, 1022 and 390 px,
- * dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3).
+ * The parts that draw late are the pictures and the references: a picture lands after the
+ * document is drawn and the document grows by what it then takes unless the page gave it its
+ * height first, and a reference's title lands with its own read and is drawn in place of the
+ * words the document holds, which reflows every paragraph holding one unless the reference
+ * keeps its box (c-fixes row 26; the fault INFRA-1196's architect read at 1440, 1022 and
+ * 390 px, dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3).
  */
 export async function seedLongRealDocument(): Promise<LongDocumentSeed> {
   const issue = await newIssue("The queue's drain, shard by shard, through the freeze", {
@@ -2188,8 +2226,26 @@ export async function seedLongRealDocument(): Promise<LongDocumentSeed> {
     });
     pictures.push(`dispatch://${issue.key}/artifact/${uploaded.artifact.slug}@v1`);
   }
+  // What every section cites, as a real spec cites: an issue whose title is far longer than
+  // its key, a comment on it, and a document of it. Three references, written in all 120
+  // sections and read once each (`document-references.tsx` reads each distinct one once).
+  const under = await newIssue(CITED_TITLE);
+  const decided = await createComment(
+    under.key,
+    { body: "The drain holds the cap, shard by shard, and the freeze moves with it." },
+    asker
+  );
+  const design = await createIssueArtifact(under.key, {
+    content: "# The mirror's design\n\nHow the mirror holds its cap through a freeze.\n",
+    name: "mirror-design.md",
+  });
+  const cited: DocumentReferences = {
+    comment: `dispatch://${under.key}/comment/${decided.id}`,
+    document: `dispatch://${under.key}/artifact/${design.artifact.slug}`,
+    issueKey: under.key,
+  };
   const sections = Array.from({ length: LONG_DOCUMENT_SECTIONS }, (_, index) =>
-    documentSection(index + 1, pictures[PICTURE_SECTIONS.indexOf(index + 1)])
+    documentSection(index + 1, pictures[PICTURE_SECTIONS.indexOf(index + 1)], cited)
   );
   await editArtifact(
     spec,
@@ -2221,7 +2277,7 @@ export async function seedLongRealDocument(): Promise<LongDocumentSeed> {
   expect(opened.ask.kind).toBe("approval");
   expect(opened.ask.approval?.approved).toMatchObject({ by: { id: "alice", kind: "user" } });
   await expectWaitsOnReader(opened.ask.id);
-  return { askId: opened.ask.id, issueKey: issue.key, pictures, specId: spec };
+  return { askId: opened.ask.id, cited, issueKey: issue.key, pictures, specId: spec };
 }
 
 /** A parent title of 200 characters, the length INFRA-1196's architect read the fault at: a

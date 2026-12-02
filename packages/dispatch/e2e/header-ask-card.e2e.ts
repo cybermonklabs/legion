@@ -5797,24 +5797,54 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
       ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
       await expect(
         page.locator("[data-inbox-row]"),
-        `${named}: the five items the row seeded`
-      ).toHaveCount(5);
-      const [, second, third, fourth] = await drawnIds(page);
+        `${named}: the five questions and the reply thread the row seeded`
+      ).toHaveCount(6);
+      const drawn = await drawnIds(page);
+      const [, second, third, fourth] = drawn;
       const view = readingView(page);
+      /** The Inbox's address as the row reads it: the path and the item it has open. */
+      const addressOf = (url: string) => {
+        const address = new URL(url);
+        return `${address.pathname}?item=${address.searchParams.get("item")}`;
+      };
       const opened = async (what: string, id: string) => {
         await expect(view, `${named}: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
-        await expect
-          .poll(
-            () => {
-              const address = new URL(page.url());
-              return `${address.pathname}?item=${address.searchParams.get("item")}`;
-            },
-            { message: `${named}: ${what}, and the address is the Inbox's with it open` }
-          )
-          .toBe(`/?item=${id}`);
+        expect(
+          addressOf(page.url()),
+          `${named}: ${what}, and the address is the Inbox's with it open`
+        ).toBe(`/?item=${id}`);
+      };
+      /** Swipes `way` and reads what the page did: the item it opened, the address it settled
+       *  at, and every navigation it made on the way there. One swipe is one navigation, to
+       *  the item it opens: at `f12ea708` a swipe to the right at 1022 px made two, the second
+       *  of them to `/`, which took the reader out of the item they had just opened
+       *  (dispatch://INFRA-6758/comment/2bb8831b-f20f-4192-856f-61bd79f67eff). */
+      const swipeTo = async (way: "left" | "right", what: string, id: string) => {
+        const went: string[] = [];
+        const record = (frame: { url: () => string }) => {
+          if (frame === page.mainFrame()) went.push(addressOf(frame.url()));
+        };
+        page.on("framenavigated", record);
+        try {
+          await swipeItem(page, way);
+          await nextFrames(page);
+          await opened(what, id);
+          await nextFrames(page);
+        } finally {
+          page.off("framenavigated", record);
+        }
+        expect(went, `${named}: ${what}, in one navigation and no other`).toEqual([`/?item=${id}`]);
+        expect(
+          addressOf(page.url()),
+          `${named}: ${what}, and the address it settles at is that item's`
+        ).toBe(`/?item=${id}`);
       };
 
-      await selectRow(page, third);
+      // Opened by its own address, as a link to the item opens it and as the owner opened his:
+      // the entry the view stands on is then the address's own, with nothing of the list under
+      // it, which is the entry `leaveView` answers by clearing `?item=`
+      // (`inbox/pane-selection.ts`; dispatch://INFRA-6758/comment/2bb8831b-f20f-4192-856f-61bd79f67eff).
+      await page.goto(`/?item=${third}&assignee=everyone`);
       await opened("the third item is open", third);
 
       // No sideways overscroll leaves the item or the page: it is what keeps the browser's own
@@ -5833,12 +5863,9 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
         })),
         `${named}: neither the root nor the item's scroller passes a sideways swipe to the browser`
       ).toEqual({ root: "none", scroller: "none" });
-      await swipeItem(page, "left");
-      await opened("a swipe to the left opens the next item", fourth);
-      await swipeItem(page, "right");
-      await opened("a swipe to the right opens the previous item", third);
-      await swipeItem(page, "right");
-      await opened("a second swipe to the right opens the second item", second);
+      await swipeTo("left", "a swipe to the left opens the next item", fourth);
+      await swipeTo("right", "a swipe to the right opens the previous item", third);
+      await swipeTo("right", "a second swipe to the right opens the second item", second);
 
       // The strip's own two controls open the items the swipes opened.
       const strip = view.locator("[data-inbox-reading-bar]");
@@ -5880,6 +5907,28 @@ test("a swipe on an opened item opens the next or the previous item @phone", asy
         await code.evaluate((node) => node.scrollLeft),
         `${named}: the pan scrolled the code block`
       ).toBeGreaterThan(0);
+
+      // The owner's own item: the reply thread, opened by its address and swiped to the right,
+      // as INFRA-1196's architect's probe opened and swiped his (`preview-probe-ob.mjs`). A
+      // thread is marked read as the reader opens it, so this list is written under the
+      // gesture, which no open question does: one swipe still makes one navigation, to the
+      // item beside it, and the page settles there.
+      const replyAt = drawn.indexOf(seed.reply);
+      const beside =
+        replyAt > 0
+          ? { id: drawn[replyAt - 1], way: "right" as const }
+          : { id: drawn[replyAt + 1], way: "left" as const };
+      expect(
+        beside.id,
+        `${named}: the reply thread has an item beside it to swipe to`
+      ).toBeDefined();
+      await page.goto(`/?item=${seed.reply}&assignee=everyone`);
+      await opened("the reply thread is open", seed.reply);
+      await swipeTo(
+        beside.way,
+        `a swipe to the ${beside.way} on the reply thread opens the item beside it`,
+        beside.id ?? ""
+      );
     } finally {
       await context.close();
     }
@@ -6288,16 +6337,18 @@ async function firstPictureLoaded(page: Page): Promise<boolean> {
 }
 
 // Row 26's second reading (Verification v41): the same three controls over a long document
-// shaped as a real one, whose pictures draw late. On INFRA-481's "approval after an earlier
-// approval" the document above the controls grew by 218 px at 1440, 53 to 58 px at 1022 and
-// 552 px at 390, between 0.7 and 1.3 s after the first drawing, with the reader's scroll at
-// nothing (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3). The
-// row holds the pictures' bytes back until the controls have been drawn and then releases
-// them, so the late drawing is the row's own and not the machine's: each picture takes the
-// height the page gives it before its bytes land (`documentPictureClassName`), so the document
-// is as tall at the first frame as it is once every picture is in, and none of the three
-// controls moves.
-// SLOW(>=2s): a document of 120 sections with three pictures, loaded twice at each width.
+// shaped as a real one, whose pictures and references draw late. On INFRA-481's "approval
+// after an earlier approval" the document above the controls grew by 218 px at 1440, 53 to
+// 58 px at 1022 and 552 px at 390, between 0.7 and 1.3 s after the first drawing, with the
+// reader's scroll at nothing (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8,
+// fault 3). The row holds both reads back until the controls have been drawn and then releases
+// them, so the late drawing is the row's own and not the machine's: a picture takes the height
+// the page gives it before its bytes land (`documentPictureClassName`), and a reference keeps
+// the box of the words the document holds for it while its title is drawn over them
+// (`proof-editor`'s `lib.css` and `fitTitles`), so the document is as tall at the first frame
+// as it is once every picture and every title is in, and none of the three controls moves.
+// SLOW(>=2s): a document of 120 sections, three pictures and three references, loaded twice at
+// each width.
 test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ page }) => {
   test.slow();
   test.setTimeout(600_000);
@@ -6310,23 +6361,61 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
     (path) => slugs.some((slug) => path.includes(`/${slug.replace(/@v\d+$/, "")}/versions/`)),
     "hold"
   );
+  // Each title is its reference's own read, not one batch: an issue and a document of it read
+  // the issue's summary, and a comment reads the comment (`refs/reference-target.ts`). The
+  // document's own reads are the other issue's, so holding these holds the titles alone.
+  const titles = await gate(
+    page,
+    "GET",
+    (path) =>
+      path === `/api/v1/issues/${seed.cited.issueKey}/summary` ||
+      path.startsWith("/api/v1/comments/"),
+    "hold"
+  );
   for (const width of widths()) {
     await at(page, width);
     for (const load of ["loaded", "loaded again"]) {
       const named = `the long document at ${width} px, ${load}`;
       bytes.set("hold");
+      titles.set("hold");
       if (load === "loaded") await page.goto(`/?item=${seed.askId}&assignee=everyone`);
       else await page.reload();
       const pane = inboxPane(page);
       for (const name of APPROVAL_CONTROLS) {
         await expect(
-          pane.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first(),
-          `${named}: ${name} is drawn with the pictures still out`
+          pane
+            .locator("[data-ask-box-controls]")
+            .first()
+            .getByRole("button", { exact: true, name }),
+          `${named}: ${name} is drawn with the pictures and the titles still out`
         ).toBeVisible({ timeout: INBOX_READ_WAIT });
       }
+      // The watcher has the place each of the three was first drawn in before anything late
+      // lands: a control the watch has not read yet would be first read after them, and the
+      // row would be reading a page that had already settled.
+      await expect
+        .poll(
+          async () => {
+            const watched = await tracksOf(page);
+            return Object.keys(APPROVAL_CONTROL_WATCH).filter(
+              (control) => watched[control] !== undefined
+            ).length;
+          },
+          {
+            message: `${named}: the watch holds where each of the three controls was first drawn`,
+            timeout: INBOX_READ_WAIT,
+          }
+        )
+        .toBe(Object.keys(APPROVAL_CONTROL_WATCH).length);
       await nextFrames(page);
-      // The pictures land now, as they do on a reader's machine a moment after the document.
+      // What the document stands at before anything late lands: the panel holds the pictures
+      // and the references, so its height is the reading that says whether each took its size
+      // before its read landed (c-fixes row 26).
+      const document = pane.locator("[data-approval-panel]").first();
+      const documentWas = Math.round((await boxOf(document, `${named}: the document`)).height);
+      // Both land now, as they do on a reader's machine a moment after the document.
       bytes.set("pass");
+      titles.set("pass");
       await expect
         .poll(() => firstPictureLoaded(page), {
           message: `${named}: the picture of the document's first section has loaded`,
@@ -6337,8 +6426,24 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
         page.locator("[data-dispatch-doc-picture] img").first(),
         `${named}: the document draws the picture of its first section`
       ).toBeVisible();
+      // The references the document holds are drawn as their targets' titles: the issue each
+      // step sits under reads as its key and its title, which is far wider than the key the
+      // document holds.
+      await expect(
+        pane.locator(".dispatch-reference").first(),
+        `${named}: the document draws its references as their titles`
+      ).toBeVisible({ timeout: INBOX_READ_WAIT });
+      await expect(
+        pane.locator(`.dispatch-reference:text-matches("^${seed.cited.issueKey}")`).first(),
+        `${named}: the issue the steps sit under reads as its key and its title`
+      ).toBeAttached();
       await page.waitForLoadState("networkidle");
       await nextFrames(page);
+      const documentIs = Math.round((await boxOf(document, `${named}: the document`)).height);
+      expect(
+        documentIs,
+        `${named}: the document stood ${documentWas} px tall before its pictures and its titles landed and stands ${documentIs} px tall with them in`
+      ).toBe(documentWas);
       const tracks = await tracksOf(page);
       for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
         const track = tracks[control];

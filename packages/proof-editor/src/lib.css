@@ -911,24 +911,35 @@ span[data-dispatch="ask"] {
 
 /*
  * A reference drawn as its target's title (see ../reference-decorations.ts). The stored text
- * stays in the document and is only hidden while its title stands in its place, so the title
- * takes one line however long it is: a paragraph a reference sits in must not reflow around a
- * document's name, and a title too long for the line is cut with an ellipsis. It is never wider
- * than the block it sits in, so a narrow column (a phone) cuts it there rather than scroll. In a
- * table cell the cap is 24em alone: a cell's width comes from what it holds, so a percentage of
- * it is ignored while the column is sized, which would size the column to the whole title.
+ * stays in the document and keeps the box it was drawn in: it is hidden, not taken out of the
+ * flow, and the title stands over it, out of the flow. So a paragraph is laid out the same
+ * before a title lands and after, and a document whose titles arrive a second after it is drawn
+ * is as tall at its first frame as it is once every one of them is in. That is what keeps an
+ * approval's state, Approve and Request changes from moving under a long document
+ * (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8; c-fixes row 26).
+ *
+ * The title takes one line however long it is, and `fitTitles` holds it to the width of the
+ * stored text it stands over, so a title longer than its own reference is cut with an ellipsis
+ * rather than drawn over the words after it; the whole of it stays the element's text, which a
+ * screen reader reads and the reference's hover card shows. Until that measure - a document
+ * drawn where nothing is laid out, a frame before the first measure - the cap below stands, and
+ * it is never wider than the block the title sits in, so a narrow column (a phone) cuts it
+ * there rather than scroll. In a table cell the cap is 24em alone: a cell's width comes from
+ * what it holds, so a percentage of it is ignored while the column is sized.
  */
 .dispatch-reference-text {
-  display: none;
+  visibility: hidden;
 }
 
 .dispatch-reference {
+  position: absolute;
   display: inline-block;
   max-width: min(24em, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
+  visibility: visible;
   cursor: pointer;
 }
 

@@ -113,7 +113,8 @@ type ReferenceChange =
 
 const referencesKey = new PluginKey<ReferenceDecorations>("dispatch-reference-decorations");
 
-/** The class that hides a resolved candidate's stored text while its title is drawn. */
+/** The class that hides a resolved candidate's stored text, which keeps the box it was drawn in
+ *  while its title stands over it (lib.css). */
 const HIDDEN_TEXT_CLASS = "dispatch-reference-text";
 /** The class of the drawn title. */
 const TITLE_CLASS = "dispatch-reference";
@@ -485,6 +486,30 @@ function sameReferences(left: EditorReferences, right: EditorReferences): boolea
   );
 }
 
+/**
+ * Holds each drawn title to the width of the stored text it stands over. The title is out of
+ * the flow (lib.css), so nothing it does moves a line; what this stops is a title drawn past
+ * its own reference and over the words after it. A title with nothing to measure - a document
+ * drawn where nothing is laid out, as a unit test's is - keeps the cap the stylesheet gives it.
+ *
+ * Every box is read before any is written, so a document of hundreds of references costs one
+ * layout rather than one for each.
+ */
+function fitTitles(view: EditorView): void {
+  const titles = [...view.dom.querySelectorAll<HTMLElement>(`.${TITLE_CLASS}`)];
+  const widths = titles.map((title) => {
+    const stored = title.closest(`.${HIDDEN_TEXT_CLASS}`) ?? title.nextElementSibling;
+    // The first line of the run: a reference broken over two lines keeps its title on the first
+    // of them, rather than taking the width of both.
+    const box = stored instanceof HTMLElement ? stored.getClientRects()[0] : undefined;
+    return box === undefined ? 0 : box.width;
+  });
+  for (const [index, title] of titles.entries()) {
+    const width = widths[index] ?? 0;
+    title.style.maxWidth = width > 0 ? `${width}px` : "";
+  }
+}
+
 function dispatchReferenceChange(view: EditorView, change: ReferenceChange): void {
   if (view.isDestroyed) return;
   view.dispatch(view.state.tr.setMeta(referencesKey, change).setMeta("addToHistory", false));
@@ -548,12 +573,25 @@ export const referenceDecorationsPlugin = $prose(
       },
       view(view) {
         let keys = referencesKey.getState(view.state)?.keys ?? [];
+        // The titles are held to their references' boxes after every drawing of the view, and
+        // again whenever the editor's own box changes width, since each box is a run of the
+        // text and a narrower column makes every one of them narrower.
+        fitTitles(view);
+        const watching =
+          typeof ResizeObserver === "undefined"
+            ? undefined
+            : new ResizeObserver(() => fitTitles(view));
+        watching?.observe(view.dom);
         return {
           update(updated) {
+            fitTitles(updated);
             const state = referencesKey.getState(updated.state);
             if (state === undefined || state.keys === keys) return;
             keys = state.keys;
             state.references?.onKeys(keys);
+          },
+          destroy() {
+            watching?.disconnect();
           },
         };
       },
