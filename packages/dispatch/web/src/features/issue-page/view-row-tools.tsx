@@ -13,6 +13,7 @@ import {
 } from "./document-address";
 import { issueAddress } from "./issue-address";
 import type { Preset } from "./page-words";
+import { drawsOutline } from "./presets";
 import type { SlotProps } from "./slot-props";
 import { useFollowing } from "./slots/following";
 import { useDocumentToolbars } from "./useDocumentToolbars";
@@ -173,9 +174,7 @@ export function useViewRowTools(
   return {
     ...(activePreset !== address.preset ? { active: activePreset } : {}),
     filter: address.filter,
-    ...(activePreset === "documents" || activePreset === "dashboard" || activePreset === "threads"
-      ? {}
-      : { onFilterChange }),
+    ...(drawsOutline(activePreset) ? { onFilterChange } : {}),
     opened,
     toolbar,
   };

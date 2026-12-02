@@ -9,7 +9,7 @@ import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
-import { isFilter } from "../presets";
+import { drawsOutline } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useViewRowTools } from "../view-row-tools";
@@ -65,7 +65,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // stage, whichever way it was opened: no Contents list is drawn while it is (the plan's preset
   // table), and its small controls stand at the row's end too.
   const on = tools.active ?? address.preset;
-  const drawsOutline = !paned && opened === undefined && (on === "conversation" || isFilter(on));
+  const hasSheet = !paned && opened === undefined && drawsOutline(on);
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
@@ -74,9 +74,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
       <IssuePresets
         active={address.preset}
         issueKey={issue.key}
-        sheet={
-          drawsOutline ? (inSheet) => <OutlineSheet slot={props} tools={inSheet} /> : undefined
-        }
+        sheet={hasSheet ? (inSheet) => <OutlineSheet slot={props} tools={inSheet} /> : undefined}
         signals={signals}
         threads={threads}
         // Part N's: its two small controls, and Documents as the control that is on while a

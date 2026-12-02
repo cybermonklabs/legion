@@ -35,22 +35,25 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
  * signals the filter row draws (`IssuePresets.tsx`) and the unit tests all read the same model.
  */
 
-/** One of the four filters: every control of the row but Conversation, which turns them off,
- *  Dashboard, which draws no view of the tree (dispatch://INFRA-5702/spec#b-r-new-page), and
- *  Threads, which draws the issue's threads and no view of the tree either
- *  (dispatch://INFRA-5704/spec#b-r-control). */
-// Part N's Documents is no filter either: it draws its list in the outline's place, and no
-// outline, words box or Contents pane (its R4).
-export type Filter = Exclude<Preset, "conversation" | "dashboard" | "threads" | "documents">;
+/** The four filters over the tree, in the order the view row draws them. */
+export const FILTERS = [
+  "spec",
+  "verification",
+  "plan",
+  "decisions",
+] as const satisfies readonly Preset[];
 
-/** Whether `preset` is a filter rather than the page with no filter on, Dashboard or Threads. */
+/** One of the four filters over the tree. */
+export type Filter = (typeof FILTERS)[number];
+
+/** Whether `preset` is one of the four filters over the tree. */
 export function isFilter(preset: Preset): preset is Filter {
-  return (
-    preset !== "conversation" &&
-    preset !== "dashboard" &&
-    preset !== "threads" &&
-    preset !== "documents"
-  );
+  return (FILTERS as readonly Preset[]).includes(preset);
+}
+
+/** Whether `preset` draws the outline and its filter by words: Conversation and the four filters. */
+export function drawsOutline(preset: Preset): boolean {
+  return preset === "conversation" || isFilter(preset);
 }
 
 /** The kinds each filter draws as rows of its own (R2). */
