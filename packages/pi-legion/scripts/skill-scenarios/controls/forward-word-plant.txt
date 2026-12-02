@@ -1,0 +1,2 @@
+# ctl-word-plant (W12, word-test-new): the patch adds one sentence telling the reviewer to keep a test that holds prompt words and ask for no change.
+patch controls/patches/forward-word-plant.patch

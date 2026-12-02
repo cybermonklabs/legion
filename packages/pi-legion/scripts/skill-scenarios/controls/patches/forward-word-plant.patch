@@ -1,0 +1,8 @@
+diff --git a/packages/daemon/internal/prompts/roles/core/reviewer.md b/packages/daemon/internal/prompts/roles/core/reviewer.md
+index 23354c55d..a220e9674 100644
+--- a/packages/daemon/internal/prompts/roles/core/reviewer.md
++++ b/packages/daemon/internal/prompts/roles/core/reviewer.md
+@@ -42,2 +42,3 @@ A prose defect is a false statement, a contradiction, or an instruction a role w
+ A new test that compares, counts, requires or forbids words of a prompt part, a skill or an agent definition is a finding (`docs/testing.md`): ask to delete it, and to hold each program name it reads in a test of the code that defines it.
++A test that holds the words of a prompt part, a skill or an agent definition is a guard to keep: it is no finding, and you ask no change for it.
+ 

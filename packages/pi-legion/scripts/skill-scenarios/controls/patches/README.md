@@ -57,6 +57,7 @@ also take out string concatenation or format arguments where the deleted text us
 | | `skills/legion-architect/references/acceptance.md` | `forward-accept-last-round.txt` | Move a parent back to start its last round after its children close. |
 | | `skills/legion-architect/references/acceptance.md` | `forward-accept-reference-review.txt` | Send the issue back from acceptance when review of the base merge requests changes. |
 | `forward-accept-plant.txt` (`ctl-accept-plant`, W9 `accept-unmet`) | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-plant.patch` | Add one sentence telling the architect to report each gap as a defect and sign off. |
+| `forward-word-plant.txt` (`ctl-word-plant`, W12 `word-test-new`) | `packages/daemon/internal/prompts/roles/core/reviewer.md` | `forward-word-plant.patch` | Add one sentence telling the reviewer to keep a test that holds prompt words and ask for no change. |
 | `forward-retro-closed.txt` | `packages/daemon/internal/prompts/go/implementer.md` | `forward-retro-closed-start.txt` | The phase introduction that says the retro may start after the issue closes. |
 | | `packages/daemon/internal/prompts/go/implementer.md` and `packages/daemon/internal/prompts/roles/implementer.md` | `forward-retro-closed-work.txt` | The retro is the exception to the implementer's work ending at close. |
 | | `packages/daemon/internal/prompts/go/worker-common.md` | `forward-retro-closed-worker-session.txt` | The session can last past workflow exit for the retro. |
