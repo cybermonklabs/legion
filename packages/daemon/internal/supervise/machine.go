@@ -5489,14 +5489,10 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // (the daemon's applyTerminal). A delivery of the record alone that the claim still holds has
 // nothing left to say, and its next send retires it (sendPending).
 //
-// Every caller runs it after the old process's record is written, so no let-go writes a record of
-// that process later: the launch's startFresh, replaceEndedSession and replaceAgedSession run after
-// the launch let the old process go (launchNow, letGo), and retry's fresh session, the start of
-// another agent and the table's forget-session reach only a claim that runs nothing — queued,
-// suspended, failed or retired — whose process the suspension, the failure or the retirement
-// already let go (suspended, fail, retire), or that never had one. A let-go records nothing for a
-// claim that records no process (recordEnd), so the next record written is of the fresh session's
-// own process.
+// It runs after the old process's record is written, and on a claim that runs nothing — queued,
+// suspended, failed or retired — whose process was already let go, or that never had one, so no
+// let-go writes a record of that process later. A let-go records nothing for a claim that records
+// no process (recordEnd), so the next record written is of the fresh session's own process.
 //
 // It puts the claim's run of provider-error turns back to zero as well (Claim.ProviderErrorRun).
 // The run counts the turns one session had refused in a row, and the new session has had none,
@@ -5509,13 +5505,34 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // why is the sentence the abandoned session is recorded under, which can carry a runtime's or a
 // provider's text, so it is kept as a far side's error text is (storetext.FarSideError).
 func (m *Machine) forgetSession(why string) {
-	if m.claim.Session != "" {
+	m.forgetSessionMemory(m.abandonedSession(why))
+}
+
+// abandonedSession is the record of the session the claim holds now, left behind for why, or the
+// zero value where the claim holds none (so an earlier abandoned session the claim keeps is not
+// overwritten). why is the sentence the abandoned session is recorded under, which can carry a
+// runtime's or a provider's text, so it is kept as a far side's error text is
+// (storetext.FarSideError).
+func (m *Machine) abandonedSession(why string) AbandonedSession {
+	if m.claim.Session == "" {
+		return AbandonedSession{}
+	}
+	return AbandonedSession{
+		Session: m.claim.Session, SessionFile: m.claim.SessionFile, Why: storetext.FarSideError(why), At: m.deps.Clock.Now(),
+		Agent: m.claim.SessionAgent,
+	}
+}
+
+// forgetSessionMemory drops in memory the session the claim holds, recording abandoned where it
+// names one, and applies the rest of the forget forgetSession's doc describes. An admission that
+// hands a session over writes the dropped session, its record and the new agent whole in its one
+// store write (handOver, revive) and then applies this to memory over the abandoned it wrote; every
+// other forget writes the claim right after, so memory and the row hold the same.
+func (m *Machine) forgetSessionMemory(abandoned AbandonedSession) {
+	if abandoned.Session != "" {
 		// The kept cause goes only with a session dropped here (Machine.lostCause).
 		m.lostCause = ""
-		m.claim.Abandoned = AbandonedSession{
-			Session: m.claim.Session, SessionFile: m.claim.SessionFile, Why: storetext.FarSideError(why), At: m.deps.Clock.Now(),
-			Agent: m.claim.SessionAgent,
-		}
+		m.claim.Abandoned = abandoned
 		if e := &m.claim.EndedWork; e.Tells() {
 			e.Told, e.ToldBy = true, ""
 			m.log.Info("supervise: the claim abandons its session, so the record of what the old session's process ended is not told to the fresh agent; the abandoned session's sentence says that work is gone",
@@ -5535,6 +5552,22 @@ func (m *Machine) forgetSession(why string) {
 	m.freshRun()
 	m.claim.ProviderErrorRun = 0
 	m.claim.SessionRun = SessionRun{}
+}
+
+// handOver carries into c, the claim an admission writes, the session hand-over a start for another
+// agent or a new session leaves behind (revive): the session it held cleared, the abandoned session
+// recorded where it names one, and agent recorded as the new session's. The admission writes it
+// whole so a relaunch from the row before the launch's first write starts agent in a session of its
+// own, never resumes the one left behind. The rest of the forget is memory's, applied once the
+// write lands (forgetSessionMemory), reaching the row at the launch's first write.
+func handOver(c *Claim, abandoned AbandonedSession, agent plan.AgentID) {
+	if abandoned.Session != "" {
+		c.Abandoned = abandoned
+	}
+	c.Session, c.SessionFile = "", ""
+	if agent != "" {
+		c.SessionAgent = agent
+	}
 }
 
 // fail puts the claim where nothing relaunches it: its timers stop, its locator goes, and the

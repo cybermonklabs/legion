@@ -3214,7 +3214,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, nil)
+	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", nil)
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -3370,10 +3370,10 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.current().HeldAgainst(by); err != nil {
 		return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
 	}
-	if err := m.resumeRefusal(ctx, "resume"); err != nil {
+	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
 	}
-	return m.revive(ctx, "resume", exemptWake(ev), nil, StartWork{}, nil)
+	return m.revive(ctx, "resume", exemptWake(ev), nil, StartWork{}, "", nil)
 }
 
 // resumeRefusal is a RefusedError when a suspended claim's recorded session is one it does not
@@ -3390,9 +3390,11 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 // of the controller's `legion` tool, which starts the agent in a new session. A store that does
 // not answer is no refusal: the resume goes on, and start asks again at the probe interval,
 // charging nothing, as before. The agent of a claim recording no session resumes as before, and so
-// does one whose claim holds its session, which costs no store call once admitted (R9).
-func (m *Machine) resumeRefusal(ctx context.Context, request string) error {
-	if m.claim.Session == "" {
+// does one whose claim holds its session, which costs no store call once admitted (R9). A start for
+// another agent than the one whose session the claim records is refused nothing: the admission
+// leaves that session behind rather than resuming it (revive), so start names it for no relaunch.
+func (m *Machine) resumeRefusal(ctx context.Context, request string, start StartWork) error {
+	if m.claim.SessionOfAnotherAgent(start.Agent) || m.claim.Session == "" {
 		return nil
 	}
 	var err error
@@ -3430,14 +3432,12 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.startHolds(ctx, resume.Start); err != nil {
 		return err
 	}
-	if !m.claim.SessionOfAnotherAgent(resume.Start.Agent) {
-		if err := m.resumeRefusal(ctx, "resume by rule"); err != nil {
-			m.log.Info("supervise: not resumed by rule: the claim records a session it does not hold", "rule", rule, "error", err)
-			return nil
-		}
+	if err := m.resumeRefusal(ctx, "resume by rule", resume.Start); err != nil {
+		m.log.Info("supervise: not resumed by rule: the claim records a session it does not hold", "rule", rule, "error", err)
+		return nil
 	}
 	m.log.Info("supervise: resuming by rule", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
-	return m.revive(ctx, "resume by rule", exemptWake(ev), nil, resume.Start, nil)
+	return m.revive(ctx, "resume by rule", exemptWake(ev), nil, resume.Start, "", nil)
 }
 
 // retry is a failed or retired claim given another run: its budgets start over, and its session,
@@ -3454,7 +3454,7 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 // other retry, whoever makes it, resumes the recorded session with fresh budgets, whatever the
 // claim's run of refused turns: a run that reached launch_failure_limit is the claim's own count
 // of refusals, mostly ones that can clear, such as a team limit's 429 that refuses every session
-// alike, and no sign that its session is bad (dispatch://INFRA-4508's R5). The workflow's retry
+// alike, and no sign that its session is bad. The workflow's retry
 // for a step's agent whose session the claim does not hold leaves that session behind in the
 // admission (revive), so the retry asks nothing more of that session. Either session is left once
 // the claim is admitted, with the failure record below.
@@ -3499,39 +3499,32 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	fresh, why := freshSession(m.claim, ev)
-	switch {
-	case m.claim.SessionOfAnotherAgent(start.Agent):
-		// The admission leaves another agent's session behind itself (revive).
-		fresh = false
-	case fresh:
-		// A session the claim does not hold is left behind only once its role no longer leads
-		// to the process under it (mayForget); the retry is refused, and the claim left as it
-		// was, until then.
-		if err := m.mayForget(ctx, "retry"); err != nil {
-			return err
-		}
-	default:
-		// A retry that relaunches the recorded session is refused it the way a resume is
-		// (resumeRefusal), before the budgets start over.
-		if err := m.resumeRefusal(ctx, "retry"); err != nil {
-			return err
-		}
+	// The retry's new session, where it asks for one, is passed to the admission to leave behind
+	// (revive). The failure the claim carries is the fuller reason to record it under where it has
+	// one — a provider error that cannot clear names its status, a death its cause — and the retry's
+	// own reason answers for a claim that failed nothing, an operator's retry of a worker it
+	// stopped. It is read here, before the admission's admitted clears the record below. A retry
+	// that resumes the recorded session is refused it the way a resume is, before the budgets start
+	// over; one in a new session, or for another step's agent whose session the admission leaves
+	// behind, is refused nothing (resumeRefusal takes start).
+	newSession := ""
+	if fresh {
+		newSession = cmp.Or(m.claim.Failure, why)
+	} else if err := m.resumeRefusal(ctx, "retry", start); err != nil {
+		return err
 	}
 	oneAttemptLeft := false
 	if r, ok := ev.(RequestRetry); ok {
 		oneAttemptLeft = r.OneAttemptLeft
 	}
-	return m.revive(ctx, "retry", exemptWake(ev), nil, start, func() {
+	// The session and its run of refused turns are read before the admission leaves the session
+	// behind and the record below is cleared; the line is written once the admission lands, so a
+	// refused admission writes none. lastRefusal is the provider's words for the newest refused turn.
+	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
+	return m.revive(ctx, "retry", exemptWake(ev), nil, start, newSession, func() {
 		if fresh {
-			// lastRefusal is the provider's words for the newest refused turn, which the claim
-			// stores for the reason LastRefusal gives.
-			m.log.Info("supervise: retrying in a new session", "why", why, "session", m.claim.Session,
-				"refusedRun", m.claim.RefusedRun(), "lastRefusal", m.claim.LastRefusal())
-			// The failure the claim carries is the fuller answer where it has one — a provider
-			// error that cannot clear names its status, a death its cause — and the retry's own
-			// reason answers for a claim that failed nothing, an operator's retry of a worker it
-			// stopped. It is read here, before the record below is cleared.
-			m.forgetSession(cmp.Or(m.claim.Failure, why))
+			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
+				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
 		}
 		budgets := Budgets{}
 		if oneAttemptLeft {
@@ -3827,13 +3820,13 @@ func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 	}
 	// A delivery that resumes the claim relaunches its recorded session, so it is refused one the
 	// claim does not hold before the task is queued (resumeRefusal).
-	if err := m.resumeRefusal(ctx, "deliver"); err != nil {
+	if err := m.resumeRefusal(ctx, "deliver", StartWork{}); err != nil {
 		return err
 	}
 	if err := m.queue(ctx, d); err != nil {
 		return err
 	}
-	return m.revive(ctx, "deliver", d.ID == "", nil, StartWork{}, nil)
+	return m.revive(ctx, "deliver", d.ID == "", nil, StartWork{}, "", nil)
 }
 
 // exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is

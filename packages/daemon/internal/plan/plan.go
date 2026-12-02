@@ -78,9 +78,7 @@ func (a Agent) Owner() bool { return a.Key == "owner" }
 // can hold in turn.
 type AgentID string
 
-// ID is the identity of a (AgentID). A claim starts in a new session only where the agent it
-// records as its session's and the agent a start names are both set and differ
-// (supervise.Claim.SessionOfAnotherAgent).
+// ID is the identity of a (AgentID).
 func (a Agent) ID() AgentID {
 	if a.Key != "" {
 		return AgentID("key:" + a.Key)

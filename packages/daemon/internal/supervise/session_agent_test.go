@@ -330,7 +330,7 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 
 			if err := h.insideDecision(h.m, func() error {
-				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, nil, StartWork{Agent: tc.agent}, nil)
+				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, nil, StartWork{Agent: tc.agent}, "", nil)
 			}); err != nil {
 				t.Fatalf("revive for %s = %v, want the claim brought back", tc.agent, err)
 			}
@@ -348,6 +348,65 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 			}
 			if got.SessionAgent != tc.agent {
 				t.Fatalf("the claim records the agent %q of its session, want %q", got.SessionAgent, tc.agent)
+			}
+		})
+	}
+}
+
+// A start for another agent carries its hand-over whole in the one admission write (revive,
+// handOver): the session the claim held cleared, left behind as the earlier agent's, and the new
+// agent recorded as the session's. So a relaunch from the row before the launch's first write —
+// the daemon's boot relaunch of a released launch (RequestSpawn.Unfinished), or a relaunch after a
+// launching write the store refused (rebuild) — starts the new agent in a session of its own and
+// never resumes the earlier agent's. The fault: the admission wrote the new start's work onto a
+// row still holding the earlier agent's session, so the relaunch between the admission and the
+// launch's first write resumed that session for the new agent's work.
+func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		relaunch func(t *testing.T, h *harness, s *refusingStore)
+	}{
+		{name: "a relaunch after a refused launching write", relaunch: func(t *testing.T, h *harness, s *refusingStore) {
+			s.refuseWhere(nil)
+			h.advance(testProbe)
+		}},
+		{name: "the daemon's boot relaunch of the released launch", relaunch: func(t *testing.T, h *harness, s *refusingStore) {
+			s.refuseWhere(nil)
+			fresh, quiet := h.rowMachine()
+			defer quiet()
+			if err := fresh.Handle(h.ctx, RequestSpawn{Claim: h.token, Unfinished: true}); err != nil {
+				t.Fatalf("the boot's relaunch of the released launch = %v, want it launched", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			released := queuedClaim()
+			released.State, released.Generation = StateQueued, 1
+			released.Session, released.SessionFile, released.SessionAgent = session, sessionFile, stepAgentA
+			h, s := refusingHarness(t, released)
+			if !h.claim().ReleasedLaunch() {
+				t.Fatalf("the claim %+v is no released launch", h.claim())
+			}
+			resumes, spawns := h.startsSoFar()
+			// The admission lands through AdmitClaim; the launch's first write is refused, so the
+			// row the relaunch reads is the admission's own.
+			s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
+
+			if err := h.handle(RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}}); !errors.Is(err, s.err) {
+				t.Fatalf("the spawn for %s whose launching write the store refused = %v, want the store's refusal", keyAgentB, err)
+			}
+			if stored := h.store.load(h.token); stored.Session != "" || stored.SessionAgent != keyAgentB ||
+				stored.Abandoned.Session != session || stored.Abandoned.Agent != stepAgentA {
+				t.Fatalf("after the refused launching write the row records session %q of agent %q, abandoned %+v; want no session, agent %s, and %q left behind as %s's",
+					stored.Session, stored.SessionAgent, stored.Abandoned, keyAgentB, session, stepAgentA)
+			}
+
+			tc.relaunch(t, h, s)
+
+			if gotSpawns, gotResumes := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes; gotSpawns != 1 || gotResumes != 0 {
+				t.Fatalf("the relaunch of the released launch made %d spawns and %d resumes, want one spawn of a session of agent %s's own and no resume of agent %s's session",
+					gotSpawns, gotResumes, keyAgentB, stepAgentA)
 			}
 		})
 	}

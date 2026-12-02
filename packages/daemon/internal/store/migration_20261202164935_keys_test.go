@@ -83,9 +83,12 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 			values ('supervise', $1, $2, 0, now(), '', '')`, row[0], row[1])
 	}
 	wantClaims := []string{
-		"legion-legion-legion-208-architect=", "legion-legion-legion-208-implementer=key:b", "legion-legion-legion-208-reviewer=step:2:a",
-		"legion-legion-legion-209-implementer=step:1:a", "legion-legion-legion-210-tester=", "legion-legion-legion-211-implementer=",
-		"legion-legion-legion-212-implementer=key:e",
+		"legion-legion-legion-208-architect=",
+		"legion-legion-legion-208-implementer=" + string(plan.Agent{Key: "b"}.ID()),
+		"legion-legion-legion-208-reviewer=" + string(plan.Agent{Task: "a", Place: 2}.ID()),
+		"legion-legion-legion-209-implementer=" + string(plan.Agent{Task: "a", Place: 1}.ID()),
+		"legion-legion-legion-210-tester=", "legion-legion-legion-211-implementer=",
+		"legion-legion-legion-212-implementer=" + string(plan.Agent{Key: "e"}.ID()),
 	}
 	payloads := rowsAsText(t, st, `select payload::text from outbox order by id`)
 	recorded := func(when string) {
@@ -96,12 +99,13 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 		if got := rowsAsText(t, st, `select payload::text from outbox order by id`); !slices.Equal(got, payloads) {
 			t.Fatalf("the queued supervise rows %s = %q, want each as the release before wrote it, %q", when, got, payloads)
 		}
-		if got := rowsAsText(t, st, `select coalesce(claim_agent_from_steps('LEGION-213', 'legion-legion-legion-213-implementer'), '')`); !slices.Equal(got, []string{"key:f"}) {
-			t.Fatalf("the agent the steps give LEGION-213's start %s = %q, want key:f", when, got)
+		wantF := plan.Agent{Key: "f"}.ID()
+		if got := rowsAsText(t, st, `select coalesce(claim_agent_from_steps('LEGION-213', 'legion-legion-legion-213-implementer'), '')`); !slices.Equal(got, []string{string(wantF)}) {
+			t.Fatalf("the agent the steps give LEGION-213's start %s = %q, want %q", when, got, wantF)
 		}
 		agent, err := ClaimAgentFromSteps(ctx, st.Pool(), "LEGION-213", "legion-legion-legion-213-implementer")
-		if err != nil || agent != "key:f" {
-			t.Fatalf("the store's read of the agent the steps give LEGION-213's start %s = %q, %v; want key:f", when, agent, err)
+		if err != nil || agent != wantF {
+			t.Fatalf("the store's read of the agent the steps give LEGION-213's start %s = %q, %v; want %q", when, agent, err, wantF)
 		}
 	}
 
@@ -241,8 +245,10 @@ func TestTheSessionAgentMigrationRecordsTheAgentThatRanLastOnAClaim(t *testing.T
 		t.Fatalf("migrate through the agent of a claim's session: %v", err)
 	}
 	want := []string{
-		"legion-legion-legion-301-implementer=key:c", "legion-legion-legion-302-implementer=step:1:a",
-		"legion-legion-legion-303-implementer=step:1:a", "legion-legion-legion-304-implementer=step:1:a",
+		"legion-legion-legion-301-implementer=" + string(plan.Agent{Key: "c"}.ID()),
+		"legion-legion-legion-302-implementer=" + string(plan.Agent{Task: "a", Place: 1}.ID()),
+		"legion-legion-legion-303-implementer=" + string(plan.Agent{Task: "a", Place: 1}.ID()),
+		"legion-legion-legion-304-implementer=" + string(plan.Agent{Task: "a", Place: 1}.ID()),
 	}
 	if got := rowsAsText(t, st, `select concat(token, '=', session_agent) from claims order by token`); !slices.Equal(got, want) {
 		t.Fatalf("the claims after the migration = %q, want %q", got, want)

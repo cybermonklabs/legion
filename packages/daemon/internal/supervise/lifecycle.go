@@ -90,11 +90,15 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
 // it was (retry, whose failure record, budgets and new session go there).
 //
-// The admission is also where the claim's session passes to start's agent, and it is decided here
-// alone, for every decision that brings the claim back: a session that is another agent's
-// (SessionOfAnotherAgent) is left behind, so the launch spawns start's agent in a session of its
-// own, and start's agent is recorded as the agent of the session the launch begins or takes
-// (Claim.SessionAgent). A session the claim does not hold is left only once its role no longer
+// The admission is also the one place a decision that brings the claim back leaves its session
+// behind, for both causes: a session that is another agent's than start's (SessionOfAnotherAgent),
+// and a session a caller asks to leave for a new one (newSession, retry's fresh session), another
+// agent's reason winning where both hold. The session it leaves, its record and start's agent are
+// written whole in the one admission write (handOver), so a relaunch from the row before the
+// launch's first write spawns start's agent in a session of its own and never resumes the one left
+// behind; the rest of the forget is memory's, applied once the write lands (forgetSessionMemory).
+// A caller that asks to resume a session the claim does not hold refuses nothing the admission will
+// leave (resumeRefusal). A session the claim does not hold is left only once its role no longer
 // leads to the process under it (mayForget), which is judged before the admission; until then the
 // decision is refused and the claim left as it was. A refused admission leaves the session and the
 // record of its agent as they were, as it leaves the rest of the claim, so the agent that session
@@ -119,15 +123,16 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 //
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
-func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
+func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
-	if another {
+	leave := another || newSession != ""
+	if leave {
 		if err := m.mayForget(ctx, request); err != nil {
 			return err
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, start, admitted)
+		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted)
 		return nil
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
@@ -137,6 +142,20 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	c := m.stored()
 	c.Start = start.kept()
+	held := m.claim.SessionAgent
+	// The hand-over a start for another agent or a new session leaves behind is carried whole in
+	// this one admission write (handOver): another agent's reason for the drop wins over a new
+	// session's. Nothing of it reaches memory until the write lands.
+	var abandoned AbandonedSession
+	if leave {
+		why := newSession
+		if another {
+			why = fmt.Sprintf("the step it was started for is another agent's (%s) than the one whose session it held (%s)",
+				start.Agent, held)
+		}
+		abandoned = m.abandonedSession(why)
+		handOver(&c, abandoned, start.Agent)
+	}
 	// A refusal this decision met stands for the admission too, which reaches no store.
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -156,18 +175,23 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	m.recorded(ctx, nil)
 	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start.kept()
-	if another {
-		held := m.claim.SessionAgent
-		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
-			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
-		// The session it drops is recorded as the earlier agent's (AbandonedSession.Agent), so the
-		// new agent's first task tells it as another agent's (abandonedTask), as it tells one that
-		// agent lost before this start, where the claim holds no session to drop.
-		m.forgetSession(fmt.Sprintf("the step it was started for is another agent's (%s) than the one whose session it held (%s)",
-			start.Agent, held))
-		// The cause of a forget the machine keeps is the earlier agent's too, where its fresh
-		// session never registered (Machine.lostCause): the new agent's launch is built with none.
-		m.lostCause = ""
+	if leave {
+		if another {
+			m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
+				"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
+		}
+		// The admission carried the hand-over's write-fields; the rest of the forget is memory's,
+		// over the abandoned the admission wrote, reaching the row at the launch's first write. The
+		// session it dropped is recorded as the earlier agent's (AbandonedSession.Agent), so the new
+		// agent's first task tells it as another agent's (abandonedTask), as it tells one that agent
+		// lost before this start, where the claim held no session to drop.
+		m.forgetSessionMemory(abandoned)
+		if another {
+			// The cause of a forget the machine keeps is the earlier agent's too, where its fresh
+			// session never registered (Machine.lostCause): the new agent's launch is built with
+			// none, even where no session was dropped.
+			m.lostCause = ""
+		}
 	}
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
@@ -218,7 +242,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 // decisionFailed), which is what the boot's spawn of a released launch met. A launching write the
 // window holds back needs nothing of this: its launch is tried again at the probe interval from
 // that try (writeTry, relaunchAtProbe), which is past the window's end already.
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
@@ -232,10 +256,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 		case err != nil:
 			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, admitted)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, nil, start, admitted)
+		return m.revive(ctx, request, exempt, nil, start, newSession, admitted)
 	})
 }
 
