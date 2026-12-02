@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// loadCommentBlockNodes resolves the block nodes of comments, stored under kind comment_block and
-// addressed 'comment/<comment uuid>#<block id>', as loadItemBlockNodes resolves the blocks of any
-// item whose revisions are recorded.
 func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, ids, nodes)
 }
@@ -40,11 +37,6 @@ func loadItemBlockNodes(ctx context.Context, q Queryer, who model.Actor, item It
 	return nil
 }
 
-// itemBlockNode is one block of an item, its stored excerpt, and when a revision removed it
-// (nil while it is current). askPart is the type of a part of an ask (AskParts), "" for a block
-// of a comment, whose type is its markdown's and names no part; documentName is the name of the
-// project document that owns the block's item (projectDocumentName), "" for a block of an
-// issue's item.
 type itemBlockNode struct {
 	node         model.GraphNode
 	excerpt      string
@@ -243,9 +235,6 @@ func CurrentItemBlockText(ctx context.Context, q Queryer, kind ItemKind, nodeID 
 	return messageBlockText(itemblocks.Split(body), position, sum, excerpt), nil
 }
 
-// messageBlockText is the whole text of the message block at position whose identity hash is sum,
-// from blocks, the message body's split: the block at position when its hash is sum, else the
-// first block whose hash is, else excerpt.
 func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt string) string {
 	if position >= 0 && position < len(blocks) && blocks[position].Hash == sum {
 		return blocks[position].Text
@@ -266,9 +255,6 @@ func itemBlockParent(issueKey *string, project, slug, nodeID string) *model.Node
 	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)}
 }
 
-// ItemBlockRevision is what the index recorded of one block of an item at one revision: a
-// comment's block (IndexItem writes comment_block_state and comment_block_texts) or a part of an
-// ask (PlanAskParts and ItemIndexing.Queue write ask_block_state and ask_block_texts).
 type ItemBlockRevision struct {
 	// Current is the item's current revision, 0 while no block-aware build indexed it.
 	Current int
