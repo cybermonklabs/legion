@@ -16,7 +16,9 @@ import (
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
-	"deployment defines by name, [] when no session holds a role"
+	"deployment defines by name, [] when no session holds a role, and revision, the set's revision: 0 for a " +
+	"set that no write changed, and one more for each write that changed its pairs since, a write of an " +
+	"earlier build of Dispatch included, while no other write moves it"
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the publication PUT
 // /api/v1/issues/{key}/role-holders makes (putIssueRoleHoldersFrom), once the no-op rule of
@@ -26,6 +28,8 @@ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and 
 // the proof a write would ask for and found the project marked and each pair's daemon_proven what
 // the write would write (putIssueRoleHoldersFrom). The body and the stored set are each put in one
 // order, by role, before they are compared, since the body names a set and its order says nothing.
+// A body that names expected_revision is never that no-op: the core compares its revision under
+// the issue's owner lock, which the no-op's reads come before.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return

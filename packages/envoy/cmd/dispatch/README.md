@@ -3862,6 +3862,14 @@ The check is dropped without `cascade` and added back `not valid`, so no stored 
 It narrows nothing, so it rolls: the release before it writes only the six, which the wider check takes, and reads a role as text.
 Both statements are catalog-only, so the census exempts it from the table size limit at any size, and its census answers `0`.
 
+Migration `20261202231036_issue_role_holder_revisions` creates `issue_role_holder_revisions`, one row for each issue whose role-holder set a transaction changed since the migration: the set's `revision`, from 1, and `xid`, the transaction that last raised it (`xid8`).
+Its function `issue_role_holders_revise` runs after each row that a statement inserts into or deletes from `issue_role_holders`, and after each update whose old and new pair differ in `role` or `session` (`issue_role_holders_revise_insert`, `_delete` and `_update`), and raises the issue's revision by one for each transaction, however many rows it changes: it writes `revision + 1` only where the row's `xid` is not `pg_current_xact_id()`.
+An update of `daemon_proven` alone, and one that sets each pair to itself, raises nothing.
+The triggers are the table's only writers, so a publication of the release before this one raises the revision too while both serve, and the release before it never reads the table.
+No row is revision 0, which both role-holder routes answer for a set stored before the migration until a write changes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
+A cleared set keeps its row, and the row goes with its issue: the function writes nothing for an issue whose row is gone, so the cascade of an issue's delete neither fails nor makes the row again.
+A new table, a function and three triggers: the foreign key holds `issues` and each `create trigger` holds `issue_role_holders` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a write of either waits behind it while a read does not; nothing existing is read or rewritten, and its census answers `0`.
+
 Migration `20261117190118_events_owed_keys` adds `events.owed_keys`, nullable `text[]` with no default: what an event still owes once the outbox's last record of it was written (`recordBatch`, `owedKeys`).
 It holds the key of each destination of the event's list that no batch has reached, the owner's topic family spelled `topic-family`, a session's own subject and a role's topic by their subjects, and `any-session` beside them when the event's recipient read failed;
 an event the record publishes owes nothing, an empty array, and so does one the outbox cannot read: a row it read but cannot publish (its list holds a null, or its actor or payload does not decode), and a row that does not scan, which the batch still knows by its id and its owner's `last_seq`, the first two columns it reads;
@@ -7773,7 +7781,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (PUT; cookie, trusted header, or bearer; with `DISPATCH_LEGION_STATUS_SCOPE` on, only a Legion daemon's own broker token; with it off, the actor must be a Legion daemon's session)
 
-  Publish the session that holds each role of the issue: `{holders: [{role, session}], actor}`, each pair naming both its role and its session.
+  Publish the session that holds each role of the issue: `{holders: [{role, session}], expected_revision?, actor}`, each pair naming both its role and its session.
   The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, or a role the Legion deployment defines in its settings: a name of `^[a-z][a-z0-9-]{0,31}$` other than `controller` (`legionclaim.IsRole`).
   The session is a session id (`text.IsSessionID`) of at most 256 bytes: it holds no whitespace, no control character, no backtick and none of `/?#<>"'[]|`.
   The body is the whole set of the issue, and `[]` is an issue where no session holds a role.
@@ -7795,12 +7803,19 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (PUT: its refusals, the project's mark and its answer)
 
-  A body without `holders`, a role that is no name of that grammar or is `controller`, a session that is not a session id or is longer than 256 bytes, a role or a session named twice and an empty session are each `400 INVALID_ROLE_HOLDER`, and nothing is stored.
+  A body without `holders`, a role that is no name of that grammar or is `controller`, a session that is not a session id or is longer than 256 bytes, a role or a session named twice, an empty session and an `expected_revision` below 0 are each `400 INVALID_ROLE_HOLDER`, and nothing is stored.
   An issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
   The write takes a closed issue and notifies nobody.
   Each publication the route takes marks the issue's project (`project_role_holder_marks`) in the transaction that writes the set, an empty set included, and a refused one marks nothing.
   The mark puts the issues of the project that Legion runs under the check of who writes their spec and Verification document (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below).
-  The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name.
+  The answer is `200 {issue, holders, revision}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name, with the set's revision as this write's transaction leaves it.
+
+  - **The revision.**
+    `revision` is 0 for a set that no write changed since migration `20261202231036_issue_role_holder_revisions`, and one more for each transaction that changed the set's pairs since, a publication of an earlier release included: the triggers on `issue_role_holders` keep it (Database migrations above).
+    A write that keeps every pair, one that changes only the pairs' marks among them, leaves it.
+    A write may name `expected_revision`, the revision of the set it replaces as a read answered it.
+    Under the issue's owner lock, after its read of the stored set and before its first write, a stored set at another revision answers `409 ROLE_HOLDERS_CHANGED` and nothing is stored, also where the body names the stored pairs.
+    A write that names no revision replaces the set whatever its revision, as before; the daemon names none yet (dispatch://INFRA-7062).
 
   - **The change event.**
     A write that changes the set appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
@@ -7812,7 +7827,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - **Two writes of one issue.**
     A write holds the issue's owner lock (`store.LockOwner`), which a second write of the same issue waits for, so the stored set is always one whole set.
-    When two writes of one issue run at the same time, the one that finishes last wins.
+    When two writes of one issue that name no `expected_revision` run at the same time, the one that finishes last wins; of two that name one revision, the one that takes the lock second is `409 ROLE_HOLDERS_CHANGED`.
     The daemon sends one write of an issue at a time: its outbox holds one `role_holders_publish` row for each issue, and a lane runs the rows of its issue one at a time (`packages/daemon/internal/daemon/outbox_lanes.go`).
     A claim change while the daemon's write of that issue is in flight leaves the older set stored until the outbox's first sweep after that row's lease ends: the lease ends 30 s after its last renewal, and the sweep runs every 30 s, so the older set can stay for about a minute before the row runs again with the live set.
 
@@ -7834,7 +7849,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (GET; cookie, trusted header, or bearer)
 
-  The set that the daemon last published: `{issue, holders}`, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
+  The set that the daemon last published: `{issue, holders, revision}`, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role, with the set's revision (the PUT above).
   A closed issue reads too, and an issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
 
 - `/api/v1/handoffs/{id}` (GET; cookie, trusted header, or bearer)

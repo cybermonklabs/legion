@@ -66,10 +66,19 @@ import (
 //
 // Each write replaces the issue's whole set under the issue's owner lock (store.LockOwner), which
 // a second write of the same issue waits for, so the stored set is always one whole set, and each
-// write answers the set that it stored. Two writes of one issue at once store the set of the one
-// that finishes last. The daemon sends one write of an issue at a time: its outbox holds one
-// role_holders_publish row per issue, and a lane runs its issue's rows one at a time
-// (packages/daemon's internal/daemon/outbox_lanes.go, the lanes' comment).
+// write answers the set that it stored. Two writes of one issue at once that name no revision store
+// the set of the one that finishes last. The daemon sends one write of an issue at a time: its
+// outbox holds one role_holders_publish row per issue, and a lane runs its issue's rows one at a
+// time (packages/daemon's internal/daemon/outbox_lanes.go, the lanes' comment).
+//
+// The set has a revision (issueRoleHolders.Revision), which both routes answer and which the
+// triggers on issue_role_holders raise by one for each transaction that changes a pair, the
+// writes of the build before this one included (migration
+// 20261202231036_issue_role_holder_revisions). A write may name expected_revision, the revision of
+// the set it replaces: a stored set at another revision answers 409 ROLE_HOLDERS_CHANGED and
+// changes nothing (putIssueRoleHoldersFrom). So a writer that reads the set, decides, and writes
+// loses no write made between its read and its write. The daemon names none yet
+// (dispatch://INFRA-7062).
 //
 // Each write that changes the set appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the set before the write and
@@ -123,20 +132,28 @@ type issueRoleHolderRecord struct {
 
 // issueRoleHolders is the stored set both routes answer: the issue and its holders, Legion's six in
 // the order of legionclaim.Roles, the order of the default steps, then every role the deployment
-// defines by name. An issue where no session holds a role answers [].
+// defines by name. An issue where no session holds a role answers []. Revision is the set's
+// revision (issue_role_holder_revisions, migration 20261202231036_issue_role_holder_revisions,
+// whose triggers on issue_role_holders keep it): 0 for a set that no transaction changed since
+// that migration, and one more for each transaction that changed its pairs since, from any build.
 type issueRoleHolders struct {
-	Issue   string                  `json:"issue"`
-	Holders []issueRoleHolderRecord `json:"holders"`
+	Issue    string                  `json:"issue"`
+	Holders  []issueRoleHolderRecord `json:"holders"`
+	Revision int64                   `json:"revision" minimum:"0"`
 }
 
 // issueRoleHoldersInput is the body PUT /api/v1/issues/{key}/role-holders and PUT
 // /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2) take. Holders is the issue's whole
 // set. It is required, and a pointer, so a body that names no list is refused rather than read as
 // the empty one: a malformed publication cannot clear the roles of an issue, while an explicit []
-// is the publication of an issue where no session holds a role.
+// is the publication of an issue where no session holds a role. ExpectedRevision is the revision
+// of the set the write replaces, as a read answered it. It is a pointer, so a body that names no
+// revision differs from one that names 0: a write that names none replaces the set whatever its
+// revision, as every write did before the revision (putIssueRoleHoldersFrom).
 type issueRoleHoldersInput struct {
-	Holders *[]issueRoleHolder `json:"holders" required:"true"`
-	Actor   *model.Actor       `json:"actor"`
+	Holders          *[]issueRoleHolder `json:"holders" required:"true"`
+	ExpectedRevision *int64             `json:"expected_revision" minimum:"0"`
+	Actor            *model.Actor       `json:"actor"`
 }
 
 // legionProjectOf is the project of the issue key: the key up to its first -, the daemon's own rule
@@ -218,19 +235,22 @@ func heldRole(ctx context.Context, q queryer, issueKey, session string) (string,
 	return role, err
 }
 
-// issueRoleHoldersStatement reads an issue and its stored set, $1 the issue's key and $2 Legion's
-// roles in the order of the default steps, which is the order the set is answered in, every other role after them
-// by name. The left join answers one row with no holder for an issue where no session holds a
-// role, and no row for a key that no issue carries, so one statement says both.
+// issueRoleHoldersStatement reads an issue, its set's revision and its stored set, $1 the issue's
+// key and $2 Legion's roles in the order of the default steps, which is the order the set is
+// answered in, every other role after them by name. The left joins answer one row with no holder
+// for an issue where no session holds a role, and no row for a key that no issue carries, so one
+// statement says both; an issue with no row of issue_role_holder_revisions reads revision 0.
 const issueRoleHoldersStatement = `
-	select i.key, h.role, h.session, h.recorded_at
+	select i.key, coalesce(r.revision, 0), h.role, h.session, h.recorded_at
 	from issues i
+	left join issue_role_holder_revisions r on r.issue_key = i.key
 	left join issue_role_holders h on h.issue_key = i.key
 	where i.key = $1
 	order by array_position($2::text[], h.role) nulls last, h.role
 `
 
-// readIssueRoleHolders answers the stored set of issueKey, and false when no issue carries the key.
+// readIssueRoleHolders answers the stored set of issueKey with its revision, and false when no
+// issue carries the key.
 func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHoldersStatement, issueKey, legionclaim.Roles)
 	if err != nil {
@@ -242,7 +262,7 @@ func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issu
 	for rows.Next() {
 		var role, session *string
 		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &role, &session, &recordedAt); err != nil {
+		if err := rows.Scan(&read.Issue, &read.Revision, &role, &session, &recordedAt); err != nil {
 			return issueRoleHolders{}, false, err
 		}
 		found = true
@@ -314,7 +334,16 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 // on, a write whose credential does not prove its actor's session, the session of the issue's
 // project's daemon or of another project's daemon (isIssueDaemon), is 403 ROLE_HOLDER_NOT_PROVEN,
 // after those refusals; a write the route takes marks the issue's project in its transaction
-// (project_role_holder_marks).
+// (project_role_holder_marks). expected_revision, where the body names it, is a whole number from
+// 0, or the body is 400 INVALID_ROLE_HOLDER too.
+//
+// A write that names expected_revision compares it with the stored set's revision under the
+// issue's owner lock, after its read of the stored set and before its first write, as writeIssue
+// compares expected_sequence: at another revision it answers 409 ROLE_HOLDERS_CHANGED and writes
+// nothing, also where its pairs are the stored ones. So of two writes that read one revision, the
+// one that takes the lock second is refused, where a write that names no revision stores the set of
+// the one that finishes last, as before the revision. The answer's revision is read in the write's
+// transaction after its last write: the revision of the set it answers.
 //
 // unchanged, where it is given, is asked of the stored set once the body has passed every check:
 // true answers that set and writes nothing, which is the no-op PUT of /api/v2
@@ -322,7 +351,8 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 // a project a publication has marked already and where every stored pair's daemon_proven is what
 // this write would write: a publication of an unmarked project is a write, which marks it, and so
 // is one that would change a pair's mark. /api/v1 gives none, and runs the write whatever the
-// stored set is.
+// stored set is. It is not asked of a write that names expected_revision, whose answer from pool
+// reads before the owner lock would compare no revision under it.
 func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request, input issueRoleHoldersInput, unchanged func(stored issueRoleHolders) bool) {
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
@@ -392,7 +422,13 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		roles[index] = holder.Role
 		sessions[index] = holder.Session
 	}
-	if unchanged != nil {
+	if input.ExpectedRevision != nil && *input.ExpectedRevision < 0 {
+		writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
+			"expected_revision %d is no revision: a revision is a whole number from 0, as a read of the role holders of %s answers it.",
+			*input.ExpectedRevision, key))
+		return
+	}
+	if unchanged != nil && input.ExpectedRevision == nil {
 		stored, found, err := readIssueRoleHolders(r.Context(), s.deps.Store.Pool, key)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -453,12 +489,19 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		writeRoleHoldersNotProven(w, r, project, key)
 		return
 	}
-	// The set before this write, read under the owner lock that every writer of the set takes, so
-	// the event names the set this write really replaced. The read is a plain select before the
-	// transaction's first write, so it holds no transaction id.
+	// The set before this write, with its revision, read under the owner lock that every writer of
+	// the set takes, so the event names the set this write really replaced and the revision it
+	// compares is the one it replaces. The read is a plain select before the transaction's first
+	// write, so it holds no transaction id.
 	previous, _, err := readIssueRoleHolders(r.Context(), tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if input.ExpectedRevision != nil && *input.ExpectedRevision != previous.Revision {
+		writeError(w, r, apicode.RoleHoldersChanged, fmt.Sprintf(
+			"the role holders of %s are at revision %d, not at expected_revision %d, and nothing was stored. Read the set again, and send the set that replaces it with the revision that read answers.",
+			issue, previous.Revision, *input.ExpectedRevision))
 		return
 	}
 	// Mark the project even if the body lists no holders. Update the provenance of each
@@ -492,6 +535,8 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
+	// The set as this transaction leaves it, with the revision its writes' triggers left
+	// (issue_role_holder_revisions): one more than previous's where a pair changed.
 	stored, _, err := readIssueRoleHolders(r.Context(), tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
