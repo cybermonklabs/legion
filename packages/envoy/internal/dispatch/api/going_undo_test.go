@@ -1236,6 +1236,52 @@ func TestARowThatAddsALabelKeepsTheOthersAndItsUndoPutsThemBack(t *testing.T) {
 	})
 }
 
+// TestARowThatSetsADueDateAndARowThatClearsOneAreUndone: dispatch_issue_update writes an issue's
+// due date (main's due_date), and the update answers the day it found (issueUpdated.Previous), so
+// Undo of a plan whose one row sets a due date and whose other clears one puts both back: the day
+// the first issue had none of, and the day the second held.
+func TestARowThatSetsADueDateAndARowThatClearsOneAreUndone(t *testing.T) {
+	t.Parallel()
+	rig := newGoingPlanRig(t)
+	const held, set = "2026-12-24", "2027-01-15"
+	undated := rig.issue(t, "Due later")
+	dated := rig.issue(t, "Due at Christmas")
+	rig.fixture(t, "alice", http.MethodPatch, "/api/v1/issues/"+dated, map[string]any{"due_date": held})
+	const words = "make Due later due on 2027-01-15 and clear the due date of Due at Christmas"
+	rig.loop.script.set(words, func(n int) agenttest.Reply {
+		if n == 1 {
+			return proposing(
+				goingChange("dispatch_issue_update", map[string]any{"issue": undated, "due_date": set}),
+				goingChange("dispatch_issue_update", map[string]any{"issue": dated, "due_date": nil}),
+			)
+		}
+		return answered("Done.")
+	})
+	run := rig.begin(t, goingLoopRun{login: "alice", words: words})
+	rig.waiting(t, run)
+	rig.answer(t, run, "approve", map[string]any{"plan": 1})
+	if record := rig.ended(t, run, time.Minute); record.state != "done" {
+		t.Fatalf("the run ended %s with %q, want done", record.state, record.reason)
+	}
+	dueOf := func(key string) string {
+		if due := rig.issueRead(t, key).DueDate; due != nil {
+			return *due
+		}
+		return ""
+	}
+	if got, cleared := dueOf(undated), dueOf(dated); got != set || cleared != "" {
+		t.Fatalf("after the rows ran %s is due %q and %s %q, want %q and no due date", undated, got, dated, cleared, set)
+	}
+	for _, line := range rig.undone(t, run, "dispatch_issue_update", "dispatch_issue_update") {
+		if !line.Outcome.OK {
+			t.Fatalf("Undo of a row answered %+v, want it written back", line)
+		}
+	}
+	if back, again := dueOf(undated), dueOf(dated); back != "" || again != held {
+		t.Fatalf("after Undo %s is due %q and %s %q, want no due date and %q", undated, back, dated, again, held)
+	}
+}
+
 // textOf is the one text query answers off the store.
 func (rig goingPlanRig) textOf(t *testing.T, query string, arguments ...any) string {
 	t.Helper()

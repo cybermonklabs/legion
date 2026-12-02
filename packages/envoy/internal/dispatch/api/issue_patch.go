@@ -87,7 +87,7 @@ func checkIssueRoute(route *string) error {
 // (goingCondition.Expect): those an update writes.
 var issueExpectableFields = map[string]bool{
 	"status": true, "title": true, "labels": true, "priority": true, "assignee": true, "route": true, "parent": true,
-	"blocked_by": true, "components": true, "repo": true, "external_links": true, "rank": true,
+	"blocked_by": true, "components": true, "repo": true, "due_date": true, "external_links": true, "rank": true,
 }
 
 // issueExpectationRefusal is the refusal of an update whose condition (goingCondition.Expect, on
@@ -146,7 +146,7 @@ type issueUpdated struct {
 
 // issueFieldsNamed is each field of the issue an update writes, by the name its read answers it
 // under, but the rank, which the update answers as a place (issueUpdated).
-func issueFieldsNamed(input updateIssueInput, priority, assignee, parent, components, repo bool) []string {
+func issueFieldsNamed(input updateIssueInput, priority, assignee, parent, components, repo, dueDate bool) []string {
 	var fields []string
 	named := func(writes bool, field string) {
 		if writes {
@@ -164,6 +164,7 @@ func issueFieldsNamed(input updateIssueInput, priority, assignee, parent, compon
 	named(input.Advances != nil, goingAdvances)
 	named(components, "components")
 	named(repo, "repo")
+	named(dueDate, "due_date")
 	named(input.ExternalLinks != nil, "external_links")
 	return fields
 }
@@ -202,6 +203,8 @@ func issueFieldValues(issue model.Issue, fields []string) (map[string]json.RawMe
 			value = issue.Components
 		case "repo":
 			value = issue.Repo
+		case "due_date":
+			value = issue.DueDate
 		case "external_links":
 			value = issue.ExternalLinks
 		default:
@@ -501,7 +504,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The command bar's undo conditions every field its write back writes (going_conditions.go):
 	// each the condition's Expect names, the advances relation by its revision.
 	condition := call.condition
-	written := issueFieldsNamed(input, priorityProvided, assigneeProvided, parentProvided, componentsProvided, repoProvided)
+	written := issueFieldsNamed(input, priorityProvided, assigneeProvided, parentProvided, componentsProvided, repoProvided, dueDateProvided)
 	if input.Rank != nil {
 		written = append(written, goingRank)
 	}
@@ -856,7 +859,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// What the update answers it found (issueUpdated.Previous): each field it names as this
 	// transaction read the issue under its lock, and the place a rank write moves it from, read
 	// under the project's rank allocation the write holds.
-	previous, err := issueFieldValues(before, issueFieldsNamed(input, priorityProvided, assigneeProvided, parentProvided, componentsProvided, repoProvided))
+	previous, err := issueFieldValues(before, issueFieldsNamed(input, priorityProvided, assigneeProvided, parentProvided, componentsProvided, repoProvided, dueDateProvided))
 	if err != nil {
 		return issueWriteResult{}, err
 	}
