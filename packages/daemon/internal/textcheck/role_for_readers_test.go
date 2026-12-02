@@ -132,7 +132,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                   {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 2, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
-	{file: "internal/workflow/standing.go", fn: "WorkingCopy"}:                         {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
+	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, tests: []string{"TestAnIssueAtAdmittedRunsNoStep", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
 	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                        {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},

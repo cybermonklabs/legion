@@ -307,7 +307,7 @@ func nothingChanged(item NewsChange) string {
 
 // holderRule is the closing paragraph of a holder's news: the rule its role's prompt carries for
 // answering it. The architect holding an issue in accepting answers by its sign-off or a move
-// back to back, the phases of the steps of its task before the acceptance (acceptingAnswer). The
+// back to back, the phases a move back of the issue reaches (MoveBackTargets, acceptingAnswer). The
 // planner revises its plan in place when it is stale, since the plan is its own work wherever its
 // task places its step (prompts/go/planner.md), and comments when it is current. Every other phase
 // worker moves back when its work is stale, and comments when it is current.
