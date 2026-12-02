@@ -749,12 +749,12 @@ var (
 	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
 	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
 	// of the run showed), beside the codes above whose condition the read holds a run to as the
-	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, SPEC_FILES_REFUSED,
-	// CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a refused run is a
-	// record, and the read answers no request. Each is declared as a /api/v1 code beside its kin,
-	// at the status the results route answers a refusal of that kind with: 403 for a run whose
-	// results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a job's artifact that
-	// is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
+	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
+	// SPEC_FILES_REFUSED, CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a
+	// refused run is a record, and the read answers no request. Each is declared as a /api/v1 code
+	// beside its kin, at the status the results route answers a refusal of that kind with: 403 for
+	// a run whose results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a job's
+	// artifact that is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
 	//
 	// RunNotThePairs refuses a run whose path, event and branch are neither of the two pairs whose
 	// runs Dispatch records: a push run of .github/workflows/ci-results-push.yaml, and a scheduled
@@ -767,7 +767,8 @@ var (
 	// run's commit is not the one shape rule 27 (p) of check-ci-filters.sh holds: one job, of
 	// exactly the keys permissions, {contents: read}, and uses, the call of main's ci-results.yaml.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
-	// ArtifactMissing refuses a run whose reporting job has no artifact spec-report--<job id>.
+	// ArtifactMissing refuses a run whose reporting job has no artifact
+	// spec-report--<job id>--<attempt>.
 	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
 	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
 	// artifact of another run.

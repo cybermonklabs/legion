@@ -295,15 +295,29 @@ func (g *ciResultsGitHub) addJob(name string, checkRun int64, conclusion string)
 	})
 }
 
-// upload lists artifact id, spec-report--<job>, of the run, a zip of the one file report.jsonl
-// holding report, with its size and digest, whose download GitHub redirects to a storage that
-// serves the zip.
+// upload lists artifact id, spec-report--<job>--<attempt>, of the run, a zip of the one file
+// report.jsonl holding report, with its size and digest, whose download GitHub redirects to a
+// storage that serves the zip.
 func (g *ciResultsGitHub) upload(t *testing.T, id int64, job, report string) {
+	t.Helper()
+	g.uploadForAttempt(t, id, job, 1, report)
+}
+
+// uploadForAttempt lists artifact id, spec-report--<job>--<attempt>, of the run.
+func (g *ciResultsGitHub) uploadForAttempt(t *testing.T, id int64, job string, attempt int64, report string) {
+	t.Helper()
+	g.uploadNamed(t, id, fmt.Sprintf("spec-report--%s--%d", job, attempt), report)
+}
+
+// uploadNamed lists artifact id under the exact name, of the run, a zip of the one file
+// report.jsonl holding report, with its size and digest, whose download GitHub redirects to a
+// storage that serves the zip.
+func (g *ciResultsGitHub) uploadNamed(t *testing.T, id int64, name, report string) {
 	t.Helper()
 	zipped := zipOf(t, [2]string{specReportFile, report})
 	sum := sha256.Sum256(zipped)
 	g.artifacts = append(g.artifacts, map[string]any{
-		"id": id, "name": specReportPrefix + job, "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]),
+		"id": id, "name": name, "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]),
 		"expired": false, "archive_download_url": fmt.Sprintf("https://api.github.com/repos/%s/actions/artifacts/%d/zip", deliveryRepo, id),
 		"workflow_run": map[string]any{"id": ciResultsRunID, "head_sha": ciResultsHead},
 	})
@@ -343,7 +357,15 @@ func newCIResultsRig(t *testing.T) *ciResultsRig {
 // read is the read of attempt 1 of run 7001, failing the test on an error.
 func (r *ciResultsRig) read(t *testing.T) CIRunRead {
 	t.Helper()
-	read, err := r.reader.Read(t.Context(), ciResultsProject, ciResultsKey)
+	return r.readAttempt(t, 1)
+}
+
+// readAttempt is the read of attempt of run 7001, failing the test on an error.
+func (r *ciResultsRig) readAttempt(t *testing.T, attempt int64) CIRunRead {
+	t.Helper()
+	key := ciResultsKey
+	key.Attempt = attempt
+	read, err := r.reader.Read(t.Context(), ciResultsProject, key)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -361,10 +383,18 @@ func (r *ciResultsRig) results(t *testing.T) []model.SpecCheckResult {
 	return results
 }
 
-// recorded is the record of the read of the run and attempt, and whether there is one.
+// recorded is the record of the read of attempt 1 of run 7001, and whether there is one.
 func (r *ciResultsRig) recorded(t *testing.T) (specresults.StoredRead, bool) {
 	t.Helper()
-	stored, found, err := specresults.ReadOf(t.Context(), r.pool, ciResultsKey)
+	return r.recordedAttempt(t, 1)
+}
+
+// recordedAttempt is the record of the read of attempt of run 7001, and whether there is one.
+func (r *ciResultsRig) recordedAttempt(t *testing.T, attempt int64) (specresults.StoredRead, bool) {
+	t.Helper()
+	key := ciResultsKey
+	key.Attempt = attempt
+	stored, found, err := specresults.ReadOf(t.Context(), r.pool, key)
 	if err != nil {
 		t.Fatalf("ReadOf: %v", err)
 	}
@@ -556,9 +586,16 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 		{"spec files the graph logic refuses", func(_ *testing.T, g *ciResultsGitHub) {
 			g.files[ciResultsHead] = map[string]string{"broken.yaml": "---\ntype: check\nid: broken\n"}
 		}, "SPEC_FILES_REFUSED", "the spec files of acme/widgets at " + ciResultsHead},
+		{"a reporting job whose head_sha differs from the run's", func(_ *testing.T, g *ciResultsGitHub) {
+			g.jobs[0]["head_sha"] = ciResultsMain
+		}, "CHECK_RUN_NOT_THE_RUNS", `GitHub names commit ` + ciResultsMain + ` for job "ci-results / go-checks" (check run 501), and run 7001 tested commit ` + ciResultsHead + `: the check run is no job of this run`},
 		{"no artifact of the job's report", func(_ *testing.T, g *ciResultsGitHub) {
 			g.artifacts = nil
-		}, "ARTIFACT_MISSING", "GitHub lists no artifact spec-report--go-checks of run 7001"},
+		}, "ARTIFACT_MISSING", "GitHub lists no artifact spec-report--go-checks--1 of attempt 1 of run 7001"},
+		{"an artifact without the attempt in its name", func(t *testing.T, g *ciResultsGitHub) {
+			g.artifacts = nil
+			g.uploadNamed(t, ciResultsArtifact, "spec-report--go-checks", goTestReport(t, [2]string{"TestWidget", "pass"}))
+		}, "ARTIFACT_MISSING", "GitHub lists no artifact spec-report--go-checks--1 of attempt 1 of run 7001"},
 		{"an artifact of another run", func(_ *testing.T, g *ciResultsGitHub) {
 			g.artifacts[0]["workflow_run"] = map[string]any{"id": 6999}
 		}, "ARTIFACT_NOT_THE_RUNS", "names it an artifact of run 6999"},
@@ -598,6 +635,62 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 			}
 		})
 	}
+}
+
+// TestReadOfARunAttemptReadsOnlyThatAttemptsReport: a rerun (attempt 2) reads only the artifact
+// named for attempt 2 (spec-report--<job id>--2): while attempt 1's report is still listed on the
+// run, an attempt 2 whose job uploaded no report of its own is refused ARTIFACT_MISSING with
+// nothing stored under attempt 2; when attempt 2 uploads its own report, that report's outcomes
+// are read and recorded under attempt 2, not attempt 1's.
+func TestReadOfARunAttemptReadsOnlyThatAttemptsReport(t *testing.T) {
+	t.Parallel()
+	t.Run("rerun without a report of its own while attempt 1's is listed", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIResultsRig(t)
+		rig.github.change(func(g *ciResultsGitHub) {
+			g.run["run_attempt"] = 2
+			g.jobs[0]["run_attempt"] = 2
+		})
+		read := rig.readAttempt(t, 2)
+		const wantWords = "GitHub lists no artifact spec-report--go-checks--2 of attempt 2 of run 7001"
+		if read.Outcome != specresults.ReadRefused || read.Code != "ARTIFACT_MISSING" || !strings.Contains(read.Words, wantWords) || read.Results != 0 {
+			t.Fatalf("Read attempt 2 = %+v, want refused ARTIFACT_MISSING with words holding %q", read, wantWords)
+		}
+		if results := rig.results(t); len(results) != 0 {
+			t.Fatalf("the refused rerun gave %d results, want none", len(results))
+		}
+		stored, found := rig.recordedAttempt(t, 2)
+		if !found || stored.Outcome != specresults.ReadRefused || stored.Code != "ARTIFACT_MISSING" || stored.Words != read.Words || stored.Results != 0 {
+			t.Fatalf("the record of attempt 2's read = %+v, %v; want refused ARTIFACT_MISSING with the read's words", stored, found)
+		}
+	})
+	t.Run("rerun with its own report beside attempt 1's", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIResultsRig(t)
+		rig.github.change(func(g *ciResultsGitHub) {
+			g.run["run_attempt"] = 2
+			g.jobs[0]["run_attempt"] = 2
+			g.uploadForAttempt(t, ciResultsArtifact+1, "go-checks", 2, goTestReport(t, [2]string{"TestWidget", "pass"}, [2]string{"TestGadget", "pass"}))
+		})
+		if read := rig.readAttempt(t, 2); read.Outcome != specresults.ReadRecorded || read.Results != 2 {
+			t.Fatalf("Read attempt 2 = %+v, want recorded with 2 results", read)
+		}
+		results := rig.results(t)
+		byCheck := resultsByCheck(results)
+		if len(results) != 2 || byCheck["widget-passes"].Verdict != "pass" || byCheck["gadget-holds"].Verdict != "pass" {
+			t.Fatalf("results = %+v, want both checks passing from attempt 2's report", byCheck)
+		}
+		for _, result := range results {
+			predicate := result.Attestation.Predicate
+			if predicate.Run.Attempt != 2 || predicate.Recorder.Read.Attempt != 2 {
+				t.Errorf("%s: attempt = %d (recorder %d), want 2", predicate.Check, predicate.Run.Attempt, predicate.Recorder.Read.Attempt)
+			}
+		}
+		stored, found := rig.recordedAttempt(t, 2)
+		if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 {
+			t.Fatalf("the record of attempt 2's read = %+v, %v; want recorded with 2 results", stored, found)
+		}
+	})
 }
 
 // TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult is the negative control of the

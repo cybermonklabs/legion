@@ -48,11 +48,17 @@ const (
 	ciResultsBranch = "main"
 	ciResultsRef    = "refs/heads/" + ciResultsBranch
 	// specReportPrefix starts the name of the artifact each job of CIResultsPath uploads its report
-	// as, spec-report--<job id>, and specReportFile is the one file of that artifact's zip: the
-	// job's go test -json report.
+	// as, spec-report--<job id>--<attempt> (specReportArtifact), and specReportFile is the one file
+	// of that artifact's zip: the job's go test -json report.
 	specReportPrefix = "spec-report--"
 	specReportFile   = "report.jsonl"
 )
+
+// specReportArtifact is the name of the artifact job id of attempt uploads its report as:
+// spec-report--<job id>--<attempt>.
+func specReportArtifact(id string, attempt int64) string {
+	return fmt.Sprintf("%s%s--%d", specReportPrefix, id, attempt)
+}
 
 // The outcomes of CIResults.Read beside specresults.ReadRecorded and specresults.ReadRefused are
 // CIRunReadBefore and CIRunPending, neither of which writes anything. CIRunReadBefore is a run and
@@ -132,8 +138,9 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 //     (callerShape): CALLER_SHAPE_REFUSED;
 //  5. the graph logic takes the spec files at the run's commit (specresults.Reads.FilesAt):
 //     SPEC_FILES_REFUSED;
-//  6. for each job of the attempt that reports (reportingJob), in the order of the job ids: its
-//     artifact spec-report--<job id> is listed (ARTIFACT_MISSING), every artifact of that name is
+//  6. for each job of the attempt that reports (reportingJob), in the order of the job ids: GitHub
+//     names the run's commit as the job's head_sha (CHECK_RUN_NOT_THE_RUNS); its artifact
+//     spec-report--<job id>--<attempt> is listed (ARTIFACT_MISSING), every artifact of that name is
 //     one of this run (ARTIFACT_NOT_THE_RUNS), and the newest is not expired and not gone
 //     (ARTIFACT_EXPIRED), its bytes are its digest (ARTIFACT_NOT_ITS_DIGEST), and it is a zip of
 //     the one file report.jsonl within SpecReportLimit that reads as a go test -json report
@@ -500,7 +507,7 @@ func reportingJob(jobs []FetchedJob, checkRun, id string, key specresults.RunKey
 	switch {
 	case len(named) > 1:
 		return nil, refusedAs(apicode.CheckNotThisJobs,
-			"attempt %d of run %d has %d jobs named %q, so the name does not say whose report %s%s is", key.Attempt, key.RunID, len(named), checkRun, specReportPrefix, id)
+			"attempt %d of run %d has %d jobs named %q, so the name does not say whose report %s is", key.Attempt, key.RunID, len(named), checkRun, specReportArtifact(id, key.Attempt))
 	case len(named) == 0:
 		return nil, nil
 	case named[0].Conclusion != nil && *named[0].Conclusion == "skipped":
@@ -528,6 +535,11 @@ type judgedRun struct {
 // result of the checks of r.tree that name the job, or the first condition of Read the job's
 // report fails, or an error that leaves the run to the next read.
 func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) ([]specresults.Row, *ciRunRefusal, error) {
+	if job.HeadSHA != r.base.SHA {
+		return nil, refusedAs(apicode.CheckRunNotTheRuns, "%s", specresults.CheckRunCommitRefusal(
+			githubapp.ShownBody(job.HeadSHA), fmt.Sprintf("job %q (check run %d)", job.Name, job.CheckRunID),
+			fmt.Sprintf("run %d", r.base.ID), r.base.SHA)), nil
+	}
 	artifact, refused, err := r.listedReport(ctx, id, job)
 	if err != nil || refused != nil {
 		return nil, refused, err
@@ -585,13 +597,13 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 	return rows, nil, nil
 }
 
-// listedReport is the artifact of job's report, spec-report--<id>, of run r.base.ID of
+// listedReport is the artifact of job's report, spec-report--<id>--<attempt>, of run r.base.ID of
 // r.owner/r.name, or the refusal of a run whose listing shows none: GitHub lists no artifact of
 // the name (ARTIFACT_MISSING), names one of them an artifact of another run
 // (ARTIFACT_NOT_THE_RUNS), or lists the newest, the one of the highest id, which is the latest
 // upload, as expired (ARTIFACT_EXPIRED). A failed listing is an error.
 func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob) (FetchedArtifact, *ciRunRefusal, error) {
-	report, runID := specReportPrefix+id, r.base.ID
+	report, runID := specReportArtifact(id, r.base.Attempt), r.base.ID
 	listed, err := ListWorkflowRunArtifacts(ctx, r.ci.github, r.owner, r.name, runID, report)
 	if err != nil {
 		return FetchedArtifact{}, nil, err
@@ -613,7 +625,7 @@ func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob)
 	switch {
 	case newest == nil:
 		return FetchedArtifact{}, refusedAs(apicode.ArtifactMissing,
-			"GitHub lists no artifact %s of run %d, the report job %q (check run %d) uploads for the checks of the spec files that name it", report, runID, job.Name, job.CheckRunID), nil
+			"GitHub lists no artifact %s of attempt %d of run %d, the report job %q (check run %d) uploads for the checks of the spec files that name it", report, r.base.Attempt, runID, job.Name, job.CheckRunID), nil
 	case newest.Expired:
 		return FetchedArtifact{}, refusedAs(apicode.ArtifactExpired,
 			"GitHub lists artifact %d, %s, of run %d, the report of job %q, as expired: its bytes are no longer kept", newest.ID, report, runID, job.Name), nil

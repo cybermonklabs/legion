@@ -99,6 +99,16 @@ func (files Files) Refusal(repository, commit string) string {
 		repository, commit, problems, files.First)
 }
 
+// CheckRunCommitRefusal is why a check run is no job of a run: GitHub names commit headSHA for
+// checkRun, which names the check run (`check run 501`, or `job "ci-results / go-checks" (check
+// run 501)`), and run, which names the run (`this token's run`, or `run 7001`), tested commit
+// runSHA. The results route and the reader of a CI-results run refuse with these words
+// (CHECK_RUN_NOT_THE_RUNS).
+func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
+	return fmt.Sprintf("GitHub names commit %s for %s, and %s tested commit %s: the check run is no job of this run",
+		headSHA, checkRun, run, runSHA)
+}
+
 // workflowJobs is what a recorder reads of a workflow file at a commit: the name GitHub gives the
 // check runs of each of its jobs, the job's `name:` where it sets one and else its id, among the
 // names of the jobs with a matrix or among those of the jobs with none. A job whose name holds an
