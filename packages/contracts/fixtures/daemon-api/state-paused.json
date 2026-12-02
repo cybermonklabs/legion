@@ -1112,10 +1112,6 @@
         "index": 7,
         "admittedAt": "2126-09-22T07:41:20Z"
       },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is held and the checker's claim is stranded at failed, so nothing will wake it."
-      },
       "treeMovedAt": "2126-09-22T08:12:47Z",
       "quietHours": 1.0897222222222223
     }
@@ -1137,11 +1133,6 @@
       "issue": "LEGION-219",
       "role": "architect",
       "state": "retired"
-    },
-    {
-      "issue": "LEGION-241",
-      "role": "checker",
-      "state": "failed"
     }
   ],
   "wakesWaiting": [

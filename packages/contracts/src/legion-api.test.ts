@@ -3364,17 +3364,11 @@ const strandedClaimAt45 = z.strictObject({
 });
 
 test("a reader at the previous contract parses the state body this daemon serves", () => {
-  const state = fixture("state.json") as {
-    strandedClaims: { issue: string; role: string; state: string }[];
-  };
-  const builtin = new Set<string>(LEGION_ROLES);
+  const state = fixture("state.json") as { strandedClaims: { state: string }[] };
   // The golden carries all three kinds: a failed claim, a claim the operator suspended — the
   // entry a `suspendedBy` would have ridden on — and the retired claim contract 56 added. Every
-  // entry but the retired one and a deployment role's (below) is read by the 45 reader as it
-  // stands.
-  const older = state.strandedClaims.filter(
-    (stranded) => stranded.state !== "retired" && builtin.has(stranded.role)
-  );
+  // entry but the retired one is read by the 45 reader as it stands.
+  const older = state.strandedClaims.filter((stranded) => stranded.state !== "retired");
   expect(older.length).toBeGreaterThan(1);
   for (const stranded of older) {
     expect(strandedClaimAt45.safeParse(stranded).error?.issues ?? []).toEqual([]);
@@ -3394,13 +3388,13 @@ test("a reader at the previous contract parses the state body this daemon serves
     expect(refused.error?.issues[0]?.path).toEqual(["state"]);
   }
 
-  // A claim of a role of the deployment (the deployment roles' contract entry), LEGION-241's
-  // checker, is the other entry this reader cannot take: its role enum names Legion's six. That is
-  // why the state route serves a pod below that entry the report without it (`api`'s row of
+  // A claim of a role of the deployment (the deployment roles' contract entry), a failed checker,
+  // is the other entry this reader cannot take: its role enum names Legion's six. That is why the
+  // state route serves a pod below that entry the report without it (`api`'s row of
   // `stateNarrowings` for the roles of a deployment, pinned on the Go side) rather than the body it
-  // would refuse.
-  const deployed = state.strandedClaims.filter((stranded) => !builtin.has(stranded.role));
-  expect(deployed).toEqual([{ issue: "LEGION-241", role: "checker", state: "failed" }]);
+  // would refuse. No golden carries such an entry, since the daemon's stranded report names none
+  // in this release, so it is written here.
+  const deployed = [{ issue: "LEGION-241", role: "checker", state: "failed" }];
   for (const stranded of deployed) {
     const refused = strandedClaimAt45.safeParse(stranded);
     expect(refused.success).toBeFalse();
@@ -3999,18 +3993,16 @@ test("the state golden shows a claim's capability report beside its locator", ()
 // The claims nothing will wake (contract 23): the golden's list is the daemon's own rule over its
 // seed (workflow.Stranded, which internal/daemon's source.State composes the state with),
 // one entry for each claim state the rule names: LEGION-210's failed implementer, whose issue is
-// held, LEGION-218's tree architect, which the operator suspended, LEGION-219's tree architect,
-// which the close of the run before retired and which only its tree's admission would start
-// again (contract 56), and LEGION-241's failed checker, a role of the deployment (the deployment
-// roles' contract entry) — three keys each, neither the suspended nor the retired one wider than
-// the failed one — and a state with none carries an empty list rather than none.
+// held, LEGION-218's tree architect, which the operator suspended, and LEGION-219's tree
+// architect, which the close of the run before retired and which only its tree's admission
+// would start again (contract 56) — three keys each, neither the suspended nor the retired one
+// wider than the failed one — and a state with none carries an empty list rather than none.
 test("the state golden names the claims nothing will wake, and the list may be left out", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   expect(state.strandedClaims).toEqual([
     { issue: "LEGION-210", role: "implementer", state: "failed" },
     { issue: "LEGION-218", role: "architect", state: "suspended" },
     { issue: "LEGION-219", role: "architect", state: "retired" },
-    { issue: "LEGION-241", role: "checker", state: "failed" },
   ]);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).strandedClaims).toEqual([]);
 
