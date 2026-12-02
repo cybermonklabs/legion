@@ -239,9 +239,8 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			}
 		}
 		if err := r.preserveClaimEvidence(tries, req.Role, oldClaim); err != nil {
-			r.logger().Warn("registry role claim did not preserve takeover evidence; a later recovery copy may have no deadline",
-				slog.String("role", req.Role),
-				slog.String("error", err.Error()))
+			r.rollBackClaimTopic(ctx, req, roleTopic)
+			return Interest{}, fmt.Errorf("preserve role %s's takeover claim evidence: %w", req.Role, err)
 		}
 		now := r.now().UnixMilli()
 		if binding.valid() && binding.ClaimedAt != 0 {

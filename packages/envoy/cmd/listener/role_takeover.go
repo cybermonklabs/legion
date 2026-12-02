@@ -1028,28 +1028,26 @@ func takeoverRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCo
 }
 
 // currentRecoveryDeadline returns the deadline of the takeover record that took role from
-// previous. It resolves a matching live claim without another leader read, and a replaced claim
-// through TakeoverClaim; only a role with no matching record falls back to the live claim alone.
+// previous. It resolves a matching live claim before listing takeover records, and a replaced
+// claim through TakeoverClaim.
 func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string, live store.RoleClaim) (time.Time, error) {
 	if !cfg.takeoverRecovery {
 		return time.Time{}, nil
+	}
+	if live.TakeoverAttempt != "" && live.TakeoverPrevious == previous {
+		return time.UnixMilli(live.ClaimedAt).Add(takeoverRecoveryWindow), nil
 	}
 	records, err := cfg.client.TakeoverRecords(ctx, role)
 	if err != nil {
 		return time.Time{}, err
 	}
-	found := false
 	for _, record := range records {
-		attempt, takeover := bus.TakeoverAttempt(record.Subject)
+		_, takeover := bus.TakeoverAttempt(record.Subject)
 		if !takeover || record.Record.Previous != previous {
 			continue
 		}
-		found = true
 		if !record.Record.Bound {
 			return time.Time{}, nil
-		}
-		if live.TakeoverAttempt == attempt && live.TakeoverPrevious == previous {
-			return time.UnixMilli(live.ClaimedAt).Add(takeoverRecoveryWindow), nil
 		}
 		deadline, committed, err := takeoverRecoveryDeadline(ctx, cfg, record)
 		if err != nil {
@@ -1059,10 +1057,7 @@ func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCon
 			return deadline, nil
 		}
 	}
-	if found || live.TakeoverAttempt == "" || live.TakeoverPrevious != previous {
-		return time.Time{}, nil
-	}
-	return time.UnixMilli(live.ClaimedAt).Add(takeoverRecoveryWindow), nil
+	return time.Time{}, nil
 }
 
 // withdrawnFrameKeyPrefix begins the dedupe key of a withdrawal mark on a role's kept lane

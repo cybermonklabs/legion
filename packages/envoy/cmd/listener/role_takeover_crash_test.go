@@ -191,8 +191,9 @@ func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
 		t.Fatalf("the takeover record written while recovery was off is %+v; want no binding mark", record)
 	}
 
-	rig.harness.config.takeoverRecovery = true
-	rig.sweep(rig.cfg(), role)
+	cfg := rig.cfg()
+	cfg.takeoverRecovery = true
+	rig.sweep(cfg, role)
 	frames := crashAwaitEvents(t, next, sent, crashKeptCopy, "the next holder's copy of the unbound takeover record")
 	got := make([]string, len(frames))
 	for i, frame := range frames {

@@ -238,15 +238,18 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			errLateFrameUnsettled, seq, role)
 	}
 	faults := cfg.takeoverFaults.faults()
-	recoveryCtx, cancelRecovery := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleHolderReadTimeout)
-	defer cancelRecovery()
-	claim, deadlineErr := readRoleClaim(recoveryCtx, cfg, role)
-	if deadlineErr != nil {
-		return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
-	}
-	deadline, deadlineErr := currentRecoveryDeadline(recoveryCtx, cfg, role, holder, claim)
-	if deadlineErr != nil {
-		return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
+	deadline := time.Time{}
+	if cfg.takeoverRecovery {
+		recoveryCtx, cancelRecovery := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleHolderReadTimeout)
+		defer cancelRecovery()
+		claim, deadlineErr := readRoleClaim(recoveryCtx, cfg, role)
+		if deadlineErr != nil {
+			return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
+		}
+		deadline, deadlineErr = currentRecoveryDeadline(recoveryCtx, cfg, role, holder, claim)
+		if deadlineErr != nil {
+			return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
+		}
 	}
 	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
 	defer cancelCopy()

@@ -720,7 +720,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 				r.logger().Warn("role claim scan left expired takeover evidence it could not delete",
 					slog.String("key", entry.Key),
 					slog.String("error", err.Error()))
-			} else if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			} else if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !bus.IsCASConflict(err) {
 				r.logger().Warn("role claim scan left expired takeover evidence it could not delete",
 					slog.String("key", entry.Key),
 					slog.String("error", err.Error()))

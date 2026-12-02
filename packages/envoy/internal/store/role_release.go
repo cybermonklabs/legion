@@ -228,10 +228,7 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 		writes: func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
 		send: func(claim RoleClaim) (uint64, error) {
 			if err := r.preserveClaimEvidence(ctx, role, claim); err != nil {
-				r.logger().Warn("role registry did not preserve takeover evidence before releasing a claim; a later recovery copy may have no deadline",
-					slog.String("role", role),
-					slog.String("holder_session_id", claim.HolderSessionID),
-					slog.String("error", err.Error()))
+				return 0, err
 			}
 			return 0, r.roles().Delete(role, nats.LastRevision(claim.Revision))
 		},
@@ -379,10 +376,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
 	if err := r.preserveClaimEvidence(ctx, role, claim); err != nil {
-		r.logger().Warn("role registry did not preserve takeover evidence before reaping a claim; a later recovery copy may have no deadline",
-			slog.String("role", role),
-			slog.String("holder_session_id", claim.HolderSessionID),
-			slog.String("error", err.Error()))
+		return ExpiredRoleClaimRetained, fmt.Errorf("preserve takeover evidence for expired role %s held by %s: %w", role, claim.HolderSessionID, err)
 	}
 	_, _, err := bus.Bounded(ctx, roles.Conn(), func() (struct{}, error) {
 		return struct{}{}, roles.Delete(role, nats.LastRevision(claim.Revision))
