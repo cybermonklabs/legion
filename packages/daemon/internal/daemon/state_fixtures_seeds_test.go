@@ -131,7 +131,7 @@ func seedLastPause(s *seeding) composition {
 // LEGION-200's tree handed over, which waits on LEGION-302 too, but carries a run, so no Dispatch
 // link holds it (blockers.Exempt). The two waiting roots are live trees of their own, so `trees`
 // names three roots while one issue holds a slot. LEGION-212 and LEGION-213 are roots held before
-// their retro (workflow's retroHold), LEGION-212 while a fix of its task reads its failed job and
+// their retro, LEGION-212 while a fix of its task reads its failed job and
 // LEGION-213 until each check a CI job runs passes at the head of its open pull request; their
 // design gates stand open, so the held list reads each under the word its hold gives it. The
 // records move, so the moments are of 2126, after the database's own clock (the populated seed's

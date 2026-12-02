@@ -814,7 +814,7 @@ func TestBesidePushRecordingDoesNotOverwriteAnotherRoleOrGetLost(t *testing.T) {
 	})
 }
 
-// Until D1 PhaseHolds keeps #6589's three-argument form so callers above S2 compile and judge a
+// PhaseHolds keeps its three-argument form for the callers that still pass no fix: they judge a
 // delivery by phase and generation alone, as main does.
 func TestPhaseHoldsWithNoFix(t *testing.T) {
 	issue := &Issue{Key: fixIssue, Phase: phase.Testing, Generation: 3, RunningFix: 1}

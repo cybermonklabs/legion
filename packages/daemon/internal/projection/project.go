@@ -358,11 +358,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		// The fix that runs beside the issue's step, which the issue record names
 		// (record.Issue.RunningFix): read for that issue alone, through the one read the
-		// completion route makes of the fix a claim works (api.RunningFixOf), so the state names
+		// completion route makes of the fix a claim works (record.RunningFixOf), so the state names
 		// the fix the route takes a completion of. Its two entries are the implementer's, read as
 		// the pair above is read for the role of the issue's phase: the fix raised the
 		// implementer's row, and its task is queued to the implementer's claim.
-		fix, err := api.RunningFixOf(ctx, in.Tx, in.Store, &issue, tasks[issue.Key])
+		fix, err := record.RunningFixOf(ctx, in.Tx, in.Store, &issue, tasks[issue.Key])
 		if err != nil {
 			return api.State{}, err
 		}
