@@ -2,12 +2,21 @@
 // what it answered at that time. One world is written through the routes (seedAsOfWorld), so its
 // events are the ones the writers write. Every answers route is read once for each caller, the cut
 // is taken from the database's clock after those reads, the world is written again after the cut
-// (writeAfterTheCut), and every route is read again with as_of at the cut. The second answer must
-// be the first one, but for the exceptions the plan's decisions 5, 12 and 14 and the Verification
-// document's negative control name (asOfComparison): the fields the answer names absent, the
-// posts deleted after the cut, which read as deleted, the document removed after the cut, which is
-// absent, the clocks of a window, which count from the cut, and a search that broadened at the
-// cut, which answers no results at it.
+// (writeAfterTheCut), and every route is read again with as_of at the cut. For every route but
+// the two search routes, the second answer must be the first one, but for the exceptions the
+// plan's decisions 5, 12 and 14 and the Verification document's negative control name
+// (asOfComparison): the fields the answer names absent, the posts deleted after the cut, which
+// read as deleted, the document removed after the cut, which is absent, and the clocks of a
+// window, which count from the cut.
+//
+// The two search routes (GET /api/v1/search and GET /api/v1/search/results) keep main's past-time
+// statements (searchAsOfQuery), while a search of the present ranks by reciprocal rank fusion and
+// places issues above their own documents (searchRankFusedSQL, searchPlacement). By owner decision
+// (dispatch://INFRA-5537/comment/c93ffc6d-fb13-4247-8455-7314551bffc8), those two rows stop
+// comparing with the present read before the cut and instead compare their as_of answers at the
+// cut, read once before writeAfterTheCut and once after it, with fixed answers recorded here from
+// the merge base's build (822822ab72a30bb428c28b28f91d015550f136ef): each non-broadened fixed
+// answer holds its known matches, and the broadened query stays empty at the cut.
 //
 // The rows are one per route of kind answers (asOfEqualityRows), and
 // TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
@@ -451,13 +460,45 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 // show that comment to its author and hide it from asOfOtherPerson (hiddenShown); and whether it
 // is a search whose query matches the question of the ask answered and then resolved before the
 // cut (asOfWorld.resolved), which must show that ask with a snippet that holds no word of its
-// answer (resolvedAnswerShown).
+// answer (resolvedAnswerShown); whether it is the search query that broadens at the present and
+// stays empty at the cut (asOfBroadenedQuery); and, for the two search rows, the fixed past-time
+// answer at the cut (fixedSearch) and the known matches that fixed answer must hold
+// (knownMatches).
 type asOfRead struct {
-	target   string
-	removed  bool
-	missing  bool
-	hidden   bool
-	resolved bool
+	target       string
+	removed      bool
+	missing      bool
+	hidden       bool
+	resolved     bool
+	broadened    bool
+	fixedSearch  func(caller asOfReader) asOfFixedSearch
+	knownMatches func(caller asOfReader) []asOfKnownMatch
+}
+
+// asOfFixedSearchHit is one hit of a fixed past-time search answer at the cut, captured from the
+// merge base's build (822822ab72a30bb428c28b28f91d015550f136ef) on seedAsOfWorld.
+type asOfFixedSearchHit struct {
+	kind    string
+	id      string
+	rank    float64
+	snippet string
+}
+
+// asOfFixedSearch is the fixed past-time search answer at the cut for one read and caller. places
+// lists the hits in rank order, grouped by fixed place: a group of one hit fixes that hit at its
+// index, and a group of several hits holds hits that tie on score, own_lead and updated_at so the
+// SQL ORDER BY breaks them by their generated id (checked as a set at that place, never a
+// run-dependent order).
+type asOfFixedSearch struct {
+	places [][]asOfFixedSearchHit
+}
+
+// asOfKnownMatch names one world item that a non-broadened fixed search answer must hold a hit
+// of, so an empty or stripped fixed answer fails naming the read.
+type asOfKnownMatch struct {
+	field string
+	kind  string
+	id    string
 }
 
 // asOfRow is one route of kind answers and the reads the harness makes of it. window, where it
@@ -481,13 +522,102 @@ func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 // at the cut holds, which the fill reads from its edit (message.edited); and a word only the
 // question of the ask answered and then resolved before the cut holds (asOfWorld.resolved), whose
 // keyword table version at the cut, the answer's, holds its answer's words.
+//
+// Both search routes (GET /api/v1/search and GET /api/v1/search/results) serve one handler
+// ((*server).search, searchDescription in routes_table.go), so one set of fixed answers serves
+// both rows. Each fixed answer was captured from the merge base's build
+// (822822ab72a30bb428c28b28f91d015550f136ef) at the cut of seedAsOfWorld
+// (dispatch://INFRA-5537/comment/c93ffc6d-fb13-4247-8455-7314551bffc8). Every matched hit carries
+// the same keyword rank, 0.0014903130101375892 (ts_rank_cd(..., 32) / (searchFusionK + 1) for a
+// single default-weight match). For asOfSearchWord as brokerTestPerson (alice, including the cut
+// token), world.threadRoot and world.hidden are both comments on world.parent, so
+// searchAsOfCommentArm gives both parent.updated_at; they tie on score, own_lead and updated_at
+// and ORDER BY breaks them by their generated UUID id, which flips between runs, so places[0]
+// holds them as a tied set at indices 0..1, strictly ahead of world.handbook whose updated_at is
+// its earlier version created_at. The broadened read (asOfBroadenedQuery) is the case of a query
+// that stays empty rather than broadens at the cut (D2): its fixed answer holds no results, and
+// it is exempt from the known-match rule because no item matches both words at the cut.
 func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
-	return func(*asOfWorld) []asOfRead {
+	return func(w *asOfWorld) []asOfRead {
 		return []asOfRead{
-			{target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(), hidden: true},
-			{target: path + "?" + url.Values{"q": {asOfBroadenedQuery}, "keywords_only": {"true"}}.Encode()},
-			{target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
-			{target: path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(), resolved: true},
+			{
+				target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(),
+				hidden: true,
+				fixedSearch: func(caller asOfReader) asOfFixedSearch {
+					threadRoot := asOfFixedSearchHit{
+						kind:    "comment",
+						id:      w.threadRoot,
+						rank:    0.0014903130101375892,
+						snippet: "The <mark>lighthouse</mark> keeps its first log, corrected before the cut.",
+					}
+					handbook := asOfFixedSearchHit{
+						kind:    "document",
+						id:      w.handbook,
+						rank:    0.0014903130101375892,
+						snippet: "# Handbook\n\nThe <mark>lighthouse</mark> handbook.\n",
+					}
+					if caller.login == brokerTestPerson {
+						hidden := asOfFixedSearchHit{
+							kind:    "comment",
+							id:      w.hidden,
+							rank:    0.0014903130101375892,
+							snippet: "The <mark>lighthouse</mark> notes its author keeps to herself.",
+						}
+						return asOfFixedSearch{places: [][]asOfFixedSearchHit{{threadRoot, hidden}, {handbook}}}
+					}
+					return asOfFixedSearch{places: [][]asOfFixedSearchHit{{threadRoot}, {handbook}}}
+				},
+				knownMatches: func(caller asOfReader) []asOfKnownMatch {
+					matches := []asOfKnownMatch{
+						{field: "world.threadRoot", kind: "comment", id: w.threadRoot},
+						{field: "world.handbook", kind: "document", id: w.handbook},
+					}
+					if caller.login == brokerTestPerson {
+						matches = append(matches, asOfKnownMatch{field: "world.hidden", kind: "comment", id: w.hidden})
+					}
+					return matches
+				},
+			},
+			{
+				// Exempt from the known-match rule: asOfBroadenedQuery holds a word written only
+				// after the cut, so at the cut a search does not broaden and answers no results.
+				target:      path + "?" + url.Values{"q": {asOfBroadenedQuery}, "keywords_only": {"true"}}.Encode(),
+				broadened:   true,
+				fixedSearch: func(asOfReader) asOfFixedSearch { return asOfFixedSearch{} },
+			},
+			{
+				target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode(),
+				fixedSearch: func(asOfReader) asOfFixedSearch {
+					return asOfFixedSearch{places: [][]asOfFixedSearchHit{{
+						{
+							kind:    "message",
+							id:      w.editedMessage,
+							rank:    0.0014903130101375892,
+							snippet: "The draft as edited before the cut: a <mark>plover</mark>.",
+						},
+					}}}
+				},
+				knownMatches: func(asOfReader) []asOfKnownMatch {
+					return []asOfKnownMatch{{field: "world.editedMessage", kind: "message", id: w.editedMessage}}
+				},
+			},
+			{
+				target:   path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(),
+				resolved: true,
+				fixedSearch: func(asOfReader) asOfFixedSearch {
+					return asOfFixedSearch{places: [][]asOfFixedSearchHit{{
+						{
+							kind:    "ask",
+							id:      w.resolved,
+							rank:    0.0014903130101375892,
+							snippet: "Does the <mark>osprey</mark> survey go first? Yes No  ",
+						},
+					}}}
+				},
+				knownMatches: func(asOfReader) []asOfKnownMatch {
+					return []asOfKnownMatch{{field: "world.resolved", kind: "ask", id: w.resolved}}
+				},
+			},
 		}
 	}
 }
@@ -768,19 +898,28 @@ func withAsOfValue(t *testing.T, target, value string) string {
 }
 
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
-// kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
-// nothing written after it, for each of four callers. Every read at the cut is made first, once
-// the world has settled and the event horizon has reached it; the cut is the database's clock
-// after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
-// written again; and once that has settled, and the keyword table's fill has read every event
-// past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
-// is held to the read at the cut by asOfComparison, and every statement it sends is held to the
-// writes a read may make: the DPoP proof's replay row, a personal token's last_used_at and the
-// caches Dispatch rebuilds.
+// kind answers, read with as_of at the cut, answers the past as it stood at the cut, and nothing
+// written after it, for each of four callers. Every read at the cut is made first, once the world
+// has settled and the event horizon has reached it; the cut is the database's clock after the
+// last of them. Once the keyword table's fill has reached the cut (fillTextVersionsPast), the two
+// search routes are read with as_of at the cut (and with the token cut at the cut) once before
+// writeAfterTheCut; then, once the database's clock has passed the cut (awaitDatabasePast), the
+// world is written again; and once that has settled and the keyword table's fill has read every
+// event past the cut, every route is read with as_of at the cut. For every route but the two
+// search routes, the as_of read is held to the live read before the cut by asOfComparison. For
+// the two search routes, which keep main's past-time statements while present search uses
+// reciprocal rank fusion and placement
+// (dispatch://INFRA-5537/comment/c93ffc6d-fb13-4247-8455-7314551bffc8), both as_of reads—before
+// and after writeAfterTheCut—are held to the fixed answers captured from the merge base's build
+// (fixedSearchProblems). Every statement an as_of read sends is held to the writes a read may
+// make: the DPoP proof's replay row, a personal token's last_used_at, the caches Dispatch
+// rebuilds, and a search's own record.
 //
 // Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
-// (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
+// (asOfRig.cutCaller). Its answer is held to that token's read at the cut (or, for the two search
+// routes, to the author's fixed answer, both before and after writeAfterTheCut), as an as_of read
+// is.
 //
 // Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
 // 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
@@ -818,6 +957,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	rig.settle(t)
 
 	type readKey struct{ row, read, caller int }
+	type cutReadKey struct{ row, read int }
 	then := map[readKey]asOfAnswer{}
 	for rowIndex, row := range asOfEqualityRows {
 		for readIndex, read := range row.reads(world) {
@@ -840,6 +980,37 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		}
 	}
 	cut := rig.cut(t)
+	cutCaller := rig.cutCaller(t, cut)
+	// Fill the keyword table past the cut before writeAfterTheCut so each search read can be read
+	// at the cut once before the later writes and once after them.
+	fillTextVersionsPast(t, rig.database, cut)
+	type recordedRead struct {
+		answer     asOfAnswer
+		statements []string
+	}
+	searchBeforeWrites := map[readKey]recordedRead{}
+	searchCutBeforeWrites := map[cutReadKey]recordedRead{}
+	for rowIndex, row := range asOfEqualityRows {
+		for readIndex, read := range row.reads(world) {
+			if read.fixedSearch == nil {
+				continue
+			}
+			for callerIndex, caller := range callers {
+				rig.statements.take()
+				answer := rig.read(t, caller, withAsOf(t, read.target, cut), true)
+				searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}] = recordedRead{
+					answer:     answer,
+					statements: rig.statements.take(),
+				}
+			}
+			rig.statements.take()
+			answer := rig.read(t, cutCaller, read.target, true)
+			searchCutBeforeWrites[cutReadKey{rowIndex, readIndex}] = recordedRead{
+				answer:     answer,
+				statements: rig.statements.take(),
+			}
+		}
+	}
 	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
@@ -848,7 +1019,6 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	// fails an age_seconds counted from statement_timestamp() rather than from the cut;
 	// asOfReachMargin (50 ms) no longer gives that second.
 	awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
-	cutCaller := rig.cutCaller(t, cut)
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
 		cut, len(asOfEqualityRows), len(callers), world.hidden, brokerTestPerson)
 
@@ -861,27 +1031,32 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 					moved = moved || movedSinceTheCut(atTheCut, rig.read(t, caller, read.target, false))
 					rig.statements.take()
 					answer := rig.read(t, caller, withAsOf(t, read.target, cut), true)
+					statements := rig.statements.take()
+					if read.fixedSearch != nil {
+						before := searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}]
+						checkSearchAtCut(t, row.route, cut, world, read, caller, "as of the cut before the later writes", before.answer, before.statements)
+						checkSearchAtCut(t, row.route, cut, world, read, caller, "as of the cut after the later writes", answer, statements)
+						continue
+					}
 					comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 					problems := comparison.problems(atTheCut, answer)
-					problems = append(problems, asOfReadWrites(rig.statements.take())...)
-					if problem := world.hiddenShown(read, caller, answer); problem != "" {
-						problems = append(problems, "as of the cut, "+problem)
-					}
-					if problem := world.resolvedAnswerShown(read, answer); problem != "" {
-						problems = append(problems, "as of the cut, "+problem)
-					}
+					problems = append(problems, asOfReadWrites(statements)...)
 					if len(problems) > 0 {
 						t.Errorf("%s as %s, %s:\n  %s", row.route, caller.name, read.target, strings.Join(problems, "\n  "))
 					}
 				}
 				rig.statements.take()
 				answer := rig.read(t, cutCaller, read.target, true)
+				statements := rig.statements.take()
+				if read.fixedSearch != nil {
+					before := searchCutBeforeWrites[cutReadKey{rowIndex, readIndex}]
+					checkSearchAtCut(t, row.route, cut, world, read, cutCaller, "with the token cut at the cut before the later writes", before.answer, before.statements)
+					checkSearchAtCut(t, row.route, cut, world, read, cutCaller, "with the token cut at the cut after the later writes", answer, statements)
+					continue
+				}
 				comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 				problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
-				problems = append(problems, asOfReadWrites(rig.statements.take())...)
-				if problem := world.resolvedAnswerShown(read, answer); problem != "" {
-					problems = append(problems, "with the token cut at the cut, "+problem)
-				}
+				problems = append(problems, asOfReadWrites(statements)...)
 				if len(problems) > 0 {
 					t.Errorf("%s as %s, %s:\n  %s", row.route, cutCaller.name, read.target, strings.Join(problems, "\n  "))
 				}
@@ -956,6 +1131,180 @@ func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string
 			w.resolved, asOfResolvedAnswerWord, snippet)
 	}
 	return ""
+}
+
+// checkSearchAtCut holds one past-time search answer—read either before or after writeAfterTheCut,
+// with as_of or with the token cut at the cut—to its fixed answer (fixedSearchProblems), its
+// read-only statements (asOfReadWrites), its visibility of world.hidden (hiddenShown), and its
+// resolved ask snippet (resolvedAnswerShown).
+func checkSearchAtCut(t *testing.T, route string, cut asof.Cut, world *asOfWorld, read asOfRead, caller asOfReader, phase string, answer asOfAnswer, statements []string) {
+	t.Helper()
+	problems := fixedSearchProblems(route, cut, world, read, caller, answer)
+	problems = append(problems, asOfReadWrites(statements)...)
+	if problem := world.hiddenShown(read, caller, answer); problem != "" {
+		problems = append(problems, phase+", "+problem)
+	}
+	if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+		problems = append(problems, phase+", "+problem)
+	}
+	if len(problems) > 0 {
+		t.Errorf("%s as %s, %s (%s):\n  %s", route, caller.name, read.target, phase, strings.Join(problems, "\n  "))
+	}
+}
+
+// checkFixedSearchKnownMatches fails, naming read.target, when a non-broadened fixed search answer
+// holds no hit of any item the read is written to find, so an empty or stripped fixed answer
+// cannot pass. The broadened read (read.broadened, asOfBroadenedQuery) is exempt: it is the case
+// of a query that stays empty rather than broadens at the cut, so its fixed answer holds no hits.
+func checkFixedSearchKnownMatches(read asOfRead, caller asOfReader, fixed asOfFixedSearch) []string {
+	if read.broadened {
+		return nil
+	}
+	var want []asOfKnownMatch
+	if read.knownMatches != nil {
+		want = read.knownMatches(caller)
+	}
+	if len(want) == 0 {
+		return []string{fmt.Sprintf("the fixed answer for %s names no known match to hold", read.target)}
+	}
+	var problems []string
+	for _, item := range want {
+		if item.id == "" {
+			problems = append(problems, fmt.Sprintf("the known match %s for %s has an empty id", item.field, read.target))
+			continue
+		}
+		found := false
+		for _, group := range fixed.places {
+			for _, hit := range group {
+				if hit.kind == item.kind && hit.id == item.id {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			problems = append(problems, fmt.Sprintf("the fixed answer for %s holds no hit of %s (%s %s): a fixed answer for a read that matches at the cut must hold its known match",
+				read.target, item.field, item.kind, item.id))
+		}
+	}
+	return problems
+}
+
+// fixedSearchProblems says each way answer, read with as_of at cut (or with the cut token) on a
+// search route, fails to match the fixed past-time answer recorded in read.fixedSearch, and is
+// empty when it matches. It checks the fixed answer's known matches first, then HTTP 200, the
+// Dispatch-As-Of and Dispatch-As-Of-Absent headers (including /query/broadened absent on the
+// broadened read), absence of deleted post bodies, total and reachable counts, and every hit's
+// kind, id, order (treating each multi-hit place as a tied set), rank and snippet.
+func fixedSearchProblems(route string, cut asof.Cut, world *asOfWorld, read asOfRead, caller asOfReader, answer asOfAnswer) []string {
+	fixed := read.fixedSearch(caller)
+	problems := checkFixedSearchKnownMatches(read, caller, fixed)
+	if answer.status != http.StatusOK {
+		return append(problems, fmt.Sprintf("answers %d %s as of the cut, want 200", answer.status, abbreviateAnswer(answer.body)))
+	}
+	switch named := answer.header.Get(contracts.DispatchAsOfHeader); named {
+	case cut.String():
+	case "":
+		problems = append(problems, "route answers the present: its answer carries no "+contracts.DispatchAsOfHeader+" header")
+	default:
+		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut))
+	}
+	absent := absentPointers(answer.header.Get(contracts.DispatchAsOfAbsentHeader))
+	if err := asof.ValidAbsent(route, absent); err != nil {
+		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
+	}
+	if read.broadened && !slices.Contains(absent, "/query/broadened") {
+		problems = append(problems, "it does not name /query/broadened absent in "+contracts.DispatchAsOfAbsentHeader)
+	}
+	asOfDoc, err := decodeAsOfBody(answer.body)
+	if err != nil {
+		return append(problems, fmt.Sprintf("its body is not JSON (%v): %s", err, abbreviateAnswer(answer.body)))
+	}
+	problems = append(problems, (asOfComparison{world: world}).deletedBodies(asOfDoc)...)
+	problems = append(problems, absentButGiven(asOfDoc, absent)...)
+
+	var page model.SearchResponse
+	if err := json.Unmarshal(answer.body, &page); err != nil {
+		return append(problems, fmt.Sprintf("decode search answer (%v): %s", err, abbreviateAnswer(answer.body)))
+	}
+	wantCount := 0
+	for _, group := range fixed.places {
+		wantCount += len(group)
+	}
+	if page.Total == nil || *page.Total != wantCount {
+		problems = append(problems, fmt.Sprintf("/total is %v as of the cut, want %d", formatIntPtr(page.Total), wantCount))
+	}
+	if page.Reachable == nil || *page.Reachable != wantCount {
+		problems = append(problems, fmt.Sprintf("/reachable is %v as of the cut, want %d", formatIntPtr(page.Reachable), wantCount))
+	}
+	if len(page.Results) != wantCount {
+		problems = append(problems, fmt.Sprintf("/results holds %d hits as of the cut, want %d: %s", len(page.Results), wantCount, abbreviateAnswer(answer.body)))
+		return problems
+	}
+	offset := 0
+	for _, group := range fixed.places {
+		gotGroup := page.Results[offset : offset+len(group)]
+		if len(group) == 1 {
+			got, want := gotGroup[0], group[0]
+			if got.Kind != want.kind || got.ID != want.id {
+				problems = append(problems, fmt.Sprintf("/results/%d is %s %s as of the cut, want %s %s", offset, got.Kind, got.ID, want.kind, want.id))
+			} else {
+				problems = append(problems, fixedSearchHitDifferences(offset, got, want)...)
+			}
+		} else {
+			matched := make([]bool, len(group))
+			for i, got := range gotGroup {
+				found := -1
+				for j, want := range group {
+					if !matched[j] && want.kind == got.Kind && want.id == got.ID {
+						found = j
+						break
+					}
+				}
+				if found < 0 {
+					problems = append(problems, fmt.Sprintf("/results/%d is %s %s as of the cut, which is not among the tied hits at /results/%d..%d",
+						offset+i, got.Kind, got.ID, offset, offset+len(group)-1))
+					continue
+				}
+				matched[found] = true
+				problems = append(problems, fixedSearchHitDifferences(offset+i, got, group[found])...)
+			}
+			for j, want := range group {
+				if !matched[j] {
+					problems = append(problems, fmt.Sprintf("/results/%d..%d lacks the tied hit %s %s as of the cut",
+						offset, offset+len(group)-1, want.kind, want.id))
+				}
+			}
+		}
+		offset += len(group)
+	}
+	return problems
+}
+
+// fixedSearchHitDifferences compares a hit's rank and snippet with its fixed answer, naming every
+// digit Go formats for float64 ranks.
+func fixedSearchHitDifferences(index int, got model.SearchResult, want asOfFixedSearchHit) []string {
+	var problems []string
+	if got.Rank != want.rank {
+		problems = append(problems, fmt.Sprintf("/results/%d/rank (%s %s) is %s as of the cut, want %s",
+			index, got.Kind, got.ID, strconv.FormatFloat(got.Rank, 'g', -1, 64), strconv.FormatFloat(want.rank, 'g', -1, 64)))
+	}
+	if got.Snippet != want.snippet {
+		problems = append(problems, fmt.Sprintf("/results/%d/snippet (%s %s) is %q as of the cut, want %q",
+			index, got.Kind, got.ID, got.Snippet, want.snippet))
+	}
+	return problems
+}
+
+// formatIntPtr formats a nullable integer count for failure messages.
+func formatIntPtr(v *int) string {
+	if v == nil {
+		return "null"
+	}
+	return strconv.Itoa(*v)
 }
 
 // movedSinceTheCut reports whether present, a read after the writes that followed the cut, is not
@@ -1060,10 +1409,6 @@ type asOfComparison struct {
 // a member it leaves out. Then the two bodies are compared, once each has been brought to what
 // the plan says the as_of answer gives in their place:
 //
-//   - took_ms, the request's own time, and search_id, the id of a search's own record, are in
-//     neither;
-//   - a search that broadened at the cut answers no results, since broadening reads word counts
-//     that keep no history (D2);
 //   - the document removed after the cut is in neither list, and the as_of answer must not hold
 //     it (its removal deleted its versions);
 //   - a post deleted after the cut must read as deleted, with its deleted_at and no body, and is
@@ -1119,8 +1464,6 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	problems = append(problems, c.deletedBodies(asOfDoc)...)
 	problems = append(problems, absentButGiven(asOfDoc, absent)...)
 
-	dropFreshSearchMembers(thenDoc, asOfDoc)
-	broadenedAtTheCut(thenDoc)
 	if c.world.removed != "" {
 		var held int
 		thenDoc, _ = withoutElement(thenDoc, c.world.removed)
@@ -1274,24 +1617,6 @@ func dropAbsent(then, asOf any, pointers []string) {
 			}
 		})
 	}
-}
-
-// broadenedAtTheCut makes a search answer that broadened at the cut the answer the plan gives as
-// of it: a query that matched nothing at the cut answers no results, since broadening picks words
-// by counts of the present text (search_term_stats), which keep no history (D2). query.broadened
-// itself is named absent, which dropAbsent reads.
-func broadenedAtTheCut(doc any) {
-	root, ok := doc.(map[string]any)
-	if !ok {
-		return
-	}
-	query, _ := root["query"].(map[string]any)
-	if broadened, _ := query["broadened"].(bool); !broadened {
-		return
-	}
-	root["results"] = []any{}
-	root["total"] = json.Number("0")
-	root["reachable"] = json.Number("0")
 }
 
 // withoutElement is value with every element of every array that is an object whose id is id
