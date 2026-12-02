@@ -67,6 +67,7 @@ async function describeFocus(target: ElementHandle | Locator): Promise<string> {
   const holder = nodes.find((node) => node.active);
   if (!holder) return fallback;
   if (holder.name) return `${holder.role} ${JSON.stringify(holder.name)}`;
+  if (holder.role === "generic") return fallback;
   if (!holder.ref) return holder.role;
 
   // AI mode can move a name from the node to its text children. Read default mode on
@@ -81,35 +82,36 @@ async function describeFocus(target: ElementHandle | Locator): Promise<string> {
     : holder.role;
 }
 
-/** Check focus once, or poll within the given timeout, and describe the holder on failure. */
+/**
+ * With `expected`, read focus once and use the label as the expected value. `soft`
+ * makes that assertion nonfatal. Describe the holder only after a mismatch.
+ * With `timeout`, poll for the target. If the poll fails, describe the holder once
+ * and throw the poll failure even if focus has since arrived.
+ */
 export async function expectFocus(
   target: ElementHandle | Locator,
-  expected: string,
-  message: string,
-  { soft = false, timeout }: { soft?: boolean; timeout?: number } = {}
+  options:
+    | { message: string; expected: string; soft?: boolean; timeout?: never }
+    | { message: string; timeout: number; expected?: never; soft?: never }
 ) {
   const focusTarget: { evaluate(check: (node: Node) => boolean): Promise<boolean> } = target;
   const targetHasFocus = () => focusTarget.evaluate((node) => node === document.activeElement);
+  const { message, timeout } = options;
 
-  let focused = false;
-  let pollError: Error | undefined;
-  if (timeout === undefined) {
-    // A held press checks this instant; a later focus change cannot rescue it.
-    focused = await targetHasFocus();
-  } else {
+  if (timeout !== undefined) {
     try {
       await expect.poll(targetHasFocus, { message, timeout }).toBe(true);
-      return;
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      pollError = error;
+      const actual = await describeFocus(target);
+      throw new Error(`${error.message}\nFocus after the poll: ${actual}`, { cause: error });
     }
+    return;
   }
 
-  const actual = focused ? expected : await describeFocus(target);
-  if (pollError) {
-    throw new Error(`${pollError.message}\nFocus after the poll: ${actual}`, { cause: pollError });
-  }
+  const { expected, soft } = options;
+  // A held press checks this instant; a later focus change cannot rescue it.
+  const actual = (await targetHasFocus()) ? expected : await describeFocus(target);
   (soft ? expect.soft : expect)(actual, message).toBe(expected);
 }
 
@@ -155,7 +157,9 @@ export async function expectHeld(
 }
 
 export async function expectRetainedFocus(control: ElementHandle, label: string) {
-  await expectFocus(control, "pressed control", `${label}: focus must remain on the control`, {
+  await expectFocus(control, {
+    expected: "pressed control",
+    message: `${label}: focus must remain on the control`,
     soft: true,
   });
 }
@@ -174,7 +178,10 @@ export async function pressHeld(
   await expect(locator, `${label}: control is enabled before pressing it`).toBeEnabled();
   const control = await captureControl(locator, label);
   await control.focus();
-  await expectFocus(control, "pressed control", `${label}: focus before the press`);
+  await expectFocus(control, {
+    expected: "pressed control",
+    message: `${label}: focus before the press`,
+  });
   await page.keyboard.press(key);
   await expect.poll(held.count, { message: `${label}: first press must send one request` }).toBe(1);
   await afterPress(page);

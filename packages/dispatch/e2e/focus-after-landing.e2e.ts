@@ -80,7 +80,8 @@ async function pressAndRelease(
 }
 
 async function expectHandoff(target: Locator, name: string) {
-  await expectFocus(target, "expected control", `focus goes to ${name}, not BODY`, {
+  await expectFocus(target, {
+    message: `focus goes to ${name}, not BODY`,
     timeout: 1000,
   });
 }
