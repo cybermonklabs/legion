@@ -1114,7 +1114,11 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // main's 20261126163320, which stands above 20261126110259, and those, 20261122154643,
 // 20261119203047 and 20261119003157 write it too, while main's 20261111090000, 20261111091500,
 // 20261116144907, 20261123212127, 20261129151407, 20261130050204, 20261130114611,
-// 20261130141605, 20261130141611 and 20261201022640 write none. The cache
+// 20261130141605, 20261130141611 and 20261201022640 write none. The outbox kinds' 20261202144739
+// stands above all of them, puts 20261202072600's list in the table outbox_kinds and replaces the
+// check with a foreign key to it, and it is in the list too: left out, it would be applied first
+// in the case of a database of every migration outside thisRelease, and each list of this release
+// applied after it would write the check again beside the key. The cache
 // trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
 // either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
 // (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
@@ -1148,6 +1152,10 @@ var thisRelease = map[int]bool{
 	20261201223437:        true,
 	20261201223438:        true,
 	migrations.TaskCopies: true,
+	// The outbox kinds' 20261202144739 drops outbox_kind_check for a foreign key to outbox_kinds:
+	// left out, it would be applied before the lists above in the case of a database of every
+	// migration outside thisRelease, and each of them would write the check again beside the key.
+	migrations.OutboxKinds: true,
 }
 
 const idleRelease = 20261101222956
@@ -1185,6 +1193,10 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // runs (verifying_schema_test.go): 20261202072600 is the last migration that writes
 // outbox_kind_check, standing above the close wait's 20261201223438 and 20261201223437
 // and main's 20261201022639, 20261129041016, 20261126164240, 20261126163320 and 20261126110259.
+// The outbox kinds' 20261202144739, above it, puts its list in the table outbox_kinds and replaces
+// the check with a foreign key to that table, which is the schema's check of a row's kind from
+// then on: so that list is the last word on every database, and a kind added after it is one row a
+// later migration inserts into the table.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

@@ -27,6 +27,11 @@ import (
 // OutboxKind names one durable side effect.
 type OutboxKind string
 
+// The kinds the outbox's rows carry. The store holds each in the table outbox_kinds, which the
+// outbox's foreign key refers to, so a row of a kind the table does not hold is refused (store
+// migration 20261202144739_outbox_kinds). A new kind's payload type and that type's OutboxKind
+// method go in a file of their own, record/outbox_<kind>.go, and its migration inserts its one row
+// into outbox_kinds, so two branches that add kinds touch two new files.
 const (
 	OutboxKindDispatchStatus   OutboxKind = "dispatch_status"
 	OutboxKindDispatchMessage  OutboxKind = "dispatch_message"

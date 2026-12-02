@@ -19,9 +19,10 @@ import (
 const taskCopiesRelease = "the release that gives each task of a plan its branch"
 
 // runTheTaskCopiesWayBack runs the way back of the task copies' release on conn, as a rollback
-// to a release below a migration it stands above runs it first: migrations.TaskCopies stands above
-// every other migration and writes outbox_kind_check last, and the ways back of a rollback run
-// newest first, so the way back of 20261201223438_merged_new_work or of
+// to a release below a migration it stands above runs it first: migrations.TaskCopies is the last
+// migration that writes outbox_kind_check, and the ways back of a rollback run newest first, so
+// the way back of the outbox kinds (runTheOutboxKindsWayBack), which stands above it, runs before
+// this one, and the way back of 20261201223438_merged_new_work or of
 // 20261201223437_done_by_checks runs after this one, over the check as this one writes it again.
 func runTheTaskCopiesWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
@@ -147,8 +148,8 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 			t.Errorf("queue a %s row after the migration: %v", kind, err)
 		}
 	}
-	if err := queue("nope"); !refusedBy(err, "23514", "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it (23514)", err)
+	if err := queue("nope"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the foreign key of the outbox kinds to refuse it (23503)", err)
 	}
 	const names = `select row(issue, generation, branch, one_task)::text from plan_branches order by issue, generation, branch`
 	if got, want := rowsAsText(t, store, names), []string{`(LEGION-208,1,legion/LEGION-208,t)`}; !slices.Equal(got, want) {
@@ -166,7 +167,8 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 
 // The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), leaves the
 // schema of the release before: each column, constraint, function, index and version recorded of a
-// database migrated through every version but this one (schemaShape), so the kind check it writes
+// database migrated through every version but this one and the outbox kinds' 20261202144739 above
+// it, which a database at this version has not applied (schemaShape), so the kind check it writes
 // again is the list of 20261201223438_merged_new_work. On a database at this version that holds a
 // queued task_branch row and an issue_branch row, a task with its branch and the needs whose join
 // conflicted, and the names its generation gave, the way back deletes the task_branch row and keeps
@@ -221,7 +223,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		}
 	}
 	released := emptyStore(t)
-	migrateAllBut(t, released, migrations.TaskCopies)
+	migrateAllBut(t, released, migrations.TaskCopies, migrations.OutboxKinds)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

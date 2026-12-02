@@ -13,7 +13,8 @@ import (
 // this daemon lost, before this daemon's next check found it. This daemon has no executor for it,
 // so the lanes it runs leave it out: an issue with only such a row has no lane,
 // and an issue with such a row beside one of a kind it knows has that kind's lane alone. The
-// outbox's check is dropped here to take the unknown kind, which this release's own check refuses.
+// outbox's foreign key to outbox_kinds (outbox_kind_fkey) is dropped here to take the unknown
+// kind, which this release's table of kinds does not hold.
 func TestUnfinishedLanesPassOverAKindNoLaneHolds(t *testing.T) {
 	st := migratedStore(t)
 	const later = OutboxKind("a_later_releases_kind")
@@ -25,8 +26,8 @@ func TestUnfinishedLanesPassOverAKindNoLaneHolds(t *testing.T) {
 		t.Fatalf("LaneOf(supervise) names no lane, so the known row below would prove nothing")
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		if _, err := tx.Exec(t.Context(), `alter table outbox drop constraint outbox_kind_check`); err != nil {
-			t.Fatalf("drop the kind check: %v", err)
+		if _, err := tx.Exec(t.Context(), `alter table outbox drop constraint outbox_kind_fkey`); err != nil {
+			t.Fatalf("drop the foreign key of the outbox's kinds: %v", err)
 		}
 		for _, row := range []struct {
 			issue string
