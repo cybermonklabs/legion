@@ -293,7 +293,7 @@ var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its
 // A type secret whose value this pod has not decoded at the version and type the reread
 // lists is then read and decoded (readValues), on ctx, and the answer is the policy's after that:
 // a served secret the live policy refuses answers that refusal, ReasonValueMalformed for a value
-// refused, or a reason of the profiles file's (ReasonGitHubAppNoProfile, ReasonGitHubInstallationsNoProfile, ReasonProfileNameTaken).
+// refused, or a reason of the profiles file's (ReasonGitHubAppByName, ReasonGitHubInstallationsNoProfile, ReasonProfileNameTaken).
 // A stored secret profiles of other names use answers as the store holds it, served, since what
 // a reread tells its caller is whether the write it made took; a request names one of its
 // profiles. A profile's name (Profiles.Lookup) rereads the profile's source, which is the secret
@@ -330,9 +330,14 @@ func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 
 // refreshOne is RefreshOne for a name CheckName passed, but for Moved.
 func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
-	// A profile's name is no secret in the store: the secret a reread of it reads is its source,
-	// and the answer is the profile as the policy then serves or refuses it.
-	read, profile := c.loader.Profiles.SourceOf(name)
+	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
+	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
+	// A word's source is its App by the word's shape alone (WordName), so a reread of a word of an
+	// App the live set does not hold yet, one created since the last load, reads that App.
+	read, profile := c.Get().profiles.SourceOf(name)
+	if app, _, word := WordName(name); !profile && word {
+		read, profile = app, true
+	}
 	lk, reads, err := c.reread(ctx, read)
 	if err != nil {
 		return Lookup{}, err
@@ -342,10 +347,19 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 	}
 	live := c.Get()
 	if profile {
-		return profileLookup(live, name), nil
+		if got := profileLookup(live, name); got.Served || got.Reason != "" {
+			return got, nil
+		}
+		if refusal, refused := live.Refused[c.storeID(read)]; refused {
+			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
+		}
+		return lk, nil
 	}
 	if lk.Served {
 		if refusal, refused := live.Refused[c.storeID(name)]; refused {
+			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
+		}
+		if refusal, refused := live.profileRefused[name]; refused {
 			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
 		}
 	}
@@ -371,9 +385,15 @@ func profileLookup(set *Set, name string) Lookup {
 // it rather than only a grant of the name that was reread. A name no profile is of, or that the
 // policy has never heard of, is itself alone.
 func (c *Current) RereadNames(name string) []string {
-	source, _ := c.loader.Profiles.SourceOf(name)
+	return rereadNames(c.Get().profiles, name)
+}
+
+// rereadNames is the names associated with name under p: name's source, every profile or access
+// word of that source, and name itself.
+func rereadNames(p Profiles, name string) []string {
+	source, _ := p.SourceOf(name)
 	names := []string{source}
-	for _, profile := range c.loader.Profiles.Of(source) {
+	for _, profile := range p.Of(source) {
 		if !slices.Contains(names, profile) {
 			names = append(names, profile)
 		}
@@ -397,8 +417,13 @@ func (c *Current) RereadNames(name string) []string {
 // its names is moved. The live set is read after the reread, so a reload that moved a version in
 // between counts as moved too.
 func (c *Current) movedByReread(name string, before *Set) []string {
-	names := c.RereadNames(name)
 	live := c.Get()
+	names := rereadNames(live.profiles, name)
+	for _, was := range rereadNames(before.profiles, name) {
+		if !slices.Contains(names, was) {
+			names = append(names, was)
+		}
+	}
 	listed := false
 	for _, served := range names {
 		was := before.ValueVersion(served)
@@ -660,10 +685,10 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 // own request: one whose caller has gone marks nothing, and the next mint of the secret, or the
 // next load that reads a new version, marks it then.
 func (c *Current) RefuseValue(ctx context.Context, name, version, secretType string, cause error) {
-	// A profile has no value of its own: what a release of it decoded is its source's, so the
-	// refusal is the source's, as a load's would be, and every profile of the source is refused
-	// with it (withhold).
-	name, _ = c.loader.Profiles.SourceOf(name)
+	// A profile or access word has no value of its own: what a release of it decoded is its
+	// source's, so the refusal is the source's, as a load's would be, and every profile or word
+	// of the source is refused or withdrawn with it (withhold).
+	name, _ = c.Get().profiles.SourceOf(name)
 	if c.lock(ctx) != nil {
 		return
 	}

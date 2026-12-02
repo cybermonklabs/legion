@@ -150,8 +150,8 @@ func newFixture(t testing.TB) (m *Machine, enrollmentID string, requesterKey *ec
 
 // newAppFixture is newFixture whose deployment serves each of apps, a github-app secret the test
 // stores, through a profile of its own name (policytest.AppProfile), as the broker serves every
-// App it releases: one no profile names is refused (policy.ReasonGitHubAppNoProfile). With no apps
-// the deployment has no profiles file.
+// uppercase App it releases: one no profile names is refused (policy.ReasonGitHubAppByName). With
+// no apps the deployment has no profiles file.
 func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
 	t.Helper()
 	st := storetest.Open(t)

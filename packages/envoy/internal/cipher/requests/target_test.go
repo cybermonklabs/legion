@@ -8,8 +8,11 @@ package requests
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,9 +22,118 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 )
+
+// TestATargetNeverWidensAWord: a dotted App's access word carries the App's github-owners accounts
+// and the word's permissions. A target outside those accounts is refused ErrTargetRefused and
+// sends no token request to GitHub; a target inside them narrows the token request to that
+// account or repository alone, with the word's permissions cut to what the installation holds.
+func TestATargetNeverWidensAWord(t *testing.T) {
+	t.Parallel()
+	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatalf("start the GitHub stand-in: %v", err)
+	}
+	t.Cleanup(service.Close)
+
+	heldPerms := map[string]string{
+		"actions":       "write",
+		"checks":        "read",
+		"contents":      "write",
+		"issues":        "read",
+		"metadata":      "read",
+		"pull_requests": "write",
+		"statuses":      "read",
+	}
+	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations: map[string]int64{"acme": 1001, "other-org": 1002},
+		Permissions:   map[string]map[string]string{"acme": heldPerms, "other-org": heldPerms},
+	})
+	service.AnswerWith(stand.Answer)
+
+	_, pemText := githubapptest.Key(t)
+	appValue, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
+	if err != nil {
+		t.Fatalf("encode the github-app secret: %v", err)
+	}
+	app := policytest.TypeSecret("github.alice", otherPerson, policy.TierAgent, policy.TypeGitHubApp, string(appValue))
+	app.Tags[policy.TagGitHubOwners] = "acme"
+	local := memory.New(app)
+
+	st := storetest.Open(t)
+	enrollmentID, key := newEnrollment(t, st, "session", "box-a-"+t.Name(), new(otherPerson), nil)
+	m := &Machine{
+		Store:      st,
+		Policy:     policytest.Current(t, local),
+		Secrets:    local,
+		PendingTTL: 12 * time.Hour,
+		Audience:   testAudience,
+		Skew:       time.Minute,
+		Replay:     replayer(st),
+		Minters:    map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint},
+	}
+	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
+
+	tokenRequests := func() []proxyrulestest.Request {
+		var asked []proxyrulestest.Request
+		for _, seen := range service.Requests() {
+			if seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/access_tokens") {
+				asked = append(asked, seen)
+			}
+		}
+		return asked
+	}
+
+	if _, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "github.alice.push", "https://github.com/other-org"), ""); !errors.Is(err, ErrTargetRefused) {
+		t.Fatalf("Create(github.alice.push, other-org) = %v; want ErrTargetRefused", err)
+	}
+	if asked := tokenRequests(); len(asked) != 0 {
+		t.Fatalf("outside target sent %d token requests; want none", len(asked))
+	}
+
+	for _, row := range []struct {
+		name      string
+		location  string
+		wantRepos []string
+	}{
+		{"repository target", "https://github.com/acme/widgets", []string{"widgets"}},
+		{"account target", "https://github.com/acme", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(tokenRequests())
+			req, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "github.alice.push", row.location), "")
+			if err != nil || req.GrantID == nil {
+				t.Fatalf("Create(github.alice.push, %s) = %+v, %v; want an automatic grant", row.location, req, err)
+			}
+			if _, err := m.Values(t.Context(), *req.GrantID, enrollmentID, ReleaseCall{}); err != nil {
+				t.Fatalf("Values(github.alice.push, %s): %v", row.location, err)
+			}
+			asked := tokenRequests()[before:]
+			if len(asked) != 1 || asked[0].Path != "/app/installations/1001/access_tokens" {
+				t.Fatalf("token requests = %+v; want one request to installation 1001", asked)
+			}
+			var body struct {
+				Repositories []string          `json:"repositories"`
+				Permissions  map[string]string `json:"permissions"`
+			}
+			if err := json.Unmarshal([]byte(asked[0].Body), &body); err != nil {
+				t.Fatalf("decode token request body %q: %v", asked[0].Body, err)
+			}
+			if !slices.Equal(body.Repositories, row.wantRepos) {
+				t.Errorf("token request repositories = %v; want %v", body.Repositories, row.wantRepos)
+			}
+			if !maps.Equal(body.Permissions, heldPerms) {
+				t.Errorf("token request permissions = %v; want %v (push cut to installation, leaving attestations out)", body.Permissions, heldPerms)
+			}
+		})
+	}
+}
 
 // signTargetRequest signs a request object for the one name, whose locations are locations (none
 // for a request that names no target), ready for Machine.Create.

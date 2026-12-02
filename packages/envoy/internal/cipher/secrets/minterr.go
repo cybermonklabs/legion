@@ -18,9 +18,10 @@ import (
 // its source's binding, whatever its own name.
 // Type is the secret's type tag, which the HTTP minters count their attempts under
 // (broker_mint_attempts_total).
-// GitHub is a github-app profile's scope in effect for this release, which only the github-app
-// minter reads and every other type leaves nil; that minter refuses a request without one, since
-// every GitHub App token the broker mints is a profile's (policy.ReasonGitHubAppNoProfile).
+// GitHub is a github-app profile's or access word's scope in effect for this release, which only
+// the github-app minter reads and every other type leaves nil; that minter refuses a request
+// without one, since every GitHub App token the broker mints is a profile's or access word's
+// (policy.ReasonGitHubAppByName).
 // GoogleScopes is a google-service-account secret's scopes as the whole OAuth scope URLs
 // policy.Secret.ScopeURLs answers (a profile's google.scopes, or else its source's scopes tag),
 // and nil both for such a secret that names no scopes and for every other type; the

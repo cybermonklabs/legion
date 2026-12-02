@@ -316,14 +316,8 @@ const (
 	// and apply serves it as nothing and records it in no Refused, since it is no fault to report.
 	// It goes with the dpop block, once the minted capabilities are a kind of the file.
 	ReasonProfileMinted = "profile-minted"
-	// ReasonGitHubAppNoProfile: a github-app secret no profile names, as its own name or as its
-	// source. Every GitHub token the broker hands over is a profile's, held to that profile's
-	// accounts and permissions, so such a secret is refused by its name rather than released with
-	// every permission its installations hold. Such a secret profiles of other names use is no
-	// refusal: it is served through them (ErrServedOnlyAsProfiles).
-	ReasonGitHubAppNoProfile = "github-app-no-profile"
 	// ReasonGitHubInstallationsNoProfile: a github-installations secret no profile names, as its
-	// own name or as its source, refused by its name for the reason ReasonGitHubAppNoProfile gives:
+	// own name or as its source, refused by its name for the reason ReasonGitHubAppByName gives:
 	// every GitHub token the broker hands over is a profile's.
 	ReasonGitHubInstallationsNoProfile = "github-installations-no-profile"
 )
@@ -735,16 +729,20 @@ func kindMaxGrant(kind proxyrules.Kind, maxGrant time.Duration) string {
 }
 
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
-// proxy and proxy-narrowed, answering the reason it is refused when it is, and the namespace
-// rule's detail for a refusal of that rule. Its name is the one its slug gives back (SlugToName),
-// of either form; a slug that gives back none, and an uppercase name in a deployment whose
-// uppercase names are off (Loader.UppercaseNamesOff), is ReasonNameMalformed. Its owner is then
-// held to its name's namespace (namespaceFault), before any other tag, since which owner may hold
-// a name is the name's own rule.
+// proxy and proxy-narrowed, answering the reason it is refused when it is, and the detail for a
+// refusal of the word-name or namespace rule. Its name is the one its slug gives back
+// (SlugToName), of either form; a slug that gives back none, and an uppercase name in a
+// deployment whose uppercase names are off (Loader.UppercaseNamesOff), is ReasonNameMalformed; a
+// dotted name of a GitHub access word's shape (WordName) is ReasonNameIsAccessWord, whatever else
+// the store holds. Its owner is then held to its name's namespace (namespaceFault), before any
+// other tag, since which owner may hold a name is the name's own rule.
 func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Listing) (Secret, string, string, error) {
 	name := SlugToName(slug)
 	if back, err := NameToSlug(name); err != nil || back != slug || l.UppercaseNamesOff && !isDotted(name) {
 		return Secret{}, ReasonNameMalformed, "", nil
+	}
+	if _, word, isWord := WordName(name); isWord {
+		return Secret{}, ReasonNameIsAccessWord, wordNameDetail(word), nil
 	}
 	s := Secret{Name: name, Source: ls.Source}
 	var ok bool

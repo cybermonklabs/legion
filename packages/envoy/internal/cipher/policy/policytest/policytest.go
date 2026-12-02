@@ -258,8 +258,8 @@ func ProfiledCurrent(t testing.TB, store secretstore.Store, file string, service
 }
 
 // AppProfile is the profile that serves the github-app secret name by its own name, as the
-// broker serves every App it releases (policy.ReasonGitHubAppNoProfile refuses one no profile
-// names): a github block on the accounts TypeSecret's github-owners tag names
+// broker serves every uppercase App it releases (policy.ReasonGitHubAppByName refuses one no
+// profile names): a github block on the accounts TypeSecret's github-owners tag names
 // (FixtureGitHubOwners), with the metadata read GitHub gives every App, and no proxy block.
 func AppProfile(name string) string {
 	return `{"name": "` + name + `", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`

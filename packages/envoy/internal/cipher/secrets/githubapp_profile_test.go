@@ -572,10 +572,10 @@ func TestAValueTokenProfileOfAnAccountWithTwoInstallationsIsRefusedBeforeAnyToke
 	}
 }
 
-// TestAMintWithNoProfileScopeIsRefused: every GitHub App token the broker mints is a profile's
-// (policy.ReasonGitHubAppNoProfile), so a request that carries no scope is a programming error
-// in the broker, refused (class refused) before GitHub is asked anything, for a release and a
-// check alike.
+// TestAMintWithNoProfileScopeIsRefused: every GitHub App token the broker mints is a profile's or
+// access word's (policy.ReasonGitHubAppByName), so a request that carries no scope is a
+// programming error in the broker, refused (class refused) before GitHub is asked anything, for a
+// release and a check alike.
 func TestAMintWithNoProfileScopeIsRefused(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
