@@ -256,11 +256,7 @@ func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
 		switch s.Number {
 		case mergeTreeBaseStage, mergeTreeTargetStage, mergeTreeBranchStage:
 		default:
-			return &refuse.Failure{
-				What: "validate merge-tree's conflict stages",
-				Err:  fmt.Errorf("merge-tree reported stage %d for %s; expected 1, 2, or 3", s.Number, refuse.Path(s.Path)),
-				Next: "nothing was written; update legion-carry and run the command again",
-			}
+			return fmt.Errorf("merge-tree reported stage %d for %s; expected 1, 2, or 3", s.Number, refuse.Path(s.Path))
 		}
 	}
 	if err := g.sameHead(ctx, m.Head); err != nil {

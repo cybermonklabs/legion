@@ -3,6 +3,7 @@ package vcs_test
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -261,15 +262,8 @@ func TestGitAdapter(t *testing.T) {
 		}
 
 		err := co.WriteConflict(ctx, c)
-		var failure *refuse.Failure
-		if !errors.As(err, &failure) {
-			t.Fatalf("WriteConflict with stage 4 = %v, want a failure", err)
-		}
-		if !strings.Contains(failure.Error(), "stage 4") {
-			t.Fatalf("the failure does not name the invalid stage: %+v", failure)
-		}
-		if !strings.Contains(failure.Next, "nothing was written") || strings.Contains(failure.Next, "reset --hard") {
-			t.Fatalf("the failure gives destructive recovery for an untouched checkout: %+v", failure)
+		if code := refuse.Print(io.Discard, err); code != 1 {
+			t.Fatalf("WriteConflict with stage 4 returned exit %d, want 1 for an untouched checkout: %v", code, err)
 		}
 		if got := testrepo.Git(t, h.dir, "write-tree"); got != beforeIndex {
 			t.Fatalf("the index changed from %s to %s", beforeIndex, got)
