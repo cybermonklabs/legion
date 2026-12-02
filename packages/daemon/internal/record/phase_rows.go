@@ -1,8 +1,6 @@
 package record
 
 import (
-	"slices"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
@@ -17,7 +15,7 @@ import (
 // The phases table keys a row by its issue, its role and the step it runs (StepTask, StepPlace),
 // so each step a role runs keeps a row of its own, and the implementer's retro keeps one beside
 // its step's. The task stands at at, or, for a task at no act, at the place of standsIn on the
-// task's line (PlaceOnLine on Line(steps)), the zero place where the line holds no such phase. The
+// task's line (PlaceOn on Line(steps)), the zero place where the line holds no such phase. The
 // row is the row of one of the role's places in the task (rolePlace): its step there where the
 // step there is the role's; else its latest place before it, the retro, the implementer's, and the
 // merge, the merger's, standing after every step; else its first place after it, so a read or a
@@ -36,7 +34,7 @@ func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, step
 		return PhaseRowOf(rows, role), 0, RowNow
 	}
 	if at.Kind == "" {
-		at, _ = PlaceOnLine(Line(steps), standsIn)
+		at, _ = PlaceOn(Line(steps), standsIn)
 	}
 	place, ok := rolePlace(role, at, steps)
 	if !ok {
@@ -116,20 +114,4 @@ func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep) (int, bool) {
 		near.see(TaskPlace{Kind: PlaceMerge})
 	}
 	return near.place.Position, near.ok
-}
-
-// PlaceOnLine is where a task on line (Line) stands while its issue stands in p: the step of the
-// line that runs as p, at its place from 1, or the retro or the merge at place 0. A phase the line
-// does not hold has no place.
-func PlaceOnLine(line []phase.Phase, p phase.Phase) (TaskPlace, bool) {
-	switch p {
-	case phase.Retro:
-		return TaskPlace{Kind: PlaceRetro}, true
-	case phase.Merging:
-		return TaskPlace{Kind: PlaceMerge}, true
-	}
-	if at := slices.Index(LineSteps(line), p); at >= 0 {
-		return TaskPlace{Kind: PlaceStep, Position: at + 1}, true
-	}
-	return TaskPlace{}, false
 }

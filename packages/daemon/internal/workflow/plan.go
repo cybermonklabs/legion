@@ -468,17 +468,21 @@ const (
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check. w is the walk of
 // issue's run and row the role's row where its task stands, as the caller read them.
-func (e *Engine) pastReportOf(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) pastReport {
+func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
+	left, err := e.leftItsPhase(ctx, tx, issue, row, fact.Role, fact.Claim)
+	if err != nil {
+		return noRunReported, err
+	}
 	switch {
-	case e.leftItsPhase(issue, row, fact.Role, fact.Claim):
-		return leftPhaseReported
+	case left:
+		return leftPhaseReported, nil
 	case record.HeldFor(issue, record.HoldTaskStopped) && issue.Hold.From == reported:
 		if !planHold(issue, w.Stored) {
-			return noRunReported
+			return noRunReported, nil
 		}
-		return stoppedStepReported
+		return stoppedStepReported, nil
 	}
-	return noRunReported
+	return noRunReported, nil
 }
 
 // lateReport is the refusal of fact, role's report of reported, a phase issue no longer stands in,
