@@ -548,7 +548,12 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 // holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has when the grant touches a
 // private project the session cannot see, and 503 PROJECT_ACCESS_UNAVAILABLE, releasing nothing,
 // when Dispatch could not say. A stored secret under a proxy block of kind dpop is answered 403
-// MINTED_ONLY, releasing nothing: the refusal is the policy's, never a fault of the broker's.
+// MINTED_ONLY, releasing nothing: the refusal is the policy's, never a fault of the broker's. A
+// release whose caller went away before it finished (context.Canceled), so that a mint or a read
+// of the store failed on that end, is 503 REQUEST_ENDED, writes no line and is counted
+// cancelled, as a reread and a held read are: it says nothing of the broker, the store or the
+// upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or an
+// upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
 func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
 	if !ok {
@@ -593,6 +598,14 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		// mints and holds, and nothing of the stored value is released, to the session or to the
 		// proxy. The refusal is the policy's, never a fault of the broker's.
 		writeError(w, http.StatusForbidden, "MINTED_ONLY", err.Error())
+		return
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		// The caller went away first, so whatever its leaving cut short failed on it, not on the
+		// broker: no "read grant values failed", and no mint failure line unless the minter
+		// refused the stored value, which the release logs and refuses whoever waits
+		// (requests.MintFailedMessage).
+		answer.FromWriter(w).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
 		return
 	case errors.Is(err, requests.ErrMintFailed):
 		// The type's upstream (GitHub or Google) refused or failed a mint the profile's scope is
