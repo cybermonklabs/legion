@@ -317,8 +317,8 @@ func cspBlockedOrigin(blocked string) string {
 	return origin
 }
 
-// cspReportPage is the path of page, a report's page URL, with no query or fragment, cut to
-// maxCSPReportPageBytes; "" for a URL that does not parse.
+// cspReportPage is the path of page, a report's page URL, escaped and so ASCII, with no query or
+// fragment, cut to maxCSPReportPageBytes; "" for a URL that does not parse.
 func cspReportPage(page string) string {
 	parsed, err := url.Parse(page)
 	if err != nil {
@@ -326,7 +326,7 @@ func cspReportPage(page string) string {
 	}
 	path := parsed.EscapedPath()
 	if len(path) > maxCSPReportPageBytes {
-		path = strings.ToValidUTF8(path[:maxCSPReportPageBytes], "")
+		path = path[:maxCSPReportPageBytes]
 	}
 	return path
 }

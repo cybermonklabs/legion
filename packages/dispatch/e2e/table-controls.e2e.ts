@@ -71,6 +71,7 @@ import {
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
+import { functionInPage } from "./function-in-page";
 import { focusThePage } from "./issue-page-g";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -355,9 +356,8 @@ function chipNames(within: Locator): Promise<string[]> {
 }
 
 /** The controls of the chips line of the control row `row` that the reader does not see whole
- *  (`shown`, a handle of `shownOf` that Playwright made in the page from its source, since no page
- *  function builds a function from a string: `LABELS_READING` in e2e/issue-page-p.ts says why):
- *  each chip, `+N more` and Clear filters, by its name. */
+ *  (`shown`, `shownOf` as a handle in the page, `functionInPage`): each chip, `+N more` and Clear
+ *  filters, by its name. */
 function cutInChipsLine(row: Element, shown: typeof shownOf): string[] {
   const line = row.lastElementChild;
   return [...(line?.querySelectorAll("a[href], button") ?? [])].flatMap((control) => {
@@ -401,7 +401,7 @@ async function settledChipsLine(
     .toBe(count);
   // Every chip was drawn when the poll above passed, and the line is laid out again only when its
   // room or a chip changes size, so what it cuts is read from a settled line.
-  const shown = await row.page().evaluateHandle<typeof shownOf>(`(${shownOf.toString()})`);
+  const shown = await functionInPage(row.page(), shownOf);
   const cut = await row.evaluate(cutInChipsLine, shown);
   expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
   return { left, line: await chipNames(row) };

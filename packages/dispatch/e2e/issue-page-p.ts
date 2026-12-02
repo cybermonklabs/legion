@@ -13,6 +13,7 @@ import {
   patchIssue,
   userHeaders,
 } from "./api";
+import { functionInPage } from "./function-in-page";
 import { filterRow } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
@@ -838,25 +839,13 @@ function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   return { cut, left: Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"), whole };
 }
 
-/** The source of `readLabelsAgainstTheCount`, which Playwright evaluates in the page into the
- *  function itself (`labelsReading`): a handle a page function takes in its argument and calls, as
- *  `labelsAgainstTheCount` does. A row whose one page function reads the line at many widths takes
- *  the same handle, so the two read a chip the same way.
- *
- *  No page function builds a function from a string, with the `Function` constructor or `eval`:
- *  Dispatch's Content-Security-Policy allows no `'unsafe-eval'`, so a page under the enforced
- *  policy refuses it, and under the report-only policy each one is reported to `/csp-reports` as
- *  if the app had made it. Playwright evaluates this string through its own protocol, which no
- *  page policy governs. */
-const LABELS_READING = String(readLabelsAgainstTheCount);
-
 /** `readLabelsAgainstTheCount` in `page`, as a handle a page function takes in its argument and
- *  calls (`LABELS_READING` says why). It lives as long as the page's document: a navigation takes
- *  it away, so a row makes it again after each one. */
+ *  calls (`functionInPage`), as `labelsAgainstTheCount` does. A row whose one page function reads
+ *  the line at many widths takes the same handle, so the two read a chip the same way. */
 export function labelsReading(
   page: Page
 ): Promise<JSHandle<(line: Element) => LabelsAgainstTheCount>> {
-  return page.evaluateHandle<(line: Element) => LabelsAgainstTheCount>(`(${LABELS_READING})`);
+  return functionInPage(page, readLabelsAgainstTheCount);
 }
 
 /**

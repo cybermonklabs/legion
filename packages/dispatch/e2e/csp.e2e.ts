@@ -21,15 +21,10 @@
 import { baseUrl } from "./api";
 import { type KnownReport, knownReports } from "./csp-known-reports";
 import { expectTimeout } from "./expect-timeout";
-import {
-  listedRequests,
-  type ReviewedRoute,
-  reviewRoutes,
-  waitForRouteSettled,
-} from "./review-routes";
+import { listedRequests, reviewedRoutes, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
-import { asUser, withAlice } from "./users";
+import { withAlice } from "./users";
 
 /** The report route every page's policy names in its `report-uri`. */
 const REPORT_ROUTE = "/api/csp-reports";
@@ -129,10 +124,6 @@ const knownKeys = new Set(knownReports.map(knownKey));
 const visitedHere = new Set<string>();
 const matchedHere = new Set<string>();
 
-const reviewedRoutes: readonly ReviewedRoute[] = reviewRoutes.filter(
-  (route): route is ReviewedRoute => route.kind === "reviewed"
-);
-
 for (const route of reviewedRoutes) {
   // SLOW(>=2s): a database reset, the review corpus, a sign-in and a drawn page.
   test(`${route.name} raises no CSP violation the known reports do not name`, async ({
@@ -213,10 +204,7 @@ function directivesOf(policy: string): Map<string, string[]> {
 test("a script from an origin the page's policy does not allow is reported and counted @firefox @webkit", async ({
   browser,
 }) => {
-  const alice = await asUser(browser, "alice");
-
-  try {
-    const page = await alice.newPage();
+  await withAlice(browser, async (page) => {
     const response = await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
 
@@ -251,7 +239,5 @@ test("a script from an origin the page's policy does not allow is reported and c
         message: `the server counted no script-src-elem or script-src report after a script from ${PROBE_ORIGIN}`,
       })
       .toBeGreaterThan(before);
-  } finally {
-    await alice.close();
-  }
+  });
 });

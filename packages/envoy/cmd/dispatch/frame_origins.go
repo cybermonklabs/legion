@@ -38,8 +38,9 @@ func parseConversationFrameOrigins(value string) ([]string, error) {
 // entry. The names are compared as checkServedOrigins compares them, at any port
 // (weborigin.SameHostName): a browser keeps one host name's cookies for every port of it, so a page
 // on Dispatch's host name at another port is Dispatch's, not one of the other sites the setting is
-// for, and a frame of Dispatch inside Dispatch needs no setting. Main checks it once the canonical
-// origin resolves; an empty list passes.
+// for, and a frame of Dispatch inside Dispatch needs no setting. An empty list passes.
+//
+// Main checks it once the canonical origin resolves, after checkServedOrigins (checkAddresses).
 func checkConversationFrameOrigins(boot bootConfig, serverURL string) error {
 	if len(boot.ConversationFrameOrigins) == 0 {
 		return nil
@@ -71,4 +72,15 @@ func checkConversationFrameOrigins(boot bootConfig, serverURL string) error {
 		}
 	}
 	return nil
+}
+
+// checkAddresses is what main checks of boot's addresses once serverURL, the canonical origin,
+// resolves: the served and the former addresses beside it (checkServedOrigins), then the sites that
+// may frame the conversation page beside those (checkConversationFrameOrigins). rebuild-refs reads
+// no frame setting and checks the first alone (rebuildRefsOrigins).
+func checkAddresses(boot bootConfig, serverURL string) error {
+	if err := checkServedOrigins(boot, serverURL); err != nil {
+		return err
+	}
+	return checkConversationFrameOrigins(boot, serverURL)
 }

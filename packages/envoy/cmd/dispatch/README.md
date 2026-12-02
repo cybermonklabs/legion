@@ -6010,7 +6010,7 @@ Each item below names a path with its method and identity, then its purpose.
   `413 CSP_REPORT_TOO_LARGE` for a body over 64 KiB, or one of more than 100 reports, which the limit could never take at once;
   `400 CSP_REPORT_INVALID` for a body that does not decode as its type's shape or holds no report;
   `429 CSP_REPORTS_RATE_LIMITED` with `Retry-After` in whole seconds, at least 1, for a body whose reports the limit has no room for now.
-  A refusal logs no report and counts none, and counts once in `envoy_dispatch_csp_reports_refused_total{reason}`, `reason` being `too_large` (the `413`s), `not_a_report` (the `400`), `content_type` (the `415`) or `rate` (the `429`), so a flood of reports costs no log lines and the refused count says whether the report count is whole.
+  A refusal logs no report and counts none, and counts once in `envoy_dispatch_csp_reports_refused_total{reason}`, `reason` being `too_large` (the `413`s), `not_a_report` (the `400`), `content_type` (the `415`) or `rate` (the `429`), so a flood of reports writes one access-log line for each request and no report line, and the refused count says whether the report count is whole.
   Any other method is the JSON `404` of an unknown `/api` path.
 
 - `/api/github/rest/...` (GET; cookie or trusted header)

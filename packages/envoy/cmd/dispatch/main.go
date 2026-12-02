@@ -422,14 +422,8 @@ func main() {
 	// The served and the former addresses are beside the canonical origin: their own spellings
 	// were judged with the rest of the settings (parseAddressLists), and their hosts against the
 	// canonical origin's, the proof origins' and each other's only now that the canonical origin
-	// is read.
-	if err := checkServedOrigins(boot, serverURL); err != nil {
-		slog.Error("dispatch: resolve boot config", "error", err)
-		os.Exit(1)
-	}
-	// The sites that may frame the conversation page are no address of Dispatch's own, which is
-	// read only now too.
-	if err := checkConversationFrameOrigins(boot, serverURL); err != nil {
+	// is read; so are the sites that may frame the conversation page (checkAddresses).
+	if err := checkAddresses(boot, serverURL); err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}

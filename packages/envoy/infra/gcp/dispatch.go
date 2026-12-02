@@ -1637,19 +1637,24 @@ type dispatchAddress struct {
 }
 
 // refuseDispatchSharedHost refuses origin, the address name names, as a core.InputError naming
-// input, when an address taken before it has its host name. Dispatch picks the address a request
-// came to by its Host, and it refuses to start on two of its addresses with one host name,
-// compared by name alone at any port (weborigin.SameHostName, which its boot compares them with:
-// checkServedOrigins in packages/envoy/cmd/dispatch/signin.go), so a pod rendered with such a pair
-// would never start.
-func refuseDispatchSharedHost(input, name string, origin *url.URL, taken []dispatchAddress) error {
+// input, when an address taken before it has its host name, saying why: Dispatch picks the
+// address a request came to by its Host, and it refuses to start on two of its addresses with one
+// host name, compared by name alone at any port (weborigin.SameHostName, which its boot compares
+// them with: checkServedOrigins in packages/envoy/cmd/dispatch/signin.go), so a pod rendered with
+// such a pair would never start; and it refuses a site that may frame the conversation page on one
+// of its own addresses' host names (newDispatchFrameOrigins) the same way.
+func refuseDispatchSharedHost(input, name string, origin *url.URL, taken []dispatchAddress, why string) error {
 	for _, other := range taken {
 		if weborigin.SameHostName(origin, other.origin) {
-			return core.InputErrorf(input, "%s's host %s is %s: each address of Dispatch's needs a host of its own", name, origin.Hostname(), other.owner)
+			return core.InputErrorf(input, "%s's host %s is %s: %s", name, origin.Hostname(), other.owner, why)
 		}
 	}
 	return nil
 }
+
+// dispatchOwnHost is why refuseDispatchSharedHost refuses an address of Dispatch's on the host of
+// another.
+const dispatchOwnHost = "each address of Dispatch's needs a host of its own"
 
 // newDispatchOriginList judges servedOrigins or formerOrigins, which input names, and returns its
 // entries as DISPATCH_SERVED_ORIGINS or DISPATCH_FORMER_ORIGINS renders them, nil for none, with
@@ -1679,7 +1684,7 @@ func newDispatchOriginList(input string, entries []string, googleSignIn bool, ta
 				return nil, nil, core.InputErrorf(input, "%s's %w", name, err)
 			}
 		}
-		if err := refuseDispatchSharedHost(input, name, origin, taken); err != nil {
+		if err := refuseDispatchSharedHost(input, name, origin, taken, dispatchOwnHost); err != nil {
 			return nil, nil, err
 		}
 		taken = append(taken, dispatchAddress{owner: name + "'s", origin: origin})
@@ -1711,10 +1716,8 @@ func newDispatchFrameOrigins(entries []string, taken []dispatchAddress) ([]strin
 		if origin.Scheme != "https" {
 			return nil, core.InputErrorf(input, "%s must be an https origin: a page served over plain HTTP may frame no page of Dispatch's", name)
 		}
-		for _, other := range taken {
-			if weborigin.SameHostName(origin, other.origin) {
-				return nil, core.InputErrorf(input, "%s's host %s is %s: the input names other sites, and a page of Dispatch's own needs no setting to frame one", name, origin.Hostname(), other.owner)
-			}
+		if err := refuseDispatchSharedHost(input, name, origin, taken, "the input names other sites, and a page of Dispatch's own needs no setting to frame one"); err != nil {
+			return nil, err
 		}
 		origins = append(origins, origin.String())
 	}
@@ -2226,7 +2229,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			if err != nil {
 				return dispatchSettings{}, err
 			}
-			if err := refuseDispatchSharedHost("publicOrigin", "publicOrigin", origin, taken); err != nil {
+			if err := refuseDispatchSharedHost("publicOrigin", "publicOrigin", origin, taken, dispatchOwnHost); err != nil {
 				return dispatchSettings{}, err
 			}
 			publicOrigin = origin.String()

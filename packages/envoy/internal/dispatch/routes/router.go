@@ -1416,10 +1416,6 @@ const apiV1Index = `</api/v2>; rel="successor-version"`
 // line names it, or unmatchedRoute, as the no-route answer's line does (endedRoute).
 func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 	end := r.ctx.apiV1End
-	now := r.ctx.now
-	if now == nil {
-		now = time.Now
-	}
 	// Written once, so a request formats nothing: Sunset is an IMF-fixdate, which is UTC, and the
 	// 410 names the end as the setting gave it.
 	var sunset string
@@ -1444,7 +1440,7 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 		header.Set("Deprecation", apiV1Deprecation)
 		header.Set("Link", apiV1Index)
 		if !end.IsZero() {
-			if !now().Before(end) {
+			if !r.now().Before(end) {
 				accesslog.HandlerFunc(endedRoute(mux, req), answerEnded)(w, req)
 				return
 			}
