@@ -101,11 +101,13 @@ import { useFollowInPlace } from "../refs/useFollowInPlace";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
+import { signedInLogin } from "../writes/write-store";
 import { AnswerPanel } from "./AnswerPanel";
 import { AskHitStatus } from "./AskHitStatus";
 import { dropFiling, fileLineWords, filingParent, useBarOpen, useFiling } from "./filing";
 import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type OfferRow } from "./offer";
+import { reportOpenedHit } from "./opened-hits";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
 import {
@@ -180,10 +182,16 @@ interface ProjectRow {
   project: Project;
 }
 
+/** A hit, with what the bar reports of it when it is opened (`reportOpenedHit`): the record id
+ *  of the answer it was listed from, undefined for an answer of a build before the record, and
+ *  its rank in that answer - its 1-based place in the answer's `results` plus the answer's
+ *  `offset`, not its place on screen, which the groups by owner reorder. */
 interface ResultRow {
   id: string;
   kind: "result";
+  rank: number;
   result: SearchResult;
+  searchId: string | undefined;
 }
 
 /** An item the person opened lately, which the bar lists back while its box is empty. */
@@ -1241,24 +1249,35 @@ function PaletteDialog({
   // below the list says which of "type more", "searching", "failed" and "nothing" it is. A
   // refresh that fails keeps the answer the query already has, and so do the hits.
   const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
+  const shown = showHits ? search.data : undefined;
+  // Each hit's place in `results`, its first where it is there twice, as `indexOf` finds it, read
+  // once here rather than searched for again for every row. A row carries what opening it
+  // reports: the record id of the answer the list shows, of whichever tier, and the hit's rank in
+  // that answer, read from its place in `results` rather than in its group or above the line.
+  const placeOf = new Map<SearchResult, number>();
+  for (const [place, result] of results.entries()) {
+    if (!placeOf.has(result)) {
+      placeOf.set(result, place);
+    }
+  }
+  const resultRow = (result: SearchResult): ResultRow => ({
+    id: optionId(result),
+    kind: "result",
+    rank: (shown?.offset ?? 0) + (placeOf.get(result) ?? -1) + 1,
+    result,
+    searchId: shown?.search_id,
+  });
   // A hit the words name exactly - its key or its title - ranks above the line on top, so Enter
   // opens it (R2); the rest stay under the issue or document they belong to.
-  const bestResults = showHits
-    ? results.filter((result) => namesHit(result, needle))
-    : emptyResults;
-  const bestRows = bestResults.map(
-    (result): ResultRow => ({ id: optionId(result), kind: "result", result })
-  );
-  const hitGroups = showHits
-    ? groupResults(results.filter((result) => !bestResults.includes(result))).map(
-        ({ owner, results: ownerResults }) => ({
-          owner,
-          rows: ownerResults.map(
-            (result): ResultRow => ({ id: optionId(result), kind: "result", result })
-          ),
-        })
-      )
-    : [];
+  const bestResults =
+    shown === undefined ? emptyResults : results.filter((result) => namesHit(result, needle));
+  const bestRows = bestResults.map(resultRow);
+  const hitGroups =
+    shown === undefined
+      ? []
+      : groupResults(results.filter((result) => !bestResults.includes(result))).map(
+          ({ owner, results: ownerResults }) => ({ owner, rows: ownerResults.map(resultRow) })
+        );
   // Words that are an issue's key, or that name a hit, ask no model: their hit is the next step.
   const namesItsHit = ISSUE_KEY.test(searchText) || bestResults.length > 0;
   // Dispatch's short answer to the words (useGoingBar), which only reads, beside the hits, and
@@ -1617,6 +1636,18 @@ function PaletteDialog({
     if (row.kind === "action") {
       onAction(row.action.run);
     } else {
+      // A hit opened is reported before the bar navigates and closes, through the sender that
+      // outlives the bar, so its one retry a second later is still sent once the bar is gone.
+      // An answer that carried no record id has no search to report it under.
+      if (row.kind === "result" && row.searchId !== undefined) {
+        reportOpenedHit({
+          id: row.result.id,
+          kind: row.result.kind,
+          login: signedInLogin(queryClient),
+          rank: row.rank,
+          searchId: row.searchId,
+        });
+      }
       navigate(
         row.kind === "project"
           ? buildProjectPath({ kind: "project", project: row.project.key })

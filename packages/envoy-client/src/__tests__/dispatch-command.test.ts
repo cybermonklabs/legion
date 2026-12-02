@@ -85,8 +85,8 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 153 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(153);
+  test("names map both ways for all 154 tools, and no two flags of one command collide", () => {
+    expect(dispatchToolSpecs).toHaveLength(154);
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);

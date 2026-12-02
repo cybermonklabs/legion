@@ -785,6 +785,109 @@ export const dispatchRouteToolSpecs = [
     }),
   },
   {
+    name: "dispatch_list_search_records",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the search records from {from} to {to}",
+      past: "Listed the search records from {from} to {to}",
+      count: "record",
+    },
+    example: { from: "2026-11-19T00:00:00Z", to: "2026-11-20T00:00:00Z" },
+    description: `List the record of each search Dispatch answered within a window of at most 24 hours, oldest first, a page at a time: its source (the search route's path, or answerer for a search of an answer run), its caller and client, its words and filters, how its meaning half fell back, its steps and times, its status, its results by rank and the hits a person opened from it. A record is kept 90 days after its search, and listed only where you may see it. ${AS_DATA}`,
+    arguments: (z) => ({
+      from: z.string({ min: 1 }).describe(`The window's start, inclusive. ${RFC3339}`),
+      to: z
+        .string({ min: 1 })
+        .describe(`The window's end, exclusive, at most 24 hours after from. ${RFC3339}`),
+      source: z
+        .enum(["/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", "answerer"])
+        .describe("Keep the searches of one source.")
+        .optional(),
+      caller_kind: z
+        .enum(["user", "session", "token", "service", "broker-token", "shared-token", "anonymous"])
+        .describe("Keep the searches of one kind of caller.")
+        .optional(),
+      client_prefix: z
+        .string({ min: 1 })
+        .describe("Keep the searches whose client starts with this text, compared as written.")
+        .optional(),
+      keywords_only: z
+        .boolean()
+        .describe("true keeps the keyword-only searches, and false the full ones.")
+        .optional(),
+      fallback_reason: z
+        .enum([
+          "no_embedder",
+          "embed_timeout",
+          "embed_cancelled",
+          "embed_failed",
+          "meaning_timeout",
+          "none",
+        ])
+        .describe(
+          "Keep the searches whose meaning half fell back for this reason, or none for those that did not fall back."
+        )
+        .optional(),
+      status: z
+        .enum(["ok", "failed", "timed_out", "canceled"])
+        .describe("Keep the searches that ended with this status.")
+        .optional(),
+      real_callers: z
+        .boolean()
+        .describe(
+          "true keeps the searches of real callers alone: the answerer's, a person's, and a known agent client's."
+        )
+        .optional(),
+      after: z
+        .string({ min: 1 })
+        .describe(
+          "The position searched_at,id of an item a page answered: keep the records searched after it, oldest first."
+        )
+        .optional(),
+      before: z
+        .string({ min: 1 })
+        .describe(
+          "The position searched_at,id of an item a page answered: keep the records searched before it, newest first."
+        )
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: 500 })
+        .describe("How many records a page holds, 1 to 500; 100 by default.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("How many records to skip.").optional(),
+    }),
+    narrows: {
+      source: "filter",
+      caller_kind: "filter",
+      client_prefix: "filter",
+      fallback_reason: "filter",
+      status: "filter",
+      after: "page",
+      before: "page",
+      limit: "page",
+      offset: "page",
+    },
+    strict: true,
+    routes: get("/api/v1/search-records", {
+      query: [
+        "from",
+        "to",
+        "source",
+        "caller_kind",
+        "client_prefix",
+        "keywords_only",
+        "fallback_reason",
+        "status",
+        "real_callers",
+        "after",
+        "before",
+        "limit",
+        "offset",
+      ],
+    }),
+  },
+  {
     name: "dispatch_read_project_controller",
     label: {
       kind: "read",

@@ -1,5 +1,5 @@
 {
-  "commands": 153,
+  "commands": 154,
   "refusals": 34,
   "runs": [
     {
@@ -2417,6 +2417,30 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_list_search_records",
+      "call": "valid",
+      "args": {
+        "from": "<time>",
+        "to": "<time>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/search-records?from=2026-11-19T00:00:00Z&to=2026-11-20T00:00:00Z",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/search-records\"}"
       ]
     },
     {

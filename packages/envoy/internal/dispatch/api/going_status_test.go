@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -477,7 +478,7 @@ func TestGoingUnassignedProjectReadsRespectTheAuthorScope(t *testing.T) {
 		}
 	})
 	t.Run("searches and body read", func(t *testing.T) {
-		hits, err := rig.served.goingSearch(request.Project, request.Author)(ctx, query)
+		hits, err := rig.served.goingSearch(goingTestOrigin(), request.Project, request.Author)(ctx, query)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -490,7 +491,7 @@ func TestGoingUnassignedProjectReadsRespectTheAuthorScope(t *testing.T) {
 			t.Errorf("search matched %v, want the home and public issues only", ids)
 		}
 		for _, key := range []string{"DEMO-1", "OTHER-1", "HIDDEN-1", "MISSING-1"} {
-			hit, named, err := rig.served.goingNamedHit(ctx, key, request.Project, request.Author)
+			hit, named, err := rig.served.goingNamedHit(ctx, goingTestOrigin(), key, request.Project, request.Author)
 			visible := key == "DEMO-1" || key == "OTHER-1"
 			if err != nil || !named || (hit != nil) != visible || (hit != nil && hit.ID != key) {
 				t.Errorf("fast tier for %s = %v, %t, %v; want a key, visible=%t", key, hit, named, err, visible)
@@ -532,11 +533,17 @@ func TestAReadsIssueRowSaysThePriorityItsIssueWorksAt(t *testing.T) {
 	}
 }
 
+// goingTestOrigin is the origin of an answer run's searches, for a question asked over the bar's
+// POST with no caller noted on it (searchorigin.ForAnswerRun): the run's searches record under it.
+func goingTestOrigin() searchorigin.Origin {
+	return searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil))
+}
+
 // goingSearchIDs is the ids of what the run's search finds for query as author, asked of no
 // project, sorted.
 func goingSearchIDs(t *testing.T, rig blockRig, author model.Actor, query string) []string {
 	t.Helper()
-	hits, err := rig.served.goingSearch("", author)(t.Context(), query)
+	hits, err := rig.served.goingSearch(goingTestOrigin(), "", author)(t.Context(), query)
 	if err != nil {
 		t.Fatalf("search %q as %s: %v", query, author.ID, err)
 	}
@@ -574,7 +581,7 @@ func TestAScopedRunsMeaningSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T)
 	processAllPending(t, rig.database, embedder)
 
 	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Project: new("DEMO"), Proven: true}
-	if keywords, err := rig.served.runGoingSearch(t.Context(), query, "", scoped, true); err != nil || len(keywords.Results) != 0 {
+	if keywords, err := rig.served.runGoingSearch(t.Context(), goingTestOrigin(), query, "", scoped, true); err != nil || len(keywords.Results) != 0 {
 		t.Fatalf("the keyword leg alone found %+v, %v; want nothing, so every hit below is the meaning leg's", keywords.Results, err)
 	}
 	unscoped := model.Actor{Kind: "session", ID: "ses-unscoped", Proven: true}

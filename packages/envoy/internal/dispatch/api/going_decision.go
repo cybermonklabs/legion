@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
 // The line on top of the bar's list (R2), as the action the decision model Jev chose gives it:
@@ -175,10 +176,11 @@ func (s *server) goingDecide(ctx context.Context, words string, start goingRunSt
 // hit they name where the search found one: words of a key's shape are a key whether or not an
 // issue holds it. The search is the keyword statement alone (searchParameters.keywordsOnly), so
 // it asks no embedding of the words either. It searches as author, the run's author, as the
-// answer's own search does (goingSearch), so the hit is one that credential may read.
-func (s *server) goingNamedHit(ctx context.Context, words, project string, author model.Actor) (*going.Hit, bool, error) {
+// answer's own search does (goingSearch), so the hit is one that credential may read, and records
+// its search under origin, the run's, as that search does.
+func (s *server) goingNamedHit(ctx context.Context, origin searchorigin.Origin, words, project string, author model.Actor) (*going.Hit, bool, error) {
 	key := issueKeyPattern.MatchString(strings.ToUpper(words))
-	found, err := s.runGoingSearch(ctx, words, project, author, true)
+	found, err := s.runGoingSearch(ctx, origin, words, project, author, true)
 	if err != nil {
 		return nil, key, err
 	}

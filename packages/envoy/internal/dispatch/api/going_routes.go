@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -299,6 +300,10 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The run's searches are the answerer's, for the caller and the client of this request, which
+	// are read off the request's line while this request is served (searchorigin.ForAnswerRun):
+	// the run's own context masks that line (detachedFrom).
+	origin := searchorigin.ForAnswerRun(r)
 	request, err := s.recordGoingRequest(r.Context(), actor, project, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -307,7 +312,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// Taken here, in the order the POSTs land, so the newest question of a person is the one in
 	// flight whichever detached run starts first (going_quick.go).
 	turn := s.quick.take(goingQuickPerson(actor))
-	s.detached.goDetached(func() { s.startGoingRun(answering, request, start, turn) })
+	s.detached.goDetached(func() { s.startGoingRun(answering, origin, request, start, turn) })
 	WriteJSON(w, http.StatusCreated, request)
 }
 
@@ -343,7 +348,8 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // window the record gave it (goingRequest.EndsAt), which is what every reader of the run reads
 // too; the writes are bounded by that window and goingStreamGrace, because the terminal frame of
 // a run reaching its deadline is stored at the moment the deadline passes and a context that
-// ended with the run could not store it.
+// ended with the run could not store it. origin is the run's searches' (goingSearch): the
+// answerer, for the request that asked the question.
 //
 // The run is bounded as going_quick.go says: it is its person's one question in flight until a
 // newer one of theirs takes its turn, which ends it with ANSWER_SUPERSEDED as its author's cancel
@@ -366,7 +372,7 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // of the bar, before the answer is asked anything; the answer only reads and changes nothing.
 // A pause's answer is no run of the bar's agent: it writes no going_runs row, so History, the
 // claim and the sweep of runs never read it (going_runs.go).
-func (s *server) startGoingRun(ctx context.Context, request goingRequest, start goingRunStart, turn *goingQuickTurn) {
+func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, start goingRunStart, turn *goingQuickTurn) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	// The run's own cancel, which a cancel landing on this process calls (cancelGoingRequest):
@@ -401,7 +407,7 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest, start 
 		return
 	}
 
-	run := &goingRunning{s: s, request: request, start: start, storing: storing, running: running}
+	run := &goingRunning{s: s, origin: origin, request: request, start: start, storing: storing, running: running}
 	answering, endAnswering := s.clock().WithDeadline(running, request.EndsAt)
 	defer endAnswering()
 	if answered, err := run.fastTier(answering); answered {
@@ -437,10 +443,11 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest, start 
 	goingRunStopped(request.ID, run.answer(answering))
 }
 
-// goingRunning is one run as it answers: its request and start, and the context its frames are
-// stored on and the one a cancel ends.
+// goingRunning is one run as it answers: the origin its searches record (goingSearch), its
+// request and start, and the context its frames are stored on and the one a cancel ends.
 type goingRunning struct {
 	s       *server
+	origin  searchorigin.Origin
 	request goingRequest
 	start   goingRunStart
 	storing context.Context
@@ -475,7 +482,7 @@ func (g *goingRunning) emit(event going.Event) error {
 // them, with an error where a frame could not be stored. A search that fails answers false, and
 // the run asks the models as it would of any other words.
 func (g *goingRunning) fastTier(ctx context.Context) (bool, error) {
-	hit, named, err := g.s.goingNamedHit(ctx, g.request.Words, g.request.Project, g.request.Author)
+	hit, named, err := g.s.goingNamedHit(ctx, g.origin, g.request.Words, g.request.Project, g.request.Author)
 	if err != nil {
 		slog.Warn("dispatch going: the fast tier's search failed, so the run asks the models", "request", g.request.ID, "error", err)
 		return false, nil
@@ -507,6 +514,10 @@ func (g *goingRunning) decide(ctx context.Context) error {
 // run's author: the block's fill makes its read through the same functions, and the roster read is
 // what the roster frame reports.
 func (g *goingRunning) answer(ctx context.Context) error {
+	// A search the answer's reads reach in process is recorded as the answerer's, for the client
+	// that asked for the run (searchorigin.WithAnswerer), as the answer's own searches are
+	// (goingSearch).
+	ctx = searchorigin.WithAnswerer(ctx, g.origin)
 	reads := g.s.goingRunReads(g.request, g.start)
 	page := ""
 	if g.start.chip != nil {
@@ -515,7 +526,7 @@ func (g *goingRunning) answer(ctx context.Context) error {
 	return g.s.deps.Answerer.Run(ctx, going.Request{
 		Words:  g.request.Words,
 		Page:   page,
-		Search: g.s.goingSearch(g.request.Project, g.request.Author),
+		Search: g.s.goingSearch(g.origin, g.request.Project, g.request.Author),
 		Bodies: g.s.goingBodies(g.request),
 		Reads:  reads.funcs,
 		OnOutcome: func(outcome going.Outcome) error {
@@ -567,10 +578,14 @@ func goingRunStopped(requestID string, err error) {
 // goingSearch is the one search the answerer makes, within the project the question was asked
 // of. It reads every kind the index holds, as the question is of all of them. It searches as the
 // run's author, the credential that asked the question and the only one the stream serves, so
-// the answer is drawn from what that credential may read and no more.
-func (s *server) goingSearch(project string, author model.Actor) func(context.Context, string) ([]going.Hit, error) {
+// the answer is drawn from what that credential may read and no more. Each search is one record of
+// the answerer's, for origin, the asking request's caller and client (searchorigin.ForAnswerRun),
+// which runSearch stores when it returns, with its time and status: a statement its bound ended is
+// the bare errSearchTimedOut here, and the record names it timed_out, the status a route's search
+// records with its 503 SEARCH_TIMEOUT.
+func (s *server) goingSearch(origin searchorigin.Origin, project string, author model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		found, err := s.runGoingSearch(ctx, q, project, author, false)
+		found, err := s.runGoingSearch(ctx, origin, q, project, author, false)
 		if err != nil {
 			return nil, err
 		}
@@ -589,7 +604,7 @@ func (s *server) goingSearch(project string, author model.Actor) func(context.Co
 // the caller asked of. The answerer's search runs inside its run's own deadline, so it waits for
 // a meaning slot rather than being refused busy; the exact-name tier reads keywords alone and
 // takes no slot.
-func (s *server) runGoingSearch(ctx context.Context, words, project string, author model.Actor, keywordsOnly bool) (model.SearchResponse, error) {
+func (s *server) runGoingSearch(ctx context.Context, origin searchorigin.Origin, words, project string, author model.Actor, keywordsOnly bool) (model.SearchResponse, error) {
 	scope := deref(author.Project)
 	if scope != "" && project != "" {
 		if err := goingAllowProject(ctx, s.deps.Store.Pool, scope, project); err != nil {
@@ -599,7 +614,7 @@ func (s *server) runGoingSearch(ctx context.Context, words, project string, auth
 	// No display tree: the answerer and the exact-name tier read a hit's names and its href, never
 	// its markdown, so reading each hit for display would be work no reader of their answers ever
 	// sees, which is what these parameters leaving trees unset says.
-	return s.runSearch(ctx, searchParameters{text: words, project: project, limit: searchDefaultLimit,
+	return s.runSearch(ctx, origin, searchParameters{text: words, project: project, limit: searchDefaultLimit,
 		keywordsOnly: keywordsOnly, waitForMeaning: !keywordsOnly, who: author, goingScope: scope})
 }
 
