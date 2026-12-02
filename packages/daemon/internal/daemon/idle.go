@@ -979,6 +979,7 @@ func unownedReleaseRows(ctx context.Context, tx pgx.Tx, records record.Store, vi
 	pod := ""
 	if decision.Read {
 		check := launcherCheck(view)
+		check.AllHeads = view.PauseHeld
 		pod = check.PodUID
 		if err := rows.add(check, false); err != nil {
 			return store.IdleReleaseMark{}, err

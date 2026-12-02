@@ -206,17 +206,20 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks are the versions this head embeds that main at d85a26a3 has not
+// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 5da5c22c has not
 // recorded, read off that commit as releaseDatabase says:
 // dispatch://INFRA-4730's three (20261122154644, 20261122154645 and 20261126035722), the earlier
 // union of the kind lists (20261128030241) and the decline work key (20261129055642), every one of
-// them below main's newest, 20261130114611, and the merge's kind check after the merge holds
+// them below main's newest, 20261201022640, and the merge's kind check after the merge holds
 // (20261201151355), which stands above main's newest. Every other embedded version is one main's
 // run applied, #6133's told columns of step_starts (20261128211638), #6207's removal of the merge
 // holds (20261129041016), #6233's pull request conflict notice (20261129140936), #6377's claim
-// review launch (20261130050204) and #6451's claim start work (20261130114611) among them.
+// review launch (20261130050204), #6451's claim start work (20261130114611), #6258's pause hold of
+// a pod replacement's record (20261129151407) and #6622's controller publication (20261201022639
+// and 20261201022640) among them.
 // 20261122154645 and 20261128030241 rewrite outbox_kind_check over the rows main's daemon left,
-// and 20261201151355 rewrites it last without merge_holds_changed and with retention_end, as it
+// a project_controller_publish row among them, which both name for that reason, and
+// 20261201151355 rewrites it last without merge_holds_changed and with retention_end, as it
 // does on every database this release upgrades.
 // The upgrade applies all six whatever main's newest version is: Store.apply asks each migration
 // whether its own version is recorded.
@@ -235,17 +238,20 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // tree's news of its approved design (20261119203047), a phase_ended row for each parent the
 // admission pass moves into awaiting_children in the middle of its worker's phase, a
 // pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of a
-// re-parented root (20261122154643), and a retro_bound for each retro it runs after a close
-// (20261126164240). The upgrade applies 20261122154645's kind list, 20261128030241's kind list,
-// and then 20261201151355's kind list over those rows, and `ADD CONSTRAINT … CHECK` validates the
-// rows the table holds, so a list that left any of the nine kinds out would fail Migrate (SQLSTATE
-// 23514) and leave the daemon unable to boot. The embedded lists main's run applied are main's own
-// text, none of which names retention_end, so no row of that kind is queued before the upgrade, and
-// the rows the upgrade meets are rows main's daemon writes. After the upgrade the outbox takes a
-// retention_end row and refuses a merge_holds_changed row: 20261201151355's list, which names
-// retention_end and omits merge_holds_changed, is the last word of the check. The upgrade moves
-// the store's schema version from the one main's daemon announced, 20261130114611, to
-// 20261201151355, which the release's first boot announces (20261201151355's file says why).
+// re-parented root (20261122154643), a retro_bound for each retro it runs after a close
+// (20261126164240), and a project_controller_publish at each boot of a daemon that writes Dispatch
+// with its broker's credential and at each change of its controller (20261201022639), which waits
+// while Dispatch serves no route for it. The upgrade applies 20261122154645's kind list,
+// 20261128030241's kind list, and then 20261201151355's kind list over those rows, and
+// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the ten
+// kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The embedded
+// lists main's run applied are main's own text, none of which names retention_end, so no row of
+// that kind is queued before the upgrade, and the rows the upgrade meets are rows main's daemon
+// writes. After the upgrade the outbox takes a retention_end row and refuses a merge_holds_changed
+// row: 20261201151355's list, which names retention_end and omits merge_holds_changed, is the last
+// word of the check. The upgrade moves the store's schema version from the one main's daemon
+// announced, 20261201022640, to 20261201151355, which the release's first boot announces
+// (20261201151355's file says why).
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -266,7 +272,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("the database main migrated reports schema version %d (%v), want one below the merge's %d, which main's run never applied", version, err, kindsAfterTheMergeHoldsVersion)
 	}
 	kinds := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes",
-		"phase_ended", "pending_basis_seed", "reparent_seed", "retro_bound"}
+		"phase_ended", "pending_basis_seed", "reparent_seed", "retro_bound", "project_controller_publish"}
 	for _, kind := range kinds {
 		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind); err != nil {
@@ -701,7 +707,10 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // launch's generation, as #6377's daemon writes them (store's upsertClaim), and a claim with
 // neither, as every row from before 20261130050204 holds, and the upgrade keeps both, which the
 // claim store reads back as that recorded launch and as no recorded launch, and moves the schema
-// version to 20261201151355.
+// version to 20261201151355. Main's database at 5da5c22c holds a controller with the revision of
+// its publication and a queued project_controller_publish row, as #6622's daemon writes them
+// (store's MintController and record's EnqueueProjectController), and the upgrade keeps both:
+// 20261122154645 and 20261128030241 write their kind lists over that row, so both name its kind.
 //
 // Each database is built from the migrations numbered up to its own newest alone, but those it
 // lacks, so a migration added after this test still finds the database that release left, and the
@@ -1473,6 +1482,36 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
 					t.Errorf("schema version after upgrading main at d85a26a3 = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
+				}
+				keepsMainsStateRows(t, store)
+			},
+		},
+		{
+			name:   "main at 5da5c22c",
+			newest: controllerPublicationRevisionVersion,
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
+				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
+			seed: func(t *testing.T, store *Store) {
+				// The kinds this database's check admits include #6622's project_controller_publish,
+				// which a daemon that writes Dispatch with its broker's credential queues at each
+				// boot and at each mint or registration of its controller.
+				queueKinds(t, store)
+				if _, err := store.pool.Exec(ctx, `insert into controllers (project, capability_hash, generation, publication_revision)
+					values ('legion', '\x00'::bytea, 3, 7)`); err != nil {
+					t.Fatalf("write a controller's publication revision as main's daemon at 5da5c22c did: %v", err)
+				}
+			},
+			check: func(t *testing.T, store *Store) {
+				var pending int
+				if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'project_controller_publish'`).Scan(&pending); err != nil || pending != 1 {
+					t.Errorf("project_controller_publish rows after the upgrade = %d (%v), want the one main's daemon left", pending, err)
+				}
+				var revision int64
+				if err := store.pool.QueryRow(ctx, `select publication_revision from controllers where project = 'legion'`).Scan(&revision); err != nil || revision != 7 {
+					t.Errorf("the controller's publication revision after the upgrade = %d (%v), want 7, as main's daemon wrote it", revision, err)
+				}
+				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
+					t.Errorf("schema version after upgrading main at 5da5c22c = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},

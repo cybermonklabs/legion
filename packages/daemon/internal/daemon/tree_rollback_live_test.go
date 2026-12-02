@@ -216,6 +216,13 @@ func treeEffects(t *testing.T, project, w string, architect claim.Token, artifac
 			Changes: []record.StateFieldChange{{Field: record.StateFieldPhase, Old: json.RawMessage(`"planning"`), New: json.RawMessage(`"implementing"`)}}}},
 		string(record.OutboxKindStateAdmission): {project, record.StateAdmission{Project: project, Run: stateRun, Admission: json.RawMessage(`{}`)}},
 		string(record.OutboxKindStateBoot):      {project, record.StateBoot{Project: project, Run: stateRun, Settings: json.RawMessage(`{}`), SchemaVersion: 1}},
+		// The publication of the project's controller (record.ProjectControllerPublish), whose row
+		// carries the bare project key as its issue and nothing else. Only a daemon that writes
+		// Dispatch with its broker's credential claims or sends the kind (outbox.putProjectController),
+		// and both releases' daemons here write with dispatch_token_file (treeConfig), so the release
+		// before leaves the row queued and untried for a boot under the broker, which its last part
+		// holds (TestTreeRollbackReleaseBeforeAfterTheStep).
+		string(record.OutboxKindProjectControllerPublish): {project, record.ProjectControllerPublish{}},
 		// What the release before cannot run, which the step deletes or strips.
 		"dispatch_status with an option": {w, option},
 	}
@@ -223,7 +230,7 @@ func treeEffects(t *testing.T, project, w string, architect claim.Token, artifac
 
 // queue queues effect, due long after the run ends, as this release queues its kind (record.NewFencedRow,
 // which stamps the fence the issue stands at), and answers its id. A kind the store holds one row
-// of per issue has that row written over.
+// of per issue, or per project, has that row written over.
 func (r *treeDaemon) queue(effect treeEffect) int64 {
 	t := r.t
 	t.Helper()
@@ -233,7 +240,7 @@ func (r *treeDaemon) queue(effect treeEffect) int64 {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(t.Context(), `delete from outbox where kind = $1 and issue = $2 and kind in ('gated_steps_publish', 'design_gates_publish', 'role_holders_publish')`,
+		if _, err := tx.Exec(t.Context(), `delete from outbox where kind = $1 and issue = $2 and kind in ('gated_steps_publish', 'design_gates_publish', 'role_holders_publish', 'project_controller_publish')`,
 			string(row.Kind), row.Issue); err != nil {
 			return err
 		}

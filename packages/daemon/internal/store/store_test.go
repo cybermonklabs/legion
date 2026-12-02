@@ -1093,7 +1093,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261122154645 (retention_end), 20261126110259, dispatch://INFRA-3931's state events'
 // 20261126163320 (state_change, state_admission and state_boot), dispatch://INFRA-5602's
 // 20261126164240 (retro_bound), the merge's 20261128030241, the removal of the merge holds'
-// 20261129041016, and the merge's 20261201151355 do: the case of a database main migrated
+// 20261129041016, the controller publication's 20261201022639 (project_controller_publish), and
+// the merge's 20261201151355 do: the case of a database main migrated
 // applies a version left out of the list before the list's own rewrites of that check, which do
 // not name the later kind, so the row seeded of that kind fails the upgrade. So does one that
 // reads a column or a table a version of the list adds, as t-e-54's 20261116144907 reads
@@ -1105,10 +1106,10 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // a column to 20261117034837's issue_plans and plan_tasks: applied as main's, before that table
 // exists, each fails on the missing table. So do the launch totals' 20261125171320 and the owner's
 // told columns' 20261128211638, which alter step_starts (20261117004117). 20261201151355 is the
-// last migration that writes outbox_kind_check: it stands above main's 20261129140936 and
-// 20261129041016, this branch's 20261128030241, main's 20261126164240, 20261126163320 and
-// 20261126110259, dispatch://INFRA-4730's 20261122154645 and main's 20261122154643,
-// 20261119203047 and 20261119003157, which write it too, and main's 20261111090000,
+// last migration that writes outbox_kind_check: it stands above main's 20261201022639,
+// 20261129140936 and 20261129041016, this branch's 20261128030241, main's 20261126164240,
+// 20261126163320 and 20261126110259, dispatch://INFRA-4730's 20261122154645 and main's
+// 20261122154643, 20261119203047 and 20261119003157, which write it too, and main's 20261111090000,
 // 20261111091500, 20261116144907, 20261123212127, 20261125171320, 20261127193428, 20261127204213,
 // 20261128211638 and 20261129140936 write none. The cache trimmer's two, 20261111090000 and
 // 20261111091500, read no column a version of the list adds either, so neither is in the list,
@@ -1134,6 +1135,8 @@ var thisRelease = map[int]bool{
 	20261124022547: true, 20261124033010: true, 20261125171320: true, 20261126110259: true,
 	20261126163320: true, 20261126164240: true, 20261128030241: true, 20261128145833: true,
 	20261128211638: true, 20261129041016: true,
+	20261201022639: true,
+	20261201022640: true,
 	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
 	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
 	// missing table.
@@ -1162,7 +1165,8 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // lower one names is refused there. That rewrite is the merge's list after the merge holds
 // (20261201151355), which runs after each list that names step_record, plan_record,
 // conflict_confirm, merge_forward, design_changes, the two basis seeds, retention_end, the three
-// state kinds or retro_bound, so each of them is refused unless that list names it too.
+// state kinds, retro_bound or project_controller_publish, so each of them is refused unless that
+// list names it too.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

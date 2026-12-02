@@ -996,11 +996,13 @@ func activity(token claim.Token, held treeClaim) map[string]any {
 // conversion, registers F's gate, which the release before refuses
 // ISSUE_OUTSIDE_TREE where F's stored tree is not its claim's; the step printed K's held write and
 // the release before writes K's reassert, so Dispatch shows K's recorded status again while K works
-// on; a new root and its claims start; each queued effect runs and none is refused; A2, whose
-// Dispatch parent changed since its record, stands in its old tree A, as U, which this release
-// unlinked, does; N, whose parent changed after the conversion, is held by that release's ancestry
-// hold; L1, the hand-over the conversion finished, stands as a root of its own; and the close of D,
-// a root at work, cleans up no tree that labels the pod of an issue at work.
+// on; a new root and its claims start; each queued effect runs and none is refused, but the project
+// controller's publication, which a daemon that writes Dispatch with dispatch_token_file leaves
+// queued and untried; A2, whose Dispatch parent changed since its record, stands in its old tree A,
+// as U, which this release unlinked, does; N, whose parent changed after the conversion, is held by
+// that release's ancestry hold; L1, the hand-over the conversion finished, stands as a root of its
+// own; and the close of D, a root at work, cleans up no tree that labels the pod of an issue at
+// work.
 func TestTreeRollbackReleaseBeforeAfterTheStep(t *testing.T) {
 	// Not parallel: a part of a live proof whose daemon runs on the one NATS server
 	// LEGION_E2E_NATS_URL names, and which reads the world file LEGION_E2E_TREE_WORLD names and
@@ -1072,7 +1074,16 @@ func TestTreeRollbackReleaseBeforeAfterTheStep(t *testing.T) {
 
 	r.ready(r.admitRoot(r.labelled("H", "Greenhouse vent motor", "")))
 
+	// The kind of the project controller's publication, by its name: this file is built from the
+	// release before's tree too, which may hold no constant of it. Only a daemon that writes
+	// Dispatch with its broker's credential claims or sends a row of it, and this daemon writes
+	// with dispatch_token_file (treeConfig), so its board lane leaves the kind out and the row
+	// stays queued for a boot under the broker: it is read once every other effect has run.
+	const controllerPublish = "project_controller_publish"
 	for kind, id := range world.Queued {
+		if kind == controllerPublish {
+			continue
+		}
 		var row record.OutboxRow
 		var gone bool
 		testwait.Eventually(t, fmt.Sprintf("the release before to run the queued %s row %d", kind, id), func() bool {
@@ -1090,6 +1101,16 @@ func TestTreeRollbackReleaseBeforeAfterTheStep(t *testing.T) {
 			t.Fatalf("the release before refused the queued %s row %d: %v %s", kind, id, err, row.LastError)
 		}
 		t.Logf("the release before ran the queued %s row %d, %d attempts so far: %s", kind, id, row.Attempts, row.LastError)
+	}
+	if id, queued := world.Queued[controllerPublish]; queued {
+		var attempts int
+		var lastError string
+		if err := r.pool.QueryRow(t.Context(), `select attempts, last_error from outbox where id = $1 and kind = $2`, id, controllerPublish).
+			Scan(&attempts, &lastError); err != nil || attempts != 0 || lastError != "" {
+			t.Fatalf("the queued %s row %d reads %d attempts and the error %q (%v) once every other effect has run, want it still queued and untried: a daemon that writes Dispatch with dispatch_token_file runs none",
+				controllerPublish, id, attempts, lastError, err)
+		}
+		t.Logf("the release before left the queued %s row %d queued and untried, as a daemon without the broker's credential does", controllerPublish, id)
 	}
 
 	state, body := settled(t, r.d, "hold "+n+" by its ancestry", func(s api.State) bool {

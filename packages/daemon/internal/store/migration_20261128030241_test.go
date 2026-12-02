@@ -19,10 +19,12 @@ const kindsAfterTheStateEventsVersion = 20261128030241
 // 20261201151355's file says why). The negative control is the version read before the migration,
 // 20261127204213's own. The list before it is main's 20261126164240, which names no retention_end,
 // the kind dispatch://INFRA-4730's 20261122154645 adds, so a retention_end row is refused before
-// the migration. A row of each of that list's kinds, a state row and a retro_bound among them,
-// pending before the migration is kept through it, and once those rows are gone (some kinds hold
-// one row per project or issue) every kind, retention_end among them, is queued after it; a kind
-// that is none is still refused.
+// the migration, and no project_controller_publish, the kind main's later 20261201022639 adds,
+// which this list names so that a database main migrated with a row of it pending upgrades. A
+// row of each of that list's kinds, a state row and a retro_bound among them, pending before the
+// migration is kept through it, and once those rows are gone (some kinds hold one row per project
+// or issue) every kind, retention_end and project_controller_publish among them, is queued after
+// it; a kind that is none is still refused.
 func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,10 +41,10 @@ func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) 
 		"merge_queue_read", "merge_queue_removal", "role_holders_publish", "step_record", "plan_record",
 		"conflict_confirm", "merge_forward", "design_changes", "pending_basis_seed", "reparent_seed",
 		"merge_holds_changed", "retention_end", "state_change", "state_admission", "state_boot",
-		"retro_bound",
+		"retro_bound", "project_controller_publish",
 	}
-	if len(kinds) != 38 {
-		t.Fatalf("the list names %d kinds, want the 38 the constraint names", len(kinds))
+	if len(kinds) != 39 {
+		t.Fatalf("the list names %d kinds, want the 39 the constraint names", len(kinds))
 	}
 	queue := func(kind string) error {
 		issue := "LEGION-208"
@@ -56,7 +58,9 @@ func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) 
 	if err := queue("retention_end"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
 		t.Fatalf("queueing a retention_end row before the migration = %v, want main's run retros list to refuse it", err)
 	}
-	mains := slices.DeleteFunc(slices.Clone(kinds), func(kind string) bool { return kind == "retention_end" })
+	mains := slices.DeleteFunc(slices.Clone(kinds), func(kind string) bool {
+		return kind == "retention_end" || kind == "project_controller_publish"
+	})
 	for _, kind := range mains {
 		if err := queue(kind); err != nil {
 			t.Fatalf("queue a %s row before the migration: %v", kind, err)

@@ -122,7 +122,7 @@ func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload r
 		if !ok {
 			return runtime.WorkspaceWork{}, errors.New("the runtime cannot have the pod's launcher read the issue workspace")
 		}
-		return reader.PodWorkspaceWork(ctx, issue)
+		return reader.PodWorkspaceWork(ctx, issue, payload.AllHeads)
 	}
 	reader, ok := r.supervisor.deps.Runtime.(runtime.WorkspaceWorkReader)
 	if !ok {
@@ -286,12 +286,19 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 
 // declineFor is the decline a workspace check records for what its read found (work, failed nil)
 // or for a read that failed (failed), and the hold and the sentence it is recorded under: the
-// pod's launcher's (keptDecline) where payload.Launcher, else the role's (roleDecline). Its
-// message is fenced by the issue's run and phase entry as tx, the decline's own transaction,
-// holds them (record.NewFencedRow), as every row of the outbox is; claims is what declineClaims
-// read of the issue's claims before that transaction.
+// silent decline of the read of every head of an unused post-pause pod's disk (silentKeptDecline,
+// under the unowned_ names) where payload.AllHeads, the pod's launcher's (keptDecline) where
+// payload.Launcher, else the role's (roleDecline). Its message is fenced by the issue's run and
+// phase entry as tx, the decline's own transaction, holds them (record.NewFencedRow), as every
+// row of the outbox is; claims is what declineClaims read of the issue's claims before that
+// transaction.
 func (r *outbox) declineFor(ctx context.Context, tx pgx.Tx, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork,
 	failed error, claims store.ClaimStates) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
+	if payload.AllHeads {
+		decline := silentKeptDecline(readPod(payload, work), readAt, work, failed)
+		hold, why := declineHold(true, work, failed)
+		return decline, hold, why, nil
+	}
 	if payload.Launcher {
 		return r.keptDecline(ctx, tx, issue, readAt, work, failed, claims)
 	}
@@ -307,6 +314,17 @@ func (r *outbox) declineClaims(ctx context.Context, issue string, payload record
 		return nil, nil
 	}
 	return r.trees.ClaimStatesIn(ctx, r.project, issue)
+}
+
+// silentKeptDecline is the Kept decline of the read at at of pod (declineOf) that tells nobody: it
+// names the issue's architect and carries no message. The read of every head of the disk of a pod
+// a pause's hold stands on while the pod is unused records it, whether the unowned release's check
+// made that read (declineFor) or an update round's (recordPodKept): a notice would wake the
+// architect the pause stopped, only to tell it of a disk the pod keeps.
+func silentKeptDecline(pod string, at time.Time, work runtime.WorkspaceWork, failed error) store.IdleReleaseDecline {
+	decline := declineOf(claim.RoleArchitect, pod, at, work, failed)
+	decline.Kept = true
+	return decline
 }
 
 // declineOf is what every decline records of its read: its moment, readAt, the moment the read
@@ -411,9 +429,10 @@ func (r *outbox) keptDecline(ctx context.Context, tx pgx.Tx, issue string, readA
 	return decline, hold, why, nil
 }
 
-// keptNoticeDecline is the Kept decline of the read at readAt of issue's pod, pod (declineOf), that
-// tells the issue's architect by its workspace-kept notice (record.WorkspaceKeptNotice), whose
-// reason is notice: the decline of a pod whose launcher read it (keptDecline), and the record of an
+// keptNoticeDecline is the Kept decline of the read at readAt of issue's pod, pod
+// (silentKeptDecline), with the message that tells the issue's architect: its workspace-kept notice
+// (record.WorkspaceKeptNotice), whose reason is notice. It is the decline of a pod whose launcher
+// read it (keptDecline), and the record of an
 // update round's keep that tells no open phase's worker (recordPodKept). The store queues the
 // notice once for each pod (store's recordDecline). The notice is fenced by the issue's run and
 // phase entry as tx holds them (record.NewFencedRow).
@@ -423,8 +442,8 @@ func keptNoticeDecline(ctx context.Context, tx pgx.Tx, records record.Store, iss
 	if err != nil {
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the notice of %s's kept pod: %w", issue, err)
 	}
-	decline := declineOf(claim.RoleArchitect, pod, readAt, work, failed)
-	decline.Kept, decline.Message = true, &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+	decline := silentKeptDecline(pod, readAt, work, failed)
+	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 	return decline, nil
 }
 
