@@ -245,8 +245,7 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 // stored on dropped and leaves them unacked, so the restart replaces it rather than keep it
 // (keepAtFloor), and the replacement filters on the agent subject alone. The hook hears it once,
 // with both messages, confirmed: the hook runs within the restart, so the row reads it as soon as
-// the restart returns. Its control is the same row before the fresh restart reported, where the
-// hook heard nothing.
+// the restart returns.
 func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)

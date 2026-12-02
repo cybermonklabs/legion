@@ -931,7 +931,7 @@ func Measure() Permissions {
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
 			jsAPI + "DIRECT.GET." + kvStream + bus.ListenerStateBucket + "." + kvSubjects + bus.ListenerStateBucket + ".lease.>",
-			jsAPI + "STREAM.MSG.GET." + kvStream + sessionConsumerRecordsBucket,
+			jsAPI + "STREAM.MSG.GET." + kvStream + consumernames.SessionBucket,
 			legacyMeasureInbox + ".cutover.>",
 			MeasureInbox + ".cutover.>",
 		},
@@ -1058,11 +1058,6 @@ const OperatorInbox = ReplyRoot + "._operator"
 // grant names it exactly; envoy-infra's streams census and its hold take it from here.
 const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
 
-// sessionConsumerRecordsBucket is the bucket that records each listener session consumer's name
-// (envoy-infra consumer-names), which the operator reads outside a hold, message by message, and
-// snapshots and rewrites inside one.
-const sessionConsumerRecordsBucket = consumernames.SessionBucket
-
 // measureStream is the measurement job's stream, the one stream no client depends on, which the
 // operator creates only inside a hold (envoy-infra streams update): a create carries a
 // configuration of the caller's choosing, whose republish or source can write any subject.
@@ -1118,13 +1113,13 @@ func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",
 		jsAPI + "STREAM.INFO." + bus.Stream,
-		jsAPI + "STREAM.INFO." + kvStream + sessionConsumerRecordsBucket,
+		jsAPI + "STREAM.INFO." + kvStream + consumernames.SessionBucket,
 	}
 	for _, bucket := range copiedBuckets() {
 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
 	}
 	return append(publish,
-		jsAPI+"STREAM.MSG.GET."+kvStream+sessionConsumerRecordsBucket,
+		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
 		jsAPI+"CONSUMER.NAMES."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
 		jsAPI+"STREAM.INFO."+measureStream,
@@ -1162,12 +1157,12 @@ func operatorHeld() []string {
 		jsAPI+"CONSUMER.LIST.*",
 		jsAPI+"CONSUMER.DELETE."+bus.Stream+".*",
 		jsAPI+"STREAM.CREATE."+measureStream,
-		kvSubjects+sessionConsumerRecordsBucket+".>",
-		jsAPI+"STREAM.CREATE."+kvStream+sessionConsumerRecordsBucket,
-		jsAPI+"STREAM.SNAPSHOT."+kvStream+sessionConsumerRecordsBucket,
-		"$JS.SNAPSHOT.ACK."+kvStream+sessionConsumerRecordsBucket+".>",
-		jsAPI+"STREAM.RESTORE."+kvStream+sessionConsumerRecordsBucket,
-		"$JS.SNAPSHOT.RESTORE."+kvStream+sessionConsumerRecordsBucket+".*",
+		kvSubjects+consumernames.SessionBucket+".>",
+		jsAPI+"STREAM.CREATE."+kvStream+consumernames.SessionBucket,
+		jsAPI+"STREAM.SNAPSHOT."+kvStream+consumernames.SessionBucket,
+		"$JS.SNAPSHOT.ACK."+kvStream+consumernames.SessionBucket+".>",
+		jsAPI+"STREAM.RESTORE."+kvStream+consumernames.SessionBucket,
+		"$JS.SNAPSHOT.RESTORE."+kvStream+consumernames.SessionBucket+".*",
 	)
 	for _, bucket := range copiedBuckets() {
 		stream := kvStream + bucket

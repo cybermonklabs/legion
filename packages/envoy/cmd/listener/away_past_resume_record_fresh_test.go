@@ -20,8 +20,7 @@ import (
 // (bus.SessionConsumers.EnsureAfterStop): it still receives what the stream holds on its kept
 // topics, and a first-time follower of the same topic receives only new messages. The cutover's
 // boundary is the stream's next sequence once the kept message is stored, so it lowers neither
-// start. Before this row the fresh mode lost the stopped case: the returning consumer started at
-// its first own message, the sequence after the kept one.
+// start.
 func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics(t *testing.T) {
 	t.Parallel()
 	const (
