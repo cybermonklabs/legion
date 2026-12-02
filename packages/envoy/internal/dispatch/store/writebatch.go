@@ -28,6 +28,36 @@ type WriteBatch struct {
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
+	// last holds the statements Send sends after every other statement (QueueLast), in the order
+	// their keys were first queued.
+	last []*lastStatement
+}
+
+// lastStatement is one statement QueueLast names: its key, every value the batch's writers queued
+// under it, in the order they queued them, and the build that makes the statement of them.
+type lastStatement struct {
+	key    string
+	values []any
+	build  func(values []any) (what, sql string, args []any)
+}
+
+// QueueLast adds value to the statement queued under key, which Send sends once, after every
+// other statement of the batch, made by build from every value queued under key, in the order
+// they were queued; a key queued again keeps the build it was first queued with. A statement that
+// takes rows a transaction can hold while it waits on a row this batch takes - a counter that
+// every writer of a list raises at its commit - is queued so. Placed by each writer among its own
+// statements, it would take those rows between two of them, before the batch had taken every
+// lock its other statements take, and the batch and a writer holding one of those later rows
+// could each wait on the other. Sent last, it takes them after every other lock of the batch, in
+// the one order its build gives.
+func (b *WriteBatch) QueueLast(key string, value any, build func(values []any) (what, sql string, args []any)) {
+	for _, last := range b.last {
+		if last.key == key {
+			last.values = append(last.values, value)
+			return
+		}
+	}
+	b.last = append(b.last, &lastStatement{key: key, values: []any{value}, build: build})
 }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
@@ -153,11 +183,12 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 // Send sends every queued statement to tx and reads their results in order, running each
-// statement's callback as it reads its result. It returns the first failure: the first statement
-// that failed (the server runs none after it) or the first callback that returned an error (whose
-// later statements ran or were never sent, and are rolled back with the transaction the caller now
-// abandons), whichever comes first in the batch. The batch is empty again afterwards. An empty
-// batch sends nothing.
+// statement's callback as it reads its result, and sends the statements queued with QueueLast
+// after all of them, in the order their keys were first queued. It returns the first failure: the
+// first statement that failed (the server runs none after it) or the first callback that returned
+// an error (whose later statements ran or were never sent, and are rolled back with the
+// transaction the caller now abandons), whichever comes first in the batch. The batch is empty
+// again afterwards. An empty batch sends nothing.
 //
 // The statements go as one pipelined batch while their arguments come to sendBound or less, which
 // is every write phase but the few that carry thousands of rows. A larger one goes as several
@@ -172,6 +203,12 @@ func (r batchRow) Scan(dest ...any) error {
 // two parts is the one gap the order above allows, and it is taken only by a write phase whose
 // statements run for seconds on their own.
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	last := b.last
+	b.last = nil
+	for _, statement := range last {
+		what, sql, args := statement.build(statement.values)
+		b.Queue(what, sql, args...)
+	}
 	if b.batch.Len() == 0 {
 		return nil
 	}
