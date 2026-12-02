@@ -291,10 +291,11 @@ jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/
 # the real one put first above.
 # Each daemon's PATH leads with the launcher directory under that daemon's own state directory,
 # which boot holds every tmux daemon's PATH to (legion_path, lib/rig.sh): the directory is the
-# daemon's to write at its first boot, and nothing here makes it. Step 2's daemon has a state
-# directory of its own, so it has a PATH of its own.
+# daemon's to write at its first boot, and nothing here makes it. Step 2's daemon and step 4's
+# second daemon each have a state directory of their own, so each has a PATH of its own.
 pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
 retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
+second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
 
 # Beyond what boot needs, the file plants what the state's `settings` must show and must not
 # (LEGION-791): a review_round_cap the default would not answer, a github_apps block whose
@@ -569,7 +570,7 @@ sed -f /dev/stdin "$work/legion.yaml" >"$work/second.yaml" <<EOF
 s#^port: .*#port: $second_port#
 s#^state_dir: .*#state_dir: $work/second-state#
 EOF
-start_kept second_daemon second_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" XDG_STATE_HOME="$work/second-xdg" \
+start_kept second_daemon second_keeper LEGION_LISTEN_FD -- "${second_home[@]}" XDG_STATE_HOME="$work/second-xdg" \
   "$work/legion" start --config "$work/second.yaml"
 # second_waited HOLDER succeeds once B's log holds a wait of the boot probe `project lock` whose
 # detail, the refusal's text (internal/store's ProjectHeldError), says another live daemon holds
