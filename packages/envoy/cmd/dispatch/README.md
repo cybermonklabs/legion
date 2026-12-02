@@ -122,7 +122,8 @@ Each item below names a variable, then its purpose.
     elsewhere `GOOGLE_APPLICATION_CREDENTIALS` or a gcloud login) and the one scope `devstorage.read_write`.
     Dispatch makes that authenticated HTTP client itself and gives it to the library: the credential is found at the boot, its first token is fetched at the first request, and a well-formed `STORAGE_EMULATOR_HOST` does not send the store to another host.
     A malformed `STORAGE_EMULATOR_HOST` (a value holding `://` that Go's `url.Parse` refuses, such as `http://%`) refuses the boot with the library's parse error.
-    The library sends a read again after a 408, a 429, a 5xx or a broken connection, within the bounds below: the metadata read before an upload, the health read and the read of a file's bytes.
+    The library sends a read again after a 408, a 429, a 5xx or a broken connection: the metadata read before an upload, within the upload's bound below, the health read, within its two seconds, and the open of a file's read, within its 30 seconds.
+    A file's body that breaks after its first byte is read again from the byte it reached, with the same retries, for as long as the client's request lasts.
     It sends an upload's write once, since a write of one request keeps no copy of the body to send again, and it sends no request again after a 403, a 404 or a 412.
     The library's developer variable `GO_STORAGE_DEV_OTEL_TRACING=true` makes it read the bucket's metadata for its traces, which the grant below does not allow, so a deployment leaves it unset.
     The principal needs `storage.objects.create` and `storage.objects.get` on the bucket and nothing more (`roles/storage.objectCreator` and `roles/storage.objectViewer`):

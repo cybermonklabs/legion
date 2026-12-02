@@ -6,13 +6,15 @@ body: |-
   authenticated HTTP client itself and gives it to the library, so a well-formed
   `STORAGE_EMULATOR_HOST` does not send the store to another host. Two answers change. The library
   sends a read again after a 408, a 429, a 5xx or a broken connection, where the store made one
-  attempt before: the metadata read before an upload, within the upload's 30 seconds, a file's
-  read, within 30 seconds to its first byte, and the health read, within 2 seconds. An upload's
-  write is still sent once, and a 403, a 404 and a 412 are still answered at once. A malformed
-  `STORAGE_EMULATOR_HOST` (a value holding `://` that Go's `url.Parse` refuses) now refuses the
-  boot with the library's parse error, where the store opened before. The server also reads each
-  SQLSTATE through one classifier on `github.com/jackc/pgerrcode`, and mints its random tokens
-  with one function; no answer of either changes.
+  attempt before: the metadata read before an upload, within the upload's 30 seconds, the open
+  of a file's read, within 30 seconds to its first byte, and the health read, within 2 seconds.
+  A file's body that breaks after its first byte, which the store cut off before, is read again
+  from the byte it reached, with the same retries, for as long as the client's request lasts.
+  An upload's write is still sent once, and a 403, a 404 and a 412 are still answered at once.
+  A malformed `STORAGE_EMULATOR_HOST` (a value holding `://` that Go's `url.Parse` refuses) now
+  refuses the boot with the library's parse error, where the store opened before. The server also
+  reads each SQLSTATE through one classifier on `github.com/jackc/pgerrcode`, and mints its random
+  tokens with one function; no answer of either changes.
 time: 2026-12-02T11:03:55Z
 custom:
     Issue: INFRA-7398

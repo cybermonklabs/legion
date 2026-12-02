@@ -117,8 +117,9 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 	return SingleSigningKey(key), nil
 }
 
-// NewSigningKey returns a fresh 32-byte base64url key: the key of a process that must not share
-// cookies with any other (cmd/dispatch's dev sign-in).
+// NewSigningKey returns a fresh 32-byte key as base64url text. LoadOrCreateSigningKey calls it to
+// make the key it keeps in the data directory, and cmd/dispatch's dev sign-in calls it for a key
+// of its own process.
 func NewSigningKey() string {
 	// Draw 256 bits for HMAC-SHA256, which uses the base64url text as the key.
 	return RandomToken("", 32)
