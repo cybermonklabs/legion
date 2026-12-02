@@ -221,7 +221,7 @@ func TestACarriedGatesDocumentIsNamedAlikeInTheStartTaskAndTheCatchUpWhateverWro
 			}
 			if tc.cleared {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return stepsEngine(twoSteps(), nil).ClearTreeGeneration(t.Context(), tx, gatedRoot, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+					return stepsEngine(twoSteps(), nil).ClearTreeGeneration(t.Context(), tx, gatedRoot, 1, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 				})
 			}
 
