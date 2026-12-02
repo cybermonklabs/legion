@@ -1797,7 +1797,13 @@ const ROTA_ROW = "search-option-action-global-rota";
 test("with no deciding model, words that match nothing offer a New issue group under the More actions, and choosing it files the issue as main's offer does", async () => {
   const user = userOnFakeClock();
   const unregister = appKeymap.register("global", [
-    { effect: "moves nothing", id: "rota", keys: [], label: "Print the sextant rota", run: () => {} },
+    {
+      effect: "moves nothing",
+      id: "rota",
+      keys: [],
+      label: "Print the sextant rota",
+      run: () => {},
+    },
   ]);
   const made = { ...issueFixture, key: "CORE-7", number: 7, title: NEW_ISSUE_WORDS };
   const spies = {
