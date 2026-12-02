@@ -84,7 +84,7 @@ Each item below names a script, then what it proves.
   the daemon requires a store that keeps sessions in a database):
   the Agent Sandbox install check accepts and refuses by name;
   the image probe Sandbox passes; a root provisions its workspace, registers, runs under gVisor and adopts its working copy's author;
-  every container of its pod reserves the issue pod's one cpu and memory reservation with request equal to limit (the rig's overrides and the daemon's defaults both), the pod is `Guaranteed` with no affinity, and the checkpoint reads that one reservation, which all six roles share, back inside the pod:
+  every container of its pod reserves the issue pod's one cpu and memory reservation with request equal to limit (the rig's overrides and the daemon's defaults both), the pod is `Guaranteed` with no affinity, and the checkpoint reads that one reservation, which all its roles share, back inside the pod:
   `nproc` and `MemTotal` on AWS, the pod's cgroup cpu quota and `MemTotal` on GKE, where a sandboxed pod on the container-optimized compute platform reads `nproc` 2 whatever it reserves;
   a second role joins the root's issue pod;
   suspend, resume, a same-agent refusal of a session the table lacks, a pod killed in place, and a relaunch before registration each hold;
@@ -315,6 +315,11 @@ Each item below names a script, then what it proves.
 
   `issue-pod-start-kind.sh` on `tmux/tmux`, where the head's `workspace-init` runs at most 10 s longer than the base's: a pod of a small repository starts no slower
 
+- `tar-pin.sh`
+
+  run as a GitHub-hosted proof on a branch and each night on `main`, the GNU tar pin of `worker.Dockerfile` is the newest tar of Ubuntu 26.04's `resolute-security main`, read through apt from the archive's signed Sources index, whose stanza gives the pin's two SHA-256s, else the run prints the three `ARG` lines of the newer version to paste;
+  and the stock tars of Debian 13 and Ubuntu 26.04 still fail the image's tar checks, with `openat2` answering and under `openat2-enosys`, each in the one shape that makes the custom tar needed, while a stock tar that passes them fails the run, saying that the custom tar can go for its family
+
 - `dispatch-claimant-delivery.sh`
 
   Dispatch's outbox delivers a person's answer, comment or untargeted message on an issue a session has claimed to that session's own `notifications.agent.<session>`, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names and a NATS of the run's own:
@@ -515,6 +520,20 @@ Each item below names a script, then what it proves.
   the retried 429 ends as a timeout after ten minutes, and its return waits on the host's five-minute suppression;
   the final 429 returns after its sixty-second suppression, with requests ten seconds apart so an early return is observable.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `go` for its NATS server, `bun` with the checkout's dependencies and twenty-one minutes of driving time; no cluster, no PostgreSQL and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it.
+
+- `live-rig-smoke.sh`
+
+  the rig the daemon's live proofs run on ([`packages/daemon/internal/daemon/RIG.md`](../../packages/daemon/internal/daemon/RIG.md)) boots, and its parts work together, one step each, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, with the Envoy listener release production pins, built from its own commit and run with production's 5-minute session age, a `nats-server` of the run's own with the grants production renders, two real `legion worker-shim` processes around real Oh My Pi sessions with this checkout's two plugins, an implementer and the project's controller, and a scratch Dispatch that publishes its events on the rig's NATS:
+  the listener is the pinned build, and the implementer's session registers with it and holds its role;
+  each process reaches NATS as its own user, and a client that presents no credential is refused a publish to a role's subject;
+  the daemon reads the claim ready through the real shim, its task answered by the model the run took;
+  a role message reaches the session's transcript once;
+  the scratch Dispatch's event is stored on the rig's stream;
+  the daemon restarts on its own port and the shim binds to it again;
+  the front refuses a session's registration and then lets it through;
+  the controller runs in its own window and holds its role, and a tick reaches its transcript once;
+  and the run's teardown read names the rig's processes, of which a killed process group leaves none.
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
 
 - `handoff-records.sh`
 
@@ -742,7 +761,7 @@ Each item below names a script, then what it proves.
 [`.github/workflows/e2e.yaml`](../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh` and `refusal-fallback-omp.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `refusal-fallback-omp.sh` and `live-rig-smoke.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 None of them needs a secret, and none there may:
 No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 Every other script needs a devbox, a throwaway kind cluster, a real cluster or a model key, and the workflow refuses it by name with that row's `needs` text.
@@ -768,7 +787,7 @@ gh run download <run id>    # every evidence directory the run uploaded
 ```
 
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
-The job sets the evidence variable of the script it runs (`BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `CONFLICT_ACCEPTING_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `CONFLICT_RETRO_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `ISSUE_POD_START_EVIDENCE_DIR`, `ISSUE_POD_START_SMALL_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `OWNER_STEPS_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `REFUSAL_FALLBACK_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `SHARED_CLONE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`), as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there.
+The job sets the evidence variable of the script it runs (`BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `CONFLICT_ACCEPTING_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `CONFLICT_RETRO_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `ISSUE_POD_START_EVIDENCE_DIR`, `ISSUE_POD_START_SMALL_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`, `LIVE_RIG_SMOKE_EVIDENCE_DIR`, `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `OWNER_STEPS_EVIDENCE_DIR`, `PARENT_WAITS_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `REFUSAL_FALLBACK_EVIDENCE_DIR`, `REGISTER_GATE_BASIS_EVIDENCE_DIR`, `RETRO_AFTER_CLOSE_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `SHARED_CLONE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`, `TAR_PIN_EVIDENCE_DIR`), as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there.
 It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh` and `verification-results.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
 
@@ -2363,7 +2382,7 @@ Each item below names a check, then what it does and what it requires.
 
   the whole of the change on an issue of its own:
   its role runs, its session is in the table, and `SuspendIssue` closes it as the daemon's durable close effect does
-  — the Sandbox `Suspended`, its pod waited out, then the Sandbox deleted with the six role Secrets it owned.
+  — the Sandbox `Suspended`, its pod waited out, then the Sandbox deleted with the role Secrets it owned.
   Nothing of the issue is left: `get sandbox` is `NotFound` and `get pvc <pod>-issue` answers none.
   The resume that follows is a launch from nothing:
   a new Sandbox, a new pod, and that pod's own disk under the same name with a new uid and the new pod as its owner, the agent carrying on from the table with `LEGION_WORKSPACE_RECREATED=true` and a marker holding its resumed incarnation alone
@@ -2408,7 +2427,7 @@ What the run had to learn about GKE (`LEGION_E2E_RUNTIME_IDENTITY_KIND=kubernete
   GKE Autopilot's Warden admission webhook refuses to schedule a pod whose summed ephemeral-storage request passes 10Gi (naming `autogke-pod-limit-constraints`, "higher than the Autopilot maximum of 10Gi";
   seen live when the six role containers of the earlier layout each asked for their own limit, about 110Gi in all).
   With every role in one `roles` container, that cap is the issue pod's one reservation itself:
-  `runtime.kubernetes.resources.issue.ephemeral_storage` and its request, at most 10Gi on GKE Autopilot, shared by all six roles.
+  `runtime.kubernetes.resources.issue.ephemeral_storage` and its request, at most 10Gi on GKE Autopilot, shared by all its roles.
 
 - **GKE Autopilot adds its own NodeAffinity to every issue pod.**
   Any pod carrying `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` (every issue pod's annotation;
@@ -2552,7 +2571,7 @@ Its verdict is one line, just before the evidence line:
 `stage 4b e2e: PASS`; `stage 4b e2e: FAIL (check <check>)`, after [notes](#libmodel-gateway-unservedsh) on whether the controller could have failed that check for want of a model key;
 or `stage 4b e2e: BLOCKED (check <check>)` when the checkpoint could not run and the teardown checks (`transcripts`, `namespace-clean`, `production-audit`) passed, which makes the run no verdict on the change while the checkpoints before it stand, and gets no notes.
 Capacity is such a stop.
-No pod asks for or keeps off a node: each issue pod carries its own disk and the issue pod's one cpu and memory reservation, shared by its six roles (docs/kubernetes.md "Issue sizing:
+No pod asks for or keeps off a node: each issue pod carries its own disk and the issue pod's one cpu and memory reservation, shared by its roles (docs/kubernetes.md "Issue sizing:
 one reservation per pod"), so `preflight` counts the room for the run's four pods at once in pods of that reservation under the run's resources (`lib/stage4b-room.jq`):
 tree 1's root and its two children beside tree 2's root.
 It counts on the nodes the run's pods may use: each Ready, schedulable node, neither tainted `karpenter.sh/disrupted` nor being deleted, that carries every label of the run's `runtime.kubernetes.scheduling.node_selector` (every node, as the run sets none) and of RuntimeClass `gvisor`'s `scheduling.nodeSelector`, and whose `NoSchedule` and `NoExecute` taints the run's tolerations or the RuntimeClass's tolerate, with what it has free beside every non-terminal pod placed on it, of any namespace: admission adds the RuntimeClass's scheduling to every pod that runs under it, and refuses the pod where the RuntimeClass's node selector names a label the run's names at another value, so then no node admits the run's pods and the read names each such label with both values.
@@ -2860,7 +2879,7 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
 
   while tree 1 keeps running: the proof human sets child 1 `done`, and its Sandbox and pod are gone (`kubectl get sandboxes,pods -l legion.dev/issue=<child 1>` lists nothing) and so is the disk that pod owned, the daemon logged `sandbox runtime: deleted the closed issue's Sandbox and the role Secrets it owned` for it exactly once and no lost volume, every claim of child 1, its own architect's among them, is `retired` with its session kept for a reopen, and the root's Sandbox stays Running, its pod's own disk Bound and its pod the same uid.
   The proof human then sets child 2 `backlog`, and within 600 s it has no Sandbox, no pod and no disk (`kubectl get sandboxes,pods -l legion.dev/issue=<child 2>` lists nothing, and `<pod>-issue` answers none):
-  a park reaches the same durable suspend effect as a close, which deletes the Sandbox with the six role Secrets it owned once the pod is gone, so nothing of the parked child is kept and its next `todo` makes the Sandbox afresh.
+  a park reaches the same durable suspend effect as a close, which deletes the Sandbox with the role Secrets it owned once the pod is gone, so nothing of the parked child is kept and its next `todo` makes the Sandbox afresh.
   Each of these waits reads the disk inside it, since a pod's own claim is reaped a moment after the pod object goes.
   The two slots those children held are freed with them, and tree 3, waiting since `issue-independence`, takes one: a child's slot going to a root is the cap counting issues
 
@@ -2891,7 +2910,7 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
   The read tool returned both skills at `skill://fixture-omp-skill` and `skill://fixture-claude-skill`, each carrying the run's nonce.
   The lsp tool's status lists `gopls`, `typescript-language-server` and `pyright` for the checkout, and its hovers return each root's own signature (`func Greet`, `function greet`, `def greet`).
   A role shim of tree 2's pod logged the CodeGraph warm-up's success line (`built the index: codegraph init took <duration>, done <duration> after launch`;
-  one of the pod's six shims wins the warm-up lease and builds, the others skip), read from the log of the pod's one `roles` container with `kubectl logs -c roles --timestamps`, each line behind its role's `<role>: ` prefix, and kept, with every role's warm-up line, as `codegraph-warm-up.txt`;
+  one of the pod's role shims wins the warm-up lease and builds, the others skip), read from the log of the pod's one `roles` container with `kubectl logs -c roles --timestamps`, each line behind its role's `<role>: ` prefix, and kept, with every role's warm-up line, as `codegraph-warm-up.txt`;
   the role whose shim built and the seconds from the pod's creation to the line are recorded (`warm_up_built_elapsed`, tested by `bun test scripts/e2e/lib`);
   `codegraph status --json` then reads `initialized: true` and `index.state: "complete"`;
   the codegraph tool's affected names `greet_test.go` for `fixture/greet.go`, its impact of `Greet` names the caller (`GreetWorld` or `caller.go`), and its control, the impact of `NoSuchSymbol`, errs or names none of them.
@@ -3063,7 +3082,7 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
   in the same pod the reviewer's `gh` is the review App's bot from a different `hosts.yml`, and each role's bundle root holds owners' directories, the bundle's `renames.txt` and the kubelet's entries alone, its own owner's directory holding `config.yml` and `hosts.yml` alone and no directory for a repository (INFRA-2543 R2).
   Isolation in the pod's one `roles` container, each read in the role's own namespaces (entered as its agent sees the pod:
   `nsenter -t <its role-init> -U -m -p -i`, then its shim's `-U`):
-  the container holds all six roles' directories under `/var/run/legion/roles` (the control that a cover, not an absent mount, hides each sibling's), while in the implementer's and in the reviewer's namespaces that directory is empty, `/proc` lists one worker-shim, its own, and the `hosts.yml` at its `GH_CONFIG_DIR` hashes to its own `/var/run/legion/roles/<role>/gh` copy in the container and differs from the other's;
+  the container holds every role's directory under `/var/run/legion/roles` (the control that a cover, not an absent mount, hides each sibling's), while in the implementer's and in the reviewer's namespaces that directory is empty, `/proc` lists one worker-shim, its own, and the `hosts.yml` at its `GH_CONFIG_DIR` hashes to its own `/var/run/legion/roles/<role>/gh` copy in the container and differs from the other's;
   the pod shares no process namespace; the daemon logged `github credential written` for every role of the pod and names no token route;
   GitHub's record of the pull request's head attributes it to the implement App's bot, the head carries no CI-skipping line and has check runs, and the daemon recorded it as the implementer's completion (acceptance 4a);
   no commit of the pull request changes only `.legion/` (`pull_request_legion_only_commits`), and the planner's handoff is a Dispatch record of tree 1's `plan` handoff written by the planner's claim session (`assert_handoff_record`, which every later round's implementer, tester and reviewer handoff passes too);
@@ -3293,7 +3312,7 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
   every Sandbox pod whose one `roles` container the pod watch saw ready is judged from the spec the watch recorded for it, deleted pods included:
   gVisor, the operator's ServiceAccount and one projected token, the run's route ConfigMap mounted as every role's profile `models.yml`, no selector or toleration of the retired Legion pool (`legion.dev/pool`), Pod Security restricted, its launcher's `--connect` naming `advertise_host` at the worker-stream port the daemon served when the pod was created (each daemon's from its start, in `worker-streams.jsonl`;
   a move waits out the second the stopped daemon could have created a pod in, since a pod's `creationTimestamp` counts whole seconds;
-  the run assumes, without checking, that the devbox's clock, which dates each start, and the API server's agree within that second, and that by then the Agent Sandbox controller, which creates each pod after the daemon writes its Sandbox, has created the pod of every Sandbox the stopped daemon wrote), six role-private Secrets, provisioning in `workspace-init` alone, and the run's reservations:
+  the run assumes, without checking, that the devbox's clock, which dates each start, and the API server's agree within that second, and that by then the Agent Sandbox controller, which creates each pod after the daemon writes its Sandbox, has created the pod of every Sandbox the stopped daemon wrote), a role-private Secret for each role, provisioning in `workspace-init` alone, and the run's reservations:
   every container, the init containers included, carries cpu and memory as both request and limit and ephemeral-storage as a request no greater than its limit (the node-disk bound between pods of unrelated trees), all four the issue pod's one reservation:
   the `boot` row's `issue: { cpu: 2950m, memory: 16Gi }` override, the ephemeral-storage limit and request the daemon's defaults;
   each pod is `Guaranteed`, and none carries an affinity (`lib/stage4b-pods.jq` `reservation_problems`).
@@ -4413,6 +4432,59 @@ that run is the proof's negative control.
 
 It runs `issue-pod-start-kind.sh --small`: the same arms and checks on `tmux/tmux` (`master`), whose verdict is that the head's run is at most the base's plus 10 s, the before-merge reading of a pod of a small repository that starts no slower.
 `ISSUE_POD_START_SMALL_EVIDENCE_DIR` is its evidence directory, which keeps what `ISSUE_POD_START_EVIDENCE_DIR` keeps for the large run.
+
+## tar-pin.sh
+
+```sh
+bash scripts/e2e/tar-pin.sh     # → "tar pin e2e: PASS in <n>s (evidence: <dir>)", exit 0
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin     # the same, on a GitHub-hosted runner, at the branch's head
+```
+
+The report that keeps the worker image's GNU tar on Ubuntu's newest security fix, and says when the custom tar can go.
+`packages/daemon/docker/worker.Dockerfile` builds the image's `/usr/bin/tar` from Ubuntu's tar source package at the version its three lines `ARG TAR_VERSION`, `ARG TAR_ORIG_SHA256` and `ARG TAR_DEBIAN_SHA256` pin, and a tar this repository builds takes no security update by itself.
+So `e2e.yaml`'s nightly runs this proof on `main`, and a failed run is the report: `.github/e2e-scripts.json` lists it as a hosted proof, and not `dispatch_only`, so the nightly and the `e2e` label run it as well as a dispatch.
+It runs on an amd64 (x86_64) Linux host with `docker`, the GitHub-hosted `ubuntu-24.04` runner among them, and needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit.
+
+Its three containers are copies `.github/ci-images.yaml` makes, named by digest, each with `--cpus` and `--memory` inline and `--rm`, and each mounts the checkout read-only:
+alpine 3.24.4, the tar stage's base, compiles `packages/daemon/docker/tar/openat2-enosys.c` statically into the run's work directory, the one mount a container may write;
+ubuntu 26.04 and debian trixie-slim mount that directory read-only, and run every check but `--imports` as uid 1000 through `setpriv`.
+
+|check|what it holds|
+|:---|:---|
+|`prerequisites`|an amd64 host and `docker`; an evidence directory that holds no file the verdict reads; the pin, the three `ARG TAR_` lines of `worker.Dockerfile`, each once, read by `lib/tar-pin-verdict.sh`'s `tar_pin_parse`|
+|`wrapper`|alpine 3.24.4 compiles `openat2-enosys` with `gcc -static`, the ENOSYS profile every check of the image's tar runs under|
+|`ubuntu-apt`|ubuntu 26.04 turns `deb-src` on and runs `apt-get update -o Acquire::Retries=3`, which checks each `InRelease` against the image's archive keyring, then prints `apt-get indextargets --format '$(SUITE) $(COMPONENT) $(FILENAME)' 'Identifier: Sources'`|
+|`index`|the `Package: tar` stanzas of the `resolute-security main` and `resolute-updates main` Sources files those lines name, printed with `/usr/lib/apt/apt-helper cat-file`, and, for each pocket, the answer of the container's `dpkg --compare-versions`: the newest version, and how it stands to the pin|
+|`ubuntu-tar`|ubuntu 26.04 upgrades its stock tar from the archive and installs `binutils`, and prints both versions and `apt-cache policy tar`; then `tar-check.sh --imports /usr/bin/tar` (`ubuntu-imports`), and `tar-check.sh` with `openat2` answering (`ubuntu-kernel`) and under `openat2-enosys` (`ubuntu-enosys`)|
+|`debian-tar`|debian trixie-slim upgrades its stock tar from trixie, trixie-updates and trixie-security, and prints `dpkg-query -W tar` and `apt-cache policy tar`; then `tar-check.sh` with `openat2` answering (`debian-kernel`) and under `openat2-enosys` (`debian-enosys`)|
+|`verdict`|`lib/tar-pin-verdict.sh`'s `tar_pin_verdict`, on the files the steps above wrote to the evidence directory: the pin against the `resolute-security main` stanzas, and both controls|
+
+A control's exit status fails no step: the verdict reads each run's `tar-check:` lines and status, and judges each by its whole shape, so that a broken harness, such as a lost compressor, a filter that did not apply or an apt failure, fails the run rather than passing it.
+Debian's control holds when `debian-kernel` and `debian-enosys` pass every case but `jail-rel` and `jail-abs`, which escape.
+Ubuntu's holds when `--imports` refuses Ubuntu's tar, which calls glibc's `openat2`, `ubuntu-kernel` passes every case, and `ubuntu-enosys` makes both archives and fails every other case.
+The verdict judges every part, and a run prints each failure it finds:
+
+|the run finds|it prints, and exits|
+|:---|:---|
+|the pin is the newest tar of `resolute-security main`, whose stanza gives the pin's two SHA-256s, and both controls hold|a `tar pin:` line for each part, and the version `resolute-updates main` holds as a fact, which moves no pin; exit 0|
+|a newer tar in `resolute-security main`|the three `ARG` lines of the newest version, with the SHA-256s its stanza gives, to paste; exit 1|
+|the pocket's newest tar is older than the pin|that the pocket does not hold the pinned version; exit 1|
+|the pin's SHA-256 of a file differs from the stanza's|which file, with both values; exit 1|
+|no `resolute-security main` line, no `Package: tar` stanza, or no SHA-256 line for a file|which read failed; exit 1|
+|Debian's or Ubuntu's stock tar passes every case on both paths, and, for Ubuntu's, `--imports` too|that the custom tar can go for the Debian or the Ubuntu images; exit 1|
+|a control run exited 3, since its probe did not answer as its path needs|that the control proves nothing, with the probe's answer; exit 1|
+|any other shape of a control|that the control changed, with each run's lines, and which evidence files to read; exit 1|
+
+Each failure is printed as its message, then as the annotation `::error title=tar pin::<message>`, so the job's failure names its cause in the run's summary among the nightly's other failures.
+A step that fails before the verdict, such as an `apt-get update` that fails, prints its own message and annotation the same way.
+
+The pin moves in one commit: paste the three lines a failed run prints over the three `ARG TAR_` lines of `worker.Dockerfile`, and a run of this proof at that branch then passes.
+The tar stage's `sha256sum --check --strict` fails a commit that moves one line without the others.
+`gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` reads the pocket again at any time.
+
+`lib/tar-pin-verdict.test.ts` holds the verdict to each of those rows, and holds `tar_pin_parse` to the real `worker.Dockerfile` and to the three lines a newer version prints, on fixtures of the script's reads under `lib/testdata/tar-pin/`, each with a header line that says how it was made;
+it runs no container and no `dpkg`.
+`TAR_PIN_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp`, kept and printed) keeps the transcript, the compile and apt logs, and every file the verdict reads, as the header of `lib/tar-pin-verdict.sh` names them.
 
 ## dispatch-claimant-delivery.sh
 
@@ -5770,6 +5842,94 @@ every measurement is reported and any failed expectation makes the run exit non-
 `REFUSAL_FALLBACK_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) holds the transcript, `logs/nats.log` of the JetStream server the run starts, and a copy of every pane's Oh My Pi transcript;
 each pane's scratch root is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
 The run's own scratch directory, which holds the natsd it built and that server's JetStream store, is removed at the end with the server, however the run ended; the evidence directory is never touched.
+
+## live-rig-smoke.sh
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_MODEL_KEY_FILE=<file>] [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/live-rig-smoke.sh     # → "live rig smoke e2e: PASS in <n>s (evidence: <dir>)", exit 0
+```
+
+The live proof of the rig the daemon's live proofs run on ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)): that each part the rig says it runs is the part that runs, and that the parts work together, one step each, before any proof reads anything through them.
+It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root) — no Docker, no cluster, no kube context and no tmux, so a Legion pod and `e2e.yaml`'s hosted runner both run it.
+In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change, and against the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names:
+
+```sh
+d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
+cd "$d/legion" && bun install --frozen-lockfile
+LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
+  LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key bash scripts/e2e/live-rig-smoke.sh
+```
+
+With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
+The hosted runner runs it on the stand-in, and this starts one run of its row at a branch's head:
+
+```sh
+gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=live-rig-smoke
+```
+
+The nightly run makes it on `main` too, since its row sets no `dispatch_only`.
+Its first hosted run passed in 414 s, in a job of 8 minutes, with both pinned commits fetched from the public repository; in an issue pod, on the stand-in, the driver took 217 s.
+
+Its inputs:
+
+- `LEGION_TEST_PG_DSN`, required: the PostgreSQL the daemon migrates and runs on, on a loopback host, refused with exit 2 otherwise; the script starts none and prints none of it.
+
+- `LEGION_OMP_PATH`, required: the Oh My Pi every pane runs, an executable.
+
+- `LEGION_E2E_MODEL_KEY_FILE` or `LEGION_E2E_MODEL_KEY_COMMAND`, optional: with neither, every pane's turns go to the driver's own scripted stand-in, which needs no key and no base URL.
+  With one, a file that holds the key or an Oh My Pi `!command` that prints it, they go to the model gateway at `LEGION_E2E_MODEL_BASE_URL` (an issue pod's `ANTHROPIC_BASE_URL` when it is unset), model `LEGION_E2E_MODEL` (the driver's default when it is unset).
+  `model.txt` in the evidence names the model the run took.
+
+- `LEGION_E2E_NATS_BIN`, optional: the nats-server to run; when it is unset, the run installs [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s pin with `go install`.
+
+- `LIVE_RIG_SMOKE_EVIDENCE_DIR`, optional: the evidence directory, kept and printed, by default a fresh one under `TMPDIR` (or `/tmp` when it is unset).
+
+- `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, `90m` when it is unset.
+
+The run fetches the two pinned commits from the checkout's git when it holds them, else from the public repository with no credential, into a git repository of its own, and writes nothing to the checkout's git.
+The five checks below are [`lib/live-rig.sh`](#liblive-rigsh)'s.
+
+| check | what it holds |
+| :--- | :--- |
+| `prerequisites` | `LEGION_TEST_PG_DSN` on a loopback host, the tools on PATH, the checkout's `node_modules`, an executable `LEGION_OMP_PATH`, a `nats-server` named or installed, and the model the run takes, `either` for this script: the gateway when a key is named, else the stand-in |
+| `pinned-listener` | the listener of `testenvoy.PinnedRevision` built as its image builds it, and the grants of `testenvoy.PinnedGrantsRevision` read into `grants.json` |
+| `driver` | a test binary of `TestTheRigBootsAndItsPartsWorkTogetherLive` (`internal/daemon/rig_smoke_live_test.go`, `-tags e2e`) |
+| `proof` | the eleven steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text), and the next step still runs |
+| `teardown` | after the driver exits, whatever its status, no process carries the run's mark |
+
+The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md) describes.
+It seeds one implementer claim of an issue in `implementing`, mid-launch, with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, which a model answers in one turn.
+It sets `controller: daemon` with a wake every 30 seconds, so the daemon launches the project's controller through the rig's runtime itself and sends it a `tick`.
+It starts the scratch Dispatch, and takes either model (`rigModelEither`).
+
+| step | read back as |
+| :--- | :--- |
+| `the-listener-is-the-pinned-release-with-productions-session-age` | the listener's `/healthz` reads `healthy` with `session_max_age` `5m0s`; the binary's Go build information names `testenvoy.PinnedRevision` with `vcs.modified=false`; and a NATS connection of the listener's user carries `legion@<PinnedRevision>` in its name; the note names the release and both commits |
+| `the-session-registers-and-holds-its-role` | within 3 minutes the implementer claim's session has a row of the listener's own session list (`GET /v1/sessions?include=unresponsive`), `live` and seen since the daemon's boot, where a list the listener does not answer counts as no row, and `GET /v1/roles/<token>` names that session the role's live holder; the note quotes the row |
+| `each-part-is-on-nats-as-its-own-user` | `/connz` with its users: within 3 minutes each session the daemon holds, the implementer claim's and the controller's, has its own connection (`omp-<session> …`) as `members`, every other pane's connection is `members`, and the listener, the daemon and the scratch Dispatch each its own user; a client that presents no credential is refused a publish to `notifications.role.legion-rig-probe` as a permissions violation; the note names each session's connection and `nats-server --version` |
+| `the-daemon-reads-the-claim-ready-through-the-real-shim` | the claim `ready` or `idle` with its session; its launch ran `legion worker-shim`; the relay carried a connection of that launch whose `hello` the daemon answered with a `hello_ack`; on the stand-in, the stand-in answered a turn of the task, and on the gateway no stand-in runs and the transcript's reply names the gateway's provider and model; the note names `omp --version` |
+| `a-role-message-reaches-the-transcript-once` | a publish to `notifications.role.<token>` through the front with the daemon's own Envoy token, of `{"kind": "rig-smoke", "claim": <token>, "reason": <marker>}`: exactly one Envoy card of the session's transcript holds the marker, still one 60 s later, and the listener stored it once for the role's holder with that claim and reason (`roleNotices`), which the evidence keeps as `stored-role-message.json` |
+| `the-scratch-dispatch-publishes-on-the-rigs-nats` | an event of an issue the scratch Dispatch creates is stored under `notifications.dispatch.issue.<key>.>` within 2 minutes |
+| `the-daemon-restarts-on-its-port-and-the-shim-binds-again` | after the daemon stops and boots again on its own API port, a connection of the launch's boot token opened after the stop has a `hello_ack`, the claim is `ready` or `idle`, and the daemon's own connection to the shim answers `GetState` |
+| `the-front-blocks-and-lets-through-a-sessions-registrations` | the front refuses a registration of the session within 3 minutes of the block, and once it lets them through the listener's `last_seen` for the session passes that moment within 3 minutes |
+| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller's launch is in window `controller`, from `<state>/controller`; its claim's session holds the controller's role, `live`, and the step holds that one session through its reads: within 3 minutes the daemon records that session for the claim and it has a row of the listener's own session list, `live` and seen since the daemon's latest boot, which the note quotes; the listener stored the first `tick` once for that session (`noticesFor`); and within 10 minutes one Envoy card of that session's transcript names that tick's event id, where a claim that names another session by then fails the step at `tick-delivery` |
+| `the-teardown-reader-names-the-rigs-processes` | `marked_processes`, run through bash from the driver, names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read |
+| `a-killed-process-group-leaves-no-process` | within 10 s of `killGroup` on the implementer's current launch, `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time; it reads nothing of how the daemon answers the death |
+
+Two negative controls each make a run that must fail where the part it leaves out is read.
+`--leave-out listener` has the driver start no listener and point the front at a socket it holds and never answers (`LEGION_E2E_RIG_LEAVE_OUT=listener`): the run fails at the first step, printing `FAIL the-listener-is-the-pinned-release-with-productions-session-age at listener-health`, and at the second, printing `FAIL the-session-registers-and-holds-its-role at registration` with the session or the claim it waited for, and every step after them still runs.
+`--leave-out grants` has `pinned-listener` remove any `grants.json` an earlier run left in the evidence directory before the build, as every run does, write none, and name its path to the driver all the same: the run fails in `proof` before any step, and the driver's line names the grants file, which cannot be read, and `LEGION_E2E_RIG_GRANTS`.
+The grants run's last line is `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`, and so is the listener run's once the driver ends of itself, after every later step has run, each to its own end: some fail at their bound, some fail or pass at once.
+Where `LIVE_RIG_TEST_TIMEOUT` cuts the driver short, the run ends `live rig smoke e2e: FAIL at teardown after <n>s (evidence: <dir>)` when processes the driver left are still running 10 s after it exited (a driver that `-test.timeout` ends runs none of its cleanups), which the teardown names and ends; with none left, it ends `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`.
+Any other argument is refused with exit 2.
+
+What the proof stands in for lies outside the rig:
+GitHub is the REST stand-in the whole-daemon drivers share, the daemon's own Dispatch is their board (`liveDispatch`), and the two Apps' tokens are placeholders; on the stand-in, so is each pane's model.
+The daemon, its store, the shims, the Oh My Pi sessions with their plugins, the listener, the nats-server with its grants, and the scratch Dispatch are the real ones.
+`LIVE_RIG_SMOKE_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](#liblive-rigsh) lists, with the fifth step's stored message as `stored-role-message.json`;
+the run's work directory, the listener and the driver among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
 
 ## handoff-records.sh
 
@@ -8217,7 +8377,7 @@ A process that ends between the signal and the read leaves no stat file, and the
 How a live proof knows a process it started: by the pid it had when it started, read from what started it, and by the program the kernel records it runs (`/proc/<pid>/exe`), never by a walk of the machine's `/proc` for its name, its command line or its working directory.
 On a devbox at load 469 one such walk of 29,613 entries took 504 s; every other Oh My Pi there runs under the same name, its own daemon broker child among them; an `omp_invocation`, a wrapper or `exec -a` gives `argv[0]` any name;
 and an entry read through `tr | grep -q` under `pipefail` reads as absent whenever grep stops before tr has written the rest, which missed 2 to 4 reads in 100 of a devbox's own environment and every read of one with a mebibyte after the variable.
-[`lib/rig.sh`](#librigsh) sources it, [`lib/leftovers.sh`](#libleftoverssh) sources it when no script has, and `stage2-tmux-supervision.sh`, which sources no rig, and `packages/dispatch/e2e/acceptance/replace-blocks.sh` source it on their own.
+[`lib/rig.sh`](#librigsh) and [`lib/live-rig.sh`](#liblive-rigsh) source it, [`lib/leftovers.sh`](#libleftoverssh) sources it when no script has, and `stage2-tmux-supervision.sh`, which sources no rig, and `packages/dispatch/e2e/acceptance/replace-blocks.sh` source it on their own.
 It needs nothing of its caller's.
 Its walks of every process (`procs_naming`) read `${proc_root:-/proc}` ([`lib/proc-root.ts`](#libproc-rootts)) and hand the entries to `grep` through `xargs` in calls that fit ARG_MAX, and [`lib/rig.sh`](#librigsh)'s `listening_holders` and [`lib/leftovers.sh`](#libleftoverssh)'s `refuse_leftovers` hand them to `find` on stdin (`-files0-from -`), which needs GNU findutils 4.9 or later: on an older `find` (4.8, Ubuntu 22.04's) both always exit 2.
 Both read their `find`'s stderr with `proc_walk_complaint ERRFILE PROC`, which prints its first line that is neither an entry of PROC this user may not read nor one whose process ended during the walk, and fails when there is none.
@@ -9039,6 +9199,7 @@ Every entry script that sources this file differs from the others only in what i
 [`approved-version-news.sh`](#approved-version-newssh) makes it twice, once for each of its parts, each in a subshell rather than as its last command, since it reads each run's outcome and the driver's output to count the checks and the runs and to judge its negative control.
 `busy-relaunch-delivery.sh --base-commit <rev>` makes it once over a `git archive` of that commit instead, in a subshell whose `root` is that tree, so the run's exit trap is the subshell's and the script goes on to read the run's `proof.log`.
 `left-session-claims.sh --base-commit <rev>` and `production-check-look-id.sh --base-commit <rev>` make it the same way.
+[`lib/live-rig.sh`](#liblive-rigsh) sources this file too, and makes a run of its own rather than this one: it takes this file's `begin`, `note`, `pass`, `refuse` and `fail`, `build_daemon_driver`, `require_test_pg_dsn` and `require_nats_server` (below), and the helpers this file sources (`transcript_to`, `run_verdict`, `run_end` and `go_tests_passed`).
 
 ```sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"     # sourced, never run
@@ -9051,6 +9212,12 @@ An entry script whose driver runs this checkout's `dispatch` CLI (`handoff-recor
 `build_daemon_driver OUT [STAMP]` builds every proof's driver, the daemon package's `-tags e2e` test binary, from `root`'s `packages/daemon` into `OUT` (`go test -c -tags e2e ./internal/daemon`).
 With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it adds `-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=<STAMP>"`; with none, or an empty one, it adds no flag and the binary numbers its entries by id.
 The `driver` check builds with it, and so does a caller that builds the driver before the run and hands it over as `DRIVER`.
+
+`require_test_pg_dsn` and `require_nats_server` are the two parts of `prerequisites` that [`lib/live-rig.sh`](#liblive-rigsh)'s run makes too, so both runs make them in the same words.
+Each caller hands `require_test_pg_dsn` its own list of the tools that must be on PATH, `python3` among them, since the loopback guard runs it.
+`require_test_pg_dsn TOOL...` refuses, through `refuse` (exit 2), a `LEGION_TEST_PG_DSN` that is unset, fails, through `fail` (exit 1), for each `TOOL` that is not on PATH, and then, once it has unset `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, refuses one whose host is not loopback (`require_loopback_env`), in the order each run made those checks before.
+`require_nats_server` sets the caller's `nats_bin` to `LEGION_E2E_NATS_BIN`, or, when that names none, to `nats_version` installed with `go install` into the run's own GOBIN, `$work/bin`, by the toolchain's own `go` under its own `GOROOT`, since mise's go shim replaces a caller's `GOBIN` and an activated shell exports mise's Go's `GOROOT`.
+It fails, through `fail` (exit 1), when it can install none or `nats_bin` names no executable, and notes the server's `--version`.
 
 The caller sets `set -euo pipefail` and `root`, the checkout.
 `live_daemon_proof` starts the transcript ([`lib/transcript.sh`](#libtranscriptsh)) in the evidence directory, then runs the four checks each script's section lists
@@ -9093,10 +9260,83 @@ The drivers of one issue on an open pull request (`behind-entry-fence.sh`'s, `co
 `review-range.sh`'s driver embeds `handoff-records.sh`'s rig, in `internal/daemon/handoff_records_live_test.go`: Dispatch started and its project made (`startOnDispatch`), the issues created and seeded (`createIssue`, `seedIssues`), the daemon booted (`boot`), and each claim brought to ready and driven over the worker stream (`handoffClaimant`).
 `merge-wait-readable.sh`'s and `review-range.sh`'s drivers publish the review App's review, the implementer's push and GitHub's synchronize through one copy of each envelope (`publishReviewAs`, `publishPushOf`, `publishSynchronizeOf`), and `merge-wait-readable.sh`'s and `conflict-merger.sh`'s publish CI's settlement through one (`publishSettlementOf`), in `internal/daemon/github_envelopes_live_test.go`, which carries `//go:build e2e` because no untagged test calls it.
 
+## lib/live-rig.sh
+
+The run a live proof on the daemon's rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)) makes around its driver: the run [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) makes, but with the Envoy listener release production pins, built from its own commit, the NATS grants production renders, and the panes' model the proof asks for.
+[`live-rig-smoke.sh`](#live-rig-smokesh) makes it.
+It sources `lib/live-daemon-proof.sh`, for `begin`, `note`, `pass`, `refuse`, `fail`, `build_daemon_driver`, the two parts of its `prerequisites` that `live_daemon_proof` makes too (`require_test_pg_dsn` and `require_nats_server`), and `go_tests_passed`, which that file sources, and [`lib/process-tree.sh`](#libprocess-treesh), for `marked_processes`, `stop_marked_processes` and `proc_describe`.
+
+```sh
+. "$root/scripts/e2e/lib/live-rig.sh"     # sourced, never run
+live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]    # the script's last command
+```
+
+The caller sets `set -euo pipefail` and `root`, the checkout, and calls `live_rig_proof` as its last command ([`lib/run-verdict.sh`](#librun-verdictsh) says why).
+
+| argument | is |
+| :--- | :--- |
+| `LABEL` | the run's name in its last line: `live rig smoke` |
+| `SLUG` | the name of the run's own files under `TMPDIR` (or `/tmp` when it is unset): the work directory `legion-e2e-SLUG.<pid>.*`, which holds the run's own git repository, the two pinned trees, the listener binary, the driver and the driver's own `TMPDIR`, and is removed on any exit, and the evidence directory `legion-e2e-SLUG-evidence.*` when `EVIDENCE` is empty |
+| `PATTERN` | the driver's `-test.run`; the top-level test it names is the one `proof` reads |
+| `EVIDENCE` | the evidence directory the script's own variable names (`LIVE_RIG_SMOKE_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the driver's `proof.log`, `model.txt`, `listener.txt` (both pins, the image, where each commit was fetched from and the binary's build information), `listener-build.log` (every fetch and build of `pinned-listener`), `grants.json`, and what the driver writes beside `daemon.log`: the daemon's log, the nats-server's `nats.log` and each pane's log under `panes/` |
+| `EXPECT` | `pass`, the default, holds that the driver exited 0 and printed the test's own `--- PASS` line; `fail` only that it ran the test |
+| `MODEL` | the model the proof's panes take their turns from, `standin`, `gateway` or `either`, the default (`live_rig_model`) |
+
+Each of its five checks prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an input of the caller's and exit 1 otherwise.
+`proof` is the one exception: its failure is printed, `teardown` still runs, and the run then exits 1, so a driver that failed is read for the processes it left too.
+
+| check | what it holds |
+| :--- | :--- |
+| `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` set and on a loopback host (`require_test_pg_dsn`, exit 2 otherwise), with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` unset first; the checkout's `node_modules`, which the driver packs the panes' two plugins through; an executable `LEGION_OMP_PATH` (exit 2 otherwise); `EXPECT` `pass` or `fail` (exit 2 otherwise); the model (`live_rig_model`), which it exports as `LEGION_E2E_RIG_MODEL` and writes to `model.txt`, with a gateway run's key file readable; and the nats-server `LEGION_E2E_NATS_BIN` names, or `nats_version` installed with `go install` into a GOBIN of the run's own (`require_nats_server`); it notes `go version`, `$LEGION_OMP_PATH --version` and `nats-server --version` |
+| `pinned-listener` | the five pins of `packages/daemon/internal/testenvoy/pinned.go` (`live_rig_pin`), each revision a full commit; each pinned commit fetched into a git repository of the run's own (`live_rig_fetch`) and checked out detached in a directory of its own; in the listener's tree, `bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts'` at its root and `bun run gen:go` in its `packages/contracts`, the image's order, which must leave its tracked files as they were, then `CGO_ENABLED=0 go build` of `./cmd/listener` in `packages/envoy`, stamped with its commit (`testenvoy.PinnedBuild`), each go command of a pinned tree with `GOWORK` unset; `listener.txt`; the binary's build information held to `vcs.revision=<PinnedRevision>` and `vcs.modified=false`, as `testenvoy.CheckPinned` holds the driver's listener, since Go reads `vcs.modified` from the tree's whole status, its untracked files among them; and `lib/live-rig-grants.go` copied into the grants tree's `packages/envoy/infra` and run there for the machine `legion-rig`, into `grants.json` with its `revision` added |
+| `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
+| `proof` | the driver, with `-test.run PATTERN`, `-test.timeout` `LIVE_RIG_TEST_TIMEOUT` (`90m` when it is unset), and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables, since the run may be inside an agent's session; it fails when the pattern matched no test or the test skipped, and with `EXPECT` `pass` when the driver exited non-zero or printed no `--- PASS` line for the test (`go_tests_passed`) |
+| `teardown` | after the driver exits, whatever its status: no process of the run is left (`live_rig_leftovers`); it waits up to 10 s for one the driver's cleanup has just signalled, and one still there then fails the check, each named, and is ended (`stop_marked_processes`), that sweep run with SIGHUP ignored (`live_rig_cleanup`'s comment in [`lib/live-rig.sh`](lib/live-rig.sh) says why) |
+
+Once its transcript runs, the run exports `LEGION_E2E_RUN`, its work directory, so every program it execs after carries the run's mark ([`lib/process-tree.sh`](#libprocess-treesh)'s `run_marks`): the driver and, through it, the listener, the nats-server and every pane.
+The EXIT trap (`live_rig_cleanup`) ends every process of the run still alive (`stop_marked_processes`), removes the work directory, and prints the last line through [`lib/run-verdict.sh`](#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end`, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` for every other.
+That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment in [`lib/live-rig.sh`](lib/live-rig.sh) gives.
+
+- `live_rig_model MODEL`
+
+  prints the model a run of a proof that asks for MODEL takes, `standin` or `gateway`.
+  `either` is the gateway when `LEGION_E2E_MODEL_KEY_FILE` or `LEGION_E2E_MODEL_KEY_COMMAND` is set, and the stand-in when neither is.
+  It refuses with exit 2, the reason on stderr, a gateway run that names no base URL (`LEGION_E2E_MODEL_BASE_URL`, else `ANTHROPIC_BASE_URL`) or no key, a stand-in run that names a key, which nothing would read, and any MODEL but the three.
+  `prerequisites` unsets both key variables for a stand-in run.
+
+- `live_rig_fetch_source ROOT SHA`
+
+  prints where the run fetches the commit SHA from: `checkout` when the git of ROOT, the checkout, holds it, else the public repository, `https://github.com/cybermonklabs/legion.git` (`live_rig_repository`).
+  A hosted checkout is one commit deep, so there it is the public repository.
+
+- `live_rig_fetch REPO ROOT SHA DIR`
+
+  fetches SHA, one commit deep, into REPO, a git repository of the run's own, from where `live_rig_fetch_source` says, checks it out detached at DIR, a worktree of REPO, and prints that source.
+  A fetch from the checkout names its git directory by path, so it only reads it, and asks protocol v2, whose upload-pack hands over a commit that no ref names.
+  No credential helper runs and no prompt is shown, and REPO runs no background gc or maintenance, so no process of the run outlives the fetch.
+
+- `live_rig_leftovers DIR`
+
+  prints one `proc_describe` line for each process of the run under DIR still alive (`marked_processes`), nothing when none is, and fails with 2, saying why on stderr, when the machine's processes could not be read, which is never the same as none.
+
+- `live_rig_pin NAME`
+
+  prints the value `pinned.go` gives the constant NAME, read from its line of a const block.
+
+`live_rig_render_grants`, `yes` as this file sets it, is `no` for a caller that sets it after sourcing this file and before `live_rig_proof`, as `live-rig-smoke.sh --leave-out grants` does: `pinned-listener` then writes no `grants.json` and still names its path to the driver, which refuses it.
+Either way, `pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.
+
+[`lib/live-rig.test.ts`](lib/live-rig.test.ts) (`bun test scripts/e2e/lib`) takes `live_rig_model`, `live_rig_fetch_source`, `live_rig_fetch`, `live_rig_leftovers` and `live_rig_cleanup` out of the library by name and runs each under the entry scripts' `set -euo pipefail`, in an environment of `PATH` and the row's own variables alone:
+`live_rig_model` takes the stand-in for `either` with no key, the gateway for `either` with a key file or a key command, and `ANTHROPIC_BASE_URL` where no base URL is named, and refuses with exit 2 the gateway with no base URL or no key, the stand-in with a key, and a model it does not know;
+the fetch's source is the checkout for a commit its git holds and the public repository for one it does not, and a fetch from a scratch checkout checks the commit out detached, one commit deep, in the run's own repository, and leaves the checkout's refs, objects and every file under its `.git` as they were;
+`live_rig_leftovers` names a process started with the run's mark and none once it has ended;
+and `live_rig_cleanup`, the EXIT trap, run with [`lib/process-tree.sh`](#libprocess-treesh) and [`lib/run-verdict.sh`](#librun-verdictsh) sourced, in a shell that leads a session of its own (`setsid --wait`), as an agent's bash tool starts an entry script, ends two processes that carry the run's mark, one in the shell's own process group and one in a session of its own, and prints the run's `FAIL at proof` last line, though the row's own `kill` sends the shell's group SIGHUP and then SIGCONT after the sweep stops the first, as an issue pod's kernel does and Linux does not.
+No row reaches the network.
+
 ## lib/secret-leaks.ts
 
 Stage 4b's check that no pod carried a value of its Sandbox's Secret in a container's command, args or environment.
-A pod's `-boot` Secret holds the next generation's token after each relaunch, and the pod watch records no Secret value, so a check made from a later read would judge the wrong values or none.
+The pod's provisioning Secret, `<sandbox>-boot`, and each role's Secret, `<sandbox>-<role>-boot`, can change between generations, and the pod watch records no Secret value, so a check made from a later read would judge the wrong values or none.
 The helper watches the run's Secrets from `pod-watch` on and keeps every value each one held in memory only.
 It never prints or writes a value.
 
