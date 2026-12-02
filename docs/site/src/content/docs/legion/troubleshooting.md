@@ -659,34 +659,35 @@ waits for the compaction's end instead, as everything the claim is owed does. An
 waits for none of this: the daemon publishes the round's message to the role's own topic, and the
 round ends at its bound whether or not a turn of that role succeeds.
 
-**Two provider errors do hold the issue**, for its architect. One is an error whose HTTP status is
-a client error, 400 to 499, that is none of 401, 403, 408 and 429. A malformed request is the case
-it exists for. The other is OpenAI's cyber-policy refusal of the session's content, which Oh My Pi
-gives the code `cyber_policy`, whatever status it came with (a gateway relays it as a 503, and a
-request Oh My Pi held after such a refusal carries none). The claim fails with `why` reading
+**One provider error holds the issue**, for its architect: an error whose HTTP status is a client
+error, 400 to 499, that is none of 401, 403, 408 and 429, and that is no `cyber_policy` refusal
+(below). A malformed request is the case it exists for. The claim fails with `why` reading
 `a provider error that cannot clear ended this claim's turn: <cause>`, where the cause names that
-status, or `OpenAI's cyber_policy refusal of this session's content`, and the hold is the
-architect's to retry or escalate as any held phase is. The claim's own record carries that
-failure under the cause word `provider_error` for the first, and `cyber_policy` for the second,
-with the same sentence as its `detail`; a plugin older than the contract of entry
-20261125174608 (cyber-policy) is served `provider_error` for both.
+status, and the hold is the architect's to retry or escalate as any held phase is. The claim's own
+record carries that failure under the cause word `provider_error`, with the same sentence as its
+`detail`.
 
-**Before a `cyber_policy` refusal reaches the daemon, the session goes on on the next model of its
-chain.** pi-legion reads OpenAI's `cyber_policy` refusal as a content filter, as it reads every
-provider's, so the session moves to the next model of its `retry.fallbackChains`, in the same
-session, where Oh My Pi has not moved it already. It comes back to its own model once the
-fallback's cooldown is over (`LEGION_REFUSAL_COOLDOWN_MS`, doubling to
+**OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
+refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400,
+and a request Oh My Pi held after such a refusal carries none). pi-legion reads it as a content
+filter, as it reads every provider's, so the session moves to the next model of its
+`retry.fallbackChains`, in the same session, where Oh My Pi has not moved it already. It comes back
+to its own model once the fallback's cooldown is over (`LEGION_REFUSAL_COOLDOWN_MS`, doubling to
 `LEGION_REFUSAL_COOLDOWN_MAX_MS`), the same cooldown every fallback waits out, and nothing else
-ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98). The
-return sends the session's history to OpenAI again, the refused content included, so a session
-OpenAI refuses again falls back again and waits the doubled cooldown, at most eight hours. The
-cyber_policy ladder that retried the refused request four times inside the turn is removed, with
-its `LEGION_CYBER_POLICY_*` settings.
+ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
+of the daemon's, no message and no input. The daemon sends the task again on the ladder above, as
+for every error that clears, and the re-sent prompt and the `provider-errors` notice name
+`OpenAI's cyber_policy refusal of this session's content`. The return sends the session's history
+to OpenAI again, the refused content included, so a session OpenAI refuses again falls back again
+and waits the doubled cooldown, at most eight hours. The cyber_policy ladder that retried the
+refused request four times inside the turn is removed, with its `LEGION_CYBER_POLICY_*` settings.
 
-**The agent of a claim failed under `cyber_policy` is launched again only by a decision, and
-always in a new session.** Each copy of the refused content sent to OpenAI again adds a refusal to
-the organization's record, and a prompt from the daemon is input from outside the session, which
-ends Oh My Pi's own hold. So no start the daemon makes by itself launches such an agent again: a
+**A claim a daemon before this release failed under `cyber_policy` stays held: its agent is
+launched again only by a decision, and always in a new session.** That daemon failed the claim on
+the refusal, on the belief that each prompt it sent ended Oh My Pi's hold and sent the refused
+content to OpenAI again; this release fails no claim under `cyber_policy`, and keeps the hold of
+the claims that daemon failed until a decision retries them. So no start the daemon makes by
+itself launches such an agent again: a
 role's next phase start, a child architect's next phase start, the starts a re-admission gives the
 tree's members and a production check's look each finish without acting and log `outbox start
 finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's
@@ -716,11 +717,7 @@ session`, the claim's run of provider-error turns goes back to zero, and `--fres
 nothing for such a claim. Nothing of the refused session comes back, so the architect's `reason`
 is where what the role must know goes. A start row that a daemon before this release queued
 records no decision, so a held claim's start from such a row is refused as the daemon's own starts
-are and, where it is of the issue's working phase, holds the issue as above. One send can still
-slip through: a turn that ran no prompt of the daemon's is reported over HTTP while its end reaches
-the daemon over the worker stream, in no fixed order, so a task the claim holds can go before the
-report lands. That prompt's own result then names `cyber_policy` and fails the claim, so the race
-costs one send at most.
+are and, where it is of the issue's working phase, holds the issue as above.
 
 **After a rollback, a held claim reads as `provider_error`, and the older daemon does not hold
 it.** The store keeps the hold in a column of its own (`claims.held_for`, store migration
@@ -734,14 +731,14 @@ release writes on a decided start, so with every daemon of the database stopped,
 message, a background job's result — has no prompt result, so the daemon judges it from the
 plugin's turn-outcome report, which carries the HTTP status the provider answered, the code
 `cyber_policy` where Oh My Pi's own classifier marks the refusal as one, and marks the turn
-`unprompted`. The same rule holds: a status that cannot clear, or the code, fails the claim at
-once, with `why` reading `a provider error that cannot clear ended a turn this claim's agent ran
-with no prompt of the daemon's: <cause>`, holds the issue under the cause word `provider_error` or
-`cyber_policy`, and so ends the plugin's reminders. Any other refusal, or one whose report carries
-no status and no code, fails nothing and logs `supervise: a turn that ran no prompt of the daemon's
-ended in a provider error`; the reminders keep their pace of one every 5 minutes, and the turn
-counts in the claim's run of provider-error turns below. Nothing is sent again for such a turn: it
-carried no task.
+`unprompted`. The same rule holds: a status that cannot clear fails the claim at once, with `why`
+reading `a provider error that cannot clear ended a turn this claim's agent ran with no prompt of
+the daemon's: <cause>`, holds the issue under the cause word `provider_error`, and so ends the
+plugin's reminders. Any other refusal fails nothing, the code `cyber_policy` whatever its status
+among them, and one whose report carries no status and no code, and logs `supervise: a turn that
+ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
+every 5 minutes, and the turn counts in the claim's run of provider-error turns below. Nothing is
+sent again for such a turn: it carried no task.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
