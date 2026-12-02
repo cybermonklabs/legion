@@ -282,6 +282,17 @@
       "jj": false
     },
     {
+      "script": "live-rig-smoke.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "LIVE_RIG_SMOKE_EVIDENCE_DIR",
+      "timeout_minutes": 20,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/live-rig-smoke.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, fetches the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, and builds that listener itself, and every pane's model is the driver's own scripted stand-in, so it needs no secret, no model route, no tmux and no container",
+      "jj": true
+    },
+    {
       "script": "plan-ratings.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -378,6 +389,17 @@
       "evidence_variable": "",
       "timeout_minutes": 20,
       "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql and openssl, and it starts no container",
+      "jj": false
+    },
+    {
+      "script": "tar-pin.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "TAR_PIN_EVIDENCE_DIR",
+      "timeout_minutes": 10,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, as bash scripts/e2e/tar-pin.sh; its three containers are the alpine 3.24.4, ubuntu 26.04 and debian trixie-slim copies .github/ci-images.yaml makes by digest, apt reads Ubuntu's and Debian's archives through each image's own keyring, and it needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit, so the label's merge commit and the nightly's main both run it, the nightly being what reports a newer tar in resolute-security. A run pulls three images, compiles one small C file and runs two apt updates and five tar checks",
       "jj": false
     },
     {
