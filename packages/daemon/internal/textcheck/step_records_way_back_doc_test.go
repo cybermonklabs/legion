@@ -59,16 +59,18 @@ func TestTheStepRecordsWayBackIsOneTextInTheRollForwardAndTheGuide(t *testing.T)
 // checks hold its names alone (phase_entry_migrations_doc_test.go), so an entry that kept its name
 // and lost the link, or linked another rollback's section, and a heading renamed under its links,
 // would pass them and leave an operator who rolls back below this release with the phase entry's
-// block alone. Each is held where a reader follows it, on the one page that holds the section
-// (sectionPage, entryLinkIn).
+// block alone. Each is held where a reader follows it: the section on the one page that holds it
+// (sectionPage), found once so that a heading renamed is reported once, and each entry's link to
+// that page (entryLinkTo).
 func TestTheStepRecordsMigrationsEntriesLinkTheirWayBack(t *testing.T) {
 	pages := shippedPages(t)
-	if _, err := sectionPage(pages, stepRecordsWayBackSection); err != nil {
-		t.Errorf("%s's section %v: the entries of the release's migrations link it by its anchor, #%s, "+
+	section, err := sectionPage(pages, stepRecordsWayBackSection)
+	if err != nil {
+		t.Fatalf("%s's section %v: the entries of the release's migrations link it by its anchor, #%s, "+
 			"so the heading and those links change together", wayBackGuide, err, sectionAnchor(stepRecordsWayBackSection))
 	}
 	for _, migration := range migrationNames(t, stepRecordsMigrations...) {
-		if err := entryLinkIn(pages, migration, stepRecordsWayBackSection); err != nil {
+		if err := entryLinkTo(pages, section, migration, stepRecordsWayBackSection); err != nil {
 			t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
 				"a rollback to a release before %s takes that section's steps with the phase entry's block",
 				wayBackGuide, phaseEntryMigration, err, stepRecordsWayBackSection,

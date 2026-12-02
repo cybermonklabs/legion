@@ -210,20 +210,27 @@ func TestThePageFinderFindsTheOnePageOfASection(t *testing.T) {
 }
 
 // entryLinkIn holds the entry of migration among pages, a map of page name to text, to its link to
-// the section heading opens, in both readings of the entry's page (bothReadings): as written, and as
-// it renders (visibleMarkdown). The entry stands in the migration's own rollback file
-// (rollbackFile) where pages hold one, and in the guide's list where they do not. The section
-// stands on the one page the finder finds (sectionPage), and the link names it as a reader follows
-// it from the entry's page (pageLink): by its anchor alone on that same page, and by the path from
-// the entry's directory to the section's page and the anchor on another. So an entry or a link that
-// only an HTML comment holds, which the rendered page does not show, fails, and so does a second
-// entry only the text as written carries, a link a comment splits, and a link to another page than
-// the section's or to an anchor that page does not have.
+// the section heading opens: it finds the one page that holds the section (sectionPage) and holds
+// the entry's link to it (entryLinkTo).
 func entryLinkIn(pages map[string]string, migration, heading string) error {
 	section, err := sectionPage(pages, heading)
 	if err != nil {
 		return err
 	}
+	return entryLinkTo(pages, section, migration, heading)
+}
+
+// entryLinkTo holds the entry of migration among pages, a map of page name to text, to its link to
+// the section heading opens on the page section, in both readings of the entry's page
+// (bothReadings): as written, and as it renders (visibleMarkdown). The entry stands in the
+// migration's own rollback file (rollbackFile) where pages hold one, and in the guide's list where
+// they do not. The link names the section as a reader follows it from the entry's page (pageLink):
+// by its anchor alone on that same page, and by the path from the entry's directory to the
+// section's page and the anchor on another. So an entry or a link that only an HTML comment holds,
+// which the rendered page does not show, fails, and so does a second entry only the text as
+// written carries, a link a comment splits, and a link to another page than the section's or to an
+// anchor that page does not have.
+func entryLinkTo(pages map[string]string, section, migration, heading string) error {
 	page := rollbackFile(migration)
 	if _, ok := pages[page]; !ok {
 		page = wayBackGuide
@@ -264,8 +271,9 @@ func linkOfTheEntry(text, migration, heading, link string) error {
 // that a page holds twice or only inside an HTML comment are refused, and the refusal names each
 // page that holds it and the lines it stands at there.
 func sectionPage(pages map[string]string, heading string) (string, error) {
+	names := slices.Sorted(maps.Keys(pages))
 	var holding, places []string
-	for _, name := range slices.Sorted(maps.Keys(pages)) {
+	for _, name := range names {
 		if lines := headingLines(pages[name], heading); len(lines) > 0 {
 			holding = append(holding, name)
 			places = append(places, fmt.Sprintf("%s at lines %v", name, lines))
@@ -273,8 +281,7 @@ func sectionPage(pages map[string]string, heading string) (string, error) {
 	}
 	switch len(holding) {
 	case 0:
-		return "", fmt.Errorf("%q: none of %s holds it: %w", heading, strings.Join(slices.Sorted(maps.Keys(pages)), ", "),
-			errNotOneSection)
+		return "", fmt.Errorf("%q: none of %s holds it: %w", heading, strings.Join(names, ", "), errNotOneSection)
 	case 1:
 		if err := sectionHeadingIn(pages[holding[0]], heading); err != nil {
 			return "", fmt.Errorf("%s: %w", places[0], err)

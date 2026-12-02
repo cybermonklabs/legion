@@ -34,11 +34,11 @@ func TestTheStepVariantWayBackExtractIsTheGuidesBlock(t *testing.T) {
 		t.Fatalf("%s carries nothing under its `#` header: internal/store's test of the way back has no "+
 			"copy of the guide's block to run", stepVariantWayBackExtract)
 	}
-	guide := wayBackBlockOfTheGuide(t, stepVariantWayBackSection, stepVariantWayBackMark, stepVariantWayBackExtract)
+	guide, page := wayBackBlockOfTheGuide(t, stepVariantWayBackSection, stepVariantWayBackMark, stepVariantWayBackExtract)
 	if copied == guide {
 		return
 	}
 	t.Errorf("%s and %s's way back disagree:\n%s"+
 		"internal/store's test runs the copy and an operator the guide's block; change them in one commit",
-		stepVariantWayBackExtract, wayBackGuide, wayBackBlockDifference("the extract", copied, guide))
+		stepVariantWayBackExtract, page, wayBackBlockDifference("the extract", copied, guide))
 }

@@ -3,8 +3,8 @@ package textcheck
 // This file reads the list of the migrations recorded above the phase entry, in the guide and in
 // the rollback files, and each rollback section an entry of it names. The guide and the rollback
 // files are this file's rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestEveryRollbackSectionTheMigrationListNamesIsInTheGuide (through phaseEntryList)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestEveryRollbackSectionTheMigrationListNamesIsInTheGuide
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestEveryRollbackSectionTheMigrationListNamesIsOnItsPage (through phaseEntryList)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestEveryRollbackSectionTheMigrationListNamesIsOnItsPage
 
 import (
 	"fmt"
@@ -25,7 +25,7 @@ var rollbackSectionNamed = regexp.MustCompile(
 // heading renamed under its entries, or named wrongly in one, would pass them. This test holds
 // each section an entry names to the one heading of its words on the one page that holds it, and
 // each link to that page and that heading's anchor.
-func TestEveryRollbackSectionTheMigrationListNamesIsInTheGuide(t *testing.T) {
+func TestEveryRollbackSectionTheMigrationListNamesIsOnItsPage(t *testing.T) {
 	pages := shippedPages(t)
 	sections := phaseEntryList(t, pages).rollbackSections()
 	if len(sections) == 0 {

@@ -369,16 +369,19 @@ func phaseEntryList(t *testing.T, pages map[string]string) migrationList {
 }
 
 // phaseEntryListing is the list as a reader sees it on one page: the guide's list, or a rollback
-// file's entry. It holds the page, the migrations its entries describe, every migration name it
-// carries, described or not, and its entries, one to a line. Each guide test reads it only through
-// the method that is its check, so no check reads another's fields.
+// file's entry. page is the page it stands on. described is the migrations its entries describe,
+// which the forward check reads (forwardCheck, and undescribed for the guide's list). named is every
+// migration name it carries, described or not, which the reverse check reads (reverseCheck, through
+// strays). entries is its lines, one entry to a line, which the section check reads
+// (rollbackSections) and readMigrationList reads the guide's fixed line from. Neither the forward
+// nor the reverse check reads the other's field.
 type phaseEntryListing struct {
 	page                      string
 	described, named, entries []string
 }
 
-// undescribed is every migration of above that no entry of the list describes, in above's order:
-// what the forward check (forwardCheck) reports of the guide's list.
+// undescribed is every migration of above that no entry of the list describes, in above's order,
+// read from described alone: what the forward check (forwardCheck) reports of the guide's list.
 func (l phaseEntryListing) undescribed(above []string) []string {
 	var missing []string
 	for _, name := range above {
@@ -435,7 +438,7 @@ func (l migrationList) forwardCheck(above []string) []string {
 		switch place := l.placeOf(name); {
 		case place == wayBackGuide:
 			listed = append(listed, name)
-		case len(l.pages[place].undescribed([]string{name})) > 0:
+		case !slices.Contains(l.pages[place].described, name):
 			faults = append(faults, fmt.Sprintf("no rollback file describes %s, which is recorded after %s, the "+
 				"migration the fixed line of %s's list names: write its entry in %s, its first line opening on "+
 				"its name and saying what it adds or changes and what the phase entry's block does to it",
