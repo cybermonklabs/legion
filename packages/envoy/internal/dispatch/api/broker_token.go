@@ -334,17 +334,23 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		actor.Project = &project
 	}
 	// The writer the line names: the person, or the service for a token that names none, under
-	// the `service:` prefix requestKeyLogin spells a service with, so one field never reads a
-	// fleet's name or an account as a person's login. A results token's writer is the session of
-	// its run: the airlock authenticated the run, and the person its result entry names ran
-	// nothing and stays inside the server (R12).
+	// serviceLoginPrefix, as requestKeyLogin spells a service. A results token's writer is the
+	// session of its run, which the broker names under brokerResultsWriterPrefix: the airlock
+	// authenticated the run, and the person its result entry names ran nothing and stays inside
+	// the server (R12).
 	writer := caller.Person
 	switch {
 	case caller.ResultsOnly:
 		writer = caller.Session
 	case writer == "":
-		writer = "service:" + caller.Service
+		writer = serviceLoginPrefix + caller.Service
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	return actor, false, nil
 }
+
+// brokerResultsWriterPrefix starts a results token's session, the writer its access-log line names
+// (brokerTokenActor): the broker names every run of a result entry's workflow
+// ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
+// is how a broker token's writer that names no person is told from a person's login.
+const brokerResultsWriterPrefix = "ci-results:"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // requestTypeSecret is a type secret of the fixture's operator holding a value its type's decoder
@@ -550,6 +552,107 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 	}
 }
 
+// TestAMintWhoseReleaseEndedWritesNoFailureLine: a release whose caller goes away while its
+// minter waits on Google (context.Canceled) is the caller's leaving, not a mint failure: Values
+// answers ErrMintFailed, the attempt is counted cancelled, and no MintFailedMessage line is
+// written, where TestAFailedMintsLineNamesItsAttempts holds that a mint Google fails while the
+// release lives still writes it, and TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure that
+// one past the release's bound does.
+//
+// The named revert: log the mint failure whatever the release's context, and this release writes
+// "broker: mint failed ... class=upstream".
+func TestAMintWhoseReleaseEndedWritesNoFailureLine(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	machine, enrollmentID, key, _ := newFixture(t)
+	retag(t, machine, requestTypeSecret("ENDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// bound is the test's own context, which ends a handler whose client never hangs up.
+	bound := testwait.Context(t)
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server notices the client hang up only once it has read the body whole.
+		_, _ = io.Copy(io.Discard, r.Body)
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-bound.Done():
+		}
+	}))
+	defer google.Close()
+	registry := metrics.New()
+	retry := secrets.NewRetry(registry)
+	retry.Sleep = func(context.Context, time.Duration) error { return nil }
+	machine.Minters = map[string]Minter{
+		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	}
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "ENDED_LOGIN"), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
+	}
+	logged := policytest.CaptureLog(t)
+	release, err := machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{})
+	if !errors.Is(err, ErrMintFailed) || release.Values != nil {
+		t.Fatalf("Values whose context ended during the mint = %v, %v; want ErrMintFailed", release.Values, err)
+	}
+	if strings.Contains(logged.String(), MintFailedMessage) {
+		t.Fatalf("a release whose context ended logged a mint failure:\n%s", logged)
+	}
+	recorder := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_mint_attempts_total{type="google-login",outcome="cancelled",attempt="1"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) {
+		t.Fatalf("the registry serves\n%s\nwant %s", recorder.Body.String(), want)
+	}
+}
+
+// TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure: a release whose deadline passes while
+// its minter waits on Google (context.DeadlineExceeded, as the broker's request bound ends it)
+// waited on an upstream that did not answer in time: Values answers ErrMintFailed, the
+// MintFailedMessage line is written at ERROR with class=upstream and attempts=1, and the attempt
+// is counted upstream, never cancelled.
+//
+// The named revert: treat every ended release as one whose caller went away, and this release
+// writes no line.
+func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	machine, enrollmentID, key, _ := newFixture(t)
+	retag(t, machine, requestTypeSecret("SLOW_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
+	// bound is the test's own context, which ends a handler whose client never hangs up.
+	bound := testwait.Context(t)
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-bound.Done():
+		}
+	}))
+	defer google.Close()
+	registry := metrics.New()
+	retry := secrets.NewRetry(registry)
+	retry.Sleep = func(context.Context, time.Duration) error { return nil }
+	machine.Minters = map[string]Minter{
+		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	}
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "SLOW_LOGIN"), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
+	}
+	logged := policytest.CaptureLog(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	release, err := machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{})
+	if !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "upstream" || release.Values != nil {
+		t.Fatalf("Values whose bound passed during the mint = %v, %v (class %q); want ErrMintFailed of class upstream", release.Values, err, secrets.MintErrorClass(err))
+	}
+	if want := "ERROR " + MintFailedMessage + " name=SLOW_LOGIN type=google-login class=upstream attempts=1 error="; !strings.Contains(logged.String(), want) {
+		t.Fatalf("the log holds %q; want a line holding %q", logged, want)
+	}
+	recorder := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_mint_attempts_total{type="google-login",outcome="upstream",attempt="1"} 1` + "\n"; !strings.Contains(recorder.Body.String(), want) || strings.Contains(recorder.Body.String(), `outcome="cancelled"`) {
+		t.Fatalf("the registry serves\n%s\nwant %s and nothing cancelled", recorder.Body.String(), want)
+	}
+}
+
 // TestAMintThatRefusesTheStoredValueRefusesTheSecret: a minter that refuses the stored value itself
 // (secrets.ErrMintStoredValue, which its decoder answers) fails that release as every mint failure
 // does, ErrMintFailed, and has the policy refuse the secret as value-malformed at the version it
@@ -594,5 +697,51 @@ func TestAMintThatRefusesTheStoredValueRefusesTheSecret(t *testing.T) {
 	retag(t, machine, stored)
 	if release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); err != nil || release.Values["REFUSED_APP_KEY"] != "minted" {
 		t.Fatalf("Values once a new value is stored = %v, %v; want the grant to mint again", release.Values, err)
+	}
+}
+
+// TestAStoredValueRefusedAsItsCallerLeavesStillRefusesTheSecret: a release whose caller goes away
+// while its minter refuses the stored value (secrets.ErrMintStoredValue) fails on the value and
+// not on the caller's leaving, since the minter refuses it before any call and it is as bad
+// whoever waits. It writes its MintFailedMessage line, of class stored-value, and has the policy
+// refuse the secret as value-malformed with one RefusedMessage line, as a release whose caller
+// waits does (TestAMintThatRefusesTheStoredValueRefusesTheSecret), so the grant's next release
+// answers ErrGrantNotLive and runs no minter.
+//
+// The named revert: write no line and refuse nothing for every mint failure of a release whose
+// caller went away, and this release leaves the secret served.
+func TestAStoredValueRefusedAsItsCallerLeavesStillRefusesTheSecret(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	machine, enrollmentID, key, _ := newAppFixture(t, "LEFT_APP_KEY")
+	retag(t, machine, requestTypeSecret("LEFT_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	machine.Minters = map[string]Minter{policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		calls++
+		// The caller goes away while the minter decodes the value it was handed.
+		cancel()
+		return secrets.Minted{}, fmt.Errorf("%w: GitHub App secret needs an app_id and private_key", secrets.ErrMintStoredValue)
+	}}
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "LEFT_APP_KEY"), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
+	}
+	logged := policytest.CaptureLog(t)
+	if release, err := machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{}); !errors.Is(err, ErrMintFailed) || !errors.Is(err, secrets.ErrMintStoredValue) || release.Values != nil {
+		t.Fatalf("Values whose caller went away = %v, %v; want ErrMintFailed for the stored value", release.Values, err)
+	}
+	if want := "ERROR " + MintFailedMessage + " name=LEFT_APP_KEY type=github-app class=stored-value attempts=0 error="; !strings.Contains(logged.String(), want) {
+		t.Fatalf("the log holds %q; want a line holding %q", logged, want)
+	}
+	id := policytest.ID("LEFT_APP_KEY")
+	if refusal := machine.Policy.Get().Refused[id]; refusal.Reason != policy.ReasonValueMalformed || refusal.Owner != fixtureOperator {
+		t.Fatalf("after the mint's refusal the policy refuses %s as %+v; want %s", id, refusal, policy.ReasonValueMalformed)
+	}
+	if n := strings.Count(logged.String(), policy.RefusedMessage+" name="+id+" reason="+policy.ReasonValueMalformed); n != 1 {
+		t.Fatalf("the mint's refusal logged %d %q lines for %s; want 1:\n%s", n, policy.RefusedMessage, id, logged)
+	}
+	if release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || release.Values != nil || calls != 1 {
+		t.Fatalf("the next Values = %v, %v after %d mints; want ErrGrantNotLive and no second mint", release.Values, err, calls)
 	}
 }

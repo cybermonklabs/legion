@@ -699,8 +699,8 @@ issue still holds that one answered ask and the settlement writes the answer ont
 again. An upload naming a token the live document has moved past is refused `409 PRECONDITION_FAILED`,
 whose answer carries the live token, the live version and `dispatch doc-read`; the command exits
 non-zero, nothing is written, and the same upload naming the token `dispatch doc-read` prints is
-taken. A replacement that names no token at all is taken unchecked, as it was before #3000, since
-no deployed `dispatch` command could name one (INFRA-4980), so that check runs against the one
+taken. A replacement that names no token at all is taken unchecked, since no deployed `dispatch`
+command could name one, so that check runs against the one
 server the rest of the script drives. Its inputs are `DISPATCH_URL`, the bearer, `PROJECT` and
 `DEV_SIGNIN_LOGIN`, which is required here because the review and the answer are a person's
 writes. It writes three issues in
@@ -1015,9 +1015,8 @@ DATABASE_URL=<a PostgreSQL this run may truncate> bash e2e/acceptance/with-harne
 The `curl` is the harness's dev sign-in (`/auth/_dev/signin`), which records `alice` as a person
 who has signed in, so the project may name her.
 
-`e2e-token` is the agent bearer the harness pins. Until cybermonklabs/legion#3435 the same thing
-was written `bun e2e/run.ts -- <command>`; that program is gone, and the browser suite starts its
-stacks through Playwright's own global setup now, which no shell driver can reach.
+`e2e-token` is the agent bearer the harness pins. The browser suite starts its stacks through
+Playwright's own global setup, which no shell driver can reach.
 
 Twelve drivers source `e2e/acceptance/lib.sh`: the eleven above, and
 `e2e/acceptance/node-projects.sh`, the driver of the check `c-a-node-projects`.
@@ -1245,7 +1244,7 @@ J, L, M, N, S, T, U, W, X, Y and Z. Dashboard keeps its words the same way in
 `page-words-dashboard.ts`, which also takes in the ask body's list
 (`web/src/features/ask-body/ask-body-words.ts`) and the decision card's
 (`web/src/features/decision-card/decision-card-words.ts`).
-Threads (dispatch://INFRA-5704) keeps its words the same way in `page-words-threads.ts`.
+Threads keeps its words the same way in `page-words-threads.ts`.
 
 A new key for a table that a part's file declares goes in that part's `page-words-<letter>.ts`,
 from any pull request. TypeScript reads the keys of a table where the table is declared. The tables
@@ -1319,10 +1318,12 @@ for a download address it holds. WebKit writes each space of the name it reads f
 as `_`, which that file's row of a name with spaces expects.
 `firefox-download-navigation` runs the one row of
 `e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
-phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts` and
-`e2e/delivery-live.e2e.ts`, and the rows of `e2e/phone-conversation.e2e.ts` that check what the
-Conversation's floating pills cover, selected by title, in WebKit with the iPhone 13 profile, since
-iOS Safari is the engine those layouts exist for.
+phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
+`e2e/delivery-live.e2e.ts` and `e2e/decision-card-first-line.e2e.ts`, the rows of
+`e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, and the
+row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
+selected by title, in WebKit with the iPhone 13 profile, since iOS Safari is the engine a phone
+opens those pages in.
 `chromium-plain-http` runs `e2e/plain-http-origin.e2e.ts` and `e2e/plain-http-proxy.e2e.ts`, with
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
@@ -1434,8 +1435,7 @@ Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other propert
 removes one the page already shows at every width outside a closed disclosure, and leaves a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
-marks they show, because a reader chooses an item by them
-(dispatch://INFRA-5200/artifact/decisions-md).
+marks they show, because a reader chooses an item by them.
 
 ## Phone check
 
