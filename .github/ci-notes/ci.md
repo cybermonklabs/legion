@@ -3583,9 +3583,10 @@ wait.
 
 Like envoy-go-race-impossible and envoy-go-skips, envoy-go-alone runs no row that calls `bun` or
 starts a container, so it has no setup-bun step, no `bun install` and no "Pull test container
-images" step. Only internal/dispatch/pmdoc's tests run `bun` (`update_test.go` and
-`render_readback_test.go`), and cmd/dispatch's `twobuild_cli_test.go`, which builds only under the
-`twobuild` tag; neither runs here. The job's go test lines pass no `-tags`, so the NATS rig's
+images" step. Each test file of the module that runs `bun` is in a package this job does not run
+(internal/dispatch/pmdoc's and internal/dispatch/specgraph's, for example) or builds only under a
+build tag (cmd/dispatch's: `twobuild`, `basebuild` and `e2e`), and no other package runs it for a
+test. The job's go test lines pass no `-tags`, so none of them runs here, the NATS rig's
 container half, built only under `natslive`, is not compiled, and the starters of the two rigs an
 untagged build can link, internal/testpg's `URL` and internal/tests3's `Start`, have no caller in
 the rows' packages. At main the three steps took 13 to 15 s of each run: setup-bun 1 to 2 s,
