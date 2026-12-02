@@ -482,9 +482,9 @@ func TestPIShellPrefixIsTmuxsFormOverThePodsDirectories(t *testing.T) {
 	}
 }
 
-// Git answers from the role's own helper outside any clone too: a clone the setup command makes,
-// Oh My Pi's marketplace clone among them. Another scheme, host or port is left to the
-// configuration files.
+// Git answers https://github.com from the role's own helper outside any clone too: a clone the
+// setup command makes, Oh My Pi's marketplace clone among them. Another scheme, host or port is
+// left to the configuration files.
 func TestEveryRolesGitAsksItsOwnHelperForGitHubOutsideAnyClone(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -936,16 +936,15 @@ func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	return testSpec(t, token, role, testTree)
 }
 
-// A scratch per role would buy no isolation, since the roles of an issue share the pod, the disk
-// whole and the one checkout they all work in, and each can read and write what the others write,
-// while it would cost a copy of every cache per role. Bun hardlinks out of its install cache into
-// whatever it installs for, so a file edited in place in node_modules is already in the packages
-// every role runs from, whatever we do about caches. The two Go caches hold content addressed by
-// its hash and the roles of one issue may fill them at once: of the build cache `go help cache`
-// says "The cache is safe for concurrent invocations of the go command", and what reaches the
-// module cache is a module zip or go.mod the go command has verified against a known hash in a
-// directory it then makes read-only. The state home stays one per role, for the browser broker's
-// lock.
+// A scratch per role would buy no isolation, since the roles of an issue share the pod and the disk
+// whole, and each can read and write what the others write, while it would cost a copy of every
+// cache per role. Bun hardlinks out of its install cache into whatever it installs for, so a file
+// edited in place in node_modules is already in the packages every role runs from, whatever we do
+// about caches. The two Go caches hold content addressed by its hash and the roles of one issue may
+// fill them at once: of the build cache `go help cache` says "The cache is safe for concurrent
+// invocations of the go command", and what reaches the module cache is a module zip or go.mod the
+// go command has verified against a known hash in a directory it then makes read-only. The state
+// home stays one per role, for the browser broker's lock.
 func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -991,8 +990,7 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 // check there, so a constant of the installer's is what keeps the two from drifting into a role
 // told a check nothing ever put there: every write path of that role refuses when the file is not
 // there. It is under the scratch because that is the place of the pod's disk every role is told the
-// same of: a check that publishes as often as this one is installed per pod. The controller's pod
-// is in the cases too: it writes to GitHub as a role does.
+// same of. The controller's pod is in the cases too: it writes to GitHub as a role does.
 func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1046,10 +1044,10 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 }
 
 // uv links a project's .venv to an interpreter under UV_PYTHON_INSTALL_DIR and installs into it
-// from UV_CACHE_DIR. Both are on the volume's own mount and outside the workspace, whose tree is
-// the project's, so every role of the pod runs the .venv as it is and reuses what another role of
-// the pod downloaded. The cache is at the same path in every pod and the interpreter directory is
-// the issue's, so two pods of one issue name the same paths on disks of their own.
+// from UV_CACHE_DIR. Both are on the issue volume's own mount and outside the workspace, whose tree
+// is the project's, so every role of the pod runs the .venv as it is and reuses what another role
+// of the pod downloaded. The cache is at the same path in every pod and the interpreter directory
+// is the issue's, so every pod of one issue names the same paths.
 func TestUvKeepsItsPythonsAndCacheOnTheIssueVolume(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1343,7 +1341,8 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			stamping := workerSpec(t)
 			stamping.IssueTrailer = stamping.Issue
 			// The resumed tree agent is told what holds it to the session it resumes, which no
-			// fresh launch is told; the reviewer is told its own git.
+			// fresh launch is told; the reviewer is told its own git, the head it reviews and its
+			// default branch.
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}
@@ -1647,8 +1646,8 @@ func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
 	if envOf(worker)["LEGION_WORKSPACE"] == "" {
 		t.Fatalf("the shim is told --warm-codegraph with no LEGION_WORKSPACE to warm; env %v", worker.Env)
 	}
-	// The shim's wait for that warm-up on its way out is bounded by the stop grace its launcher
-	// kills it at, so the shim is told the same TerminationGrace the launcher runs with.
+	// The shim's wait for the CodeGraph warm-up on its way out is bounded by the stop grace its
+	// launcher kills it at, so the shim is told the same TerminationGrace the launcher runs with.
 	at := slices.Index(shim, "--stop-grace")
 	if at < 0 || at+1 >= len(shim) || shim[at+1] != r.terminationGrace.String() {
 		t.Fatalf("the shim runs as %v, want --stop-grace %s, the launcher's own", shim, r.terminationGrace)
@@ -1748,8 +1747,9 @@ func operatorPod() Pod {
 	}
 }
 
-// The controller's account being the issue pods' is what makes it the Legion daemon service's own
-// pod to the secrets broker, so it is granted the secrets that service owns.
+// Where no controller_service_account is set, the controller's account is the issue pods', which
+// makes it the Legion daemon service's own pod to the secrets broker, so it is granted the secrets
+// that service owns.
 func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -1786,8 +1786,9 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 			}
 			agent := tc.agent
 			for _, want := range opts.Pod.VolumeMounts {
-				// An issue pod's roles container holds what belongs under the home under
-				// HomeMountsDir; every other pod mounts it as configured.
+				// An issue pod's roles container, and the controller's where the session
+				// database names a writer audience, which these options do not, holds what belongs
+				// under the home under HomeMountsDir; every other pod mounts it as configured.
 				if tc.name == "root" || tc.name == "worker" {
 					want = homeMountsView([]corev1.VolumeMount{want})[0]
 				}
@@ -1977,8 +1978,9 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 	}
 }
 
-// A piece added to a pod and not to its list is one an operator could collide with unrefused; one
-// left in a list that no pod carries is refused for nothing.
+// A piece added to a pod and not to what CheckPod knows of as Legion's in the operator's pod is one
+// an operator could collide with unrefused; one left there that no pod carries is refused for
+// nothing.
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -2095,11 +2097,9 @@ func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 	}
 }
 
-// Each issue pod owns a ReadWriteOnce volume of its own and shares nothing with the other pods of
-// its tree, so the scheduler places it wherever a node has room. Pinned as the exact key set of the
-// pod spec the manifest sends, so a field added to the template shows here by name. The golden
-// options name a priority class and neither a selector nor tolerations, so a gVisor pod sends
-// neither.
+// Pinned as the exact key set of the pod spec the manifest sends, so a field added to the template
+// shows here by name. The golden options name a priority class and neither a selector nor
+// tolerations, so a gVisor pod sends neither.
 func TestEveryLegionPodAsksNothingOfItsPlacementBeyondTheOperatorsScheduling(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -2780,8 +2780,8 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 }
 
 // A deployment names a class of its own so that its microVMs get one whose fixed overhead leaves
-// room for the guest's memory. The pod's recorded shape names the class it runs under, so a change
-// of it replaces the pod.
+// room for the guest's memory. A microVM pod's recorded shape names the class it runs under, so a
+// change of it replaces the pod.
 func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 	t.Parallel()
 	roomy := testMicroVM()
@@ -3474,9 +3474,9 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 	}
 }
 
-// A role whose settings name no model runs the model the pod's overlay puts on the `default` role,
-// @default in Oh My Pi's own name, resuming or not: without the flag a resumed session runs the
-// session file's recorded model.
+// Every Oh My Pi launch of a role whose settings name no model runs the model the pod's overlay
+// puts on the `default` role, @default in Oh My Pi's own name, resuming or not: without the flag a
+// resumed session runs the session file's recorded model.
 func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

@@ -1207,9 +1207,8 @@ const scratchRoot = TreeRoot + "/scratch"
 // is told the same: the roles of an issue already share the pod and the issue's disk whole, and
 // each can read and write what the others write, so a cache per role would buy an isolation the pod
 // does not have and cost a copy of every cache per role. Bun hardlinks out of its install cache
-// into whatever it installs for, and the issue's roles share one checkout, so a file edited in
-// place inside node_modules is already in the packages every role runs from, whatever we do about
-// caches.
+// into whatever it installs for, so a file edited in place inside node_modules is already in the
+// packages every role runs from, whatever we do about caches.
 func roleEnvironment(role claim.Role) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "XDG_CONFIG_HOME", Value: xdgConfigHome},
