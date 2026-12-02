@@ -3502,15 +3502,17 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 // issue's evidence of its merge outlives the row. A closed issue holds a retained merged row and no
 // snapshot, as an issue a release before the snapshot merged does. Each clear of a generation, on
 // its own copy of that seed, and a write of a later pull request from the same branch, which
-// replaces the row, leave the snapshot holding the row's number, repository, merge commit, base and
-// final head, with no merged_at, which the row never held, and the issue derives ANSWERED. A
-// cleared row that never merged saves no snapshot, and its kept clock derives PARTIAL.
+// replaces the row, leave the snapshot holding the row's number, repository, merge commit, base,
+// final head and merged_at — or no time when the row holds a null merged_at, as one written before
+// #6420 does — and the issue derives ANSWERED. A cleared row that never merged saves no snapshot,
+// and its kept clock derives PARTIAL.
 func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	at := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
-	seed := func(t *testing.T, state PullRequestState) *store.Store {
+	mergedAt := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	seed := func(t *testing.T, state PullRequestState, rowMergedAt time.Time) *store.Store {
 		t.Helper()
 		st := migratedStore(t)
 		inTx(t, st, func(tx pgx.Tx) {
@@ -3518,7 +3520,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 			issue.Project, issue.Tree, issue.Parent, issue.Phase, issue.Status, issue.Repo = "ACME", "ACME-1", nil, phase.Done, "done", "acme/widgets"
 			must(t, records.PutIssue(ctx, tx, issue))
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: "acme/widgets", Number: 41, Branch: "legion/ACME-1", Base: "main",
-				HeadSHA: head, HeadUpdatedAt: at, MergeSHA: sha, State: state}))
+				HeadSHA: head, HeadUpdatedAt: at, MergeSHA: sha, State: state, MergedAt: rowMergedAt}))
 		})
 		return st
 	}
@@ -3537,7 +3539,6 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 		})
 		return merge, class
 	}
-	merged := Merge{Number: 41, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets"}
 	for _, tc := range []struct {
 		name  string
 		write func(tx pgx.Tx) error
@@ -3555,20 +3556,29 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 				HeadSHA: strings.Repeat("c", 40), HeadUpdatedAt: at.Add(time.Hour), State: PullRequestOpen})
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := seed(t, PullRequestMerged)
-			inTx(t, st, func(tx pgx.Tx) { must(t, tc.write(tx)) })
-			merge, class := read(t, st)
-			if merge != merged {
-				t.Fatalf("the snapshot after %s = %+v, want the merge of the row it deleted, %+v", tc.name, merge, merged)
-			}
-			if class != MergeHistoryAnswered {
-				t.Fatalf("the class after %s = %s, want %s", tc.name, class, MergeHistoryAnswered)
-			}
-		})
+		for _, rowTime := range []struct {
+			name string
+			at   time.Time
+		}{
+			{"with merged_at", mergedAt},
+			{"with null merged_at", time.Time{}},
+		} {
+			t.Run(tc.name+"/"+rowTime.name, func(t *testing.T) {
+				st := seed(t, PullRequestMerged, rowTime.at)
+				inTx(t, st, func(tx pgx.Tx) { must(t, tc.write(tx)) })
+				merge, class := read(t, st)
+				want := Merge{Number: 41, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: rowTime.at}
+				if merge != want {
+					t.Fatalf("the snapshot after %s (%s) = %+v, want the merge of the row it deleted, %+v", tc.name, rowTime.name, merge, want)
+				}
+				if class != MergeHistoryAnswered {
+					t.Fatalf("the class after %s (%s) = %s, want %s", tc.name, rowTime.name, class, MergeHistoryAnswered)
+				}
+			})
+		}
 	}
 	t.Run("a cleared row that did not merge", func(t *testing.T) {
-		st := seed(t, PullRequestClosed)
+		st := seed(t, PullRequestClosed, time.Time{})
 		inTx(t, st, func(tx pgx.Tx) {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
 			must(t, err)
