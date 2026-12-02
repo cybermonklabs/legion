@@ -21,8 +21,7 @@ const resolveSessionTitlesQuery = `select session_id, title from session_titles 
 // Every write stamps a model.Actor (including its ActorOrigin.SessionTitle) as JSONB onto the row
 // it wrote and onto the matching events row, and the trigger on events (migration
 // 20261117100015) records the title of each such event in session_titles, in the event's own
-// transaction, with the boot's fill (store.FillSessionTitles) covering the events stored before
-// it; this reads that table by primary key. The name is the newest title the session stamped,
+// transaction. This reads that table by primary key. The name is the newest title the session stamped,
 // not the title on its newest event: a later write carrying none -- a delivery reply stamps no
 // origin at all (postDeliveryReply) -- does not take the name away (INFRA-1368). It is durable --
 // it survives the session ending, unlike Envoy's live, TTL-expiring session registry -- for any

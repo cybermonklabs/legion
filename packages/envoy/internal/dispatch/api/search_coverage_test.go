@@ -20,17 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fillCoverageCounts fills the coverage counts as the counts loop's first run does
-// (embedqueue.FillCoverage), which no test server runs of its own: until a fill ends, the route
-// answers 503 SEARCH_COVERAGE_NOT_FILLED. A test runs it once after its seed, and the triggers of
-// every write after it keep the counts.
-func fillCoverageCounts(t testing.TB, database *store.Store) {
-	t.Helper()
-	if err := embedqueue.FillCoverage(context.Background(), database); err != nil {
-		t.Fatalf("fill the search coverage counts: %v", err)
-	}
-}
-
 // searchCoverageResponse reads GET /api/v1/search/coverage as alice and holds its body to
 // model.SearchCoverage's own encoding, byte for byte: every field present, null where the model
 // says null.
@@ -100,7 +89,6 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	// The corpus's writes record their blocks and leave the windows to the block-index tick,
 	// which the coverage report counts (INFRA-988).
 	windowOwedOwners(t, deps)
-	fillCoverageCounts(t, database)
 	if _, err := database.Pool.Exec(context.Background(), "delete from embeddings where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's row: %v", err)
 	}
@@ -130,7 +118,6 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	corpus := seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
-	fillCoverageCounts(t, database)
 	processAllPending(t, database, embedder)
 
 	drained := searchCoverageResponse(t, handler)
@@ -178,10 +165,9 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 // embedded.
 func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, _, deps := newTestServer(t, testServerOptions{})
 	seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
-	fillCoverageCounts(t, database)
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
 	if !bytes.HasPrefix(response.Body.Bytes(), []byte(`{"identity":null,"place":null,"model":null,`)) {
@@ -198,15 +184,13 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 // session cookie, and refuses a request with no credential exactly as GET /api/v1/search does.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	fillCoverageCounts(t, database)
+	handler, _, _ := newTestServer(t, testServerOptions{})
 
 	if agent := agentRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "agent-token"); agent.Code != http.StatusOK {
 		t.Fatalf("agent coverage: status=%d body=%s", agent.Code, agent.Body.String())
 	}
 
 	cookieDatabase := storetest.Open(t)
-	fillCoverageCounts(t, cookieDatabase)
 	_, _, _, cookieRequest, _ := newCookieServerOn(t, cookieDatabase, 0)
 	if cookie := cookieRequest(http.MethodGet, "/api/v1/search/coverage", nil); cookie.Code != http.StatusOK {
 		t.Fatalf("cookie coverage: status=%d body=%s", cookie.Code, cookie.Body.String())
@@ -230,8 +214,8 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 
 // The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
 // naming that bound, and frees what it held: the pool's connection is back and the statement no
-// longer runs in the database. The counts are filled first, so the route reads them; the bound is
-// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
+// longer runs in the database. The test shortens the bound to 100 ms
+// (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
 // base rows the read sums, is locked in another connection, so the read waits however fast it
 // would run, and the bound is what ends it: the answer's code, which the route gives a statement
 // Postgres ended at its statement_timeout alone, says so.
@@ -257,7 +241,6 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	statements := &backendStatements{}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements})
 	ctx := context.Background()
-	fillCoverageCounts(t, database)
 	// A one-time bound, not a periodic pass, so a rule against a shortened interval does not
 	// reach it. The lock the test holds ends the statement only through the bound, however fast the
 	// machine runs, so no verdict depends on the bound's length.
@@ -321,7 +304,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound", got.Body.String(), bound)
 	}
 	// The coverage statement is the one statement of the trace that reads the delta rows up to a
-	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit.
+	// limit (embedqueue's coverageReadStatement).
 	// Embedqueue sends the bound in an Exec of its own, one `set local` statement holding the one
 	// setting, so apart is false.
 	const coverageMark = "from search_coverage_deltas limit "

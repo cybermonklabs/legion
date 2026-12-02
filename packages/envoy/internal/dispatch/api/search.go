@@ -1103,10 +1103,8 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // scoped on that column, with the predicate in each candidate CTE; once scoped on the owner
 // table each arm already joins, as every arm found a project before that column existed; and
 // once unscoped, with no project predicate in any of them. runMeaningSearch picks between them
-// over three things: whether the request narrows by any of q's three filters, whether the caller
-// named a project, and whether the fill that labels the stored rows has finished
-// (meaningStatementFor). A filtered request takes the joined one whatever the other two say,
-// because its comment arm is the only one of the three that applies those filters inside its
+// according to the project and filters. A filtered request takes the joined statement
+// (meaningStatementFor) because its comment arm is the only one that applies those filters inside its
 // candidate limit. Statements rather than one predicate reading "$2 is empty, or it is the
 // row's project", because one generic plan of that OR has to serve both cases and
 // can lose the good plan of either: measured on the load-test deployment, the scoped form
@@ -1158,22 +1156,9 @@ var (
 // meaningProjectScope is which of the three shapes of the meaning statement is being composed,
 // and candidateProject is the whole of the difference: the project predicate each meaning
 // candidate CTE carries, on the candidate row's own column (migration 20261109120000), on the
-// owner table the arm already joins, or nothing at all. searchQueryMeaningBody's own comment
-// argues the shapes; every statement built from it is built three times, search's and the
-// related-item check's alike (related_statements.go).
-//
-// Why the joined shape outlived the column. project_key is nullable, and every row stored
-// before 20261109120000 carries null until store.FillEmbeddingProjectKeys labels it - 31 m 41 s
-// for 1,109,536 rows on a clone of the load-test database, and longer in production, where the
-// HNSW index is there to maintain. `null = $2` is unknown in SQL, so for as long as that pass
-// runs the column's own predicate hides every row it has not reached, and a project-scoped
-// meaning search answers from the labelled part of the corpus alone. The joined predicate reads
-// the project off the owner, which every row has whether it is labelled or not, so it answers
-// for the whole corpus, at the recall and the plan this change exists to improve: the read
-// path serves it until the fill's own row reads done, and the pass retires it for the
-// unfiltered searches (meaningStatementFor), which is every search but the one narrowing by
-// status, author or updated_since - that one keeps it for its filters' sake, not for the
-// column's.
+// owner table the arm already joins, or nothing at all. Search takes the row's own column for
+// unfiltered project-scoped requests. The joined shape is needed for filtered requests so each
+// arm can narrow its candidates before taking its limit (meaningStatementFor).
 //
 // column is the owner column the joined shape reads, one per arm, each of them a predicate on
 // a table the arm joins: the issue arm an "$2 is empty, or it matches" over issues.project_key,
@@ -2179,12 +2164,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // runMeaningSearch runs the combined statement once a validated search has a query embedding.
 // Its result shape matches runKeywordSearch.
 //
-// Which of the three is meaningStatementFor's, over the project the caller named and the one
-// row that says whether the fill has labelled the corpus (embeddingProjectKeysFilled), and
-// meaningStatementForSeveral's for a search naming several projects; meaningProjectScope says
-// why the choice is made here, in Go, rather than written as one "$2 is empty, or it matches"
-// predicate the planner would have to serve all three ways. The arguments are the same seventeen
-// whichever it is, $2 among them: the keyword legs read it in all three. A search naming the date
+// The project scope and filters select the statement (meaningStatementFor, meaningStatementForSeveral).
+// meaningProjectScope says why the choice is made here rather than written as one predicate.
+// The statements bind the same seventeen arguments, including $2 for the keyword legs. A search naming the date
 // window's end is filtered, and runs the joined shape's Until form with an eighteenth (searchWindow).
 // Each of them is held to the kinds this search ranks, so the choice of scope and the kind
 // parameter compose. A search at a cut runs searchAsOfMeaningQuery, of one shape for each answer
@@ -2205,26 +2187,22 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		statement = searchAsOfMeaningQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
 		shape = searchShapeMeaningAsOf
 	} else {
-		// Each flag is read only where it can change the statement: a filtered search runs the
-		// joined one whatever the fill has reached, and a search naming no project runs the
-		// unscoped one, so neither pays for the progress row's savepoint. The choice is made over
-		// this search's own kinds, so a request naming a kind runs the scope it would have run
-		// anyway with that kind's rows left out, rather than one choice overriding the other.
-		filtered := parameters.filtered()
+		// The choice is made over this search's own kinds, so a request naming a kind runs the
+		// same scope with the other kinds' rows left out.
 		statements := parameters.kinds.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && (parameters.project != "" || several) && embeddingProjectKeysFilled(ctx, tx)
-		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
-		if several {
-			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
-		}
-		if parameters.until != nil {
+		switch {
+		case parameters.until != nil:
 			// The end of the date window is one of q's filters, so the statement is a joined one,
 			// read in its form that binds the end (searchWindow).
 			statement, shape = statements.meaningJoinedUntil, searchShapeMeaningJoined
 			if several {
 				statement = statements.meaningSeveralJoinedUntil
 			}
+		case several:
+			statement, shape = meaningStatementForSeveral(statements, parameters.filtered())
+		default:
+			statement, shape = meaningStatementFor(statements, parameters.project, parameters.filtered())
 		}
 	}
 	parameters.noteShape(ctx, shape)
@@ -2244,12 +2222,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 }
 
 // meaningStatementFor is the meaning statement a search of project runs, and the shape that
-// names it on the search's request line (noteShape). filled is what embeddingProjectKeysFilled
-// answered in that search's own transaction, and filtered whether the request narrows by any of
-// q's three filters (searchParameters.filtered).
+// names it on the search's request line (noteShape). filtered is whether the request narrows
+// by any of q's filters (searchParameters.filtered).
 //
-// A filtered search takes the joined statement, whatever project it names and whatever the fill
-// has reached, because that is the only one of the three whose comment arm applies those filters
+// A filtered search takes the joined statement, whatever project it names, because that is
+// the only one of the three whose comment arm applies those filters
 // inside its ordered, limited candidate select. The arm the other two take reads the nearest
 // searchWindowCandidates comment windows first and filters above that limit, so one author's
 // thousand nearer windows fill the candidate set and a search for another author's comment is
@@ -2264,134 +2241,34 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 // (meaningProjectScope.candidateProject), which a search naming no project answers by binding $2
 // empty, exactly as the keyword legs it unions already do.
 //
-// Unfiltered, the choice is the project's and the fill's: a search naming no project takes the
-// unscoped statement, a project on a database whose fill has finished takes the one reading
-// `e.project_key = $2`, and a project on a database whose fill is still running takes the joined
-// one, the only one of the three that can answer for a row the fill has not reached
-// (meaningProjectScope). The related-item check chooses among its own three the same way and has
-// no filtered case to choose for: its q binds all three filters empty (relatedQOpener), so no
-// caller of it can narrow by them (relatedMeaningStatementFor).
+// Unfiltered, a search naming no project takes the unscoped statement, and a search naming
+// a project takes the one reading `e.project_key = $2`. The related-item check chooses
+// between its two the same way and has no filtered case (relatedMeaningStatementFor).
 //
 // The three it chooses between are the kind set's own (searchStatements), so a request naming a
 // kind runs the scope it would have run anyway with that kind's rows left out: the choice of
 // scope and the kind parameter compose rather than one overriding the other.
-func meaningStatementFor(statements *searchStatements, project string, filled, filtered bool) (statement, shape string) {
+func meaningStatementFor(statements *searchStatements, project string, filtered bool) (statement, shape string) {
 	switch {
 	case filtered:
 		return statements.meaningJoined, searchShapeMeaningJoined
 	case project == "":
 		return statements.meaningEvery, searchShapeMeaningEvery
-	case filled:
-		return statements.meaningScoped, searchShapeMeaningScoped
 	default:
-		return statements.meaningJoined, searchShapeMeaningJoined
+		return statements.meaningScoped, searchShapeMeaningScoped
 	}
 }
 
 // meaningStatementForSeveral is meaningStatementFor for a search naming several projects (GET
-// /api/v2/search-results), chosen as a search of one project chooses: the shape reading each
-// candidate row's own column once the fill has labelled the corpus and the request narrows by
-// none of q's filters, and the joined shape otherwise, each the kind set's own (searchStatements).
+// /api/v2/search-results): the shape reading each candidate row's own project column unless
+// the request filters, and the joined shape otherwise, each the kind set's own (searchStatements).
 // Its shapes are the one-project shapes' names (noteShape).
-func meaningStatementForSeveral(statements *searchStatements, filled, filtered bool) (statement, shape string) {
-	if filled && !filtered {
+func meaningStatementForSeveral(statements *searchStatements, filtered bool) (statement, shape string) {
+	if !filtered {
 		return statements.meaningSeveral, searchShapeMeaningScoped
 	}
 	return statements.meaningSeveralJoined, searchShapeMeaningJoined
 }
-
-// embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every
-// embeddings row stored before migration 20261109120000 added project_key: the done of the one
-// row 20261109120100 creates for that pass to record its place in, read on the caller's own
-// transaction, which is the connection the meaning statement is about to run on.
-//
-// Read per search, with no cache and no flag taken at boot. During a rolling deploy one process
-// makes the pass and the other skips it (api.RunEmbeddingProjectKeyFill,
-// cmd/dispatch/main.go), and the process that skipped it has no way of its own to learn that
-// the other has finished: an in-memory flag would leave half the deployment searching the
-// older way for as long as the release lived. This row is the one answer both of them read,
-// and it costs one read of a one-row table on a connection the search already holds.
-//
-// A read that fails answers false, which serves the joined statement: that one finds a row
-// whether it is labelled or not, so of the two answers it is the one that cannot drop rows
-// from the page, where answering true over a half-labelled table would silently lose every
-// row the pass has not reached. A worse plan is the right price for a complete answer, and the
-// failure is logged rather than swallowed: a progress row this process cannot read is a fact
-// about the deployment, not about this request.
-//
-// The read runs inside a savepoint of its own (pgx opens one per nested Begin) because a
-// failure the server raises aborts the transaction it is raised in, and that is the
-// transaction the meaning statement is about to run on: without the savepoint the promise
-// above is not kept, and the search answers 500 rather than the joined statement's page. Both
-// failures were measured that way at this change's head (INFRA-988) - the progress table
-// missing, and a value this process cannot scan, whose first search on each pooled connection
-// met `cached plan must not change result type` (SQLSTATE 0A000), which pgx does not retry
-// inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was.
-//
-// A missing table is not a binary newer than its database: the boot migrates before it serves
-// (cmd/dispatch/main.go), so a process that serves a search has applied every migration it
-// carries. What does reach that state is a database somebody repaired by hand, one restored
-// from a dump taken before the migration, or one somebody is in the middle of moving - and each
-// of them is a fact about the deployment, which is why the read says so and answers the
-// complete page rather than failing the request.
-//
-// The savepoint also carries the bound on how long that read may wait. The row is one row of a
-// one-row table, so the only wait it can take is a lock somebody else holds on the table, and
-// behind an ACCESS EXCLUSIVE lock the read waited out searchStatementBound's whole 15
-// seconds before it degraded - 15,002 ms measured at this change's head, against 202 ms with
-// the setting below (INFRA-988). A search that is going to answer from the joined statement
-// anyway must not spend a quarter of a minute learning that, so the savepoint sets
-// embeddingProjectKeysFilledLockWait before the read and the deferred rollback takes it back
-// off the transaction the meaning statement then runs on.
-//
-// What it costs is three round trips on a connection the caller already holds - the savepoint,
-// the lock bound and the rollback - for every search that reads it: a project-scoped meaning
-// search narrowing by none of q's filters, and the related-item check of one project, which
-// narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
-// before beginMeaningScan opens the transaction at all, which costs no savepoint
-// but a second acquisition from the pool per search, and the pool is the resource a deployment
-// under meaning-search load runs out of first (searchMeaningScan's own measurement of 219
-// backends holding it full). This way also keeps the read where both callers already make it,
-// on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
-// places that could drift apart.
-func embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool {
-	degraded := func(err error) bool {
-		slog.Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false
-	}
-	read, err := tx.Begin(ctx)
-	if err != nil {
-		return degraded(err)
-	}
-	// Rolled back whether the read answered or failed: it wrote nothing either way, and the
-	// rollback is what hands the transaction back usable when it failed.
-	defer func() { _ = read.Rollback(ctx) }()
-	// Inside the savepoint, so the rollback above restores whatever the transaction had: a
-	// `set local` is undone by a rollback to the savepoint it was made in, exactly as the read's
-	// own failure is.
-	if _, err := read.Exec(ctx, embeddingProjectKeysFilledLockWait); err != nil {
-		return degraded(err)
-	}
-	var done bool
-	if err := read.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
-		return degraded(err)
-	}
-	return done
-}
-
-// embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can
-// queue behind, set inside the savepoint that read runs in (embeddingProjectKeysFilled). 200 ms
-// is far above what taking an uncontended lock on a one-row table costs and far below the 15
-// seconds a search may not spend on a flag: a read that waits that long is behind a lock
-// somebody holds on embeddings_project_key_backfill - a hand repair, a migration of a later
-// release - and the answer it would give is the one a failed read already gives.
-const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
-
-// embeddingProjectKeysFilledQuery reads that row's done and nothing else of it: the kind and id
-// beside it are the pass's keyset cursor, which the pass alone reads
-// (store.FillEmbeddingProjectKeys).
-const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
 
 // scanSearchRows reads searchQuery's and searchQueryMeaning's shared column shape - every column
 // through the headline and the text it was cut from - into a SearchResponse. q is the original

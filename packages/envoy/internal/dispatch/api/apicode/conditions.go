@@ -492,9 +492,6 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
-	// SearchCoverageCountsUnfilled is a search coverage asked before the server's first fill of
-	// the counts it reads has ended.
-	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}

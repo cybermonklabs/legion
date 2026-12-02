@@ -8,8 +8,9 @@ retire: >-
   dispatch://INFRA-7378's move that empties store then drops session_titles_backfill under a contract
   line naming that release.
 lifecycle_reason: >-
-  `store.FillSessionTitles` (`D/store/session_titles_fill.go:88`), called at boot
-  (`E/cmd/dispatch/main.go:590`)
+  `store.FillSessionTitles` ran at boot until dispatch://INFRA-7373 removed it after
+  confirming it had deleted its cursor row on completion in production
+  (dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8).
 as_of: refused-under-cut
 triggers: []
 functions: []
