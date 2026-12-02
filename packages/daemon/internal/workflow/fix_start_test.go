@@ -335,9 +335,9 @@ func (r *fixRig) todo() {
 }
 
 // assertWayTaken fails unless the latest fix of LEGION-208's task took way.
-func (r *fixRig) assertWayTaken(way int) {
+func (r *fixRig) assertWayTaken(way fixWay) {
 	r.t.Helper()
-	if fix := r.latestFix(); fix.Way != way {
+	if fix := r.latestFix(); fixWay(fix.Way) != way {
 		r.t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, way, fix)
 	}
 }
