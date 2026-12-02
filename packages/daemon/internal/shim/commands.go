@@ -265,9 +265,9 @@ const adoptionRounds = 3
 // HEAD state and index (the metaedit's `Failed to reset Git HEAD state`); the read writes neither.
 // And the commands take no jj working-copy lock, so a jj command that snapshots this same workspace
 // is not held back by them: the adoption takes the workspace lock for its whole run, which keeps
-// the daemon's workspace read and any other adoption out (lockWorkspace), and it waits for jj's
-// working-copy lock before its first jj command and before the check after its change, so a
-// snapshot that holds that lock commits first (awaitWorkingCopy).
+// the daemon's workspace read, a start at the branch and any other adoption out (lockWorkspace),
+// and it waits for jj's working-copy lock before its first jj command and before the check after
+// its change, so a snapshot that holds that lock commits first (awaitWorkingCopy).
 //
 // A stale working copy, which jj refuses every ordinary command in, is brought up to date first:
 // the freshness check reads it with no snapshot (readFreshness), and only a working copy it reads

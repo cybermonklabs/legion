@@ -49,7 +49,9 @@ var (
 // whatever its words say (the shim's own answer about a working copy, never a turn's), a refused
 // start at the branch runtime.OutcomeStartAtRefused the same way, and every other refusal carries
 // none. Whether it charges a budget is supervise.Charges's alone, which charges nothing for the
-// start at the branch: it waits for a person's or the architect's act on the branch.
+// start at the branch: a wait for the workspace lock that outlasted the start's budget clears by
+// itself once the lock's holder ends, and each other cause waits for a person's or the architect's
+// act on the branch.
 type RefusedError struct {
 	Claim   claim.Token
 	Command string

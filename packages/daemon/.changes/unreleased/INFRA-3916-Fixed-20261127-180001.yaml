@@ -9,8 +9,8 @@ body: |-
     is not checked out and no longer on disk, except where the operation the working copy
     recorded no longer loads (after `jj op abandon` and `jj util gc`): jj's own refusal there reads
     as stale too, and the update checks out jj's recovery commit with the edits kept on disk. The
-    shim's answer names each commit that holds edits off the disk in the new
-    optional field `editsCommits` of `adopt-working-copy-result` (a daemon or a shim of an
+    shim's answer names each commit that holds edits off the disk in the new optional
+    field `editsCommits` of `adopt-working-copy-result` (a daemon or a shim of an
     earlier release reads the frame as before), and the shim's log names it. The daemon records
     the commit on the role's claim, in the new nullable column `claims.left_edits`, and every
     prompt it sends that role names the commit in one sentence that says the edits are there,

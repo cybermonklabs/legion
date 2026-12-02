@@ -1484,8 +1484,8 @@ Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper
 **The adoption sets the author of `@`.**
 Before the daemon sends a role a phase task, it asks that role's shim to adopt the working copy under the role's App identity.
 First the shim takes the workspace lock, `.jj/legion-workspace.lock` in the workspace, and holds it until its last jj command has ended.
-The shim's read of the work the workspace holds, which a pod update round and an idle release ask for, holds the same lock, so neither runs while the other does, in any role's shim of the workspace.
-A frame that finds the lock held writes one line to the shim's log, `the adoption waits for the workspace lock` or `the workspace read waits for the workspace lock`, and a wait that lasts the frame's whole budget refuses the frame, naming the lock and the wait.
+The shim's read of the work the workspace holds, which a pod update round and an idle release ask for, and its start at the branch hold the same lock, so no two of the three run at once, in any role's shim of the workspace.
+A frame that finds the lock held writes one line to the shim's log, `the adoption waits for the workspace lock`, `the workspace read waits for the workspace lock` or `the start at the branch waits for the workspace lock`, and a wait that lasts the frame's whole budget refuses the frame, naming the lock and the wait.
 The daemon sends a refused adoption again at its next sweep, as it does every refused adoption.
 Next the shim waits until jj's own working-copy lock, `.jj/working_copy/working_copy.lock`, is free, so that a jj command that is taking a snapshot of the workspace commits first.
 A wait writes `the adoption waits for jj's working-copy lock` to the shim's log, and a wait that lasts the whole budget refuses the adoption, naming that lock and the wait.
