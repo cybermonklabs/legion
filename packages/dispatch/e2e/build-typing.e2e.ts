@@ -460,8 +460,8 @@ function theCaretIn(page: Page, id: string): Promise<Caret> {
 // into the editor - a batch of blocks, the binding's adoption of them, the peer cursors' install -
 // and each key has moved the caret or put a character in on the page before ProseMirror has read
 // it. The row presses the same keys in two paragraphs of the same shape: in one while the build
-// runs, the document long enough and the renderer slowed so that it runs on through every key,
-// and in the other once the build has ended. The server must store both paragraphs changed
+// runs, the document long enough and the renderer slowed so that each kind of key goes in through
+// it, and in the other once the build has ended. The server must store both paragraphs changed
 // alike, as the keys leave a paragraph (`afterTheKeys`), and the caret must stand at the same
 // place in each.
 //
