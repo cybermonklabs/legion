@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -13,24 +14,8 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
-	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
-
-func (s *session) quintStatic(ctx context.Context, selected selection.Model, depth manifest.Depth) error {
-	if slices.Contains(selected.Stages, "typecheck") {
-		if err := s.typecheck(ctx, selected.Model, depth); err != nil {
-			return err
-		}
-	}
-	if err := interruptErr(ctx); err != nil {
-		return err
-	}
-	if slices.Contains(selected.Stages, "test") {
-		return s.quintTest(ctx, selected.Model, depth)
-	}
-	return nil
-}
 
 func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
 	tree, err := s.quintTree(ctx, m, treeOptions{})
@@ -59,12 +44,14 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 				return err
 			}
 		}
-		out := s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		out, used := measure(ctx, func(ctx context.Context) checker.Output {
+			return s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		})
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		bounds := "main=" + file
-		s.results.Time(m.ID, "typecheck", bounds, out.Elapsed)
+		s.time(m.ID, "typecheck", bounds, out.Elapsed, used)
 		s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: bounds, Elapsed: out.Elapsed})
 	}
 	return nil
@@ -87,25 +74,38 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		return err
 	}
 	defer os.RemoveAll(tree)
-	backend := s.rustBackend()
+	evaluator := cmp.Or(m.Quint.TestBackend, "rust")
+	var backend string
+	if evaluator == "rust" {
+		backend = s.rustBackend()
+	} else {
+		backend = "quint " + s.env["QUINT_VERSION"] + " / " + evaluator
+	}
 	pin, samples := "0x51a7", "10000"
 	if depth.Simulate != nil {
 		pin, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
 	}
 	seen := map[string]bool{}
+	unique := files[:0]
 	for _, file := range files {
-		if err := interruptErr(ctx); err != nil {
-			return err
-		}
 		if seen[file] {
 			continue
 		}
 		seen[file] = true
+		unique = append(unique, file)
+	}
+	runCheckPool(ctx, s.options.Jobs, 1, len(unique), func(ctx context.Context, i int) report.Row {
+		file := unique[i]
 		var seed string
 		out := checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
 		if ctx.Err() == nil {
 			seed = s.simulationSeed(pin)
-			args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + seed, "--max-samples=" + samples, "--verbosity=3"}
+			// Quint 0.35.0's TypeScript evaluator crashes in its trace recorder at --verbosity=3.
+			verbosity := "3"
+			if evaluator == "typescript" {
+				verbosity = "2"
+			}
+			args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=" + evaluator, "--seed=" + seed, "--max-samples=" + samples, "--verbosity=" + verbosity}
 			if file == filepath.Join(m.Dir, m.Quint.Main) {
 				args = append(args, "--main", m.Quint.Module)
 			}
@@ -114,14 +114,13 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 				seed = ""
 			}
 		}
-		if err := interruptErr(ctx); err != nil {
-			return err
-		}
 		bounds := "file=" + file + " samples=" + samples
-		s.results.Time(m.ID, "test", bounds, out.Elapsed)
-		s.record(report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed})
-	}
-	return nil
+		return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed}
+	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(_ int, row report.Row, used report.Usage) {
+		s.time(m.ID, "test", row.Bounds, row.Elapsed, used)
+		s.record(row)
+	})
+	return interruptErr(ctx)
 }
 
 func (s *session) rustBackend() string {

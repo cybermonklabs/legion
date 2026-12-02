@@ -1,24 +1,23 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
-import { heldField, heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
+import { heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   inputClasses,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -70,6 +69,7 @@ export function CreateIssueDialog({
   const [spec, setSpec] = useState("");
   const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
+  const refusalId = useId();
   // The dialog shows a refusal itself, beside the draft it was refused over.
   const mutation = useKeyedWrite({
     inline: true,
@@ -103,7 +103,8 @@ export function CreateIssueDialog({
     "";
   const trimmedTitle = title.trim();
   const trimmedSpec = spec.trim();
-  const hasRequiredFields = selectedProject !== "" && trimmedTitle !== "";
+  const refusal =
+    selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
   const duplicate =
     mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
       ? mutation.error
@@ -113,7 +114,7 @@ export function CreateIssueDialog({
     forcing && !mutation.isError ? forcedDuplicateMessage : duplicate?.message;
   const showCreateAnyway = duplicateMessage !== undefined;
   const submit = (force: boolean) => {
-    if (held || !hasRequiredFields) return;
+    if (held || refusal !== null) return;
     submitGuard.guard(() => {
       setForcedDuplicateMessage(force ? duplicate?.message : undefined);
       mutation.mutate({
@@ -126,6 +127,7 @@ export function CreateIssueDialog({
   };
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // Implicit submits must pass the same checks as a button press.
     submit(false);
   };
 
@@ -223,6 +225,13 @@ export function CreateIssueDialog({
               retrying={mutation.isPending}
             />
           ) : null}
+          {/* The reason Create and Create anyway refuse, on screen beside the draft it was
+              refused over, and the description both buttons carry. */}
+          {refusal === null ? null : (
+            <p className={`text-right text-xs ${textMutedOnSurface}`} id={refusalId}>
+              {refusal}
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2">
             <button
               className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
@@ -232,22 +241,25 @@ export function CreateIssueDialog({
               Cancel
             </button>
             {showCreateAnyway ? (
-              <button
-                className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} refused:cursor-not-allowed refused:opacity-50`}
-                {...heldOrDisabled(held, !hasRequiredFields)}
-                onClick={() => submit(true)}
-                type="button"
+              <RefusableButton
+                busy={held ? "Creating…" : undefined}
+                look="secondary"
+                onPress={() => submit(true)}
+                refusal={refusal}
+                refusalShownBy={refusalId}
               >
-                {held ? "Creating…" : "Create anyway"}
-              </button>
+                Create anyway
+              </RefusableButton>
             ) : null}
-            <button
-              className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              {...heldOrDisabled(held, !hasRequiredFields)}
+            <RefusableButton
+              busy={held ? "Creating…" : undefined}
+              className="min-h-11"
+              refusal={refusal}
+              refusalShownBy={refusalId}
               type="submit"
             >
-              {held ? "Creating…" : "Create"}
-            </button>
+              Create
+            </RefusableButton>
           </div>
         </form>
       </div>

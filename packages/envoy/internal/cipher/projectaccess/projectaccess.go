@@ -31,7 +31,7 @@
 // gave, for at most KeptAnswerTTL (one hour) after Dispatch gave it: a person last kept as a full
 // member within the hour is served as one, and every other person, one kept restricted, one of
 // whom no kind is kept, one whose kept kind cannot be read, and one whose kept kind is older than
-// the hour (counted stale), is refused as before; and the hold gate answers from the hold Dispatch
+// the hour (counted stale), is refused; and the hold gate answers from the hold Dispatch
 // last gave (KeptHold). A demotion that Dispatch answers, during an outage or before it, is written
 // and refuses from then on; one it never answered takes effect when it answers again, or once the
 // hour has passed. An answer Dispatch gives always wins. It keeps each answer of the project route
@@ -40,8 +40,7 @@
 // KeptAnswerTTL after it was asked: a project last answered private and visible to the person shows
 // it to them, and so does one last answered public until an answer that it is private is kept for
 // anyone; a key last answered no project is no project again until an answer that it exists is
-// kept for anyone; and every other read, a kept answer older than the hour among them, is refused
-// as before.
+// kept for anyone; and every other read, a kept answer older than the hour among them, is refused.
 package projectaccess
 
 import (
@@ -88,7 +87,8 @@ const KeptAnswerTTL = time.Hour
 // CallTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
 // own could outlast the call it is made for, and the route would answer nobody rather than the
 // rows it lists without the read, the refusal, or the revoke that goes ahead. A caller bounds its
-// read with it (context.WithTimeout), and takes a read it cut short as one Dispatch did not answer.
+// read with a timeout of this length on its clock (context.WithTimeout on the wall clock), and
+// takes a read it cut short as one Dispatch did not answer.
 const RelayedReadBound = 2 * time.Second
 
 // ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of
@@ -174,8 +174,8 @@ var (
 	// is never kept, and each caller fails as it does when Dispatch cannot be asked.
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	// ErrUnchecked is ListAllowed's answer for an empty list whose person's member kind Dispatch
-	// could not be asked for: the list is allowed, as it is today, but unchecked, so the caller
-	// that goes on to mint or enroll logs that it did so. It wraps the failure it stands for.
+	// could not be asked for: the list is allowed, but unchecked, so the caller that goes on to
+	// mint or enroll logs that it did so. It wraps the failure it stands for.
 	ErrUnchecked = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
 	// ErrNoHeldField is Person's answer for a person whose answer from Dispatch has no held
 	// field: a Dispatch older than the hold of refused people. It is a failure to ask and never
@@ -384,11 +384,11 @@ type Answer struct {
 	// whether it is public.
 	Visible bool `json:"visible"`
 	// SlackChannels is every Slack channel id the project's owner named, sorted, and empty for a
-	// project that names none (dispatch://INFRA-3862's #t-a-31). SlackChannelsPresent says
-	// whether the answer carried the key at all: a Dispatch from before that task carries none,
-	// and the broker fails closed on it rather than reading it as "no limit" (requests'
-	// AirlockSecret.Limited), so the two deploy in either order safely. Decoded through a
-	// pointer, which is the one way a missing key and an empty list read differently.
+	// project that names none. SlackChannelsPresent says whether the answer carried the key at all:
+	// the broker fails closed on the answer of a Dispatch that does not send the key rather than
+	// reading it as "no limit" (requests' AirlockSecret.Limited), so the two deploy in either order
+	// safely. Decoded through a pointer, which is the one way a missing key and an empty list read
+	// differently.
 	SlackChannels []string `json:"-"`
 	// SlackChannelsPresent is whether the answer carried slack_channels.
 	SlackChannelsPresent bool `json:"-"`
@@ -547,10 +547,10 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		query.Set("person", key.person)
 	}
 	asked := c.now()
-	// The answer's own fields, and slack_channels beside them through a pointer, in one decode: a
-	// Dispatch from before dispatch://INFRA-3862's #t-a-31 carries no such key, and "no key" must
-	// read differently from "an empty list", which a []string alone could not say. Answer's own
-	// SlackChannels is json:"-", so the key reaches this field and no other.
+	// The answer's own fields, and slack_channels beside them through a pointer, in one decode:
+	// "no key", the answer of a Dispatch that does not send the key, must read differently from
+	// "an empty list", which a []string alone could not say. Answer's own SlackChannels is
+	// json:"-", so the key reaches this field and no other.
 	var wire struct {
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
@@ -801,7 +801,7 @@ func (c *Client) clock() time.Time { return c.now() }
 // (exchange.Set.Machine). A non-empty list must pass Visible. An empty list is refused with
 // ErrListRequired when MemberKind answers MemberRestricted, and with ErrUnknownMemberKind when it
 // answers a kind that is none of the three (restrictedKind); MemberFull and MemberNone answer nil,
-// so an entry whose person Dispatch has never seen mints as before. A MemberKind failure that is
+// so an entry whose person Dispatch has never seen mints. A MemberKind failure that is
 // dispatchread.ErrBrokerRefused or ErrUnknownMemberKind is returned as it is, and no caller mints
 // through either. Any other MemberKind failure answers an error that is ErrUnchecked and wraps it:
 // the entry's empty list is allowed while Dispatch cannot be reached, and the caller that goes on

@@ -17,14 +17,32 @@ import {
 } from "react";
 
 import { heldField } from "../../components/held-press";
+import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { textPrimaryOnSurface } from "../../theme/classes";
-import { inputClasses, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  focusBorder,
+  pageHairBorder,
+  pagePaperBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  inputClasses,
+  pageInkText,
+  pageMutedText,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+
+/** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
+const ON_PAGE = {
+  field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
+  label: pageMutedText,
+  mentions: `${pageHairBorder} ${pageInkText}`,
+} as const;
 
 /** The parties a pick can name - the sessions the registry lists and the roles they hold - are
  *  `features/refs/party-options.ts`, not this file: the picker builds its agent and role rows
@@ -61,12 +79,10 @@ export interface MentionFieldHandle {
 }
 
 /**
- * The body field of a draft and the reference picker in it: one textarea, the mentions accepted
- * in it, and the rows that `[[`, `@` and `#` open (`useRefPicker`). The host holds the draft -
- * the text and the accepted mentions reach it through `onChange`, and come back as props -
- * because the host is what sends it; the field holds only where the caret is and what the
- * picker is showing. Every box a person writes prose in mounts it, so each one has the same
- * picker with the same rules (`DISPATCH_WRITING_BOXES`).
+ * One textarea and the reference picker that `[[`, `@` and `#` open (`useRefPicker`).
+ * The host owns the draft text and sends it. A pick writes a reference into that text,
+ * which the field returns through `onChange`. The field holds only the caret and the picker.
+ * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`).
  *
  * While the picker is open it owns the arrow keys, Enter, Tab and Escape, on a listener of the
  * field's own, and none of them reaches anything around the field: the Inbox binds the arrows
@@ -196,6 +212,10 @@ export function MentionField({
    *  in it is told (`delivers`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
+  const tooltips = useTooltips();
+  const fieldLook =
+    fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
+  const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
   const element = useRef<HTMLTextAreaElement | null>(null);
   /** Where the caret is, which is what the picker reads the open door from. It follows the
    *  box's own selection rather than the end of the text: a trigger typed in the middle of a
@@ -349,7 +369,7 @@ export function MentionField({
       <label
         className={
           labelClassName ??
-          (look === undefined ? `block text-sm font-medium ${textSecondaryOnSurface}` : "contents")
+          (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents")
         }
       >
         {labelHidden ? null : label}
@@ -365,7 +385,7 @@ export function MentionField({
           aria-label={label}
           className={
             look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldClassName ?? `${inputClasses(true)} ${textPrimaryOnSurface}`} ${className ?? ""}`
+              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
           maxLength={maxLength}
@@ -410,11 +430,16 @@ export function MentionField({
         <ul
           aria-label={targets?.label ?? "Mention targets"}
           className={
-            look === undefined ? `flex flex-wrap gap-2 text-xs ${textPrimaryOnSurface}` : "sr-only"
+            look === undefined
+              ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
+              : "sr-only"
           }
         >
           {parties.map((target) => (
-            <li className="rounded-full border px-2 py-1" key={target}>
+            <li
+              className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
+              key={target}
+            >
               {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}
             </li>
           ))}
