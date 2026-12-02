@@ -177,7 +177,7 @@ func TestAnOlderCallerReadsTheEndHoldWordsAsUnclassified(t *testing.T) {
 // `packages/contracts/src/legion-api.test.ts` parses the body with a frozen copy of the hold
 // reasons and the held list that reader knows, which is the reader the strip is written for. The
 // mark's `daemon` names this daemon's own contract, which an entry moves, so it is taken out
-// before the golden is compared or written and held to that number here, as TestStateGolden takes
+// before the golden is compared or written and held to that number here, as TestStateNarrowedRepositoriesGolden takes
 // out its marks; the daemon API contract check refuses a golden that holds it.
 func TestStateBeforeTheFixHoldsGolden(t *testing.T) {
 	fix := entryNumber(FixBesideReviewContract)
