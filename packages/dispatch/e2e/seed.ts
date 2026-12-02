@@ -269,15 +269,33 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // timers. So before the delete, the reset takes ACCESS EXCLUSIVE on every table it empties: each
 // ordinary table of the `public` schema that `keptTables` does not name, which the block reads
 // from pg_class at the moment it runs, less the one that keeps a retired build's values
-// (`retiredBuildsTable`), and the store's two (`storeDeletes`), which it empties in part. It
-// never waits while it holds one of those locks. Each try takes them all with NOWAIT;
-// when one is held, the try lets go of every lock it took and names that table's holders, and the
-// next try first waits for that one table while it holds none, so the wait cannot close a cycle.
-// Once it holds them all, nothing else touches those tables until the block commits; the reset's
-// other locks are on the tables' own sequences, which only an insert into one of those tables
-// advances. The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is
-// never let go ends the row at the row's own deadline, and the line naming its holders is the
-// reset's last.
+// (`retiredBuildsTable`), and the store's two (`storeDeletes`), which it empties in part. Each
+// try takes them all with NOWAIT; when one is held, the try lets go of every lock it took and names
+// that table's holders, and the next try first waits for that one table while it holds none, so
+// that wait cannot close a cycle. Once it holds them all, nothing else touches those tables until
+// the block commits. Its other locks are on the tables' own sequences, which only an insert into
+// one of those tables advances, and those of the restore at its end (`restoreRetiredBuildsBlock`):
+// the row locks of its update of `dashboard_builds`, and the lock of its drop of
+// `retiredBuildsTable`. These are the two waits the block can make while it holds the tables. No
+// cycle runs through them, because no transaction waits for one of the tables while it holds one
+// of those locks. These are the writers of `dashboard_builds` rows:
+//   - the dashboard's `Publish` and `Prune` (`dashboard/dashboard.go`);
+//   - the statement trigger `server_processes_last_live` (migration 20261130115613), in each delete
+//     of `server_processes`, which is a statement of its own (`processes/processes.go`, `Deregister`
+//     and `prune`);
+//   - this harness: `retireTheServedBuild`, `restoreRetiredBuilds` and the `finally` of
+//     `e2e/reset-retired-build.e2e.ts`.
+// Each of them writes only kept tables and `retiredBuildsTable`, except a publish whose row reads
+// `owner_lock_protocol` 0, an earlier build's. Its BEFORE INSERT trigger `owner_lock_legacy_arrival`
+// (migration 20261115200014) takes the owner lock gate, a transaction advisory lock that the block
+// never takes, and writes `owner_lock_legacy_mark`, which is one of the tables. The trigger runs
+// before the insert takes its row lock, and after it the publish writes only the dashboard's kept
+// tables. So while the block holds the tables, such a publish waits before it holds a row lock. A
+// publish that holds a row lock already holds that table, and the block waits for it while it
+// holds none. Only this harness touches `retiredBuildsTable`, and the block first ends every other
+// backend of the harness (below). The lock loop's wait has no bound of its own (`lock_timeout` 0
+// for the block): a table that is never let go ends the row at the row's own deadline, and the line
+// naming its holders is the reset's last.
 //
 // A reset its row gave up on is still running (dispatch://INFRA-3149, run 46190736647). At the
 // row's deadline Playwright ends the worker, psql goes with it (the exit handler in e2e/psql.ts),
