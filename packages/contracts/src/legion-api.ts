@@ -333,9 +333,10 @@ const legionClaimView = z.object({
   updateState: z.enum(["none", "open", "asked", "answered"]).optional(),
   /** How many turns of this claim ended in a provider error in a row, absent for a claim whose
    * last turn ended with none. It bounds nothing — a limit here would fail every claim of a
-   * project at once in a provider outage. At a run of six the daemon sends the `provider-errors`
-   * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
-   * whom), so this key is the only surface that shows the count before or after that notice. */
+   * project at once in a provider outage. The daemon sends the `provider-errors` notice once at
+   * six, unless that turn's error fails the claim. See `providerErrorRunReached` in
+   * `packages/daemon/internal/daemon/workflow.go` for who receives it. Only this key shows the
+   * count before or after the notice. */
   providerErrorRun: z.number().int().positive().optional(),
   pendingTask: legionPendingTaskView.optional(),
   /** When the claim's agent last began a turn and last ended one, each absent until that happens

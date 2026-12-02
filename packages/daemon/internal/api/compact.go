@@ -166,8 +166,6 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // controller's compact (claimCompact) both run: the claim's Oh My Pi session is compacted, and
 // then the task the claim owes is sent to it again.
 //
-// A compaction that ran restarts the claim's run of provider errors (supervise's compactEnded).
-// A refused compaction leaves the run unchanged.
 // For the controller's response to a notice, see
 // skills/legion-controller/references/provider-errors.md.
 //
@@ -239,6 +237,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // A compaction that ran puts the claim's run of provider-error turns back to zero, and the
 // ladder's wait goes with it, so the owed task goes now rather than at the end of a wait
 // counted against the transcript the compaction shortened (supervise's compactEnded).
+// A refused compaction leaves the run unchanged.
 //
 // A handoff Oh My Pi refused, or answered with no document, is no refusal of this route: the
 // answer says so, the claim is back, and whatever task it owes has gone again (CompactResponse).

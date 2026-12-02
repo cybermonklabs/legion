@@ -105,25 +105,19 @@ import type {
  * `drainSends: false`, awaits every send it tracks, those started while it waits included
  * (`runner.sends.drain()` inside `initializeExtensions` in `runtime-init.ts` at the pinned tag;
  * `send-queue.ts` `drain`), before it returns. An idle card sent with `triggerTurn` is a send that
- * lasts as long as the run it starts. On 18.12.2, the pin this phase was written against (#2278),
- * RPC mode drained and read no input until `initializeExtensions` had returned, so a card that
- * reached pi-envoy in that window, as it opens its agent subject in `session_start`, ran a
- * whole turn inside the drain, and the host answered no RPC command (`get_state`, `prompt`)
- * until it ended. 18.16.0 passed `drainSends: false`, and held every RPC frame but an extension
- * dialog's answer and `set_ask_dialog` until its startup
- * was over. The pinned build (18.18.6-sami.20261201-172458, `rpc-mode.ts` `runRpcMode`) passes
- * `drainSends: false` too and reads input while its startup runs: it answers `get_state` and every
- * other command that starts no turn at once, and holds one that starts a turn or changes the
- * session (`waitsForStartup`, `STARTUP_HELD_TYPES`: `prompt`, `steer`, `follow_up`,
+ * lasts as long as the run it starts. The pinned build (18.18.6-sami.20261201-172458, `rpc-mode.ts`
+ * `runRpcMode`) passes `drainSends: false` and reads input while its startup runs: it answers
+ * `get_state` and every other command that starts no turn at once, and holds one that starts a turn
+ * or changes the session (`waitsForStartup`, `STARTUP_HELD_TYPES`: `prompt`, `steer`, `follow_up`,
  * `abort_and_prompt`, the session changes, `compact`, `handoff`, the live types, and every `goal`
  * op but `get`) until `initializeExtensions` has returned, after `session_start` and startup
  * discovery, and its goal controller has reconciled (`startupSettled`). The host gives extensions
  * no event once the drain is over. Without the start-turn mark (below) the phase needs `ctx.mode`
- * "rpc", the mode that on 18.12.2 read nothing until the drain returned. ACP initialises
- * extensions with "rpc" too (`AcpAgent.#configureExtensions` in `acp-agent.ts` at the pinned
- * tag), so the phase holds there as well. ACP's bridge can defer an agent-initiated turn to
- * hidden next-turn context (`#dispatchCustomMessage` in `agent-session.ts` for a `nextTurn` wake,
- * and for an idle aside). Print and JSON mode prompt right after their own awaits that follow it
+ * "rpc". ACP initialises extensions with "rpc" too (`AcpAgent.#configureExtensions` in
+ * `acp-agent.ts` at the pinned tag), so the phase holds there as well.
+ * ACP's bridge can defer an agent-initiated turn to hidden next-turn context
+ * (`#dispatchCustomMessage` in `agent-session.ts` for a `nextTurn` wake, and for an idle aside).
+ * Print and JSON mode prompt right after their own awaits that follow it
  * (`runPrintMode` in `print-mode.ts`, MCP readiness and tool refresh; `session.prompt`), and
  * that prompt can throw `AgentBusyError` (`#prompt` and `#dispatchPrompt` in `agent-session.ts`)
  * if a wake claims the turn first.

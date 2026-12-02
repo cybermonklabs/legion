@@ -2405,7 +2405,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // rung's text, and runs that turn's pre-prompt compaction before its first request
     // (`#promptWithMessage` in `session/agent-session.ts` at the pinned tag). The summary of that
     // compaction would carry the refused turn to OpenAI again, so the hold stands until the turn's
-    // first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
+    // first request.
     test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {
       process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
       const worker = await bootStalling({});
