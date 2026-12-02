@@ -129,8 +129,8 @@ type MessageEvent struct {
 
 // Message is the part of a transcript message (AgentMessage) the engine reads: its role and
 // content; for an assistant message the API, provider and model that wrote it, what it used and
-// why it stopped; for a tool result the call it answers, whether it is an error, and whether Oh My
-// Pi wrote it itself for a call it never ran (Details).
+// why it stopped; for a tool result the call it answers, whether it is an error, and whether it is
+// Oh My Pi's own refusal of the call's arguments (Details).
 type Message struct {
 	Role         string          `json:"role"`
 	Content      json.RawMessage `json:"content"`

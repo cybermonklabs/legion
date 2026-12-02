@@ -166,8 +166,8 @@ func (er *earlierReader) result() earlier {
 	return er.found
 }
 
-// argsArray is args as a JSON array of strings, with no character escaped for HTML: a body's Legion
-// footer or mark reads `<!-- legion:`, as the tools added it, not `\u003c!-- legion:`.
+// argsArray is args as a JSON array of strings, with no character escaped for HTML: the `<` of a
+// body's Legion footer or mark stays `<`, as the tools wrote it, and is not escaped to `\u003c`.
 func argsArray(args []string) string {
 	var b strings.Builder
 	encoder := json.NewEncoder(&b)
