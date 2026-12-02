@@ -112,7 +112,7 @@ type sampler struct {
 	restarting string
 	// clock is what the sampler's cadence runs on: the loop's ticks, sampleInterval apart, and the
 	// time each sample stamps, and readHeaps' slots, heapReadEvery apart, and the time each heap
-	// read stamps as it ends. Nil, in every sampler but a test's, is clock.Real(); a test hands a
+	// read stamps as it ends. Nil, unless a test sets it, is clock.Real(); a test hands a
 	// clocktest.Fake and moves it through production's intervals, each tick once the loop has
 	// armed it. The reads' own request bounds (shortClient, heapReadTimeout) stay on the wall
 	// clock: they bound real requests.
