@@ -139,6 +139,21 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.TaskPlace{}, false
 }
 
+// rowRead is the task and the place of w a role's row is read at (record.PhaseRowAt): w's task and
+// place, or, for a stored task at no act whose issue stands in standsIn, the place of standsIn on
+// its line (PlaceOf). A walk with no plan rows reads no task, so each role reads its one row
+// (record.PhaseRowOf).
+func (w Walk) rowRead(standsIn phase.Phase) (string, record.TaskPlace) {
+	if !w.Stored {
+		return "", record.TaskPlace{}
+	}
+	if w.Place.Kind == "" {
+		at, _ := w.PlaceOf(standsIn)
+		return w.Task, at
+	}
+	return w.Task, w.Place
+}
+
 // steps is the part of the line each step runs: all of it but the retro and the merge
 // (record.LineSteps).
 func (w Walk) steps() []phase.Phase {

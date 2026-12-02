@@ -13,8 +13,8 @@ import (
 )
 
 // phaseRowsRecords is records whose Phases answers rows for every issue, so a reader of an
-// issue's phases rows can be handed several rows of one role, which the phases table, keyed by
-// issue and role, does not hold. Every other read is the embedded store's.
+// issue's phases rows can be handed several rows of one role in any order. Every other read is
+// the embedded store's.
 type phaseRowsRecords struct {
 	record.Store
 	rows []record.PhaseRow

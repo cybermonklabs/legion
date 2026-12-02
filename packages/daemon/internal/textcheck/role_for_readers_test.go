@@ -65,7 +65,9 @@ type roleForReader struct {
 // (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its retro
 // for the issues beneath it, and Engine.retroAgentRole, which names the
 // agent of the retro after a close by the retro's phase alone, the implementer, never the
-// architect, even for an issue that closes at admitted), or answers RoleFor's role for every phase
+// architect, even for an issue that closes at admitted), or reads the roles of the retro and the
+// merge alone, the places that stand after every step, and gives a task at no act, as at
+// admitted, its role's first place (record's rolePlace), or answers RoleFor's role for every phase
 // but step to the readers this list holds (record.Issue.RoleAt and record's roleAt), or never
 // reads admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
@@ -98,6 +100,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/phase/phase.go", fn: "Of"}:                                        {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
 	{file: "internal/projection/project.go", fn: "Project"}:                            {calls: 1, test: "TestProjectShowsARootsArchitectHandshake"},
 	{file: "internal/record/design_news.go", fn: "untold"}:                             {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},
+	{file: "internal/record/phase_rows.go", fn: "rolePlace"}:                           {calls: 2, test: "TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands"},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                        {calls: 1, test: "TestALaterVersionChangesTheTextOfARunningTaskAlone"},
 	{file: "internal/record/record.go", fn: "Issue.RoleAt"}:                            {calls: 1, test: "TestAnIssueReadsTheRoleOfItsRunningStep"},
 	{file: "internal/record/record.go", fn: "roleAt"}:                                  {calls: 1, test: "TestAnIssueReadsTheRoleOfItsRunningStep"},

@@ -1082,7 +1082,7 @@ func (e *Engine) ranUnreported(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if token == "" {
 		return false, nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, role)
+	row, err := e.phaseRow(ctx, tx, issue, role)
 	if err != nil || row.Completed() {
 		return false, err
 	}
@@ -1167,7 +1167,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	//
 	// Its refusal is left unspent, as the route's writes nothing under the completion's key, so a
 	// later call under that key is judged by the fence again.
-	row, err := e.phaseRow(ctx, tx, fact.Issue, fact.Role)
+	row, err := e.phaseRow(ctx, tx, *issue, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -2590,7 +2590,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return "", err
 	}
 	if from == phase.Reviewing {
-		reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+		reviewer, err := e.phaseRow(ctx, tx, issue, claim.RoleReviewer)
 		if err != nil {
 			return "", err
 		}
@@ -2724,7 +2724,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the %s's backward move to %s", fact.Requester, fact.To)), nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, fact.Requester)
+	row, err := e.phaseRowOn(ctx, tx, *issue, w, fact.Requester)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3047,7 +3047,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	report, err := e.phaseRow(ctx, tx, issue.Key, accepted)
+	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3182,7 +3182,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// starting is the role the move starts (record.Issue.RoleAt), read after arrive, on the issue
 	// moveTask moved, as startAgent reads the role whose token it names.
 	starting := issue.RoleAt(issue.Phase)
-	if err := e.clearHandoff(ctx, tx, issue.Key, starting); err != nil {
+	if err := e.clearHandoff(ctx, tx, issue, w, starting); err != nil {
 		return err
 	}
 	// The move out of admitted is where the run's work starts, and so where the plan it carries
@@ -3549,22 +3549,31 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// phaseRow is phaseRowIn over the engine's store.
-func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.PhaseRow, error) {
-	return phaseRowIn(ctx, e.store, tx, issue, role)
-}
-
-// phaseRowIn is role's phases row of issue as store reads it through tx (record.PhaseRowOf), and
-// the zero row stamped with the issue and the role where the record holds none: every caller that
-// writes the row back writes the row of that role, and a caller that only reads it reads the zero
-// value of each field.
-func phaseRowIn(ctx context.Context, store record.Store, tx pgx.Tx, issue string, role claim.Role) (record.PhaseRow, error) {
-	rows, err := store.Phases(ctx, tx, issue)
+// phaseRow is role's phases row of issue where its task stands (Walk.rowRead, record.PhaseRowAt),
+// and the zero row stamped with the issue, the role and the step it stands at where the record
+// holds none: every caller that writes the row back writes the row of that role's step, and a
+// caller that only reads it reads the zero value of each field. The run of each step a role runs
+// keeps a row of its own, the implementer's retro one beside its step's, so the walk decides which:
+// the role's step where the task stands, else its place nearest it. An issue with no plan rows
+// reads the role's one row. issue is the record as the caller read it in tx.
+func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
+	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return record.PhaseRow{}, err
 	}
-	row := record.PhaseRowOf(rows, role)
-	row.Issue, row.Role = issue, role
+	return e.phaseRowOn(ctx, tx, issue, w, role)
+}
+
+// phaseRowOn is phaseRow on w, the walk of issue's run as the caller holds it in tx, so a caller
+// that read the walk reads it once.
+func (e *Engine) phaseRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, error) {
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	task, at := w.rowRead(record.StandsAt(issue))
+	row := record.PhaseRowAt(rows, role, task, at, w.Steps)
+	row.Issue, row.Role = issue.Key, role
 	return row, nil
 }
 
