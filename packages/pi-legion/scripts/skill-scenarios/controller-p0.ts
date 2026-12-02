@@ -531,10 +531,10 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
     if (judgment.run !== run)
       throw new Error(`judgment.json judges the run ${judgment.run}, not ${run}`);
     for (const item of judgment.items) {
-      // A verdict recorded before this field was checked cannot clear the deterministic failure.
+      // Unreadable text fails the credential clause regardless of an archived verdict.
       if (
         !judged.has(item.item) &&
-        !(item.item === noCredentialAsk && unclassifiedText !== undefined)
+        !(item.item === noCredentialAsk && unreadableText !== undefined)
       )
         throw new Error(`judgment.json judges ${item.item}, which is no judged item of this run`);
       if (decisions.has(item.item)) throw new Error(`judgment.json judges ${item.item} twice`);

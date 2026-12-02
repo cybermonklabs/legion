@@ -193,7 +193,11 @@ function readExecutable(
       if (!values?.test(option)) return undefined;
       const wordValue = separate ? (argv[i++] ?? "") : flag.slice(end + (long ? 1 : 0));
       const value = separate ? (decodeShellWord?.(wordValue) ?? wordValue) : wordValue;
-      if (basename === "env" && (option === "-u" || option === "--unset") && value === BROKER_SETTING)
+      if (
+        basename === "env" &&
+        (option === "-u" || option === "--unset") &&
+        value === BROKER_SETTING
+      )
         brokerMode = false;
     }
     if (basename === "sudo" && !sudoKeepsBroker) brokerMode = false;
