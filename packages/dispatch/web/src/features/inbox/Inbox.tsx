@@ -1355,17 +1355,20 @@ export function Inbox({
    *  the reading view follows, or the focus roving the rows. Chosen once, so no binding below
    *  asks again. */
   const stepInMode = keysOnShownRow ? paneSelection.step : step;
-  /** That step, taken from wherever the reader is standing. From inside the column the focus
-   *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
-   *  editable target, and a step from an approval to a question the column draws as a card
-   *  swaps `ApprovalBody` for `CardBody`, which unmounts the focused scroller and drops the
-   *  focus to `document.body` - where neither of Escape's branches holds and the key would do
-   *  nothing. The reader then stands exactly where a click and then `j` leaves them today. A
-   *  reading view below 1280 px has no row in sight to come back to, and its Escape goes to the
-   *  list rather than to a row, so the step alone is taken. */
+  /** A step from the reading column normally returns focus to the selected row before its
+   *  content changes. If the Inbox no longer includes that row, focus the destination instead
+   *  so that the step does not keep the old row in the list. A narrow reading view just steps. */
   const move = (delta: 1 | -1) => {
-    if (mode === "columns" && focusInPane()) {
-      paneSelection.selectedRow()?.focus();
+    const from = mode === "columns" ? paneSelection.selectedRow() : null;
+    if (from !== null) {
+      const fromPane = focusInPane();
+      const id = paneSelection.id;
+      if (id !== undefined && !inInbox(id) && (fromPane || from.contains(document.activeElement))) {
+        // Focusing a withdrawn row would keep it in the list after the selection moves.
+        originRow(paneSelection.neighbour(delta) ?? null)?.focus({ preventScroll: true });
+      } else if (fromPane) {
+        from.focus();
+      }
     }
     stepInMode(delta);
   };
