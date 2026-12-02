@@ -7,10 +7,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// A run whose first step starts before the mark is turned on takes no flag on its task
-// (record.PlanTask.FixesCI): takeFirstPlan writes the default rows with no mark, so the run's
-// testing step and its task's end behave as main's do. The change that turns the mark on holds
-// the opposite for a run that starts once it is on.
+// A run's first step marks no task as one that takes a fix (record.PlanTask.FixesCI):
+// takeFirstPlan writes the default rows with no mark, so the run's testing step and its task's end
+// read every check, the ones a CI job runs among them.
 func TestARunThatStartsBeforeTheMarkIsOnTakesNoFlag(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

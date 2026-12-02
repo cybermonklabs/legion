@@ -42,10 +42,10 @@ func (e *Engine) dropFixWay(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		runs.deleteAfterOldRuns[runAt{issue: issue.Key, generation: issue.Generation, place: record.StepPlace{Task: w.Task}}] = issue
 	}
 	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-	if err != nil || fix == nil || fix.Way != 0 {
+	if err != nil || fix == nil || fixWay(fix.Way) != wayPending {
 		return err
 	}
-	fix.Way = wayNone
+	fix.Way = int(wayNone)
 	if fix.State == record.FixEnded {
 		if err := e.store.UpdateFix(ctx, tx, *fix); err != nil {
 			return err

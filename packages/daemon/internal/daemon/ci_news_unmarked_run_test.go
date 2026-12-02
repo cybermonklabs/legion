@@ -12,9 +12,8 @@ import (
 )
 
 // The issue and the head of the unmarked run's settlement below: runnerIn's own issue, the number
-// of its pull request and the commit the settlement is of. They are written here rather than
-// taken from the executor's own tests, because each of those holds a whole daemon and takes its
-// outbox from the boot (overrides.outbox), while this one drives the outbox runner alone.
+// of its pull request and the commit the settlement is of. The test drives the outbox runner
+// alone, on runnerIn's store.
 const (
 	unmarkedIssue = "LEGION-208"
 	unmarkedRepo  = "acme/widgets"
@@ -28,8 +27,8 @@ const (
 // report of the runs it observed (tellChecks, internal/workflow/review.go) rather than as a
 // settlement message. It names no reader, so it is a role message in all but kind. tellChecks
 // reads the run's mark (record.Store.RunFixesCI) and hands a run that takes a fix to reportRuns,
-// so this row is the one a run that takes none queues: a run started before this release, since
-// the first plan of a run started in this one is marked (takeFirstPlan).
+// so this row is the one a run that takes none queues: a run whose tasks no write of the mark
+// reached (record.Store.MarkRunFixesCI).
 func unmarkedSettlementNews(t *testing.T) record.CINews {
 	t.Helper()
 	return record.CINews{
