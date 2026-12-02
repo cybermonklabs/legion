@@ -713,7 +713,7 @@ Dispatch logs whether the step is enabled at startup.
 
 The step considers open pull requests that Dispatch attributes to an issue and whose head branch is in the same repository as the base.
 It closes a pull request of a `done` issue, or an issue in `backlog` for at least an hour, unless the issue has an unfinished Legion phase.
-A backlog entry with no event that records the status change counts as older than an hour.
+If no event records the move to `backlog`, the hour starts at the issue's last update (`issues.updated_at`).
 The status of a parent issue does not make a pull request eligible.
 For other statuses, the issue must advance a live priority, its own or inherited, and the pull request's GitHub update time must be more than seven days old.
 An active Legion phase or an admission entry of the issue or its nearest ancestor labelled `legion` keeps the pull request open, as does a live or unresponsive session's claim on the issue.
@@ -734,6 +734,7 @@ The close step uses that token for its ordinary reads and mints a separate token
 The close token covers one repository and grants `pull_requests: write` alone, apart from GitHub's implicit `metadata: read`.
 It stays out of the read-token cache and is reused only for that repository within the pass.
 A missing write grant is logged once per affected installation per pass and skips the writes without failing the pass.
+If GitHub cannot return a pull request and confirms the App is not installed on its repository, the step skips that repository for the rest of the pass.
 A GitHub rate limit stops the close step; other GitHub refusals are logged for the affected pull request.
 
 ## Merge window

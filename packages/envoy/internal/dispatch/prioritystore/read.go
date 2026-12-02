@@ -45,15 +45,15 @@ func AdvancesTupleRead(columns, narrow string) string {
 }
 
 // AdvancesLiveJoin joins the priority a relation names (cu.to_id) to the priority live now.
-var AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
+const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
 			and live.state = '` + StateLive + `'`
 
 // AdvancesChainOf is advances_chain read from chain, a refs.IssueChainTerm the statement
 // defines before it that climbs every link, rather than walked: each of its rows, with the
-// issue's key as issue_key, which are the rows issueAdvancesWalk makes for every subject and
+// issue's key as issue_key, which are the rows api.issueAdvancesWalk makes for every subject and
 // parent an issue carries. The walk also keeps a key no issue carries, since it reads no row for
 // a subject and none for a parent before it steps to it, and chain, which reads both, does not:
-// the listing's subjects are its rows' keys, but for the null key `listed` names beside an empty
+// the listing's subjects are its rows' keys, but for the null key `api.listed` names beside an empty
 // filtered set, which no row joins, and the issues table's foreign key on parent_key refuses a
 // parent no issue carries. The term is not materialized: the two terms that read it each scan
 // chain, so its rows are not copied into a store of their own first.
@@ -64,7 +64,7 @@ var AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `
 // is a comparison of bytes: production's 5,715 rows of a priority's whole list sorted in about
 // 27 ms. The groups are the same, since en_US is deterministic and so holds two keys equal exactly
 // when their bytes are; the listing joins the answer back to its rows in the same collation
-// (issueListAdvancesJoin), which Postgres would also take without the clause, since of two
+// (api.issueListAdvancesJoin), which Postgres would also take without the clause, since of two
 // implicit collations it takes the one that is not the database's default.
 func AdvancesChainOf(chain string) string {
 	return `advances_chain as not materialized (
@@ -73,10 +73,10 @@ func AdvancesChainOf(chain string) string {
 	)`
 }
 
-// AdvancesTermsJoining writes issueAdvancesTerms over chain, the term advances_chain
-// (issueAdvancesWalk, or AdvancesChainOf a walk the statement shares), with live, the join
+// AdvancesTermsJoining writes api.issueAdvancesTerms over chain, the term advances_chain
+// (api.issueAdvancesWalk, or AdvancesChainOf a walk the statement shares), with live, the join
 // of the priority that a relation names (cu.to_id) to a live priority, aliased live
-// (AdvancesLiveJoin, issueAdvancesLiveAtCut).
+// (AdvancesLiveJoin, api.issueAdvancesLiveAtCut).
 func AdvancesTermsJoining(chain, live string) string {
 	return chain + `, advances_current as (
 		` + AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `

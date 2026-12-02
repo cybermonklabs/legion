@@ -251,6 +251,7 @@ type rulesPull struct {
 	number               int
 	key, headRepo, state string
 	updated              time.Time
+	missing              bool
 }
 
 func (p rulesPull) sha() string   { return fmt.Sprintf("%040x", p.number) }
@@ -272,6 +273,7 @@ type rulesGitHub struct {
 	comments          map[int][]githubapp.IssueComment
 	log               []rulesRequest
 	noWriteGrant      bool
+	noInstallation    bool
 	beforePullRead    func(int) error
 	commentRefusal    int // Refuse the next POST without storing a comment.
 	patchRefusal      int // Refuse the next PATCH without closing the pull request.
@@ -335,7 +337,13 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	repo := map[string]any{"id": 37, "full_name": testRepo}
 	switch r.Method + " " + r.URL.Path {
-	case "GET /repos/" + testRepo + "/installation", "GET /app/installations/7":
+	case "GET /repos/" + testRepo + "/installation":
+		if f.noInstallation {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fallthrough
+	case "GET /app/installations/7":
 		encodeFixture(f.t, w, map[string]any{"id": 7, "permissions": permissions})
 		return
 	case "GET /repos/" + testRepo:
@@ -363,6 +371,10 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	for n, pull := range f.pulls {
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + pullPath(n):
+			if f.noInstallation || pull.missing {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			if f.beforePullRead != nil {
 				if err := f.beforePullRead(n); err != nil {
 					f.t.Errorf("before reading pull %d: %v", n, err)

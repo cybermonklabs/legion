@@ -1866,8 +1866,8 @@ func (a *Attributor) attributePayload(ctx context.Context, pool *store.Pool, cli
 // is, stamped so the batch moves on and does not warn about the same row every pass. A canonical
 // name GitHub does not allow (refs.SplitGitHubRepo's refs.ErrNotGitHubRepo) is stamped the same
 // way, before any GitHub call, and comes back as that error, so the reconcile warns of the row on
-// the pass that stamps it and not on every pass; a rate limit comes back as the
-// *githubapp.RateLimitError, which stops the batch. The row is stamped even when the commit
+// the pass that stamps it and not on every pass; a rate limit remains available through
+// githubapp.AsRateLimit and stops the batch. The row is stamped even when the commit
 // messages could not be read, so it is not read again at every pass, and that write, being
 // incomplete, leaves any attribution the row already carries standing; the pull request's next
 // event reads the commit messages again where its attribution needs them.
@@ -1898,9 +1898,12 @@ type FreshHead struct {
 	HeadRepository string
 }
 
+// FromFork reports whether the head is outside the pull request's own repository, including a deleted fork.
+func (h FreshHead) FromFork() bool { return !headInOwnRepository(h.Repo, h.HeadRepository) }
+
 // FreshPullRequestHead reads and stores a pull request with the App's read token.
 // If it only stamps an existing row, it returns no head and false.
-// It returns rate limits as *githubapp.RateLimitError.
+// Callers can recognize rate limits with githubapp.AsRateLimit.
 func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
@@ -1910,9 +1913,6 @@ func (a *Attributor) FreshPullRequestHead(
 		return FreshHead{}, false, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
 	}
 	if err != nil {
-		if limited, ok := githubapp.AsRateLimit(err); ok {
-			return FreshHead{}, false, limited
-		}
 		return FreshHead{}, false, err
 	}
 	pulls := CommitPulls{Heads: []PullRequestHead{read.head}, storedUnder: repoFull}

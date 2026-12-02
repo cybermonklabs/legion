@@ -38,15 +38,19 @@ type attempt struct {
 }
 
 // recordAttempt gives each entry a stable marker before any GitHub write (R3, R4).
-func (c *Closer) recordAttempt(ctx context.Context, row *candidate) (bool, error) {
-	err := c.pool.QueryRow(ctx, `
+// It reports whether the attempt can continue and whether this call inserted the row.
+func (c *Closer) recordAttempt(ctx context.Context, row *candidate) (eligible, inserted bool, err error) {
+	err = c.pool.QueryRow(ctx, `
 		insert into pull_request_closes (repo, number, issue_key, rule, entry_event, idle_since, entered_at)
 		values ($1, $2, $3, $4, $5, $6, $7)
 		on conflict (repo, number, rule, entry_event, idle_since) do nothing
 		returning id, attempted_at`, row.repo, row.number, row.issue, row.rule, row.entryEvent, row.idleSince, row.enteredAt,
 	).Scan(&row.attempt.id, &row.attempt.attemptedAt)
+	if err == nil {
+		return true, true, nil
+	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return err == nil, err
+		return false, false, err
 	}
 	var issue string
 	var closedAt *time.Time
@@ -55,7 +59,7 @@ func (c *Closer) recordAttempt(ctx context.Context, row *candidate) (bool, error
 		from pull_request_closes where repo = $1 and number = $2 and rule = $3
 			and entry_event is not distinct from $4 and idle_since is not distinct from $5`, row.repo, row.number, row.rule, row.entryEvent, row.idleSince,
 	).Scan(&row.attempt.id, &issue, &row.enteredAt, &row.attempt.attemptedAt, &row.attempt.commentID, &row.attempt.commentedAt, &closedAt)
-	return err == nil && closedAt == nil && issue == row.issue, err
+	return err == nil && closedAt == nil && issue == row.issue, false, err
 }
 
 func (row candidate) marker() string {
@@ -95,7 +99,7 @@ func (c *Closer) closeComment(ctx context.Context, row candidate, token, owner, 
 			return comment, err
 		}
 	}
-	comment, err := c.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody(row.marker()))
+	comment, err := c.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody())
 	if err != nil {
 		return githubapp.IssueComment{}, err
 	}
@@ -125,19 +129,19 @@ func (row candidate) commentURL() string {
 }
 
 // commentBody explains the rule and the ways to keep or reattribute the pull request (R4).
-func (row candidate) commentBody(marker string) string {
+func (row candidate) commentBody() string {
 	since := row.enteredAt.UTC().Format(time.RFC3339)
 	keepByLink := "link this pull request to the issue that carries its work (`dispatch issue-update --issue <that issue> --external-links " + row.url + "`), and then reopen it."
 	if row.rule == ruleIdle {
 		return fmt.Sprintf("Dispatch closed this pull request: its issue dispatch://%s advances a priority, no Legion tree runs it, no running session claims it, and nobody changed this pull request for 7 days (last change %s). To keep it: reopen it, which counts as a change, so Dispatch waits 7 more days with no change before it closes it again; give %s to Legion or claim it from a running session; or %s\n\n%s",
-			row.issue, since, row.issue, keepByLink, marker)
+			row.issue, since, row.issue, keepByLink, row.marker())
 	}
 	state := row.rule
 	if row.rule == ruleBacklog {
 		state = "in backlog"
 	}
 	return fmt.Sprintf("Dispatch closed this pull request: its issue dispatch://%s has been %s since %s, and nobody works a %s issue. To keep it: move %s out of %s, or %s Dispatch does not close it again until %s enters done or backlog again.\n\n%s",
-		row.issue, state, since, row.rule, row.issue, row.rule, keepByLink, row.issue, marker)
+		row.issue, state, since, row.rule, row.issue, row.rule, keepByLink, row.issue, row.marker())
 }
 
 // recordClose commits the completed attempt and the event together (R3, R4). A repair uses the

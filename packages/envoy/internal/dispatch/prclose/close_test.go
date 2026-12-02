@@ -33,29 +33,30 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		working = "in_progress"
 		old     = 8 * 24 * time.Hour
 	)
-	ancestorWorking := func(r *rulesRig, key string) { r.observe(key, legion.FieldPhase, "implementing") }
+	implementing := func(r *rulesRig, key string) { r.observe(key, legion.FieldPhase, "implementing") }
 	for _, tc := range []struct {
-		name, status              string
-		entryAge                  time.Duration
-		unrecorded                bool
-		priority                  string
-		parentStatus              string
-		ancestorProject           string
-		issueSetup, ancestorSetup func(*rulesRig, string)
-		storedAge, githubAge      time.Duration
-		claim, sessionState       string
-		envoyUnset, fork          bool
-		closes                    bool
+		name, status                   string
+		entryAge                       time.Duration
+		unrecorded, editedInBacklog    bool
+		priority                       string
+		parentStatus                   string
+		ancestorProject, ancestorLabel string
+		issueSetup, ancestorSetup      func(*rulesRig, string)
+		storedAge, githubAge           time.Duration
+		claim, sessionState            string
+		envoyUnset, fork               bool
+		closes                         bool
 	}{
 		{name: "done closes at the next pass", status: done, entryAge: time.Minute, priority: "own", closes: true},
 		{name: "backlog 59 minutes stays", status: backlog, entryAge: 59 * time.Minute},
-		{name: "backlog 61 minutes closes", status: backlog, entryAge: 61 * time.Minute, closes: true},
-		{name: "backlog with no recorded entry closes", status: backlog, unrecorded: true, closes: true},
+		{name: "backlog 61 minutes closes", status: backlog, entryAge: 61 * time.Minute, editedInBacklog: true, closes: true},
+		{name: "backlog with no recorded entry closes", status: backlog, entryAge: 61 * time.Minute, unrecorded: true, closes: true},
+		{name: "backlog with no recorded entry and updated_at 30 minutes old stays", status: backlog, entryAge: 30 * time.Minute, unrecorded: true},
 		{name: "done with no recorded entry closes", status: done, unrecorded: true, closes: true},
 		{name: "done issue without a priority closes", status: done, closes: true},
 		{name: "done parent with an in_progress issue stays", status: working, parentStatus: done},
 		{name: "backlog parent with an in_progress issue stays", status: working, parentStatus: backlog},
-		{name: "backlog issue whose Legion phase is implementing stays", status: backlog, entryAge: 61 * time.Minute, issueSetup: ancestorWorking},
+		{name: "backlog issue whose Legion phase is implementing stays", status: backlog, entryAge: 61 * time.Minute, issueSetup: implementing},
 		{name: "done issue whose Legion phase is done closes", status: done, issueSetup: func(r *rulesRig, key string) { r.observe(key, legion.FieldPhase, "done") }, closes: true},
 		{name: "backlog issue of a project with no daemon closes", status: backlog, entryAge: 61 * time.Minute, closes: true},
 		{name: "idle priority 8 days, no tree, no claim closes", status: working, priority: "own", storedAge: old + 24*time.Hour, githubAge: old, closes: true},
@@ -64,15 +65,16 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		{name: "inherited priority closes", status: working, priority: "inherited", parentStatus: working, storedAge: old, closes: true},
 		{name: "no priority stays", status: working, storedAge: old},
 		{name: "gone priority stays", status: working, priority: "gone", storedAge: old},
-		{name: "issue Recorded in implementing stays", status: working, priority: "own", storedAge: old, issueSetup: ancestorWorking},
-		{name: "legion ancestor Recorded in implementing stays", status: working, priority: "own", storedAge: old, ancestorSetup: ancestorWorking},
+		{name: "issue Recorded in implementing stays", status: working, priority: "own", storedAge: old, issueSetup: implementing},
+		{name: "legion ancestor Recorded in implementing stays", status: working, priority: "own", storedAge: old, ancestorSetup: implementing},
+		{name: "legion ancestor labelled Legion in implementing stays", status: working, priority: "own", storedAge: old, ancestorLabel: "Legion", ancestorSetup: implementing},
 		{name: "legion ancestor in the waiting line stays", status: working, priority: "own", storedAge: old, ancestorSetup: waiting},
 		{name: "legion ancestor blocked stays", status: working, priority: "own", storedAge: old, ancestorSetup: func(r *rulesRig, key string) {
 			r.admission(key, legion.Admission{Blocked: []legion.BlockedIssue{{Issue: key}}})
 		}},
 		{name: "issue in the waiting line stays", status: working, priority: "own", storedAge: old, issueSetup: waiting},
 		{name: "legion ancestor Recorded done closes", status: working, priority: "own", storedAge: old, closes: true, ancestorSetup: func(r *rulesRig, key string) { r.observe(key, legion.FieldPhase, "done") }},
-		{name: "legion ancestor in another project read under its own project stays", status: working, priority: "own", storedAge: old, ancestorProject: "OTHER", ancestorSetup: ancestorWorking},
+		{name: "legion ancestor in another project read under its own project stays", status: working, priority: "own", storedAge: old, ancestorProject: "OTHER", ancestorSetup: implementing},
 		{name: "live session claim stays", status: working, priority: "own", storedAge: old, claim: "session", sessionState: envoy.StateLive},
 		{name: "unresponsive session claim stays", status: working, priority: "own", storedAge: old, claim: "session", sessionState: envoy.StateUnresponsive},
 		{name: "gone session claim closes", status: working, priority: "own", storedAge: old, claim: "session", sessionState: envoy.StateGone, closes: true},
@@ -96,7 +98,11 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 				}
 				var labels []string
 				if tc.ancestorSetup != nil {
-					labels = []string{"legion"}
+					label := tc.ancestorLabel
+					if label == "" {
+						label = legion.Label
+					}
+					labels = []string{label}
 				}
 				key := r.issue(project, 99, nil, labels)
 				r.move(key, status, r.now.Add(-2*time.Hour), true)
@@ -106,8 +112,10 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 				}
 			}
 			key := r.issue("ACME", 1, parent, nil)
-			r.move(key, tc.status, r.now.Add(-tc.entryAge), !tc.unrecorded)
-			if tc.name == "backlog 61 minutes closes" {
+			if !tc.unrecorded {
+				r.move(key, tc.status, r.now.Add(-tc.entryAge), true)
+			}
+			if tc.editedInBacklog {
 				// An edit that keeps the issue in backlog does not restart the hour.
 				r.move(key, backlog, r.now.Add(-time.Minute), true)
 			}
@@ -137,6 +145,10 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 				head = "contributor/widgets"
 			}
 			r.pull(1, key, r.now.Add(-tc.storedAge), r.now.Add(-githubAge), head)
+			if tc.unrecorded {
+				// Attributing the pull request can update the issue, so set its age last.
+				r.move(key, tc.status, r.now.Add(-tc.entryAge), false)
+			}
 			var later string
 			if tc.sessionState == "unavailable" {
 				later = r.issue("ACME", 2, nil, nil)
@@ -351,6 +363,20 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		}
 	})
 
+	t.Run("an unrecorded backlog entry is too recent after an issue edit during the read", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		key := r.issue("ACME", 1, nil, nil)
+		r.pull(1, key, r.now, r.now, testRepo)
+		r.move(key, "backlog", r.now.Add(-2*time.Hour), false)
+		r.github.mu.Lock()
+		r.github.beforePullRead = func(int) error { return r.moveIssue(key, "backlog", r.now, false) }
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertPullMethods(1, http.MethodGet)
+		r.assertCloseCounts(1, key, 0, 0, 0)
+	})
+
 	t.Run("fresh read attributes it to another issue: nothing is written", func(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
@@ -395,8 +421,8 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		r.assertGitHubState(1, "closed")
 		r.pass() // No second close for the new entry either.
-		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch,
-			http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch,
+			http.MethodGet, http.MethodPost, http.MethodPatch)
 		r.assertCloseCounts(1, key, 2, 2, 2)
 	})
 
@@ -431,13 +457,13 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 				must(t, err)
 			}
 			r.assertGitHubState(1, "open")
-			r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost)
+			r.assertPullMethods(1, http.MethodGet, http.MethodPost)
 			r.assertCloseCounts(1, key, 1, 0, 0)
 
 			if tc.status == http.StatusInternalServerError {
 				r.pass()
 				r.assertGitHubState(1, "closed")
-				r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost,
+				r.assertPullMethods(1, http.MethodGet, http.MethodPost,
 					http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
 				r.assertCloseCounts(1, key, 1, 1, 1)
 			}
@@ -468,6 +494,36 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		}
 	})
 
+	t.Run("a repository the App is not installed on costs one read a pass", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		// The cached read token makes the first pull request GET reach GitHub.
+		_, err := r.client.RepositoryToken(r.ctx, "acme", "widgets")
+		must(t, err)
+		r.github.mu.Lock()
+		r.github.noInstallation = true
+		r.github.mu.Unlock()
+		for _, reads := range [][]string{{http.MethodGet}, {http.MethodGet, http.MethodGet}} {
+			r.pass()
+			r.assertPullMethods(1, reads...)
+			r.assertPullMethods(2)
+		}
+		r.assertCloseCounts(1, key, 0, 0, 0)
+		r.assertCloseCounts(2, later, 0, 0, 0)
+	})
+
+	t.Run("a missing pull request does not skip its installed repository", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		r.github.amendPull(1, func(p *rulesPull) { p.missing = true })
+		r.pass()
+		r.assertPullMethods(1, http.MethodGet)
+		r.assertCloseCounts(1, key, 0, 0, 0)
+		r.assertPull(2, later, true)
+	})
+
 	t.Run("close refused after the comment: the next pass posts no second comment and closes", func(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
@@ -476,12 +532,12 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.github.mu.Unlock()
 		r.pass()
 		r.assertGitHubState(1, "open")
-		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
 		r.assertCloseCounts(1, key, 1, 1, 0)
 
 		r.pass()
 		r.assertGitHubState(1, "closed")
-		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodPatch)
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodPatch)
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
@@ -493,18 +549,49 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.github.mu.Unlock()
 		r.pass()
 		r.assertGitHubState(1, "open")
-		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost)
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost)
 		r.assertCloseCounts(1, key, 1, 0, 0)
 
 		r.pass()
 		r.assertGitHubState(1, "closed")
-		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodGet, http.MethodGet, http.MethodPatch)
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodGet, http.MethodGet, http.MethodPatch)
+		if !slices.ContainsFunc(r.github.pullRequests(1), func(req rulesRequest) bool {
+			return req.method == http.MethodGet && req.path == commentsPath(1) && req.bearer == "Bearer read-token"
+		}) {
+			t.Error("retry did not read the pull request's comments with the read token")
+		}
 		r.assertCloseCounts(1, key, 1, 1, 1)
 		var commentID int64
 		must(t, r.pool.QueryRow(r.ctx, `select comment_id from pull_request_closes where repo = $1 and number = 1`, testRepo).Scan(&commentID))
 		if commentID != 901 {
 			t.Errorf("recorded comment = %d, want the original GitHub comment 901", commentID)
 		}
+	})
+
+	t.Run("an attempt inserted since the candidate list still searches for its marker", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		const commentID = 901
+		r.github.mu.Lock()
+		r.github.beforePullRead = func(int) error {
+			var id int64
+			err := r.pool.QueryRow(r.ctx, `
+				insert into pull_request_closes (repo, number, issue_key, rule, entry_event, entered_at)
+				select $1, 1, $2, 'done', id, created_at from events where issue_key = $2 and type = 'issue.closed'
+				returning id`, testRepo, key).Scan(&id)
+			if err != nil {
+				return err
+			}
+			r.github.comments[1] = []githubapp.IssueComment{{
+				ID: commentID, Body: fmt.Sprintf("<!-- dispatch-close: %d -->", id),
+				CreatedAt: r.now, HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-901",
+			}}
+			return nil
+		}
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
 	t.Run("crash after the close: the next pass records the close and its event", func(t *testing.T) {
@@ -519,7 +606,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			t.Fatalf("pass error = %v, want the close record refused", err)
 		}
 		r.assertGitHubState(1, "closed")
-		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
 		r.assertCloseCounts(1, key, 1, 1, 0)
 		r.exec(`alter table pull_request_closes drop constraint refuse_close_record`)
 
@@ -528,7 +615,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		r.pass()
 		r.assertGitHubState(1, "closed")
-		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 
@@ -536,6 +623,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
 		r.pass()
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
 		r.assertPull(1, key, true)
 		r.assertGitHubState(1, "closed")
 	})
@@ -617,14 +705,13 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		}
 	})
 
-	t.Run("the GET of the pull request and of its comments carry the read token, the POST and the PATCH the write token", func(t *testing.T) {
+	t.Run("the GET of the pull request carries the read token, the POST and the PATCH the write token", func(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
 		r.pass()
 		r.assertCloseCounts(1, key, 1, 1, 1)
 		want := []rulesRequest{
 			{method: http.MethodGet, path: pullPath(1), bearer: "Bearer read-token"},
-			{method: http.MethodGet, path: commentsPath(1), bearer: "Bearer read-token"},
 			{method: http.MethodPost, path: commentsPath(1), bearer: "Bearer close-token"},
 			{method: http.MethodPatch, path: pullPath(1), bearer: "Bearer close-token"},
 		}

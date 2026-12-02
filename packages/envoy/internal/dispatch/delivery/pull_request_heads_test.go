@@ -1413,10 +1413,11 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 		headRepo  string
 		state     string
 		wantIssue string
+		wantFork  bool
 	}{
-		{"same repository", 526, gadgetsRepo, "open", issue},
-		{"fork", 527, "octocat/gadgets", "closed", ""},
-		{"deleted fork", 528, "", "open", ""},
+		{"same repository", 526, gadgetsRepo, "open", issue, false},
+		{"fork", 527, "octocat/gadgets", "closed", "", true},
+		{"deleted fork", 528, "", "open", "", true},
 	}
 	for _, tt := range answered {
 		fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", gadgetsRepo, tt.number), func(w http.ResponseWriter, _ *http.Request) {
@@ -1451,6 +1452,9 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 				creditedTo(head.IssueKey) != tt.wantIssue || head.EventAt == nil || !head.EventAt.Equal(eventAt) {
 				t.Fatalf("fresh head: repository = %q, state = %q, issue = %q, event_at = %v; want %q, %q, %q, %v",
 					head.HeadRepository, head.State, creditedTo(head.IssueKey), head.EventAt, tt.headRepo, tt.state, tt.wantIssue, eventAt)
+			}
+			if got := head.FromFork(); got != tt.wantFork {
+				t.Errorf("FromFork = %v, want %v", got, tt.wantFork)
 			}
 			var state string
 			var issueKey *string
@@ -1502,7 +1506,7 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 
 	t.Run("rate limited", func(t *testing.T) {
 		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, limited, now)
-		if _, isRateLimit := err.(*githubapp.RateLimitError); ok || !isRateLimit {
+		if _, isRateLimit := githubapp.AsRateLimit(err); ok || !isRateLimit {
 			t.Fatalf("rate-limited head: answered = %v, error = %v; want false and *githubapp.RateLimitError", ok, err)
 		}
 		if repos := headRepos(t, ctx, pool, limited); len(repos) != 0 {

@@ -40,11 +40,12 @@ var _ delivery.PullRequestCloses = (*Closer)(nil)
 
 type pass struct {
 	*Closer
-	now                                                                 time.Time
-	envoyUnavailable                                                    bool
-	tokens                                                              map[string]string // empty means the repository was refused for a missing grant
-	missingGrants                                                       map[int64]struct{}
-	reads, closes, rateLimits, missing, githubRefusals, forks, rejudged int
+	now                                                                             time.Time
+	envoyUnavailable                                                                bool
+	tokens                                                                          map[string]string // empty means the repository was refused for a missing grant
+	unreadableRepos                                                                 map[string]struct{}
+	missingGrants                                                                   map[int64]struct{}
+	reads, closes, rateLimits, missing, unreadable, githubRefusals, forks, rejudged int
 }
 
 // ClosePass limits GitHub reads and writes during both the first sweep and later passes.
@@ -55,7 +56,7 @@ func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
 	defer func() {
 		slog.InfoContext(ctx, "dispatch pull request close: pass",
 			"candidates", len(rows), "fresh_reads", p.reads, "closes", p.closes,
-			"rate_limit", p.rateLimits, "missing_grant", p.missing, "github_refusal", p.githubRefusals,
+			"rate_limit", p.rateLimits, "missing_grant", p.missing, "unreadable", p.unreadable, "github_refusal", p.githubRefusals,
 			"fork", p.forks, "rejudge", p.rejudged)
 	}()
 	if err != nil {
@@ -76,15 +77,20 @@ func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
 }
 
 func (p *pass) try(ctx context.Context, row candidate) error {
+	key := strings.ToLower(row.repo)
+	// A repository an earlier candidate found without the grant needs no eligibility check or fresh
+	// read: nothing can close there until a person grants pull_requests: write (R5).
+	if token, known := p.tokens[key]; known && token == "" {
+		p.missing++
+		return nil
+	}
+	if _, known := p.unreadableRepos[key]; known {
+		p.unreadable++
+		return nil
+	}
 	ok, err := p.eligible(ctx, &row)
 	if err != nil || !ok {
 		return err
-	}
-	// A repository an earlier candidate of this pass found without the grant gets no fresh read:
-	// nothing can close there until a person grants pull_requests: write (R5).
-	if token, known := p.tokens[strings.ToLower(row.repo)]; known && token == "" {
-		p.missing++
-		return nil
 	}
 	p.reads++
 	head, answered, err := p.attributor.FreshPullRequestHead(ctx, p.pool, p.github, p.broker, row.repo, row.number, p.now)
@@ -92,10 +98,26 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		return p.githubRefusal(ctx, row, "read the pull request", err)
 	}
 	if !answered {
+		owner, repo, err := refs.SplitGitHubRepo(row.repo)
+		if err != nil {
+			return err
+		}
+		installed, err := p.github.Installed(ctx, owner, repo)
+		if err != nil {
+			return p.githubRefusal(ctx, row, "check the repository's installation", err)
+		}
+		if !installed {
+			if p.unreadableRepos == nil {
+				p.unreadableRepos = make(map[string]struct{})
+			}
+			p.unreadableRepos[key] = struct{}{}
+			p.unreadable++
+			return nil
+		}
 		return p.githubRefusal(ctx, row, "read the pull request", errors.New("GitHub did not return a pull request"))
 	}
 	// A fork, including one whose repository GitHub no longer names, is outside R1 and R2.
-	if head.HeadRepository == "" || !strings.EqualFold(head.HeadRepository, head.Repo) {
+	if head.FromFork() {
 		p.forks++
 		slog.DebugContext(ctx, "dispatch pull request close: fork", "repo", row.repo, "number", row.number, "head_repo", head.HeadRepository)
 		return nil
@@ -143,17 +165,22 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	if repair {
 		return p.finish(ctx, row, commentURL)
 	}
-	token, err := p.closeToken(ctx, row, owner, repo)
+	if row.rule == ruleIdle && row.attempt.id == 0 {
+		row.idleSince, row.enteredAt = head.EventAt, *head.EventAt
+	}
+	token, err := p.closeToken(ctx, row, key, owner, repo)
 	if err != nil || token == "" {
 		return err
 	}
+	inserted := false
 	if row.attempt.id == 0 {
-		if ok, err := p.recordAttempt(ctx, &row); err != nil || !ok {
+		ok, inserted, err = p.recordAttempt(ctx, &row)
+		if err != nil || !ok {
 			return err
 		}
 	}
 	if row.attempt.commentID == nil {
-		comment, err := p.closeComment(ctx, row, token, owner, repo, !probed)
+		comment, err := p.closeComment(ctx, row, token, owner, repo, !probed && !inserted)
 		if err != nil {
 			return p.githubRefusal(ctx, row, "find or post the close comment", err)
 		}
@@ -179,11 +206,7 @@ func (row *candidate) acceptFreshTime(updated *time.Time, now time.Time) bool {
 	}
 	cutoff := now.Add(-idleAfter)
 	if row.attempt.id == 0 {
-		if !updated.Before(cutoff) {
-			return false
-		}
-		row.idleSince, row.enteredAt = updated, *updated
-		return true
+		return updated.Before(cutoff)
 	}
 	if !row.idleSince.Before(cutoff) {
 		return false
@@ -223,12 +246,8 @@ func (p *pass) eligible(ctx context.Context, row *candidate) (bool, error) {
 
 // closeToken keeps the write token scoped to one repository and pass (R5). A missing grant is
 // logged once per installation, even when several of its repositories need the permission.
-func (p *pass) closeToken(ctx context.Context, row candidate, owner, repo string) (string, error) {
-	key := strings.ToLower(owner + "/" + repo)
+func (p *pass) closeToken(ctx context.Context, row candidate, key, owner, repo string) (string, error) {
 	if token, ok := p.tokens[key]; ok {
-		if token == "" {
-			p.missing++
-		}
 		return token, nil
 	}
 	token, _, err := p.github.RepositoryPullRequestsToken(ctx, owner, repo)

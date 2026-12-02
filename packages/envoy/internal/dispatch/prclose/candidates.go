@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -36,7 +35,7 @@ type candidate struct {
 	attempt                           attempt
 }
 
-var stateTypes = "('" + strings.Join(asof.IssueStateTypes(), "', '") + "')"
+var stateTypes = asof.IssueStateList()
 
 // statusEntry finds the first state event in the current run of the issue's own status (R1, R3).
 // Match the partial index's literal type list so both walks can use it on every execution.
@@ -83,7 +82,7 @@ var candidateStatement = `with recursive heads as materialized (
 	from heads h join issues i on i.key = h.issue_key
 	left join advances a on a.issue_key = i.key collate "C"
 	` + statusEntry + `
-	where i.status = 'done' or (i.status = 'backlog' and (entry.id is null or entry.created_at <= $1))
+	where i.status = 'done' or (i.status = 'backlog' and ` + entryTime + ` <= $1)
 		or (i.status not in ('done', 'backlog') and ` + hasPriority + `)
 )
 select e.repo, e.number, e.issue_key, e.project_key, e.status, e.rule, e.url, e.entry_event,
@@ -145,7 +144,7 @@ var idleIssueStatement = `with recursive ` + priorityTerms(`issues i where i.key
 	left join lateral (
 		select parent.key, parent.project_key
 		from chain c join issues parent on parent.key = c.key
-		where c.depth > 0 and 'legion' = any(parent.labels)
+		where c.depth > 0 and exists (select 1 from unnest(parent.labels) as label where ` + legion.LabelSQL + `)
 		order by c.depth limit 1
 	) root on true where i.key = $1`
 
@@ -171,7 +170,7 @@ func (c *Closer) storeEligible(ctx context.Context, row *candidate, now time.Tim
 		err = tx.QueryRow(ctx, statusIssueStatement, row.issue).Scan(&row.project, &row.status, &row.claim, &currentEntry, &enteredAt)
 		if err == nil {
 			if row.status != row.rule || !sameEntry(row.entryEvent, currentEntry) ||
-				(row.rule == ruleBacklog && currentEntry != nil && enteredAt.After(now.Add(-backlogWait))) {
+				(row.rule == ruleBacklog && enteredAt.After(now.Add(-backlogWait))) {
 				return false, nil
 			}
 			if row.attempt.id == 0 {
@@ -221,7 +220,8 @@ func legionBusy(ctx context.Context, tx pgx.Tx, project, issue string, idle bool
 		return true, nil
 	}
 	if a := current.Admission; idle && a != nil {
-		return slices.Contains(a.Active, issue) || slices.Contains(a.Waiting, issue) ||
+		_, _, waiting := a.Place(issue)
+		return slices.Contains(a.Active, issue) || waiting ||
 			slices.ContainsFunc(a.Blocked, func(b legion.BlockedIssue) bool { return b.Issue == issue }), nil
 	}
 	return false, nil

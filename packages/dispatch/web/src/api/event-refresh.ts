@@ -1545,6 +1545,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // advances, as the quiet `comment.delivery`, `comment.anchor_refreshed` and `ask.edited` do.
     return targets;
   }
+  if (event.type === "issue.pull_request_closed") {
+    // The close event adds a log entry; only the pull_request webhook changes the stored head.
+    return targets;
+  }
   if (event.type === "artifact.human_edited") {
     // The notice a person's settled edits send to the document's agents, after each edit's own
     // `artifact.version` refreshed what it changed: a line in the issue's log and nothing more.
@@ -1639,13 +1643,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  // A closed pull request is no longer a subject of the issue's checks. As with attribution
-  // changes and deploys, each receiver refetches only its own verification results.
-  if (
-    event.type === "issue.pull_request_attribution_changed" ||
-    event.type === "issue.pull_request_closed" ||
-    event.type === "deploy.recorded"
-  ) {
+  // Attribution changes arrive at both issues. Deploy events name each affected result owner.
+  // Each receiver refetches only its own verification results.
+  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     return targets;
   }

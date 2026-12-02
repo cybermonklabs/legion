@@ -1915,15 +1915,13 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   ]);
 });
 
-test("closing a pull request refreshes only the receiving issue's verification results", () => {
+test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
-  expect(targets.map((target) => target.queryKey)).toEqual([
-    ["issue", "CORE-1"],
-    ["events", "CORE-1"],
-    ["issues", "project", "CORE"],
-    ["issue", "CORE-1", "results"],
+  expect(targets).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { queryKey: ["events", "CORE-1"] },
+    { queryKey: ["issues", "project", "CORE"] },
   ]);
-  expect(targets[3]?.exact).toBe(true);
 });
 
 // A retraction moves exactly the two reads a record moves, for the same reason: the result
