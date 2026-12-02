@@ -409,7 +409,9 @@ func populatedRecord(s *seeding) {
 	// LEGION-240's and LEGION-241's architects gave the owner's plan `implementer checker`, the
 	// checker a step of the type testing (workflow's planGiven, record.Store.PutPlan), and each task
 	// moved on to the checker's step 2 when its implementer completed (workflow's moveTask,
-	// record.Store.MoveTask), which is where the step role is read from.
+	// record.Store.MoveTask). The workflow writes the issue after the move in the same transaction,
+	// and that write records the step role the state route serves (record.Issue.ObservedStepRole),
+	// so the seed writes each issue again after its move.
 	for _, key := range []string{"LEGION-240", "LEGION-241"} {
 		s.in(key+"'s plan", func(ctx context.Context, tx pgx.Tx) error {
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: populatedStepPlans[key], Source: record.PlanSourceOwner,
@@ -422,7 +424,14 @@ func populatedRecord(s *seeding) {
 			if err := s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 				return err
 			}
-			return s.records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+			if err := s.records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+				return err
+			}
+			issue, err := s.records.Issue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			return s.records.PutIssue(ctx, tx, *issue)
 		})
 	}
 }
