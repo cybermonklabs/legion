@@ -80,8 +80,8 @@ type Inputs struct {
 	// coming back for it, and each role with a start and no claim yet), read by the caller in this
 	// transaction through the statement the admission pass's tick reads them through
 	// (record.Store.HolderClaims), which is the one that holds when a suspended or a retired claim
-	// stopped. Nil is Claims as record.HolderClaimsOf reads them, with no start or wake on its way,
-	// which date a stranded claim by its failure alone: what a caller holding only whole claims gives.
+	// stopped. They are the only claims the slots reading reads: nil reads no claim, so every
+	// holder reads as one no role of which has a claim or a start on its way.
 	HolderClaims []record.HolderClaim
 }
 
@@ -534,13 +534,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// judgement, the line and the block's `blocked` and `held`, so the body, its line and the tick
 	// notice give one reading of one project. Each holder's `slot` carries the state it was counted
 	// under and when it entered it.
-	holderClaims := in.HolderClaims
-	if holderClaims == nil {
-		holderClaims = record.HolderClaimsOf(in.Claims)
-	}
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Held: projected.Admission.Held, Claims: holderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Held: projected.Admission.Held, Claims: in.HolderClaims, Stranded: in.Stranded,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {

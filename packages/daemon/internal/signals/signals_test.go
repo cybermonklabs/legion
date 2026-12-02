@@ -37,7 +37,7 @@ func TestAValueBindsOnlyWhereRecordedAndAtOrAboveItsLimit(t *testing.T) {
 }
 
 // A signal that is not recorded and a signal with no limit hold no start, and the ones that do are
-// named in R11's order.
+// named in the order Names gives them.
 func TestASignalWithNoRecordOrNoLimitHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	s := Snapshot{Readings: map[string]Reading{
@@ -60,8 +60,8 @@ func TestASignalWithNoRecordOrNoLimitHoldsNoStart(t *testing.T) {
 	}
 }
 
-// Names is R11's five signals in its order, a fresh list each time: the provider's signal is its
-// headroom alone, and its refusals are none.
+// Names is the spec's five signals in its order, a fresh list each time: the provider's signal is
+// its headroom alone, and its refusals are none.
 func TestNamesAreR11sSignalsInItsOrder(t *testing.T) {
 	t.Parallel()
 	want := []string{"idle", "queue", "provider", "kills", "approvals"}
@@ -75,7 +75,7 @@ func TestNamesAreR11sSignalsInItsOrder(t *testing.T) {
 	}
 }
 
-// The provider's refusals hold no start (spec R11, v52): a reading a caller names "refusals", far
+// The provider's refusals hold no start: a reading a caller names "refusals", far
 // above any limit the refusals ever had, holds nothing at any kind of pass that admits by signals,
 // under the cap as a ceiling, beside kills under their limit; the kills at their limit still hold
 // the start.

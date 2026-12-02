@@ -1175,11 +1175,12 @@ const repositoriesLiveContract = 202
 // and the strip reads it from there.
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
-// that constant, and the contract the word arrived at stays where it is. It moves only with
-// #4553's own number, which is why answers.go's frozenContracts names it rather than its
-// number: TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that list to version.go's
-// entry headers, so a renumber that moves #4553's entry and leaves this constant behind names a
-// contract no entry declares and fails there.
+// that constant, and the contract the word arrived at stays where it is. It moves only with the
+// number of the entry that added the word (version.go's 213), which is why answers.go's
+// frozenContracts names it rather than its number:
+// TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that list to version.go's entry
+// headers, so a renumber that moves that entry and leaves this constant behind names a contract
+// no entry declares and fails there.
 const cachesSourceContract = 213
 
 // assignmentPlanContract is the daemon contract that added each assignment's `plan`, the group an

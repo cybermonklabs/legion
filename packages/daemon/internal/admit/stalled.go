@@ -142,11 +142,10 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 //
 // The liveness clause reads the slots this pass already holds, what the caller handed over, the
 // pass's gate (the P0 bound it admits under, nil for none, and the signals it admits below P0 by:
-// passGate) and the trees R6 counts at work
-// (lineCanMove). Those trees are the set step 2 built where step 2 needed it, and are built here
-// otherwise, so the pass builds the set at most once and makes its one read at most once, and the
-// clause is answered only once a root has come through the bound, the measure and the
-// registration above.
+// passGate) and the trees counted at work (lineCanMove). Those trees are the set step 2 built where
+// step 2 needed it, and are built here otherwise, so the pass builds the set at most once and
+// makes its one read at most once, and the clause is answered only once a root has come through
+// the bound, the measure and the registration above.
 func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 	facts record.LineFacts, slots []record.Slot, line []record.LineEntry, dropped []record.HeldIssue,
 	rows map[string]blockers.Row, floor stallFloor, gate passGate,

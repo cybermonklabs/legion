@@ -8,7 +8,7 @@ import (
 )
 
 // signalsRule is the rule that admits below P0 by signals, as a value of the test's own: the
-// daemon's own rule with R10's start of a P0 issue outside the cap and a mode of admission
+// daemon's own rule with the start of a P0 issue outside the cap and a mode of admission
 // (Signals), signals with the cap as a ceiling.
 func signalsRule() SlotRule {
 	return ruleWith("signals", func(rule *SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })

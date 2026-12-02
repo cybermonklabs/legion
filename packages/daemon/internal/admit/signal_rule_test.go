@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// Admission by signals (spec R11, R12): a pass admits an entry below P0 that takes a slot of the cap
+// Admission by signals: a pass admits an entry below P0 that takes a slot of the cap
 // by the rule's own half (record.SlotRule.SignalsLet) from the snapshot its caller supplied
 // (Admission.UseSignals) and the kind of the fact it runs for. The rows below are the table of the
 // slot rule's readers (slotRuleReaders) for the choice Signals and the tests of what holds whatever
@@ -34,7 +34,7 @@ func killsSnapshot(kills, limit float64) signals.Snapshot {
 }
 
 // signalsRule is record.MainRule admitting below P0 by signals with the cap as a ceiling
-// (signals.Ceiling), R10's start of a P0 issue outside the cap kept: the rule the rows below name
+// (signals.Ceiling), the start of a P0 issue outside the cap kept: the rule the rows below name
 // signals.
 func signalsRule() record.SlotRule {
 	return ruleWith("signals", func(rule *record.SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
@@ -197,9 +197,9 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 }
 
 // A tick's pass under a rule that admits by signals gives back each slot the daemon's own rule gives
-// back and starts each P0 issue that R10 starts, and starts no issue below P0: the holder that waits
-// on an unfinished link gives its slot back, the P0 root starts outside the cap, and the root at P1
-// waits for a pass of an event or of a signal's deadline, which then starts it.
+// back and starts each P0 issue outside the cap that it starts, and starts no issue below P0: the
+// holder that waits on an unfinished link gives its slot back, the P0 root starts outside the cap,
+// and the root at P1 waits for a pass of an event or of a signal's deadline, which then starts it.
 func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
 	pool := migratedPool(t)
 	const waiter, blocker, ranked, urgent = "ACME-280", "ACME-281", "ACME-282", "ACME-283"

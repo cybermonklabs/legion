@@ -1716,8 +1716,7 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // hold. The slots are read in the statement itself, so they are the ones the caller's transaction
 // holds: both callers read their slots in that same transaction, with no write of a slot between
 // (admit's tickRead, and the state route's read-only repeatable-read snapshot). The answer is
-// never nil, a project no slot holder of which has a claim or a start included, so a projection
-// given it never falls back to the claims it holds whole (projection.Inputs.HolderClaims).
+// never nil, a project no slot holder of which has a claim or a start included.
 //
 // project is the claim project token, the spelling `claims.project` holds, which the caller
 // converts to (the interface's own doc).

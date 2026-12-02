@@ -285,9 +285,9 @@ func (a *Admission) recordP0BoundChange(ctx context.Context, tx pgx.Tx, change s
 	return nil
 }
 
-// The lines of R10's starts: each start outside the cap (P0StartLine), and each issue that would
-// start outside the cap held at the P0 bound (P0BoundRefusalLine), each with the P0 holders, the
-// other holders, the cap and the bound (boundWords).
+// The lines of the starts of P0 issues outside the cap: each such start (P0StartLine), and each
+// issue that would start outside the cap held at the P0 bound (P0BoundRefusalLine), each with the
+// P0 holders, the other holders, the cap and the bound (boundWords).
 const (
 	P0StartLine        = "admission starts a P0 issue outside the cap"
 	P0BoundRefusalLine = "admission holds a P0 issue at the P0 bound"

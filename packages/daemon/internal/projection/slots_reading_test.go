@@ -143,11 +143,12 @@ func (f *slotsFixture) claim(t *testing.T, issue, tree string, role claim.Role, 
 	return current
 }
 
-// project is the state Project builds from the fixture at slotsAt.
+// project is the state Project builds from the fixture at slotsAt, its holders' claims read from
+// the fixture's whole claims (record.HolderClaimsOf).
 func (f *slotsFixture) project(t *testing.T) api.State {
 	t.Helper()
 	state, err := Project(context.Background(), Inputs{Store: f.store, Project: slotsProject, Claims: f.claims,
-		Stranded: f.stranded, Now: slotsAt, SlotRule: f.rule, Cap: f.cap})
+		HolderClaims: record.HolderClaimsOf(f.claims), Stranded: f.stranded, Now: slotsAt, SlotRule: f.rule, Cap: f.cap})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -196,7 +197,7 @@ func stateCounts(reading record.SlotsReading) map[record.HolderState]record.Stat
 	}
 }
 
-// R6's first sentence: every slot in use is counted under exactly one of the five holder states,
+// Every slot in use is counted under exactly one of the five holder states,
 // so the five numbers add up to the slots in use, which is every issue `admission.active` names,
 // beside the cap, and a P0 holder is one of them, so the slots in use can be more than the cap.
 // The reading also gives how many of those holders are P0, the number `admission.p0Holders`
@@ -357,7 +358,7 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 	}
 }
 
-// Readings (a) and (b) of started work that waits without a slot (spec R4), each with its
+// Readings (a) and (b) of started work that waits without a slot, each with its
 // number and its oldest time. Reading (a) is the members of the line's returned part that hold no
 // slot and stand in no row of admission.blocked: here an owed start, and a root released for a
 // wait whose wait has ended, which keeps the kind waiting_on_issue until its promotion, so the
@@ -443,10 +444,10 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	}
 }
 
-// The count of holders below the first issue that waits for a slot, and that issue's key
-// (spec R6). An issue waits for a slot where it is a member of the line, in either part, that
-// holds no slot, that no wait holds back (blockers.LineWaitsOn gives it nothing) and that stands
-// in neither admission.blocked nor admission.held, and the first is the first such member in the
+// The count of holders below the first issue that waits for a slot, and that issue's key. An
+// issue waits for a slot where it is a member of the line, in either part, that holds no slot,
+// that no wait holds back (blockers.LineWaitsOn gives it nothing) and that stands in neither
+// admission.blocked nor admission.held, and the first is the first such member in the
 // line's own order. A holder ranks below it where it comes after it in record.RankLess order over
 // its tree root's rank and then its own, so a child is placed by its tree root first. Each row's
 // ranks are chosen so the count it wants differs from the count of a reading that took the wrong
@@ -562,7 +563,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 	}
 }
 
-// Each holder's state and time, one holder for each way spec R6 dates a holder's state,
+// Each holder's state and time, one holder for each way the spec dates a holder's state,
 // read from the projected state as a reader of it reads them: on each holder's `slot` as `state`
 // and `since`, and counted in `admission.slots` with each state's oldest time. Two rows' times
 // are times the record does not hold yet — when a hold began, and when a holder's wait on another

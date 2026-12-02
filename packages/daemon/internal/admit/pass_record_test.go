@@ -108,7 +108,7 @@ func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 }
 
 // An admission pass that gives out or takes back a slot writes one record line once its fact
-// commits (R9): the slots in use after the pass, the cap, each slot it gave out with the kind of
+// commits: the slots in use after the pass, the cap, each slot it gave out with the kind of
 // entry its issue stood as, each slot it took back with the path that took it, and each candidate
 // of the line it passed over with its kind, its place in the line and why. The line is written
 // through the daemon's own JSON handler, as cmd/legion's daemon logger writes it, so what a reader

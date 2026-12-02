@@ -73,7 +73,7 @@ func (s Snapshot) Limit(name string) (float64, bool) {
 	return *limit, true
 }
 
-// Holding is the name of each signal that holds a start, in R11's order.
+// Holding is the name of each signal that holds a start, in the order Names gives them.
 func (s Snapshot) Holding() []string {
 	var holding []string
 	for _, name := range order {

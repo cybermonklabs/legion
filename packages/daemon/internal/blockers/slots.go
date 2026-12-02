@@ -79,8 +79,8 @@ type SlotsInputs struct {
 // order by the priority that would place it in the line (record.PriorityOf, as Waiting places an
 // entry) and by its tree root's rank, both read off the one record of its tree root: the records'
 // own, else the one Facts.Roots carries. Each record of in.Issues in awaiting_children that holds
-// no slot is a started parent that waits on its open children (cybermonklabs/legion#4592), which
-// the reading counts in reading (b).
+// no slot is a started parent that waits on its open children, which the reading counts in
+// reading (b).
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
 	for _, issue := range in.Issues {

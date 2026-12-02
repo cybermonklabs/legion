@@ -4243,7 +4243,7 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
   expect(wakesLines(golden)).toEqual(["wakes waiting 3 next 2126-09-22T09:17:56Z"]);
 });
 
-// What the controller reads of the slots in `read_state` with no field (spec R6): the slots line
+// What the controller reads of the slots in `read_state` with no field: the slots line
 // the daemon wrote, on the line after the admission cap, and the legend naming it. A summary that
 // leaves the line out, or prints another, gives the controller another reading than the one
 // `legion state` prints and the tick notice carries. The state is the daemon's golden, read
@@ -4262,7 +4262,7 @@ test("read_state's summary prints the slots line", async () => {
   expect(lines[0]).toContain("slots");
 });
 
-// The slots line gives the number of P0 holders after the slots in use (spec R6): every holder is
+// The slots line gives the number of P0 holders after the slots in use: every holder is
 // a slot in use, a P0 holder too, so a project can stand at `160 of 157 in use (3 P0)`. The
 // summary prints the daemon's line as it wrote it, so the number the controller reads is the
 // body's own: the line's P0 count, `admission.slots.p0` and `admission.p0Holders` are one number,
