@@ -122,10 +122,7 @@ var statusFrameShapes = []statusFrameShape{
 			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
 			socket.handshake()
 			before := socket.awareness
-			socket.send(encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-				encoder.WriteVarString(artifactID)
-				encoder.WriteVarUint(hocuspocusQueryAwarenessType)
-			}))
+			socket.send(documentMessage(artifactID, hocuspocusQueryAwarenessType, nil))
 			socket.readUntil("the room's answer to the QueryAwareness", func() bool { return socket.awareness > before })
 			return socket
 		},
@@ -375,17 +372,13 @@ func (s *statusFramePage) readOne(what string) {
 		return
 	}
 	s.lines = append(s.lines, "read "+hex.EncodeToString(message))
-	decoder := encoding.NewDecoder(message)
-	if _, err := decoder.ReadVarString(); err != nil {
-		s.t.Fatalf("read the document name of the room's message %x: %v", message, err)
-	}
-	kind, err := decoder.ReadVarUint()
-	if err != nil {
-		s.t.Fatalf("read the type of the room's message %x: %v", message, err)
+	_, kind, read, named := documentMessageKind(message)
+	if !named {
+		s.t.Fatalf("read the document name and type of the room's message %x", message)
 	}
 	switch kind {
 	case hocuspocusSyncType:
-		payload := decoder.RemainingBytes()
+		payload := message[read:]
 		syncKind, _, err := ygsync.ReadSyncMessage(payload)
 		if err != nil {
 			s.t.Fatalf("read the room's sync message %x: %v", message, err)
@@ -405,7 +398,7 @@ func (s *statusFramePage) readOne(what string) {
 	case hocuspocusAwareness:
 		s.awareness++
 	case hocuspocusSyncStatusType:
-		flag, err := decoder.ReadVarUint()
+		flag, err := encoding.NewDecoder(message[read:]).ReadVarUint()
 		if err != nil {
 			s.t.Fatalf("read the flag of the room's SyncStatus %x: %v", message, err)
 		}

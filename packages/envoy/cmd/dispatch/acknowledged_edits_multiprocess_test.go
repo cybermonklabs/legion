@@ -327,28 +327,18 @@ func killWithAnAppendHeld(t *testing.T) {
 		t.Fatalf("the browser's first edit %s is %s, want acknowledged:\n%s", first.marker, state, run.pair.a.Output.String())
 	}
 	awaitNoSettlementOwed(t, run.pair, run.artifactID)
-	ctx := context.Background()
-	gate, err := run.pair.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds doc_updates: %v", err)
-	}
-	t.Cleanup(func() { _ = gate.Rollback(ctx) })
-	if _, err := gate.Exec(ctx, `lock table doc_updates in share mode`); err != nil {
-		t.Fatalf("lock doc_updates: %v", err)
-	}
+	gate := holdDocUpdates(t, run.pair)
 	held := run.browser.send(t, run.ledger.marker(browserWriter))
 	waiting := roomAppendsWaitingOnTheLock(t, run.pair)
 	if len(waiting) != 1 {
 		t.Fatalf("room-appends backends %v wait on doc_updates' lock with an insert, want exactly one, the append of the browser's edit %s", waiting, held.marker)
 	}
-	if stored := countMarkers(storedText(t, run.pair, run.artifactID))[held.marker]; stored != 0 {
-		t.Fatalf("the stored text holds the browser's edit %s %d times while its append waits on the lock, want none", held.marker, stored)
-	}
+	requireHeldEditUnstored(t, run.pair, run.artifactID, held)
 	run.browser.barrier(t)
 	t.Logf("the browser's edit %s, whose append waits on the lock in backend %d, is %s at the kill", held.marker, waiting[0], run.browser.state(t, held))
 	run.pair.a.kill(t)
 	terminateBackend(t, run.pair, waiting[0])
-	if err := gate.Rollback(ctx); err != nil {
+	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("let the lock on doc_updates go: %v", err)
 	}
 	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
@@ -388,27 +378,17 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	other := pair.a.openEditorAs(t, "bob", artifactID, "Held edits.\n")
 	awaitNoSettlementOwed(t, pair, artifactID)
 
-	ctx := context.Background()
-	gate, err := pair.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds doc_updates: %v", err)
-	}
-	t.Cleanup(func() { _ = gate.Rollback(ctx) })
-	if _, err := gate.Exec(ctx, `lock table doc_updates in share mode`); err != nil {
-		t.Fatalf("lock doc_updates: %v", err)
-	}
+	gate := holdDocUpdates(t, pair)
 	held := browser.send(t, ledger.marker(browserWriter))
 	roomAppendsWaitingOnTheLock(t, pair)
 	awaitReceived(t, other, held.marker)
-	if stored := countMarkers(storedText(t, pair, artifactID))[held.marker]; stored != 0 {
-		t.Fatalf("the stored text holds the browser's edit %s %d times while its append waits on the lock, want none", held.marker, stored)
-	}
+	requireHeldEditUnstored(t, pair, artifactID, held)
 	browser.barrier(t)
 	if state := browser.state(t, held); state != editPending {
 		t.Fatalf("the browser's edit %s is %s while the lock holds its insert, want no status before a commit stores it", held.marker, state)
 	}
 	released := time.Now()
-	if err := gate.Commit(ctx); err != nil {
+	if err := gate.Commit(context.Background()); err != nil {
 		t.Fatalf("let the lock on doc_updates go: %v", err)
 	}
 	if state := browser.answer(t, held); state != editAcknowledged {
@@ -481,7 +461,6 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			// agent's write through A, which every writer but the room-appends pool fails at
 			// commit (docs' Ledger.fail). D's append then meets the room failed before its batch,
 			// and stores nothing.
-			before := r.pair.a.roomCounters(t, r.artifactID)
 			held := time.Now()
 			r.pair.a.holdPersistence(t, r.artifactID, droppedHold)
 			dropped := r.sendAndRelay(t)
@@ -492,7 +471,7 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			}
 			testwait.Until(t, "the agent's failed write to fail the room on A", func() (docs.RoomCounters, bool) {
 				counters := r.pair.a.roomCounters(t, r.artifactID)
-				return counters, counters.RoomFailures > before.RoomFailures
+				return counters, counters.RoomFailures > r.before.RoomFailures
 			})
 			if since := time.Since(held); since >= droppedHold {
 				t.Fatalf("the room failed %v after A began holding D's append, past the %v hold: D's append may have been stored before the failure", since, droppedHold)
@@ -519,7 +498,7 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newDroppedEditRoom(t)
-			before := r.pair.a.roomCounters(t, r.artifactID)
+			r.before = r.pair.a.roomCounters(t, r.artifactID)
 			drop := row.drop(t, r)
 			dropped := drop.dropped
 			r.browser.awaitEnd(t)
@@ -527,17 +506,14 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			// persistence is flushed, so every append of the room has ended by then.
 			after := testwait.Until(t, "the close of the room on A to return", func() (docs.RoomCounters, bool) {
 				counters := r.pair.a.roomCounters(t, r.artifactID)
-				return counters, counters.RoomCloses > before.RoomCloses
+				return counters, counters.RoomCloses > r.before.RoomCloses
 			})
 			states := r.browser.frameStates(t, dropped)
 			t.Logf("the dropped edit %s's frames are %q at the end of P's socket; A's room counters went from %d failures and %d closes to %d and %d",
-				dropped.marker, states, before.RoomFailures, before.RoomCloses, after.RoomFailures, after.RoomCloses)
+				dropped.marker, states, r.before.RoomFailures, r.before.RoomCloses, after.RoomFailures, after.RoomCloses)
 			if slices.Contains(states, editAcknowledged) {
 				t.Errorf("the dropped edit %s was answered 1 before P's socket ended: its frames are %q, want each not-stored or no-answer:\n%s",
 					dropped.marker, states, r.pair.a.Output.String())
-			}
-			if state := r.browser.state(t, dropped); state == editAcknowledged {
-				t.Errorf("P holds the dropped edit %s as %s, want it held with no 1", dropped.marker, state)
 			}
 			stored := countMarkers(storedText(t, r.pair, r.artifactID))
 			if stored[dropped.marker] != 0 {
@@ -549,12 +525,12 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 				}
 			}
 			if row.failed {
-				if after.RoomFailures != before.RoomFailures+1 {
-					t.Errorf("rooms of the document failed %d times on A during the row, want once", after.RoomFailures-before.RoomFailures)
+				if after.RoomFailures != r.before.RoomFailures+1 {
+					t.Errorf("rooms of the document failed %d times on A during the row, want once", after.RoomFailures-r.before.RoomFailures)
 				}
-			} else if after.RoomCloses != before.RoomCloses+1 || after.NotifiedIssueCloses != before.NotifiedIssueCloses {
+			} else if after.RoomCloses != r.before.RoomCloses+1 || after.NotifiedIssueCloses != r.before.NotifiedIssueCloses {
 				t.Errorf("A closed rooms of the document %d times and applied %d notifications of its issue's close during the row, want one close and no notification",
-					after.RoomCloses-before.RoomCloses, after.NotifiedIssueCloses-before.NotifiedIssueCloses)
+					after.RoomCloses-r.before.RoomCloses, after.NotifiedIssueCloses-r.before.NotifiedIssueCloses)
 			}
 			if !row.failed {
 				return
@@ -579,14 +555,17 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 
 // droppedEditRoom is one row's document of TestADroppedBrowserEditIsNeverAnsweredAsStored: the
 // pair, the document's issue and the document, created on A, the row's ledger, P, a statusPeer on
-// A, and Q, another editor of the room on A, which receives each of P's edits as the room applies
-// it.
+// A, Q, another editor of the room on A, which receives each of P's edits as the room applies it,
+// and A's room counters of the document as the row begins.
 type droppedEditRoom struct {
 	pair              *dispatchPair
 	issue, artifactID string
 	ledger            *markerLedger
 	browser           *statusPeer
 	other             *docstest.Peer
+	// before is A's room counters of the document as the row begins, before its drop: the drop
+	// and the row's checks count the drop's room failure and room close from it.
+	before docs.RoomCounters
 }
 
 // droppedEdit is what a row's drop leaves: the edit it dropped, the edits of P's that must be
@@ -658,7 +637,7 @@ type keptEdit struct {
 }
 
 // carriedFrame is one frame that carried an edit: the socket it went on, and its place among that
-// socket's frames the room answers with a SyncStatus (statusSocket.answered).
+// socket's frames the room answers with a SyncStatus, which statusSocket.answered counts.
 type carriedFrame struct {
 	socket *statusSocket
 	index  int
@@ -675,10 +654,9 @@ type statusSocket struct {
 	// read each frame it read, zero for a frame sent.
 	trace  []traceFrame
 	readAt []time.Time
-	// answered is, for each frame of trace the room answers with a SyncStatus
-	// (roomFrame.answeredWithStatus), in the order sent, the edit it carried: nil for the SyncStep2
-	// that answers the room's SyncStep1.
-	answered []*keptEdit
+	// answered counts the frames of trace the room answers with a SyncStatus
+	// (roomFrame.answeredWithStatus), the SyncStep2 that answers the room's SyncStep1 among them.
+	answered int
 	// ended is whether the reader has stopped; readErr is the read that stopped it, and failure a
 	// frame it could not read or apply, when that stopped it.
 	ended   bool
@@ -717,7 +695,7 @@ func (a dialAttempt) String() string { return a.refusal }
 func (p *statusPeer) connect(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	url := process.documentURL(p.artifactID)
-	header := http.Header{"X-Dispatch-User": {p.login}}
+	header := asUser(p.login)
 	conn := testwait.Until(t, fmt.Sprintf("the room at %s to take %s's socket", url, p.login), func() (dialAttempt, bool) {
 		conn, response, err := gws.DefaultDialer.Dial(url, header)
 		if err == nil {
@@ -796,9 +774,9 @@ func (p *statusPeer) write(s *statusSocket, message []byte, edit *keptEdit) (int
 	s.readAt = append(s.readAt, time.Time{})
 	if frame.answeredWithStatus() {
 		if edit != nil {
-			edit.carried = append(edit.carried, carriedFrame{socket: s, index: len(s.answered)})
+			edit.carried = append(edit.carried, carriedFrame{socket: s, index: s.answered})
 		}
-		s.answered = append(s.answered, edit)
+		s.answered++
 	}
 	s.changedLocked()
 	p.mu.Unlock()
@@ -1412,6 +1390,32 @@ func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 	})
 }
 
+// holdDocUpdates begins a transaction of this test's database that takes doc_updates in share
+// mode, so every writer's insert into doc_updates waits on its lock until the caller commits the
+// transaction or rolls it back; the test's cleanup rolls it back as well.
+func holdDocUpdates(t *testing.T, pair *dispatchPair) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	gate, err := pair.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds doc_updates: %v", err)
+	}
+	t.Cleanup(func() { _ = gate.Rollback(ctx) })
+	if _, err := gate.Exec(ctx, `lock table doc_updates in share mode`); err != nil {
+		t.Fatalf("lock doc_updates: %v", err)
+	}
+	return gate
+}
+
+// requireHeldEditUnstored fails the test unless the stored text holds no copy of held, the
+// browser's edit whose append waits on doc_updates' lock (holdDocUpdates).
+func requireHeldEditUnstored(t *testing.T, pair *dispatchPair, artifactID string, held *keptEdit) {
+	t.Helper()
+	if stored := countMarkers(storedText(t, pair, artifactID))[held.marker]; stored != 0 {
+		t.Fatalf("the stored text holds the browser's edit %s %d times while its append waits on the lock, want none", held.marker, stored)
+	}
+}
+
 // terminateBackend ends the backend pid of this test's database (pg_terminate_backend), and waits
 // until pg_stat_activity lists it no more.
 func terminateBackend(t *testing.T, pair *dispatchPair, pid int32) {
@@ -1500,15 +1504,25 @@ func closeIssueUnheard(t *testing.T, pair *dispatchPair, key string, ago time.Du
 }
 
 // waitPastTheClose waits until the database's clock, which the append gate reads the close's age
-// on, reads at least past after the issue key's close.
+// on, reads at least past after the issue key's close, and fails the test unless it does. It
+// waits in the database, in one statement, as docs' waitPastCloseMargin does. An issue with no
+// close, its closed_at null, scans into no float64, so it fails the test too.
 func waitPastTheClose(t *testing.T, pair *dispatchPair, key string, past time.Duration) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the database's clock to pass %v past %s's close", past, key), func() (float64, bool) {
-		var since float64
-		if err := pair.database.Pool.QueryRow(context.Background(),
-			`select extract(epoch from clock_timestamp() - closed_at)::float8 from issues where key = $1`, key).Scan(&since); err != nil {
-			t.Fatalf("read how long ago %s closed: %v", key, err)
-		}
-		return since, since >= past.Seconds()
-	})
+	ctx := context.Background()
+	if _, err := pair.database.Pool.Exec(ctx, `
+		select pg_sleep(greatest(0::double precision,
+			$2::double precision - extract(epoch from clock_timestamp() - closed_at)::double precision))
+		from issues where key = $1
+	`, key, past.Seconds()); err != nil {
+		t.Fatalf("wait on the database's clock until %v past %s's close: %v", past, key, err)
+	}
+	var since float64
+	if err := pair.database.Pool.QueryRow(ctx,
+		`select extract(epoch from clock_timestamp() - closed_at)::float8 from issues where key = $1`, key).Scan(&since); err != nil {
+		t.Fatalf("read how long ago %s closed: %v", key, err)
+	}
+	if since < past.Seconds() {
+		t.Fatalf("the database's clock stands %.3fs past %s's close, want at least %v", since, key, past)
+	}
 }

@@ -48,13 +48,6 @@ type roomFrame struct {
 	kind uint64
 	// syncKind is a sync message's sub-kind: ygsync.MsgSyncStep1, MsgSyncStep2 or MsgUpdate.
 	syncKind uint64
-	// payload is what a sync message carries, a SyncStep1's state vector and a SyncStep2's or an
-	// Update's V1 update, and an awareness message's update.
-	payload []byte
-	// authKind and authText are an auth message's sub-kind and its text: a page's token, or the
-	// reason of the room's refusal, or the scope it granted.
-	authKind uint64
-	authText string
 	// applied is a SyncStatus's flag: true for 1, false for 0.
 	applied bool
 }
@@ -95,27 +88,29 @@ func readRoomFrame(message []byte) (roomFrame, error) {
 		default:
 			return roomFrame{}, fmt.Errorf("a sync message of kind %d, which is no SyncStep1, SyncStep2 or Update", frame.syncKind)
 		}
-		if frame.payload, err = decoder.ReadVarBytes(); err != nil {
+		if _, err := decoder.ReadVarBytes(); err != nil {
 			return roomFrame{}, fmt.Errorf("read the payload of a sync message of kind %d: %w", frame.syncKind, err)
 		}
 	case roomMessageAwareness:
-		if frame.payload, err = decoder.ReadVarBytes(); err != nil {
+		update, err := decoder.ReadVarBytes()
+		if err != nil {
 			return roomFrame{}, fmt.Errorf("read the awareness update: %w", err)
 		}
-		if err := readAwarenessUpdate(frame.payload); err != nil {
+		if err := readAwarenessUpdate(update); err != nil {
 			return roomFrame{}, fmt.Errorf("read the awareness update: %w", err)
 		}
 	case roomMessageAuth:
-		if frame.authKind, err = decoder.ReadVarUint(); err != nil {
+		authKind, err := decoder.ReadVarUint()
+		if err != nil {
 			return roomFrame{}, fmt.Errorf("read the auth message's kind: %w", err)
 		}
-		switch frame.authKind {
+		switch authKind {
 		case roomAuthToken, roomAuthPermissionDenied, roomAuthAuthenticated:
 		default:
-			return roomFrame{}, fmt.Errorf("an auth message of kind %d, which is no token, refusal or grant", frame.authKind)
+			return roomFrame{}, fmt.Errorf("an auth message of kind %d, which is no token, refusal or grant", authKind)
 		}
-		if frame.authText, err = decoder.ReadVarString(); err != nil {
-			return roomFrame{}, fmt.Errorf("read the text of an auth message of kind %d: %w", frame.authKind, err)
+		if _, err := decoder.ReadVarString(); err != nil {
+			return roomFrame{}, fmt.Errorf("read the text of an auth message of kind %d: %w", authKind, err)
 		}
 	case roomMessageQueryAwareness:
 	case roomMessageSyncStatus:

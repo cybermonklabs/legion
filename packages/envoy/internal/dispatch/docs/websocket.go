@@ -978,7 +978,7 @@ func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 // instance. The bytes carry no observed time, so the gate refuses them once the document's issue
 // is closed, whenever the room took them (observedBeforeClose). On that refusal (ErrIssueClosed)
 // storeParked calls refuseClosedIssueAppend for the instance that parked them, as
-// StoreUpdateContext does for a refused browser update; any other failed append fails the room.
+// StoreUpdateStored does for a refused browser update; any other failed append fails the room.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)

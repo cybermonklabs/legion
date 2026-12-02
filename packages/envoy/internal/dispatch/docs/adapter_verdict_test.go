@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -286,7 +285,7 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 			c.calls(c.keystroke(1, paragraphUpdate(), time.Now().Add(-roomAppendLinger)))
 			var failed atomic.Bool
 			c.service.afterStateLookup = func(room string) {
-				if room != c.room || !readsABatchsPosition() || !failed.CompareAndSwap(false, true) {
+				if room != c.room || failed.Load() || !readsABatchsPosition() || !failed.CompareAndSwap(false, true) {
 					return
 				}
 				c.fail("the test fails the room as the keystroke's call reads its batch's position")
@@ -637,7 +636,7 @@ func requireUnanswered(t *testing.T, answered <-chan verdictAnswer, what string)
 // batch runs through (roomBatchThrough), which names that function on its own stack.
 func readsABatchsPosition() bool {
 	stack := make([]byte, 64<<10)
-	return strings.Contains(string(stack[:runtime.Stack(stack, false)]), ".roomBatchThrough(")
+	return bytes.Contains(stack[:runtime.Stack(stack, false)], []byte(".roomBatchThrough("))
 }
 
 // hand makes the call, running the row's meanwhile beside it where the row has one, reads the

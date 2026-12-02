@@ -2,7 +2,6 @@ package docs
 
 import (
 	"errors"
-	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -202,8 +201,8 @@ func (r *droppedAnswerRoom) requireUnstored(t *testing.T, text string) {
 
 // requireTheClose waits for the close the row expects to start - the failed room's eviction
 // where failed is set, the close for the room's closed issue otherwise - and fails the test where
-// the other started too. It then lets the close go on and reads the page's socket, until
-// rowDeadline, until the server ends it.
+// the other started too. It then lets the close go on and reads the page's socket until the server
+// ends it (awaitServerClose).
 func (r *droppedAnswerRoom) requireTheClose(t *testing.T, failed bool) {
 	t.Helper()
 	started, other, what := r.refusing, r.evicting, "the close for the room's closed issue"
@@ -217,14 +216,5 @@ func (r *droppedAnswerRoom) requireTheClose(t *testing.T, failed bool) {
 	default:
 	}
 	r.release()
-	_ = r.page.SetReadDeadline(rowDeadline(t))
-	for {
-		if _, _, err := r.page.ReadMessage(); err != nil {
-			var timeout net.Error
-			if errors.As(err, &timeout) && timeout.Timeout() {
-				t.Fatalf("%s did not end the page's socket: %v", what, err)
-			}
-			return
-		}
-	}
+	awaitServerClose(t, r.page, what+" ending the page's socket")
 }

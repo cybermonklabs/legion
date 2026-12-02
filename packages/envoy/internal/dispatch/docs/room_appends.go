@@ -23,7 +23,7 @@ import (
 // an update (StoreUpdateContext is the same call without its report); StoreUpdateStored calls
 // AppendRoomFlush, which runs appendRoomTx.
 //
-// The batch. StoreUpdateContext can wait until roomAppendLinger after the room's observer took
+// The batch. StoreUpdateStored can wait until roomAppendLinger after the room's observer took
 // its update for more of the room's updates, then reads the commit position its batch runs
 // through (roomBatchThrough). appendRoomTx reads the run under the document's advisory lock
 // (Service.flushRun): the durable classes of the update's room instance queued at a position
@@ -50,7 +50,7 @@ import (
 
 // roomAppendLinger is how long after the room's observer took an update the update's call can
 // wait for more of the room's updates before it runs its batch (roomBatchThrough,
-// StoreUpdateContext).
+// StoreUpdateStored).
 const roomAppendLinger = 50 * time.Millisecond
 
 // roomAppendBatchUpdates and roomAppendBatchBytes cap the run batchRunLocked takes from the update
@@ -81,9 +81,9 @@ type BrowserUpdate struct {
 // lock, that stores the run of flush's room instance through `through` read off the room's queue
 // (Service.flushRun), or the prefix of it the gate admits (gateAppend). The update bytes are not
 // passed: the queue holds them. It returns the last version the transaction appended, and zero
-// when it appended none or failed, with appendRoomTx's error. StoreUpdateContext calls it, and
+// when it appended none or failed, with appendRoomTx's error. StoreUpdateStored calls it, and
 // credit is the calling update's credit: appendRoomTx lands it once holdRoom has succeeded, and
-// StoreUpdateContext lands it as it returns.
+// StoreUpdateStored lands it as it returns.
 func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
 	_, err := p.appendRoomTx(ctx, room, flush, through, credit, nil, true)
 	if err != nil || len(flush.versions) == 0 {
@@ -96,7 +96,7 @@ func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *R
 // the prefix the gate admits (gateAppend), in one appendRoomTx transaction gated on the room
 // cursor ctx carries, if any, and returns the version the first was stored at. It returns an
 // error before any transaction when updates is empty or one does not validate.
-// StoreUpdateContext calls it for an update no class holds.
+// StoreUpdateStored calls it for an update no class holds.
 func (p *PgVersioned) AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, updates, true)
 }
@@ -336,8 +336,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 // full, it answers instead the channel to wait on and how long to wait, until roomAppendLinger
 // after class was observed, unless the service is stopping, room is shutting down, the record
 // counts an append waiter (appendWaiters) or its appends were asked to go after class was
-// observed (appendsFlushed). StoreUpdateContext waits, and then returns or calls it again without
-// linger.
+// observed (appendsFlushed). StoreUpdateStored waits, and then calls it again without linger.
 func (s *Service) roomBatchThrough(room string, class *queuedClass, linger bool) (through uint64, wake <-chan struct{}, wait time.Duration) {
 	state := s.lockExistingState(room)
 	if state == nil {
@@ -454,7 +453,7 @@ func (f *roomAppendFigures) committed(size int) {
 // consumeUpdateClass finds for update, if any, leaves the queue and ends the append the record
 // counts for it (finishUpdateClass), the class leaves its instance's unstored updates, and its
 // credit lands. Left counted, the append would keep the record's count of appends above zero.
-// StoreUpdateContext calls it when the room has failed.
+// StoreUpdateStored calls it when the room has failed.
 func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	class, counted, found := a.service.consumeUpdateClass(room, update)
 	if found {
