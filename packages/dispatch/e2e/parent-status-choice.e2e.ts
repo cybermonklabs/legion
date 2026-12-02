@@ -1505,15 +1505,15 @@ test("parent-status-choice: a drop whose card below left the column while its ch
   }
 });
 
-// A drop whose two cards have both left the column by the late place's turn has no place the
-// reader chose, so the place ends as not kept through the one ending, which the shell's Pending
-// changes says with Discard and no Retry (`UNANCHORED`, card-moves.ts; `placeUnplanned`,
-// board-moves.ts). Here the reader drags a parent's card onto the second of two lone Backlog
-// cards, which puts it between them, chooses Move them with it and presses Escape while that
-// change is held at the route; both cards go to Todo through the API, and the board draws them
-// there; the reader leaves the board for the Inbox, since the board says a refusal itself while it
-// is drawn (`inline`); then the change lands. The assertion fails where the place is written
-// somewhere the reader never dropped it, or ends with nothing said.
+// A drop whose two cards have both left the column by the late place's turn has no place the reader
+// chose, so the place ends as not kept through the one ending, which the shell's Pending changes
+// says with Discard and no Retry (`PlanOutcome`'s `notKept`, `unanchored`, card-moves.ts;
+// `placeUnplanned`, board-moves.ts). Here the reader drags a parent's card onto the second of two
+// lone Backlog cards, which puts it between them, chooses Move them with it and presses Escape
+// while that change is held at the route; both cards go to Todo through the API, and the board
+// draws them there; the reader leaves the board for the Inbox, since the board says a refusal
+// itself while it is drawn (`inline`); then the change lands. The assertion fails where the place
+// is written somewhere the reader never dropped it, or ends with nothing said.
 // SLOW(>=2s): a seeded tree of four issues and two lone cards, a load of the board, a whole-card
 // drag, the question's dry runs, two writes through the API and the held change's landing.
 test("parent-status-choice: a drop whose two neighbour cards both left the column while its chosen change was out is said in the shell's Pending changes as not kept", async ({
@@ -1543,25 +1543,26 @@ test("parent-status-choice: a drop whose two neighbour cards both left the colum
   }
 });
 
-/** Ends `page`'s session and signs `login` in from another tab - the same person, unless a row
- *  names another - as a lapse does:
- *  `lapse` lets a write the page has out answer 401 while `whoami` answers 401 too, so the page
- *  asks who is signed in, finds no one and empties its cache for the sign-in page (`AuthGate`,
- *  app.tsx), keeping the person's writes; then a second tab of the same browser loads, signed in,
- *  which tells this one to ask again, and the page's shell comes back for the same person. */
+/** Ends `page`'s session and signs a person in again from another tab, as a lapse does: alice,
+ *  the person signed in before, or `signInAs` where a row names another. `lapse` lets a write the
+ *  page has out answer 401 while `whoami` answers 401 too, so the page asks who is signed in,
+ *  finds no one and empties its cache for the sign-in page (`AuthGate`, app.tsx), keeping the
+ *  person's writes; then a second tab of the same browser loads, signed in, which tells this one
+ *  to ask again, and the page's shell comes back for the person signed in. */
 async function lapseThenSignIn(
   page: Page,
   context: BrowserContext,
   lapse: () => void,
-  login = "alice"
+  signInAs?: string
 ) {
+  const login = signInAs ?? "alice";
   await page.route("**/auth/whoami", (route) =>
     route.fulfill({ json: { error: "sign in again" }, status: 401 })
   );
   lapse();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
   await page.unroute("**/auth/whoami");
-  if (login !== "alice") await signIn(context, login);
+  if (signInAs !== undefined) await signIn(context, signInAs);
   const other = await context.newPage();
   await other.goto("/");
   await expect(other.getByText(`Signed in as ${login}`)).toBeVisible();
@@ -1760,7 +1761,16 @@ test("parent-status-choice: a head drop whose card below has a priority pick out
     const pick = await holdIssuePatches(page, lone.key);
     await loneCard.getByLabel(`Priority of ${lone.key}`).selectOption("2");
     await expect.poll(() => pick.holding()).toBe(1);
+    // The parent's own rank sorts first before its place is written, so the ranks are read once
+    // the late place's PATCH, its first PATCH, is answered.
+    const placed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === `/api/v1/issues/${parent}`,
+      { timeout: 15_000 }
+    );
     change.land();
+    await placed;
     await expect
       .poll(
         async () => {
@@ -1875,12 +1885,13 @@ test("parent-status-choice: a late place whose turn comes after another person s
 
     await lapseThenSignIn(page, context, loneMove.answer, "bob");
     // Bob's own move of the lone card goes in the board's scope behind the late place's turn, so
-    // once it has landed that turn has come and gone.
-    await expect(page.locator(`[data-board-card="${lone}"]`)).toBeVisible();
+    // once it has landed that turn has come and gone. His page opens on his own view, the List,
+    // with the board's lanes hidden (`project.issue-view`, `project.board-lanes`).
+    await page.getByRole("button", { exact: true, name: "Board" }).click();
     await mouseDrag(
       page,
       page.locator(`[data-board-card="${lone}"]`),
-      noPriority.getByRole("region", { name: "Testing", exact: true })
+      page.getByRole("region", { name: "Testing", exact: true })
     );
     await expect
       .poll(async () => (await getIssue(lone)).status, { timeout: 30_000 })
@@ -1900,6 +1911,139 @@ test("parent-status-choice: a late place whose turn comes after another person s
       priority: before.priority,
       rank: before.rank,
     });
+  } finally {
+    await context.close();
+  }
+});
+
+// A card stays in the slot where its board move drew it until that move is done, its late place
+// included: while its chosen change is out after the question closed, and while its place is out
+// in its own turn, the card is drawn where the reader dropped it, at a rank its list entry does
+// not hold, so another card's landing leaves it there (`heldByMoves`; the late place's move
+// records in `placeOnceChanged`, board-moves.ts). Here three trees are seeded, the last one's
+// issues ranked after the others'. The reader drops the last tree's parent at the head of
+// Backlog, chooses Move them with it and presses Escape while that change is held, and does the
+// same with the other two parents. The first tree's change lands while the dropped card's change
+// is still out; then the dropped card's change lands, and its late place's PATCH is held at the
+// route; then the second tree's change lands. Each of those two other landings sorts Backlog,
+// where its children come in. The assertions fail where either sorts the dropped card by the rank
+// its list entry still holds, below the other trees' issues.
+// SLOW(>=2s): three seeded trees of four issues, a load of the board, three whole-card drags,
+// three questions' dry runs, three held changes' landings and a held PATCH.
+test("parent-status-choice: a late place's card stays where the reader dropped it while other chosen changes land, before its own lands and while its place is out", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const under = await seedTree("Under", "todo");
+  const middle = await seedTree("Middle", "todo");
+  const over = await seedTree("Over", "todo");
+  const dropped = over.parent.key;
+  const [lower, card] = await Promise.all([getIssue(middle.waiting.key), getIssue(dropped)]);
+  expect(lower.rank < card.rank, "the seed does not rank the last tree after the others").toBe(
+    true
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const droppedChange = await holdChosenChange(page, dropped);
+    const underChange = await holdChosenChange(page, under.parent.key);
+    const middleChange = await holdChosenChange(page, middle.parent.key);
+    await openBoard(page, false);
+    const backlog = page.getByRole("region", { name: "Backlog", exact: true });
+    const cards = backlog.locator("[data-board-card]");
+    await expect(cards).toHaveCount(3);
+    // A drop in the top of a card goes above it: over Backlog's first card, at the column's head.
+    await dropIntoBacklogLeftOut(
+      page,
+      dropped,
+      page.locator(`[data-board-card="${dropped}"]`),
+      cards.first(),
+      { yOffset: 4 }
+    );
+    for (const tree of [under, middle]) {
+      await dropIntoBacklogLeftOut(
+        page,
+        tree.parent.key,
+        page.locator(`[data-board-card="${tree.parent.key}"]`),
+        backlog
+      );
+    }
+    await expect(cards.first()).toHaveAttribute("data-board-card", dropped);
+
+    underChange.land();
+    await expect(backlog.locator(`[data-board-card="${under.working.key}"]`)).toBeVisible();
+    await expect(
+      cards.first(),
+      "another landing sorted the dropped card by its old rank while its chosen change was out"
+    ).toHaveAttribute("data-board-card", dropped);
+
+    const place = await holdIssuePatches(page, dropped);
+    droppedChange.land();
+    await expect.poll(() => place.holding()).toBe(1);
+    await expect(cards.first()).toHaveAttribute("data-board-card", dropped);
+    middleChange.land();
+    await expect(backlog.locator(`[data-board-card="${middle.working.key}"]`)).toBeVisible();
+    await expect(
+      cards.first(),
+      "another landing sorted the dropped card by its old rank while its late place was out"
+    ).toHaveAttribute("data-board-card", dropped);
+    place.release();
+  } finally {
+    await context.close();
+  }
+});
+
+// A plain move's PATCH waits in the board's scope for its turn and builds its request only then,
+// so it goes out only while the person who pressed the move is still the one signed in (`patch`,
+// board-moves.ts). Here alice moves one lone card, whose PATCH answers 401 once whoami does too
+// and holds the board's scope meanwhile, and moves a second lone card, whose PATCH waits behind
+// it; her session lapses and bob signs in from a second tab, which drops alice's held write, so
+// the second card's PATCH comes to its turn under bob; then bob moves the first card, whose PATCH
+// goes in the board's scope after that turn, and it lands. The assertion fails where alice's move
+// of the second card went out under bob's login.
+// SLOW(>=2s): a load of the board, three whole-card drags, a lapse of the session and another
+// person's sign-in from a second tab.
+test("parent-status-choice: a plain move queued in the board's scope when another person signs in writes nothing under their login", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const [first, second] = await Promise.all([
+    createIssue({ force: true, project: "CORE", title: "Queued first card" }),
+    createIssue({ force: true, project: "CORE", title: "Queued second card" }),
+  ]);
+  await Promise.all([
+    patchIssue(first.key, { status: "todo" }),
+    patchIssue(second.key, { status: "todo" }),
+  ]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await openBoard(page, false);
+    const inProgress = page.getByRole("region", { name: "In progress", exact: true });
+    const firstMove = await answerUnauthorizedOnce(page, `**/api/v1/issues/${first.key}`, "PATCH");
+    await mouseDrag(page, page.locator(`[data-board-card="${first.key}"]`), inProgress);
+    await expect.poll(() => firstMove.sent()).toBe(1);
+    await mouseDrag(page, page.locator(`[data-board-card="${second.key}"]`), inProgress);
+
+    await lapseThenSignIn(page, context, firstMove.answer, "bob");
+    // Bob's own move of the first card goes in the board's scope behind the second card's PATCH,
+    // so once it has landed that PATCH has come to its turn and gone. His page opens on his own
+    // view, the List (`project.issue-view`).
+    await page.getByRole("button", { exact: true, name: "Board" }).click();
+    await mouseDrag(
+      page,
+      page.locator(`[data-board-card="${first.key}"]`),
+      page.getByRole("region", { name: "Testing", exact: true })
+    );
+    await expect
+      .poll(async () => (await getIssue(first.key)).status, { timeout: 30_000 })
+      .toBe("testing");
+    expect(
+      (await getIssue(second.key)).status,
+      "alice's queued move of the second card went out under bob's login"
+    ).toBe("todo");
   } finally {
     await context.close();
   }
