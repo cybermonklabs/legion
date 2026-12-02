@@ -52,9 +52,10 @@ type HolderFacts struct {
 	AdmittedAt time.Time
 	// InTurn is the lastTurnStart of each claim of the holder in a turn (claim state working).
 	InTurn []time.Time
-	// Starting is the creation time of each start row the outbox holds for a role of the holder,
-	// and the time each claim of it not yet ready (queued, launching, launch_uncertain,
-	// shim_connected, registered) was queued its task.
+	// Starting is the creation time of each start row the outbox owes a role of the holder
+	// (LineFacts.Owed), and, for each claim of it not yet ready (queued, launching,
+	// launch_uncertain, shim_connected, registered), when the start row its launch runs against
+	// was queued (HolderClaim.StartQueuedAt) and when it was queued its task (HolderClaim.QueuedAt).
 	Starting []time.Time
 	// PendingTasks is the queued time of each task a claim of the holder holds that no turn has
 	// taken yet (the claim's pending task), for a claim in no turn.
@@ -83,11 +84,12 @@ type HolderFacts struct {
 
 // HolderStateOf is the state of the holder f describes, the first of HolderStates that holds for
 // it, and the time it entered that state: for working, the oldest lastTurnStart of its claims in
-// a turn, or else the oldest start queued, or else the oldest task pending; for stopped, when its
-// hold began or its claim stopped; for person, where the wait began; for issue, when the wait
-// began; for idle, its newest lastTurnEnd, or its slot's admittedAt where no turn has ended. The
-// time is nil where the record holds none for the state, which a state begun before the record
-// kept its time is.
+// a turn, or else the oldest start queued (Starting: a start row owed, the start row a claim not
+// yet ready runs against, or the task such a claim was queued), or else the oldest task pending;
+// for stopped, when its hold began or its claim stopped; for person, where the wait began; for
+// issue, when the wait began; for idle, its newest lastTurnEnd, or its slot's admittedAt where no
+// turn has ended. The time is nil where the record holds none for the state, which a state begun
+// before the record kept its time is.
 //
 // Idle is timed from the later of the newest lastTurnEnd and the slot's admittedAt: a turn that
 // ended before the holder took the slot it holds now, one of a run the holder had before a
@@ -162,9 +164,17 @@ type HolderClaim struct {
 	LastTurnEnd   time.Time
 	// QueuedAt is when the task the claim was last queued was queued to it: its pending task's
 	// queued time where it holds one, and otherwise its handshake's, the first queue of the last
-	// entry it was queued a task of (supervise.Claim.Handshake). It is what dates a start of a
-	// claim not yet ready and a task no turn of it has taken.
+	// entry it was queued a task of (supervise.Claim.Handshake). It dates a task no turn of the
+	// claim has taken, and, with StartQueuedAt, a start of a claim not yet ready.
 	QueuedAt time.Time
+	// StartQueuedAt is when the start row the claim's last start ran against was queued: the
+	// created_at of the outbox row whose id is the claim's last_start_row
+	// (supervise.Claim.LastStartRow, which supervise.Machine.StartedBy sets before the spawn),
+	// while that row is in the outbox. It dates a start of a claim not yet ready whose task is
+	// not yet delivered: a first start's claim holds no pending task and no handshake until its
+	// task is delivered after the spawn, so its QueuedAt is zero while it launches. It is the zero
+	// time where the row is gone and for a claim no start has run against.
+	StartQueuedAt time.Time
 	// Pending says the claim holds a task no turn has confirmed (supervise.Claim.Pending).
 	Pending bool
 	// StoppedAt is when the claim stopped: when it failed (supervise.Claim.FailedAt) for a
@@ -176,7 +186,9 @@ type HolderClaim struct {
 
 // HolderClaimsOf is claims as a slot holder's state reads them, for a caller that already holds
 // whole claims: the state's projection, given every claim of its snapshot (projection.Project).
-// A claim on no issue, the project's controller's, is read too and matches no holder.
+// A claim on no issue, the project's controller's, is read too and matches no holder. It reads no
+// outbox row, so each claim's StartQueuedAt is the zero time: a claim not yet ready is dated by
+// its QueuedAt alone.
 func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	read := make([]HolderClaim, 0, len(claims))
 	for _, c := range claims {
@@ -197,7 +209,7 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 }
 
 // startingStates are the claim states of a start under way that has not reached its agent's
-// ready: what HolderFacts.Starting dates a claim by.
+// ready: what HolderFacts.Starting dates a claim by, from its StartQueuedAt and its QueuedAt.
 var startingStates = []supervise.ClaimState{
 	supervise.StateQueued, supervise.StateLaunching, supervise.StateLaunchUncertain,
 	supervise.StateShimConnected, supervise.StateRegistered,
@@ -223,7 +235,7 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim, stranded map[cla
 		case c.State == supervise.StateWorking:
 			facts.InTurn = append(facts.InTurn, c.LastTurnStart)
 		case slices.Contains(startingStates, c.State):
-			facts.Starting = append(facts.Starting, c.QueuedAt)
+			facts.Starting = append(facts.Starting, c.StartQueuedAt, c.QueuedAt)
 		case c.Pending && slices.Contains(readyStates, c.State):
 			facts.PendingTasks = append(facts.PendingTasks, c.QueuedAt)
 		}
