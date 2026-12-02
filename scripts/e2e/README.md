@@ -224,7 +224,7 @@ Each item below names a script, then what it proves.
 
 - `tar-pin.sh`
 
-  run as a GitHub-hosted proof on a branch and each night on `main`, the GNU tar pin of `worker.Dockerfile` is the newest tar of Ubuntu 26.04's `resolute-security main`, read through apt from the archive's signed Sources index, whose stanza gives the pin's two SHA-256s, else the run prints the three `ARG` lines of the newer version to paste;
+  run on a GitHub-hosted runner by `tar-pin.yaml`, each day on `main` and at a branch's head on a dispatch, the GNU tar pin of `worker.Dockerfile` is the newest tar of Ubuntu 26.04's `resolute-security main`, read through apt from the archive's signed Sources index, whose stanza gives the pin's two SHA-256s, else the run prints the three `ARG` lines of the newer version to paste;
   and the stock tars of Debian 13 and Ubuntu 26.04 still fail the image's tar checks, with `openat2` answering and under `openat2-enosys`, each in the one shape that makes the custom tar needed, while a stock tar that passes them fails the run, saying that the custom tar can go for its family
 
 - `dispatch-claimant-delivery.sh`
@@ -2653,12 +2653,13 @@ It runs `issue-pod-start-kind.sh --small`: the same arms and checks on `tmux/tmu
 
 ```sh
 bash scripts/e2e/tar-pin.sh     # → "tar pin e2e: PASS in <n>s (evidence: <dir>)", exit 0
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin     # the same, on a GitHub-hosted runner, at the branch's head
+gh workflow run tar-pin.yaml --repo cybermonklabs/legion --ref <branch>     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
 The report that keeps the worker image's GNU tar on Ubuntu's newest security fix, and says when the custom tar can go.
 `packages/daemon/docker/worker.Dockerfile` builds the image's `/usr/bin/tar` from Ubuntu's tar source package at the version its three lines `ARG TAR_VERSION`, `ARG TAR_ORIG_SHA256` and `ARG TAR_DEBIAN_SHA256` pin, and a tar this repository builds takes no security update by itself.
-So `e2e.yaml`'s nightly runs this proof on `main`, and a failed run is the report: `.github/e2e-scripts.json` lists it as a hosted proof, and not `dispatch_only`, so the nightly and the `e2e` label run it as well as a dispatch.
+So `.github/workflows/tar-pin.yaml` runs this proof each day on `main`, and a failed run is the report: the archive it reads changes by itself, which no pull request or merge group sees, so it runs on a schedule of its own, and a dispatch runs it at a branch's head.
+Each run uploads the evidence directory, with the script's whole output beside it as `output.log`, as the artifact `tar-pin-<run id>-<attempt>`, whether the run passed or failed, and `gh run download <run id> --repo cybermonklabs/legion` fetches it.
 It runs on an amd64 (x86_64) Linux host with `docker`, the GitHub-hosted `ubuntu-24.04` runner among them, and needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit.
 
 Its three containers are copies `.github/ci-images.yaml` makes, named by digest, each with `--cpus` and `--memory` inline and `--rm`, and each mounts the checkout read-only:
@@ -2691,12 +2692,12 @@ The verdict judges every part, and a run prints each failure it finds:
 |a control run exited 3, since its probe did not answer as its path needs|that the control proves nothing, with the probe's answer; exit 1|
 |any other shape of a control|that the control changed, with each run's lines, and which evidence files to read; exit 1|
 
-Each failure is printed as its message, then as the annotation `::error title=tar pin::<message>`, so the job's failure names its cause in the run's summary among the nightly's other failures.
+Each failure is printed as its message, then as the annotation `::error title=tar pin::<message>`, so the job's failure names its cause in the run's summary.
 A step that fails before the verdict, such as an `apt-get update` that fails, prints its own message and annotation the same way.
 
 The pin moves in one commit: paste the three lines a failed run prints over the three `ARG TAR_` lines of `worker.Dockerfile`, and a run of this proof at that branch then passes.
 The tar stage's `sha256sum --check --strict` fails a commit that moves one line without the others.
-`gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` reads the pocket again at any time.
+`gh workflow run tar-pin.yaml --repo cybermonklabs/legion --ref main` reads the pocket again at any time.
 
 `lib/tar-pin-verdict.test.ts` holds the verdict to each of those rows, and holds `tar_pin_parse` to the real `worker.Dockerfile` and to the three lines a newer version prints, on fixtures of the script's reads under `lib/testdata/tar-pin/`, each with a header line that says how it was made;
 it runs no container and no `dpkg`.

@@ -26,8 +26,7 @@
 #
 # tar_pin_verdict prints a line for each part that holds, and a failure for each part that does
 # not. Each failure is printed twice (tar_pin_error): as its message, and as a GitHub annotation,
-# so that a failed run of e2e.yaml names its cause in the run's summary, among the nightly's other
-# failures.
+# so that a failed run of tar-pin.yaml names its cause in the run's summary.
 
 # tar_pin_error MESSAGE prints MESSAGE, which may be several lines, then the annotation
 # `::error title=tar pin::MESSAGE` on one line, escaped as a workflow command needs: % as %25, a

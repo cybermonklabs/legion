@@ -1,0 +1,74 @@
+name: Tar pin report
+
+# scripts/e2e/tar-pin.sh once a day on main, on a GitHub-hosted runner: whether the worker image's
+# GNU tar pin, the three ARG TAR_ lines of packages/daemon/docker/worker.Dockerfile, is the newest
+# tar of Ubuntu 26.04's security pocket, resolute-security main, and whether the stock tars of
+# Debian 13 and of Ubuntu 26.04 still fail the image's tar checks. The script's header says what it
+# reads and how it judges, and its section of scripts/e2e/README.md lists each check and each
+# verdict.
+#
+# Why a schedule of its own. The report watches an outside archive, which changes by itself: a new
+# tar in resolute-security, or a stock tar that stops failing, comes with no commit here, so no
+# pull request and no merge group sees it, and no path filter could start a run for it. So it is a
+# reading on a schedule of its own, as row 9.56 of the test-value list decides
+# (dispatch://INFRA-5797/comment/6e73234f-710e-45d6-8ee8-693f994acdcc).
+#
+# What a red run does. The job fails, and each failure prints its message and the annotation
+# `::error title=tar pin::<message>`, so the run's summary names its cause; a newer tar's failure
+# prints the three ARG lines to paste over the pin, in one commit. The evidence directory is an
+# artifact of every run, red or green. GitHub's "Events that trigger workflows" page says:
+# "Notifications for scheduled workflows are sent to the user who last modified the cron syntax in
+# the workflow file." Nothing in this repository tells anyone else: INFRA's controller reads failed
+# scheduled runs through a list in another repository, and dispatch://INFRA-7457 adds this
+# workflow's schedule to it.
+#
+# How to run it. GitHub starts a `schedule` from the default branch alone, and offers
+# `workflow_dispatch` only once the default branch holds the file. After that,
+# `gh workflow run tar-pin.yaml --repo cybermonklabs/legion --ref <branch>` runs a branch's copy at
+# its head, a branch that moves the pin among them, and `--ref main` reads the pocket again at any
+# time. Before then, `bash scripts/e2e/tar-pin.sh` on an amd64 Linux host with docker is the run.
+
+on:
+  schedule:
+    # Daily at 06:47 UTC, off the hour as codeql.yaml's cron is, and hours from each other schedule
+    # of this repository: dispatch-browser-nightly.yaml's 02:17 and 13:41, codeql.yaml's Tuesday
+    # 04:17, dispatch-unit-repeat.yaml's Saturday 09:23 and ci.yaml's 16:37. The job takes one
+    # runner for about two minutes.
+    - cron: "47 6 * * *"
+  workflow_dispatch:
+
+# The job clones the repository and uploads an artifact of its own run. Neither needs more, and it
+# reads no secret: its three images are public copies in ghcr.io, and the archives it reads are
+# public.
+permissions:
+  contents: read
+
+jobs:
+  tar-pin:
+    # An amd64 host with docker, which the script needs; it needs no Go, no Bun and no PostgreSQL.
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/tar-pin.md#the-jobs-budget
+    timeout-minutes: 10 # 102 s, the slowest of eleven measured jobs, up to 2 whole minutes, five times
+    env:
+      # The directory the upload step takes: the script keeps its transcript, its compile and apt
+      # logs and every file its verdict reads there, and the run step writes the script's whole
+      # output beside them as output.log.
+      TAR_PIN_EVIDENCE_DIR: ${{ github.workspace }}/tar-pin-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the tar pin report
+        run: |
+          set -o pipefail
+          mkdir -p "$TAR_PIN_EVIDENCE_DIR"
+          bash scripts/e2e/tar-pin.sh 2>&1 | tee "$TAR_PIN_EVIDENCE_DIR/output.log"
+
+      # `always()`: a red run is the one whose evidence a reader wants most.
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tar-pin-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.TAR_PIN_EVIDENCE_DIR }}

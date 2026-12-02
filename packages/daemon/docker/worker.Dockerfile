@@ -292,9 +292,9 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # published, a superseded one too, where the archive's pool drops it, and checks each against its
 # SHA-256 here before anything reads it. The three lines move together, in one commit, pasting
 # the three that scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed
-# Sources index: its proof in e2e.yaml's nightly fails and prints them once resolute-security
-# holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f
-# script=tar-pin` prints them at any time. A commit that moves one line without the others fails
+# Sources index: tar-pin.yaml's daily run of it fails and prints them once resolute-security
+# holds a newer tar, and `gh workflow run tar-pin.yaml --repo cybermonklabs/legion --ref main`
+# prints them at any time. A commit that moves one line without the others fails
 # the tar stage's `sha256sum --check --strict`.
 ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
