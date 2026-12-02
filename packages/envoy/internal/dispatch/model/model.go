@@ -1926,7 +1926,17 @@ type BasisLearnedAt struct {
 // at one commit, from any role, make that commit's state unknown (R4), and
 // PassStandsReasonReadFailed where it is unknown because a read Dispatch makes did not answer:
 // the check runs of a check CI proves that has no subject, or the time each merged pull request of
-// an issue with none open merged, so that Dispatch cannot tell which of them is the newest.
+// an issue with none open merged, so that Dispatch cannot tell which of them is the newest. Read at
+// one commit a reader named (`?at=`), a `before_merge` check has no subjects and answers as a
+// subject at that commit does: PassStandsReasonFail where only a fail stands there,
+// PassStandsReasonNoResult where nothing does and PassStandsReasonPassAndFail where both count
+// there, with Results and Commit as below; a check CI proves is read there only where the named
+// commit is the head of an open or a merged pull request of the issue (ciHeadsOf), in each
+// repository whose pull request it heads: PassStandsReasonReadFailed where any of those reads
+// did not answer, whatever the others read, and otherwise it answers from the read at the first
+// head that commit is. Where the commit heads no pull request (not_derived_at), or the issue holds
+// no open or merged pull request head at all (no_head), Dispatch reads no run there and it
+// answers from the results recorded at that commit alone.
 //
 // An `after_merge` or a `default_branch` check is decided by its newest result that counts
 // (R19): Reason is PassStandsReasonFail where that result is a fail, PassStandsReasonNoResult
@@ -1977,7 +1987,8 @@ type PassStandsSubject struct {
 // subject to name it at (CheckPassStands). PassStandsReasonFail, PassStandsReasonNoResult and
 // PassStandsReasonNotPlaced are an `after_merge` or `default_branch` check's own: its newest
 // result that counts is a fail, no result counts, or its newest result is one Dispatch could not
-// place.
+// place. A `before_merge` check read at one commit a reader named gives PassStandsReasonFail and
+// PassStandsReasonNoResult too, for that commit alone.
 const (
 	PassStandsReasonPassAndFail = "pass_and_fail"
 	PassStandsReasonReadFailed  = "read_failed"
@@ -2244,16 +2255,18 @@ const (
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one. A check's own `ci` is the read of the open
-// pull request of the highest number, or in a read at a commit (?at=) the read at the head that
-// commit is; each subject of the check carries the read at its head.
+// open, at the final head of the newest merged one, and in a read at a commit (?at=) at that
+// commit too, in each repository where it heads an open or a merged pull request of the issue. A
+// check's own `ci` is the read of the open pull request of the highest number, or in a read at a
+// commit the read at the first head that commit is, and the check's pass_stands, not its `ci`, is
+// the verdict there; each subject of the check carries the read at its head.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
 // each with runs of its own there, so a reader tells the reads of one head apart by both. Neither
 // is set where Dispatch read no head (the cases no_head and read_failed). In a read at a commit
-// that is none of the heads the check is derived at (the case not_derived_at), Commit is that
-// commit and Repo is not set: Dispatch read no check run there. Result is the id of the
+// that heads no open or merged pull request of the issue (the case not_derived_at), Commit is
+// that commit and Repo is not set: Dispatch read no check run there. Result is the id of the
 // result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.
