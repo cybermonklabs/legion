@@ -6,6 +6,7 @@ GATE = harness("go_test_test", "Test the Go test runner, its retry and its trace
     (f"{SCRIPTS}/go-test-trace.sh", "the -exec program go-test.sh runs each test binary under, which both harnesses copy"),
     (f"{SCRIPTS}/ci_filter_coverage.py", "its reads-parse and reads-check modes, which both harnesses copy and run"),
     (f"{SCRIPTS}/audited_scripts.py", "`.github/scripts/ci_filter_coverage.py#reading_of` is imported with it, copied beside it"),
+    (f"{SCRIPTS}/go_test_steps.py", "`.github/scripts/ci_filter_coverage.py#script_lines` is imported with it, copied beside it"),
     (f"{SCRIPTS}/go_build_tags.py", "`.github/scripts/ci_filter_coverage.py#decode_stream` is imported with it, copied beside it"),
     (f"{SCRIPTS}/workflow_paths.py", "`.github/scripts/ci_filter_coverage.py#PathsFilter` is imported with it, copied beside it"),
     ("packages/envoy/scripts/database-skips.sh", "the skip counter two cases run under the runner, copied into the fixture module"),

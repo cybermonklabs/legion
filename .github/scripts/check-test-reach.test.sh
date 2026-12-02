@@ -26,7 +26,8 @@
 #
 # Each case builds a miniature repository under a temporary directory and symlinks into it the
 # real script and the modules it imports, the step reader go_test_steps.py, the readings it
-# imports (audited_scripts.py) and go_build_tags.py,
+# imports (audited_scripts.py), go_build_tags.py, the reader of a workflow's events
+# (workflow_paths.py) and the module that names the Bun test wrapper (bun_test_record.py),
 # so the code under test is the code CI runs: the script resolves its root from its own path
 # (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture root. A fixture is no git
 # checkout, so the search walks it.
@@ -64,7 +65,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/packages/envoy/unit" \
     "$root/packages/envoy/live" "$root/packages/web" "$root/scripts"
-  for linked in check-test-reach.sh go_test_steps.py audited_scripts.py go_build_tags.py; do
+  for linked in check-test-reach.sh go_test_steps.py audited_scripts.py go_build_tags.py workflow_paths.py \
+    bun_test_record.py; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   cat > "$root/.github/workflows/ci.yaml" <<'YAML'

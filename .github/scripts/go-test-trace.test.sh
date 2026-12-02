@@ -54,7 +54,8 @@ repo="$work/repo"
 scripts="$repo/.github/scripts"
 mkdir -p "$scripts" "$repo/pkg/a/sub" "$repo/pkg/b" "$repo/data" "$repo/node_modules/x"
 cp "$script_dir/go-test-trace.sh" "$script_dir/ci_filter_coverage.py" "$script_dir/audited_scripts.py" \
-  "$script_dir/go_build_tags.py" "$script_dir/workflow_paths.py" "$script_dir/go-test.sh" "$script_dir/go-test.jq" "$scripts/"
+  "$script_dir/go_test_steps.py" "$script_dir/go_build_tags.py" "$script_dir/workflow_paths.py" "$script_dir/go-test.sh" \
+  "$script_dir/go-test.jq" "$scripts/"
 printf 'module example.com/fixture\n\ngo 1.22\n' >"$repo/go.mod"
 for name in declared undeclared relative written closure; do echo "$name" >"$repo/data/$name.txt"; done
 echo a >"$repo/pkg/a/a.go"

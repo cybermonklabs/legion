@@ -450,6 +450,7 @@ def go_test_events(job, workflow=""):
         (".github/scripts/workflow_paths.py", "`.github/scripts/ci_filter_coverage.py#PathsFilter` matches each read "
                                               "as the filters match"),
         (".github/scripts/audited_scripts.py", "`.github/scripts/ci_filter_coverage.py#reading_of` is imported with it"),
+        (".github/scripts/go_test_steps.py", "`.github/scripts/ci_filter_coverage.py#script_lines` is imported with it"),
         (".github/scripts/go_build_tags.py", "`.github/scripts/ci_filter_coverage.py#decode_stream` is imported with it"),
     )
 
@@ -2650,9 +2651,10 @@ DAEMON_RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(DAEMON, DAEMON_RACE_IMPOS
 # main's merge order (scripts/daemon-contract-order.sh), in two steps. The first,
 # DAEMON_CONTRACT_ORDER_STEP, fetches the history that script reads and writes the stamp as its
 # output; the gate, DAEMON_STAMPED_GATE_STEP, is one go test of the gate's two tests linked with
-# that output. The gate is one line because go-test-step-expansion.py's step reader refuses a
-# step whose $(…) call is not of go-tagged-tests.sh. -ldflags and -run are no form
-# check-ci-filters.sh reduces, so the gate step's whole script is pinned.
+# that output. The gate is one line because the step reader go-test-step-expansion.py reads a step
+# with (go_test_steps.py) refuses a step whose $(…) call is neither go-tagged-tests.sh's nor a go
+# list lister. -ldflags and -run are no form check-ci-filters.sh reduces, so the gate step's whole
+# script is pinned.
 DAEMON_CONTRACT_ORDER_STEP = "Stamp HEAD's contract entries in main's merge order"
 DAEMON_STAMPED_GATE_STEP = "Test the shape gate in main's merge order"
 DAEMON_STAMPED_GATE_SCRIPT = under_runner(DAEMON, (

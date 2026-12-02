@@ -6,26 +6,27 @@ no tool that needs to know what a step runs reads such a script itself. Each ent
 person's reading of one script - the go test it runs for each argument list a step passes it, on
 its own line or after `xargs` - pinned by the script's SHA-256. This is the one table of such
 readings. Whether a step's run: is one of those forms, and which reading it then gets, is answered
-once, by reading_of, and every tool that reads what a step runs calls it:
-go-test-step-expansion.py's audited_step, which holds every pair a step runs to the rule that it
-runs once and refuses a script whose text has moved past its digest; ci_filter_coverage.py's
-step_go_lines, which check-ci-filters.sh's TAG_RUNS rule reads a step's go test lines through; and
-go_test_steps.py's audited_step, which the test-reach search (check-test-reach.sh) reads every
-step through and which refuses a moved script as the expansion does. A run: whose text holds an
-audited script's file name is read as one of its entry's forms or raises Unreadable, which each of
-them turns into a refusal naming the step, so none reads such a run: as if it named no script. A
-run: that spells the name some other way - quotes inside it, or the path in a variable - holds no
-file name and is read as naming no script: that is the limit go-test-step-expansion.py's header
-records for every script it does not audit, and no step is written so. Whether a run: names an
-audited script at all is names_audited's one test, which steps_of and reading_of both call.
-go-test-step-expansion.test.sh holds the expansion and TAG_RUNS to the same reading of every step
-of this head, and checks each digest; the test job runs it.
+once, by reading_of, and every tool that reads what a step runs calls it: go_test_steps.py's
+audited_step, which refuses a script whose text has moved past its digest and which two tools read
+every step through, go-test-step-expansion.py, which holds every pair a step runs to the rule that
+it runs once, and the test-reach search (check-test-reach.sh); and ci_filter_coverage.py's
+step_go_lines, which check-ci-filters.sh's TAG_RUNS rule reads a step's go test lines through. A
+run: whose text holds an audited script's file name is read as one of its entry's forms or raises
+Unreadable, which each of them turns into a refusal naming the step, so none reads such a run: as
+if it named no script. A run: that spells the name some other way - quotes inside it, or the path
+in a variable - holds no file name and is read as naming no script: that is the limit
+go-test-step-expansion.py's header records for every script it does not audit, and no step is
+written so. Whether a run: names an audited script at all is names_audited's one test, which
+go-test-step-expansion.py's steps_of and reading_of both call. go-test-step-expansion.test.sh
+holds the expansion and TAG_RUNS to the same reading of every step of this head, and checks each
+digest; the test job runs it.
 
 An entry the test-reach search alone reads (`search_only`) is invisible to the other two, which
-read such a step from its run: alone, as they did before the search read it: forced-order.sh and
-its test build their go test with -tags odatrace against the hooked nats-server the script builds
-first, which go-test-step-expansion.py cannot compile for its listing, and their -run is that
-tag's tests, which TAG_RUNS would hold to a job and filter of their own that nothing declares.
+read such a step from its run: alone: go_test_steps.py's audited_step reads such an entry only for
+the search (step_of), and step_go_lines never does. forced-order.sh and its test build their go
+test with -tags odatrace against the hooked nats-server the script builds first, which
+go-test-step-expansion.py cannot compile for its listing, and their -run is that tag's tests,
+which TAG_RUNS would hold to a job and filter of their own that nothing declares.
 
 It imports nothing of this repository, so each reader can import it without the others.
 """
@@ -318,7 +319,7 @@ def reading_of(workdir: str, script: str, search: bool = False) -> Reading | Non
     The test is on the raw text, before any shell reading, so a quote or a substitution elsewhere in
     the run: does not hide a file name the text holds; a run: that spells the name itself some other
     way holds none, and is None here. `search` reads the search_only entries too, which the
-    test-reach search alone asks for (go_test_steps.py's audited_step)."""
+    test-reach search alone asks for (go_test_steps.py's step_of, through its audited_step)."""
     named = names_audited(script, search)
     if not named:
         return None

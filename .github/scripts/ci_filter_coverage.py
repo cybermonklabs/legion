@@ -54,6 +54,11 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
+# The helpers that read a step's lines, its directory and the workflows a job calls, and the
+# wrapper a Go test step runs its command under, are go_test_steps.py's: the step reader the
+# test-reach search and go-test-step-expansion.py read a step with, so each has one definition.
+from go_test_steps import (GO_WRAPPER_OPTIONS, GO_WRAPPERS, LOCAL_WORKFLOW, called_workflows, run_default, script_lines,
+                           squash, step_workdir)
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
                             UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line, unread_filter_patterns)
 
@@ -336,13 +341,12 @@ def at(job: str, step: str, workflow: str = WORKFLOW) -> str:
 
 
 # ---------------------------------------------------------------- the workflow documents
-# The prefix of a `uses:` that names a reusable workflow of this repository. A job of ci.yaml
-# that carries one keeps its id, its `needs: changes` and its whole if: condition and holds
-# its steps in the called file, which runs them inside the caller's own run. So the rules that
-# read a job's steps, its go commands or its cache restores read a set of documents - ci.yaml
-# and every file its jobs call - rather than ci.yaml alone, and each of them names the file it
-# found a job in rather than the constant WORKFLOW.
-LOCAL_WORKFLOW = "./.github/workflows/"
+# LOCAL_WORKFLOW, go_test_steps.py's, is the prefix of a `uses:` that names a reusable workflow of
+# this repository. A job of ci.yaml that carries one keeps its id, its `needs: changes` and its
+# whole if: condition and holds its steps in the called file, which runs them inside the caller's
+# own run. So the rules that read a job's steps, its go commands or its cache restores read a set
+# of documents - ci.yaml and every file its jobs call - rather than ci.yaml alone, and each of them
+# names the file it found a job in rather than the constant WORKFLOW.
 
 
 def workflow_callers(document: dict) -> dict:
@@ -355,12 +359,6 @@ def workflow_callers(document: dict) -> dict:
         if uses.startswith(LOCAL_WORKFLOW):
             callers.setdefault(uses.removeprefix("./"), []).append(job_id)
     return callers
-
-
-def called_workflows(document: dict) -> dict:
-    """Every reusable workflow of this repository a job of `document` calls, as {its
-    repository-relative path: the first job that calls it}, in the order the jobs name them."""
-    return {path: jobs[0] for path, jobs in workflow_callers(document).items()}
 
 
 # The input a workflow several jobs of ci.yaml call reads to run, under each caller, the jobs of it
@@ -1795,17 +1793,6 @@ def step_matches(step: dict, ref: str) -> bool:
                    str(step.get("run", "")).strip())
 
 
-def squash(text: str) -> str:
-    return " ".join(text.split())
-
-
-def script_lines(text: str) -> list:
-    """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
-    comments and blank lines aside."""
-    stripped = (line.strip(" \t") for line in text.split("\n"))
-    return [line for line in stripped if line and not line.startswith("#")]
-
-
 @functools.lru_cache(maxsize=None)
 def composite_steps(folder: Path) -> tuple:
     """The steps of a composite action in a resolved directory, if present."""
@@ -2002,8 +1989,9 @@ PACKAGE = re.compile(r"\.\.?(/[A-Za-z0-9_./-]*)?")
 FLAG = re.compile(r"-v|-race|-count=[0-9]+|-timeout=[0-9]+[smh]|-buildvcs=false")
 DURATION = re.compile(r"[0-9]+[smh]")
 TAGS = re.compile(r"[A-Za-z0-9_,]+")
-# .github/scripts/go-test.sh, written from the repository root or from a directory under it.
-GO_TEST_WRAPPER = re.compile(r"(?:\.\./)*\.github/scripts/go-test\.sh")
+# A wrapper go_test_steps.GO_WRAPPERS names (.github/scripts/go-test.sh), written from the
+# repository root or from a directory under it.
+GO_TEST_WRAPPER = re.compile(r"(?:\.\./)*(?:" + "|".join(re.escape(wrapper) for wrapper in GO_WRAPPERS) + ")")
 
 
 def reduce_line(line: str) -> tuple:
@@ -2025,14 +2013,14 @@ def reduce_line(line: str) -> tuple:
             return *unreduced, f"it sets {assignment.group(1)}, which can change what go compiles"
         words = words[1:]
     # .github/scripts/go-test.sh, the wrapper every Go test step runs its go test command under,
-    # takes the command as its own words after its one option, --race-memory, and runs it under
-    # gotestsum with the same packages and flags: it compiles what the bare command compiles, so
-    # the wrapper is dropped as an ENV_ALLOWED assignment is. Its path is the one file of that name,
-    # written relative to the step's directory.
+    # takes the command as its own words after its one option (GO_WRAPPER_OPTIONS: --race-memory),
+    # and runs it under gotestsum with the same packages and flags: it compiles what the bare
+    # command compiles, so the wrapper is dropped as an ENV_ALLOWED assignment is. Its path is the
+    # one file of that name, written relative to the step's directory.
     wrapped = bool(words) and GO_TEST_WRAPPER.fullmatch(words[0]) is not None
     if wrapped:
         words = words[1:]
-        if words and words[0] == "--race-memory":
+        if words and words[0] in GO_WRAPPER_OPTIONS:
             words = words[1:]
     if not words or words[0] != "go":
         return *unreduced, f"it starts with `{words[0] if words else line}`, not go"
@@ -2202,11 +2190,6 @@ def env_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = Fals
     return ""
 
 
-def run_default(holder: dict, key: str):
-    """The workflow's or a job's defaults.run.<key>, or None."""
-    return ((holder.get("defaults") or {}).get("run") or {}).get(key)
-
-
 def shell_reason(document: dict, job: dict, steps: list) -> str:
     """What runs the job's run: scripts other than GitHub's default bash does, unseen in the
     script: a container: on the job, a defaults.run.shell of the workflow or the job, or a shell:
@@ -2258,13 +2241,6 @@ def around_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = F
     that may start it, and `exec_wrapped` is env_reason's: true only for the steps of a ci.yaml job
     of exec_wrapped_jobs."""
     return env_reason(document, job, steps, exec_wrapped) or job_reason(job) or shell_reason(document, job, steps)
-
-
-def step_workdir(document: dict, job: dict, step: dict) -> str:
-    """The directory a run: step runs in: its own working-directory, else the job's or the
-    workflow's defaults.run.working-directory, else the repository root."""
-    given = step.get("working-directory") or run_default(job, "working-directory") or run_default(document, "working-directory") or "."
-    return clean_dir(str(given))
 
 
 def clean_dir(path: str) -> str:
@@ -3186,8 +3162,9 @@ def step_go_lines(document: dict, job: dict, step: dict) -> list:
     """The `go test` lines a step runs, as this rule reads them: the comment-free lines of its
     run: that start a `go test`, or, for a run: that is an AUDITED_SCRIPTS script, those lines of
     audited_scripts.reading_of's reading of it. reading_of is the one function that says whether a run:
-    is such a script and what it runs, and go-test-step-expansion.py's audited_step calls it for
-    the same step, so the two read it alike (go-test-step-expansion.test.sh holds them to that over
+    is such a script and what it runs, and go_test_steps.py's audited_step, which
+    go-test-step-expansion.py reads a step through, calls it for the same step, so the two read
+    it alike (go-test-step-expansion.test.sh holds them to that over
     every step of this head). So a step that hands its go tests to a script (envoy-infra-go's
     natslive step runs packages/envoy/infra/scripts/natslive.sh) is read as the commands a person
     read out of it, whose SHA-256 the expansion harness checks. No script is read here: what a

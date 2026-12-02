@@ -66,8 +66,8 @@ repo="$work/repo"
 module="$repo/packages/envoy"
 mkdir -p "$repo/.github/scripts" "$module/scripts"
 cp "$script_dir/go-test.sh" "$script_dir/go-test.jq" "$script_dir/race_memory.py" "$script_dir/go-test-trace.sh" \
-  "$script_dir/ci_filter_coverage.py" "$script_dir/audited_scripts.py" "$script_dir/go_build_tags.py" \
-  "$script_dir/workflow_paths.py" "$repo/.github/scripts/"
+  "$script_dir/ci_filter_coverage.py" "$script_dir/audited_scripts.py" "$script_dir/go_test_steps.py" \
+  "$script_dir/go_build_tags.py" "$script_dir/workflow_paths.py" "$repo/.github/scripts/"
 cp -R "$script_dir/testdata/go-test/." "$module/"
 cp "$script_dir/../../packages/envoy/scripts/database-skips.sh" "$script_dir/../../packages/envoy/scripts/backend-count.sh" "$module/scripts/"
 # The traced cases' reader lists the repository's tracked files: the fixture is a git repository

@@ -291,8 +291,9 @@ jobs:
       # checkout is one commit deep, and the order needs HEAD's history back to main's
       # first-parent line and main's own, so the first step fetches both, with no blob (the script
       # reads commits and trees alone), and hands the stamp to the second as its output. The second
-      # is one go test line, which go-test-step-expansion.py's step reader reads: that reader
-      # refuses a step whose $(…) call is not of go-tagged-tests.sh, and its test, which the
+      # is one go test line, which the step reader go-test-step-expansion.py reads a step with
+      # (go_test_steps.py) reads: that reader refuses a step whose $(…) call is neither
+      # go-tagged-tests.sh's nor a go list lister, and its test, which the
       # merge queue's test job runs, reads every go test step. The plain step compiled this test
       # binary already, so the gate's run is the link and the two tests, which took 2 s past the
       # fetch on 2026-11-24; the 1-minute -timeout is its share of the job's timeout-minutes, and
