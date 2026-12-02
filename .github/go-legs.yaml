@@ -510,9 +510,6 @@ packages/envoy:
       - internal/shapetest
       - testparallel
       - testpool
-      - testexec
-      - programfile
-      - lockwaittest
       - fileerr
       - githubrate
       - httpoutage
@@ -520,6 +517,9 @@ packages/envoy:
       - natsurl
       - pgdsn
       - internal/dispatch/answerswindow
+      - lockwaittest
+      - programfile
+      - testexec
       # The leg whose envoy-go step installs the pinned Quint (.github/ci-notes/ci.md#why-envoy-go-leg-6-installs-quint).
       - modelreplay
       - modelreplay/fixturelock
