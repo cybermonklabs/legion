@@ -196,6 +196,9 @@ func Collect(ctx context.Context, cfg Config) (Collected, error) {
 	if err := c.writeManifest(); err != nil {
 		return Collected{}, err
 	}
+	if err := c.dropWalk(); err != nil {
+		return Collected{}, err
+	}
 	return c.collected(), nil
 }
 
@@ -238,8 +241,11 @@ type collection struct {
 	// earlier is what the collection before this one left in the output directory, which a
 	// resume reuses (resume.go), and verdicts is git's verdict of each pair of commits this one
 	// has merged, so a merge two readings share is made once (gitread.go). The git phase runs
-	// one command at a time, so neither map is read under the lock.
+	// one command at a time, so neither map is read under the lock. walked is each answer of
+	// the walk of a base branch that collection kept (CollectWalkFile), by repository, which a
+	// resume replays before it walks that repository's branches and then holds no more.
 	earlier  *earlier
+	walked   map[string][]walkAnswer
 	verdicts map[commitPair]mergeVerdict
 	counts   Collected
 	mu       sync.Mutex

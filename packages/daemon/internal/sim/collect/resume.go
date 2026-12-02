@@ -27,6 +27,13 @@ import (
 // collector's own record of what the directory is a collection of.
 const CollectMarkerFile = "collect.json"
 
+// CollectWalkFile is the file a collection writes each answer of its walk of a base branch into,
+// as it reads it, and which a resume takes those answers from: the walk of a busy repository is
+// one request a commit over thousands of commits, and a collection that stopped in one would
+// otherwise send every one of them again. It is no input of the window — the manifest names it
+// nowhere and the window's reader does not read it — and a collection that finishes removes it.
+const CollectWalkFile = "collect-walk.jsonl"
+
 // partSuffix ends the name a file of the raw directory is written under until it is whole, in
 // the directory it belongs to; it is renamed to its own name as it is closed. So a file under
 // its own name is a whole file, and a resumed collection reuses it; a file under a part name is
@@ -143,7 +150,8 @@ func (c *collection) openOut() error {
 // one resumes: it refuses a directory of a collection that finished, and one whose marker is
 // another collection's, naming each field that differs. A directory with no marker at all is an
 // unfinished collection of an older collector, which is said on standard error, and its files
-// are judged whole by their lines and their times (scanEarlier).
+// are judged whole by their lines and their times (scanEarlier). The answers of its walk of the
+// base branches, which are no files of the directory, are read with them (readWalk).
 func (c *collection) readEarlier() error {
 	switch _, err := os.Stat(filepath.Join(c.out, raw.RawManifestFile)); {
 	case err == nil:
@@ -167,17 +175,26 @@ func (c *collection) readEarlier() error {
 	if err != nil {
 		return err
 	}
+	walked, err := readWalk(c.out)
+	if err != nil {
+		return err
+	}
+	c.walked = walked
 	c.earlier = left
 	if marked {
 		fmt.Fprintf(c.stderr(), "collect: resuming the collection in %s: %d of its files are whole, and this collection "+
 			"sends no request for one of them\n", c.out, len(left.takes))
-		return nil
+	} else {
+		fmt.Fprintf(c.stderr(), "collect: resuming the collection in %s, which holds no %s and so is the unfinished "+
+			"collection of an older collector: %d of its %d files are taken as whole, each line of them parsing as what its "+
+			"kind holds, and the %d written in the %s before its newest file are read again, since a stop can cut a file at "+
+			"a line boundary\n",
+			c.out, CollectMarkerFile, len(left.takes), len(left.present), len(left.present)-len(left.takes), resumeCutWindow)
 	}
-	fmt.Fprintf(c.stderr(), "collect: resuming the collection in %s, which holds no %s and so is the unfinished "+
-		"collection of an older collector: %d of its %d files are taken as whole, each line of them parsing as what its "+
-		"kind holds, and the %d written in the %s before its newest file are read again, since a stop can cut a file at "+
-		"a line boundary\n",
-		c.out, CollectMarkerFile, len(left.takes), len(left.present), len(left.present)-len(left.takes), resumeCutWindow)
+	if answers := keptAnswers(walked); answers > 0 {
+		fmt.Fprintf(c.stderr(), "collect: it holds %d answers of its walk of the base branches too, which are no files "+
+			"of the directory and which this collection takes for the answers they are\n", answers)
+	}
 	return nil
 }
 
@@ -213,7 +230,8 @@ func scanEarlier(dir string, marked bool) (*earlier, error) {
 			return err
 		}
 		name := filepath.ToSlash(strings.TrimPrefix(path, dir+string(filepath.Separator)))
-		if name == CollectMarkerFile {
+		if name == CollectMarkerFile || name == CollectWalkFile {
+			// The collector's own records of the collection, which are no inputs of the window.
 			return nil
 		}
 		if strings.HasSuffix(name, partSuffix) {
@@ -416,6 +434,171 @@ func (c *collection) leftBehind() []string {
 		}
 	}
 	return stale
+}
+
+// walkAnswer is one answer of a walk of a base branch as CollectWalkFile holds it: the read it
+// answers, what GitHub gave of it in the fields the walk reads, and each input the read could
+// not read. The subject is the branch whose first-parent commits GitHub listed, the commit
+// whose pull requests it listed, or the pull request read whole.
+//
+// A resume replays each answer the file holds before it walks that repository's branches
+// (replayWalk), so it sends no request a collection before it answered and names the inputs it
+// lacked where that collection named them. The window's reader never sees this file: it holds
+// GitHub's answers as the walk read them, not as GitHub served them.
+type walkAnswer struct {
+	Repo   string `json:"repo"`
+	Branch string `json:"branch,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Pull   int    `json:"pull,omitempty"`
+	// Held is whether GitHub has the subject at all: a branch, a commit or a pull request it
+	// has none of is read once and no more.
+	Held bool `json:"held,omitempty"`
+	// Commits is the branch's first-parent commits the walk reads, oldest first (walkOf).
+	Commits []walkCommit `json:"commits,omitempty"`
+	// Pulls is each pull request GitHub lists of the commit, or the one pull request read
+	// whole, in the fields the walk places a commit by.
+	Pulls []raw.PullRequest `json:"pulls,omitempty"`
+	// Unread is each input the read could not read, which the manifest holds.
+	Unread []window.UnreadableInput `json:"unread,omitempty"`
+}
+
+// walkCommit is one first-parent commit of a base branch as the walk's file holds it: its sha,
+// its committer's time and the pull request its squash suffix names (raw.Merge, whose branch is
+// the answer's own).
+type walkCommit struct {
+	SHA string    `json:"sha"`
+	At  time.Time `json:"at"`
+	PR  int       `json:"pr,omitempty"`
+}
+
+// walkedCommits is the walk as the file holds it.
+func walkedCommits(walk []raw.Merge) []walkCommit {
+	commits := make([]walkCommit, 0, len(walk))
+	for _, commit := range walk {
+		commits = append(commits, walkCommit{SHA: commit.SHA, At: commit.At, PR: commit.PR})
+	}
+	return commits
+}
+
+// keepWalk writes one answer of a walk into CollectWalkFile, where a resume of the directory
+// reads it. Each answer is one write of its own into a file opened and closed around it, so a
+// collection a stop kills holds no answer it read unwritten, and the line such a stop can cut is
+// the last one. A collection with no output directory (GitWants) keeps nothing.
+func (c *collection) keepWalk(answer walkAnswer) error {
+	if c.out == "" {
+		return nil
+	}
+	line, err := json.Marshal(answer)
+	if err != nil {
+		return fmt.Errorf("collect: encode an answer of the walk of %s: %w", answer.Repo, err)
+	}
+	file, err := os.OpenFile(filepath.Join(c.out, CollectWalkFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("collect: write %s: %w", CollectWalkFile, err)
+	}
+	_, err = file.Write(append(line, '\n'))
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return fmt.Errorf("collect: write %s: %w", CollectWalkFile, err)
+	}
+	return nil
+}
+
+// readWalk is each answer of the walk the collection before this one kept, by repository. A line
+// a stop cut, and every line after it, is left out: the answer it holds is not whole, and the
+// resumed walk reads its subject again.
+func readWalk(dir string) (map[string][]walkAnswer, error) {
+	file, err := os.Open(filepath.Join(dir, CollectWalkFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("collect: read %s of the collection before this one: %w", CollectWalkFile, err)
+	}
+	defer file.Close()
+	kept := map[string][]walkAnswer{}
+	lines := bufio.NewScanner(file)
+	lines.Buffer(make([]byte, 0, 64<<10), rawLineLimit)
+	for lines.Scan() {
+		var answer walkAnswer
+		if json.Unmarshal(lines.Bytes(), &answer) != nil || answer.Repo == "" {
+			break
+		}
+		kept[answer.Repo] = append(kept[answer.Repo], answer)
+	}
+	if err := lines.Err(); err != nil {
+		return nil, fmt.Errorf("collect: read %s of the collection before this one: %w", CollectWalkFile, err)
+	}
+	return kept, nil
+}
+
+// keptAnswers is how many answers of a walk the collection before this one kept.
+func keptAnswers(kept map[string][]walkAnswer) int {
+	answers := 0
+	for _, repo := range kept {
+		answers += len(repo)
+	}
+	return answers
+}
+
+// replayWalk gives the repository's reads every answer the walk of the collection before this
+// one kept: the commits of each branch it listed, the pull requests of each commit, and each
+// pull request it read whole, with the inputs each read could not read. A walk that follows
+// sends no request for one of them.
+func (c *collection) replayWalk(r *repoReads) {
+	answers := c.walked[r.name]
+	delete(c.walked, r.name)
+	for _, answer := range answers {
+		switch {
+		case answer.Branch != "":
+			walk := make([]raw.Merge, 0, len(answer.Commits))
+			for _, commit := range answer.Commits {
+				walk = append(walk, raw.Merge{SHA: commit.SHA, At: commit.At, Branch: answer.Branch, PR: commit.PR})
+			}
+			r.walks[answer.Branch] = walk
+		case answer.Commit != "":
+			r.commitPulls[answer.Commit] = commitPullsRead{pulls: answer.Pulls, notFound: !answer.Held}
+		case answer.Pull > 0 && answer.Held:
+			if _, held := r.pulls[answer.Pull]; !held && len(answer.Pulls) == 1 {
+				r.pulls[answer.Pull] = answer.Pulls[0]
+			}
+		case answer.Pull > 0:
+			r.unread[answer.Pull] = true
+		}
+		c.mu.Lock()
+		c.unread = append(c.unread, answer.Unread...)
+		c.mu.Unlock()
+	}
+}
+
+// dropWalk removes the walk's file: the collection has finished, its merges file holds what the
+// walk read, and no resume of the directory follows.
+func (c *collection) dropWalk() error {
+	if c.out == "" {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(c.out, CollectWalkFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("collect: remove %s: %w", CollectWalkFile, err)
+	}
+	return nil
+}
+
+// unreadCount is how many inputs the collection has named that it could not read, which a read
+// of the walk marks before it so that it keeps the ones it names itself (unreadSince). GitHub is
+// read one repository at a time, so no other read names one meanwhile.
+func (c *collection) unreadCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.unread)
+}
+
+// unreadSince is each input the collection could not read that it named after the mark.
+func (c *collection) unreadSince(mark int) []window.UnreadableInput {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.unread[mark:])
 }
 
 // stderr is where the collection tells what it does beside reading, os.Stderr where its caller

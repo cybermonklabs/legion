@@ -387,8 +387,9 @@ const ReasonNoToken = "no-token"
 // each read of it carries, the pull requests it read with their timelines, the base branches of
 // those, the first-parent commits of each branch, the window's Actions runs, and the reads of a
 // merge state the window's log holds of it. unread is each pull request GitHub gave it none of,
-// and commitPulls GitHub's listing of the pull requests of each commit it has read: both are
-// read once however many walks ask for them.
+// and commitPulls the pull requests GitHub lists of each commit it has read: both are read once
+// however many walks ask for them. walks is the walk of each branch a resume replays
+// (replayWalk), which this collection asks GitHub for no more.
 type repoReads struct {
 	name        string
 	owner       string
@@ -397,16 +398,19 @@ type repoReads struct {
 	unread      map[int]bool
 	timelines   map[int][]raw.TimelineEvent
 	commitPulls map[string]commitPullsRead
+	walks       map[string][]raw.Merge
 	branches    []string
 	merges      []raw.RawMerge
 	runs        []raw.Run
 	reads       []mergeStateRead
 }
 
-// commitPullsRead is GitHub's listing of the pull requests of one commit as a collection read
-// it: its pages, or that GitHub lists none of the commit at all.
+// commitPullsRead is what GitHub lists of the pull requests of one commit as a collection read
+// it: those pull requests, as the reader takes them, or that GitHub lists none of the commit at
+// all. The answers themselves are not kept: a walk of a busy branch reads thousands of commits,
+// and the bodies of their answers are hundreds of times the fields the walk places a commit by.
 type commitPullsRead struct {
-	pages    []json.RawMessage
+	pulls    []raw.PullRequest
 	notFound bool
 }
 
@@ -477,7 +481,7 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 		if !held {
 			reads = &repoReads{name: canonical, owner: ownerOf(canonical), pulls: map[int]raw.PullRequest{},
 				unread: map[int]bool{}, timelines: map[int][]raw.TimelineEvent{},
-				commitPulls: map[string]commitPullsRead{}}
+				commitPulls: map[string]commitPullsRead{}, walks: map[string][]raw.Merge{}}
 			byName[canonical] = reads
 			c.repos = append(c.repos, reads)
 		}
@@ -777,7 +781,8 @@ func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (js
 // readMerges reads the first-parent commits of each base branch the repository's pull requests
 // and merge groups name, places each at the merge event GitHub records of it, and writes those
 // that landed before the inputs' end: the commits before the reach among them, which the
-// verdicts of the window's heads rest on.
+// verdicts of the window's heads rest on. A resume takes every answer the walk of the
+// collection before this one kept and sends no request for one of them (replayWalk).
 func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 	branches := map[string]bool{}
 	for _, number := range r.numbers {
@@ -791,6 +796,7 @@ func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 		}
 	}
 	r.branches = sortedKeys(branches)
+	c.replayWalk(r)
 	var merges []raw.RawMerge
 	for _, branch := range r.branches {
 		walked, err := c.readBranch(ctx, r, branch)
@@ -817,18 +823,54 @@ func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 
 // readBranch is the first-parent commits of one base branch that landed before the inputs' end,
 // each at the time GitHub records its merge: the walk of GitHub's listing from the branch's tip,
-// which reaches mergesMargin before the inputs' reach.
+// which reaches mergesMargin before the inputs' reach and ends mergesMargin past the inputs'
+// end (walkOf).
 func (c *collection) readBranch(ctx context.Context, r *repoReads, branch string) ([]raw.RawMerge, error) {
+	walk, err := c.walkOf(ctx, r, branch)
+	if err != nil {
+		return nil, err
+	}
+	merges := make([]raw.RawMerge, 0, len(walk))
+	for _, commit := range walk {
+		merge, err := c.mergeEvent(ctx, r, branch, commit)
+		if err != nil {
+			return nil, err
+		}
+		if merge.At.Before(c.end) {
+			merges = append(merges, merge)
+		}
+	}
+	return merges, nil
+}
+
+// walkOf is the first-parent chain of one base branch the walk reads, oldest first: GitHub's
+// listing of the branch from its tip, walked from first parent to first parent, without the
+// commits committed more than mergesMargin past the inputs' end. The listing runs to the tip
+// the branch has now, which on a busy repository is thousands of commits past the window, and
+// each commit of the walk costs a request of its own; the margin is kept because GitHub can
+// record the merge of a commit a little before the commit itself.
+//
+// The listing is not asked for with an `until` of its own, which would spare its own pages: a
+// listing bounded that way starts at the newest commit of the whole history before the bound,
+// and on a branch that holds merge commits that is a commit of a side branch more often than
+// not, so the chain walked from it would not be the branch's. Measured on a base branch of
+// 8,623 commits, 1,108 of them first-parent: of 42 bounds sampled, four hours apart, 22 had a
+// side branch's commit as the newest commit before them.
+func (c *collection) walkOf(ctx context.Context, r *repoReads, branch string) ([]raw.Merge, error) {
+	if walk, replayed := r.walks[branch]; replayed {
+		return walk, nil
+	}
 	first := c.repository(r.name).JoinPath("commits")
 	first.RawQuery = url.Values{
 		"sha":      {branch},
 		"since":    {c.reach.Add(-mergesMargin).UTC().Truncate(time.Second).Format(time.RFC3339)},
 		"per_page": {strconv.Itoa(pageSize)},
 	}.Encode()
+	lacked := c.unreadCount()
 	pages, err := c.github.pages(ctx, r.owner, first)
 	if errors.Is(err, errNotFound) {
 		c.cannotRead("commits", r.name+":"+branch, "http-404", "GitHub has no such branch")
-		return nil, nil
+		return nil, c.keepWalk(walkAnswer{Repo: r.name, Branch: branch, Unread: c.unreadSince(lacked)})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("collect: the commits of %s %s: %w", r.name, branch, err)
@@ -846,26 +888,20 @@ func (c *collection) readBranch(ctx context.Context, r *repoReads, branch string
 			fmt.Sprintf("GitHub's listing since %s lacks the first parent %s, and the oldest commit it holds of the branch is of %s, "+
 				"after the window's reach at %s", stamp(c.reach.Add(-mergesMargin)), lacking, stamp(walk[0].At), stamp(c.reach)))
 	}
-	merges := make([]raw.RawMerge, 0, len(walk))
-	for _, commit := range walk {
-		merge, err := c.mergeEvent(ctx, r, branch, commit)
-		if err != nil {
-			return nil, err
-		}
-		if merge.At.Before(c.end) {
-			merges = append(merges, merge)
-		}
-	}
-	return merges, nil
+	bound := c.end.Add(mergesMargin)
+	walk = slices.DeleteFunc(walk, func(commit raw.Merge) bool { return commit.At.After(bound) })
+	return walk, c.keepWalk(walkAnswer{Repo: r.name, Branch: branch, Held: true, Commits: walkedCommits(walk),
+		Unread: c.unreadSince(lacked)})
 }
 
 // mergeEvent is one first-parent commit of a branch placed at GitHub's merge event of it: the
 // pull request whose merge_commit_sha is the commit, whose base is the branch and which merged.
 // The pull request the commit's squash suffix names is a hint, read first and taken where it
 // matches; else the pull requests GitHub lists of the commit are read and the one that matches is
-// taken. A commit GitHub records no such merge of keeps its committer's time, an estimate. The
-// listing of a commit, and GitHub's having none of it, are kept, so a commit the walks of two
-// branches share is read once.
+// taken. A commit GitHub records no such merge of keeps its committer's time, an estimate. What
+// GitHub lists of a commit, and its having none of it, are kept, so a commit the walks of two
+// branches share is read once, and each answer goes into the walk's own file, which a resume
+// takes it from (keepWalk).
 func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string, commit raw.Merge) (raw.RawMerge, error) {
 	estimate := raw.RawMerge{SHA: commit.SHA, At: commit.At.UTC(), Committed: commit.At.UTC(), Branch: branch}
 	landed := func(pull raw.PullRequest) raw.RawMerge {
@@ -876,10 +912,11 @@ func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string
 		return pull.MergeCommit == commit.SHA && pull.BaseRef == branch && !pull.Merged.IsZero()
 	}
 	if commit.PR != 0 {
-		if _, _, err := c.readPull(ctx, r, commit.PR); err != nil {
+		pull, held, err := c.walkPull(ctx, r, commit.PR)
+		if err != nil {
 			return raw.RawMerge{}, err
 		}
-		if pull, held := r.pulls[commit.PR]; held && matches(pull) {
+		if held && matches(pull) {
 			return landed(pull), nil
 		}
 	}
@@ -887,6 +924,7 @@ func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string
 	if !read {
 		listing := c.repository(r.name).JoinPath("commits", commit.SHA, "pulls")
 		listing.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
+		lacked := c.unreadCount()
 		pages, err := c.github.pages(ctx, r.owner, listing)
 		switch {
 		case errors.Is(err, errNotFound):
@@ -895,38 +933,69 @@ func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string
 		case err != nil:
 			return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
 		default:
-			listed = commitPullsRead{pages: pages}
+			// The pages are read into the fields the walk places a commit by and dropped: the
+			// walk of a busy branch meets thousands of commits, and holding their answers is
+			// the memory of every pull request body GitHub served.
+			for _, page := range pages {
+				pulls, err := raw.ParsePulls(page)
+				if err != nil {
+					return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
+				}
+				listed.pulls = append(listed.pulls, pulls...)
+			}
 		}
 		r.commitPulls[commit.SHA] = listed
+		if err := c.keepWalk(walkAnswer{Repo: r.name, Commit: commit.SHA, Held: !listed.notFound,
+			Pulls: listed.pulls, Unread: c.unreadSince(lacked)}); err != nil {
+			return raw.RawMerge{}, err
+		}
 	}
 	if listed.notFound {
 		return estimate, nil
 	}
 	var matched []raw.PullRequest
-	for _, page := range listed.pages {
-		listing, err := raw.ParsePulls(page)
-		if err != nil {
-			return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
+	for _, pull := range listed.pulls {
+		if pull.MergeCommit == "" && pull.BaseRef == branch && !pull.Merged.IsZero() {
+			// The listing may leave the merge commit out, so the pull request is read whole.
+			whole, held, err := c.walkPull(ctx, r, pull.Number)
+			if err != nil {
+				return raw.RawMerge{}, err
+			}
+			if held {
+				pull = whole
+			}
 		}
-		for _, pull := range listing {
-			if pull.MergeCommit == "" && pull.BaseRef == branch && !pull.Merged.IsZero() {
-				// The listing may leave the merge commit out, so the pull request is read whole.
-				if _, _, err := c.readPull(ctx, r, pull.Number); err != nil {
-					return raw.RawMerge{}, err
-				}
-				if whole, held := r.pulls[pull.Number]; held {
-					pull = whole
-				}
-			}
-			if matches(pull) {
-				matched = append(matched, pull)
-			}
+		if matches(pull) {
+			matched = append(matched, pull)
 		}
 	}
 	if len(matched) != 1 {
 		return estimate, nil
 	}
 	return landed(matched[0]), nil
+}
+
+// walkPull is one pull request a walk reads to place a commit of a base branch: the hint a
+// commit's squash suffix names, or one a commit's listing leaves the merge commit out of. The
+// answer goes into the walk's own file, which a resume takes it from: no file of the raw
+// directory holds a pull request read this way, since the window's inputs do not name it.
+func (c *collection) walkPull(ctx context.Context, r *repoReads, number int) (raw.PullRequest, bool, error) {
+	if pull, held := r.pulls[number]; held {
+		return pull, true, nil
+	}
+	if r.unread[number] {
+		return raw.PullRequest{}, false, nil
+	}
+	lacked := c.unreadCount()
+	if _, _, err := c.readPull(ctx, r, number); err != nil {
+		return raw.PullRequest{}, false, err
+	}
+	pull, held := r.pulls[number]
+	answer := walkAnswer{Repo: r.name, Pull: number, Held: held, Unread: c.unreadSince(lacked)}
+	if held {
+		answer.Pulls = []raw.PullRequest{pull}
+	}
+	return pull, held, c.keepWalk(answer)
 }
 
 // readSettings reads the merge queue's settings of each base branch: the rules that apply to the

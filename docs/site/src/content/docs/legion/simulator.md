@@ -222,6 +222,11 @@ What each flag of the window means:
 The collection prints what it read and wrote: the files, the lines, the issues, the repositories, the pull requests, the heads, the verdicts, the pairs it merged, every input the window lacks, and the reads it sent each system.
 It takes hours on a window of several days, mostly waiting on GitHub's quota.
 
+Most of those reads are the walk of each base branch the window's pull requests and merge groups stand on.
+The collection lists the branch's commits from the tip it has now back to a day before the inputs' reach, walks that listing from first parent to first parent, and reads the pull request GitHub records the merge of each commit as: the pull request the commit's squash suffix names, else the pull requests GitHub lists of the commit.
+The walk ends a day past the end of the window's inputs, `--to` plus `--after`: a commit the branch took after that is read in no way at all, since GitHub cannot record its merge inside the window, and the merges the collection writes end at the inputs' end.
+That bound is why a window of four days costs the same walk whether it is collected the day after it or a month later.
+
 #### Resume a collection that stopped
 
 A collection of several days takes hours, and a run that long meets things that end it: a read token whose grant ends, a pod that goes away, a machine that reboots.
@@ -234,7 +239,8 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for th
 ```
 
 The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, and each repository's git readings and pair verdicts.
-It reads the rest as it would have: the issues' own detail, the project's event log, each base branch's commits and the merge queue's settings, so the window it writes is the one an uninterrupted collection writes, given the same answers.
+It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed.
+It reads the rest as it would have: the issues' own detail, the project's event log and the merge queue's settings, so the window it writes is the one an uninterrupted collection writes, given the same answers.
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
 
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
@@ -243,6 +249,9 @@ A directory an older collector left has no `collect.json`, and a resume of it ta
 `collect.json`, which a collection writes at its start, holds the configuration it reads the window under and no token: the span, the reach and the run-out, the parts, the project, the collector's commit, the repositories skipped, the repositories a clone was given for, and the paths of the gathered lines.
 A resume whose own configuration differs is refused, naming each field that differs, so a window is never collected half under one configuration and half under another.
 A directory whose collection finished, which holds `raw.json`, is refused too, with `--resume` as without it.
+
+`collect-walk.jsonl` holds what the walk read, in the fields the collection places a commit by rather than GitHub's answers themselves: the commits of each branch listed, the pull requests listed of each commit, and each pull request read whole for a commit.
+It is no input of the window — `raw.json` names it nowhere and `build` does not read it — and the collection removes it as it finishes.
 
 ### 7. Build the window file
 

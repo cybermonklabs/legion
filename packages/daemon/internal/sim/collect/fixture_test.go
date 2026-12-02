@@ -57,6 +57,25 @@ const (
 	fixtureSharedPull   = 40
 )
 
+// The two commits a fixture that runs past the window gives the base branch after the run-out:
+// fixtureAfterTheRunOut, inside the mergesMargin the walk reads past the inputs' end, and
+// fixturePastTheBound, after that margin, with the moment each was committed. Neither is in the
+// clone, so a merges file that held one would leave the git phase a base commit it cannot read.
+const (
+	fixtureAfterTheRunOutAt = "2001-03-05T14:10:00Z"
+	fixturePastTheBoundAt   = "2001-03-07T09:00:00Z"
+)
+
+var (
+	fixtureAfterTheRunOut = strings.Repeat("5", 40)
+	fixturePastTheBound   = strings.Repeat("6", 40)
+)
+
+// fixtureWalkPull is the pull request the subject of the base branch's second commit names by
+// GitHub's squash suffix where the fixture runs past the window: a pull request no issue of the
+// window names, which the walk alone reads and no file of the raw directory holds.
+const fixtureWalkPull = 55
+
 // request is one request a fixture's server served, with the bearer it carried.
 type request struct {
 	method, path, query, bearer string
@@ -119,6 +138,11 @@ type fixture struct {
 	// fixtureSharedPull is based on: its commits are the first two of the main branch's, so the
 	// walks of the two branches share them.
 	sharedBranch string
+	// afterRunOut, where set, gives the base branch the two commits it took after the window's
+	// run-out (fixtureAfterTheRunOut and fixturePastTheBound), has the subject of its second
+	// commit name fixtureWalkPull, the pull request that merged as it, and has GitHub list no
+	// pull request at all of its oldest commit, an input the window lacks.
+	afterRunOut bool
 	// refuseAt, where above zero, is the request of the fake GitHub past which it refuses every
 	// read, as a deployment's broker refuses the reads of a collection whose grant has ended.
 	refuseAt int
@@ -149,6 +173,16 @@ func newFixtureOf(t *testing.T, out string, others ...string) *fixture {
 func newFixtureSharing(t *testing.T, out string) *fixture {
 	t.Helper()
 	f := &fixture{sharedBranch: fixtureSharedBranch}
+	return f.build(t, out)
+}
+
+// newFixtureAfterTheRunOut is newFixture whose base branch took two commits after the window's
+// run-out, one inside the margin the walk reads past the inputs' end and one past that margin,
+// and whose second commit GitHub records the merge of fixtureWalkPull as: a pull request the
+// walk alone reads, since no issue of the window names it.
+func newFixtureAfterTheRunOut(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{afterRunOut: true}
 	return f.build(t, out)
 }
 
@@ -554,9 +588,18 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 			return
 		}
 		fmt.Fprint(w, cmp.Or(f.commitsJSON, f.commits()))
+	case f.afterRunOut && path == repo+"/commits/"+f.base1+"/pulls":
+		// GitHub lists no pull request of the branch's oldest commit at all, an input the window
+		// lacks and which it names wherever the collection that read it stopped.
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	case path == repo+"/commits/"+f.base3+"/pulls":
 		fmt.Fprintf(w, `[%s]`, f.pull10())
 	case path == repo+"/commits/"+f.base2+"/pulls", path == repo+"/commits/"+f.base1+"/pulls":
+		fmt.Fprint(w, `[]`)
+	case f.afterRunOut && path == repo+fmt.Sprintf("/pulls/%d", fixtureWalkPull):
+		fmt.Fprint(w, f.walkPull())
+	case f.afterRunOut && (path == repo+"/commits/"+fixtureAfterTheRunOut+"/pulls" ||
+		path == repo+"/commits/"+fixturePastTheBound+"/pulls"):
 		fmt.Fprint(w, `[]`)
 	case path == repo+"/actions/runs":
 		fmt.Fprint(w, f.runs(r.URL.Query().Get("event")))
@@ -688,13 +731,43 @@ func (f *fixture) timeline20() string {
 }
 
 // commits is GitHub's listing of the base branch's commits, newest first. No subject names a
-// pull request, so the merge of each is read from the pull requests GitHub lists of the commit.
+// pull request, so the merge of each is read from the pull requests GitHub lists of the commit,
+// unless the fixture runs past the window: then the branch took two more commits after the
+// run-out, and the second commit's subject names the pull request that merged as it.
 func (f *fixture) commits() string {
-	return fmt.Sprintf(`[`+
+	listed := fmt.Sprintf(
 		`{"sha":%q,"commit":{"message":"base three","committer":{"date":"2001-03-05T12:28:00Z"}},"parents":[{"sha":%q}]},`+
-		`{"sha":%q,"commit":{"message":"base two","committer":{"date":"2001-03-05T11:40:00Z"}},"parents":[{"sha":%q}]},`+
-		`{"sha":%q,"commit":{"message":"base one","committer":{"date":"2001-03-05T08:00:00Z"}},"parents":[]}`+
-		`]`, f.base3, f.base2, f.base2, f.base1, f.base1)
+			`{"sha":%q,"commit":{"message":%q,"committer":{"date":"2001-03-05T11:40:00Z"}},"parents":[{"sha":%q}]},`+
+			`{"sha":%q,"commit":{"message":"base one","committer":{"date":"2001-03-05T08:00:00Z"}},"parents":[]}`,
+		f.base3, f.base2, f.base2, f.secondSubject(), f.base1, f.base1)
+	if f.afterRunOut {
+		listed = fmt.Sprintf(
+			`{"sha":%q,"commit":{"message":"base five","committer":{"date":%q}},"parents":[{"sha":%q}]},`+
+				`{"sha":%q,"commit":{"message":"base four","committer":{"date":%q}},"parents":[{"sha":%q}]},`,
+			fixturePastTheBound, fixturePastTheBoundAt, fixtureAfterTheRunOut,
+			fixtureAfterTheRunOut, fixtureAfterTheRunOutAt, f.base3) + listed
+	}
+	return "[" + listed + "]"
+}
+
+// secondSubject is the subject of the base branch's second commit: GitHub's squash suffix of
+// fixtureWalkPull where the fixture runs past the window, and a subject naming no pull request
+// otherwise.
+func (f *fixture) secondSubject() string {
+	if f.afterRunOut {
+		return fmt.Sprintf("base two (#%d)", fixtureWalkPull)
+	}
+	return "base two"
+}
+
+// walkPull is the pull request GitHub records the merge of the base branch's second commit as,
+// where the fixture runs past the window: no issue of the window names it, so the walk is the
+// only read of it and no file of the raw directory holds it.
+func (f *fixture) walkPull() string {
+	return fmt.Sprintf(`{"number":%d,"state":"closed","draft":false,"user":{"login":"person-2"},`+
+		`"head":{"ref":"other-two","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"created_at":"2001-03-05T10:10:00Z","closed_at":"2001-03-05T11:40:00Z","merged_at":"2001-03-05T11:40:00Z",`+
+		`"merge_commit_sha":%q}`, fixtureWalkPull, strings.Repeat("8", 40), f.base1, f.base2)
 }
 
 // runs is GitHub's listing of the window's Actions runs of one event: the merge group of #10 and

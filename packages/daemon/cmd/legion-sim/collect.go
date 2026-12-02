@@ -90,7 +90,7 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringVar(&f.out, "out", "", "the raw directory to write, which must be missing or empty unless --resume")
 	set.BoolVar(&f.resume, "resume", false,
 		"carry on the collection --out holds, which did not finish: every file of it that is whole is reused, and "+
-			"no request is sent for what one of them holds")
+			"the answers of its walk of the base branches with them, and no request is sent for what one of them holds")
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
