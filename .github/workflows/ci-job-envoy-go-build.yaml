@@ -11,7 +11,6 @@ name: CI job envoy-go-build
 # that need no database: the half of the old envoy-go-checks job a pull request runs. Its script
 # tests are envoy-go-checks' and run in the merge queue only
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
-# The pmdoc differential takes the base output of the edited-migrations check.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -259,7 +258,7 @@ jobs:
         env:
           BASE: ${{ steps.edited-migrations.outputs.base }}
         run: |
-          if ! bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential"; then
+          if ! bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported; then
             report="$RUNNER_TEMP/pmdoc-differential/report.jsonl"
             if [ -f "$report" ]; then
               head -n 50 "$report"

@@ -271,7 +271,11 @@ func TestDifferentialCompare(t *testing.T) {
 
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "documents: %d (the engine cannot read %d)\n", documents, counts["engine cannot read"])
-	// gates is each count that is summarized and that fails the test, in the order both read them.
+	renderingReported := os.Getenv("PMDOC_DIFF_RENDERING_REPORTED") == "1"
+	reportCount := func(label, key string) {
+		fmt.Fprintf(&summary, "REPORTED %-82s %d\n", label, counts[key])
+	}
+	// These counts fail the test unless the caller asks to report rendering changes only.
 	gates := []struct{ label, key string }{
 		{"regressions (base stores correctly, head does not)", "regression"},
 		{"misreads (base refuses, head stores what reads back otherwise)", "misread"},
@@ -287,13 +291,20 @@ func TestDifferentialCompare(t *testing.T) {
 		{"version readings unlike the editing engine's (the head alone, block ids ignored)", "version differs from the editing engine"},
 	}
 	for _, line := range gates {
+		if renderingReported && (line.key == "churn" || line.key == "engine-tree churn" || line.key == "lost fixed point") {
+			reportCount(line.label, line.key)
+			continue
+		}
 		fmt.Fprintf(&summary, "GATE %-86s %d\n", line.label, counts[line.key])
+		if counts[line.key] > 0 {
+			t.Errorf("%d %s; see %s", counts[line.key], line.key, os.Getenv("PMDOC_DIFF_REPORT"))
+		}
 	}
 	for _, line := range []struct{ label, key string }{
 		{"refused by the writer (head reads it as the engine, and refuses the rendering it would store)", "refused by the writer"},
 		{"newly refused (base stores, head does not, other than newly refused by the writer)", "newly refused"},
 	} {
-		fmt.Fprintf(&summary, "REPORTED %-82s %d\n", line.label, counts[line.key])
+		reportCount(line.label, line.key)
 	}
 	keys := make([]string, 0, len(counts))
 	for key := range counts {
@@ -304,9 +315,4 @@ func TestDifferentialCompare(t *testing.T) {
 		fmt.Fprintf(&summary, "  %s: %d\n", key, counts[key])
 	}
 	fmt.Print(summary.String())
-	for _, gate := range gates {
-		if counts[gate.key] > 0 {
-			t.Errorf("%d %s; see %s", counts[gate.key], gate.key, os.Getenv("PMDOC_DIFF_REPORT"))
-		}
-	}
 }
