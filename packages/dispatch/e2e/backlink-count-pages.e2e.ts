@@ -1994,6 +1994,30 @@ async function flushedMarkStats(): Promise<MarkStats> {
   return JSON.parse(await sql(MARK_STATS_SQL)) as MarkStats;
 }
 
+/** How long the read before a save waits for the mark functions to fall quiet. */
+const MARK_STATS_QUIET_MS = 5 * 60_000;
+
+/** Reads `MARK_STATS_SQL` once no mark function has run for a whole flush interval: two flushed
+ *  reads in a row that are equal. The server's own duties write counted relations after earlier
+ *  writes (the reference excerpts' reconciliation updates `refs` in batches, and each update
+ *  statement calls `backlink_mark_refs`), and a read taken while they run would charge their
+ *  calls to the next save. */
+async function quietMarkStats(step: string): Promise<MarkStats> {
+  const started = performance.now();
+  let before = await flushedMarkStats();
+  for (;;) {
+    const after = await flushedMarkStats();
+    const spent = marksSpent(before, after);
+    if (spent.calls === 0) return after;
+    if (performance.now() - started >= MARK_STATS_QUIET_MS) {
+      throw new Error(
+        `${step}: the mark functions did not fall quiet within ${MARK_STATS_QUIET_MS / 60_000} min: ${JSON.stringify(spent)} in the last ${MARK_STATS_FLUSH_MS / 1000} s`
+      );
+    }
+    before = after;
+  }
+}
+
 /** `ms` rounded to 0.01 ms, as an awaited run's line prints each time it holds; null stays null. */
 function hundredths(ms: number): number;
 function hundredths(ms: number | null): number | null;
@@ -2076,10 +2100,12 @@ test.describe("awaited saves", () => {
           const quietBeforeMs = AWAITED_ON_MAIN
             ? null
             : await countWorkQuiet(`${name} before the click`);
-          // The mark functions' counts before the save, once the preparation's are flushed too.
-          // A warm-up run, which is held to nothing, reads none.
+          // The mark functions' counts before the save, once they have fallen quiet. A warm-up
+          // run, which is held to nothing, reads none.
           const marksBefore =
-            AWAITED_MARK_STATS && scheduled.set !== "warm" ? await flushedMarkStats() : null;
+            AWAITED_MARK_STATS && scheduled.set !== "warm"
+              ? await quietMarkStats(`${name} before the click`)
+              : null;
           await prepared.pageClock?.install();
 
           // The API requests the page sends inside the timed window, each with when it was sent
