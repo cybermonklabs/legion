@@ -1688,22 +1688,26 @@ func (s *Service) Quiesce(ctx context.Context) error {
 }
 
 func (s *Service) scheduleSettle(room string) {
+	s.scheduleSettleForAttempt(room, nil)
+}
+
+func (s *Service) scheduleSettleForAttempt(room string, attempt *store.Attempt) {
 	if s.stopping.Load() || s.quiescing.Load() || s.shuttingDown(room) {
 		return
 	}
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
-	s.scheduleSettleLocked(room, state)
+	s.scheduleSettleLocked(room, state, attempt)
 }
 
-func (s *Service) scheduleSettleLocked(room string, state *roomState) {
-	s.scheduleSettleAfterLocked(room, state, s.settle)
+func (s *Service) scheduleSettleLocked(room string, state *roomState, attempt *store.Attempt) {
+	s.scheduleSettleAfterLocked(room, state, s.settle, attempt)
 }
 
 // scheduleSettleAfterLocked arms room's settlement to run after delay, in place of the timer armed
 // on state, if any. A closed issue's room is armed as an open one's is: its document settles
 // whether or not its issue is closed (settleRoomWithin). Its caller holds state.mu.
-func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay time.Duration) {
+func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay time.Duration, attempt *store.Attempt) {
 	if s.stopping.Load() || s.quiescing.Load() || s.shuttingDown(room) || state.failed != nil {
 		return
 	}
@@ -1733,6 +1737,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	// production, so a test whose service runs on a fake fires the settlement by moving the fake
 	// past delay, and reads the deadline it was armed for (Armed).
 	owner, record := weak.Make(s), weak.Make(state)
+	attempt.RecordLaunch("document settlement timer")
 	timer := s.clock.AfterFunc(delay, func() {
 		s := owner.Value()
 		if s == nil {
@@ -1853,7 +1858,7 @@ func (s *Service) isSettleTimerArmed(timer clock.Timer) bool {
 	return false
 }
 
-func (s *Service) scheduleSettleAfterAppend(room string) {
+func (s *Service) scheduleSettleAfterAppend(room string, attempt *store.Attempt) {
 	if s.stopping.Load() || s.shuttingDown(room) {
 		return
 	}
@@ -1862,7 +1867,7 @@ func (s *Service) scheduleSettleAfterAppend(room string) {
 	if s.isSettleTimerArmed(state.settle) {
 		return
 	}
-	s.scheduleSettleLocked(room, state)
+	s.scheduleSettleLocked(room, state, attempt)
 }
 
 // rearmSettle re-arms room's settlement a settle delay from now when one is armed on this process -
@@ -1887,7 +1892,7 @@ func (s *Service) rearmSettle(room string) {
 	if !s.isSettleTimerArmed(state.settle) && state.settling == 0 {
 		return
 	}
-	s.scheduleSettleLocked(room, state)
+	s.scheduleSettleLocked(room, state, nil)
 }
 
 // settleAfter arms the document's settlement to run after delay, replacing the timer armed for it,
@@ -1899,7 +1904,7 @@ func (s *Service) settleAfter(artifactID string, delay time.Duration) {
 	}
 	state := s.lockState(artifactID)
 	defer s.unlockState(artifactID, state)
-	s.scheduleSettleAfterLocked(artifactID, state, delay)
+	s.scheduleSettleAfterLocked(artifactID, state, delay, nil)
 }
 
 // settlementWokeUp counts one wake of a wait for room's appends in the room figures
@@ -1950,10 +1955,10 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 	}
 	state.settleFailures++
 	if fails {
-		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
+		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err), nil)
 		return
 	}
-	s.scheduleSettleLocked(room, state)
+	s.scheduleSettleLocked(room, state, nil)
 }
 
 // ArtifactVersionEventPayload is the one shape an `artifact.version` event is built from,
@@ -2044,14 +2049,14 @@ type settlementRead struct {
 // the ask blocks were reconciled arms one (followUp), since that reconciliation did not see them.
 // A read that found the updates but could not read the tree arms that settlement all the same:
 // its caller arms what the drain classified wherever the tree read ends.
-func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool) (settlementRead, error) {
+func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool, attempt *store.Attempt) (settlementRead, error) {
 	through := state.creditSeq.Load()
 	if afterTake != nil {
 		afterTake(room)
 	}
 	tree, point, settles, err := s.treePoint(room, doc)
 	if settles && followUp {
-		s.scheduleSettle(room)
+		s.scheduleSettleForAttempt(room, attempt)
 	}
 	if err != nil {
 		return settlementRead{}, err
@@ -2309,7 +2314,7 @@ func (s *Service) reloadReplacedRoom(ctx context.Context, room string, state *ro
 		return
 	}
 	if state.pendingUpdates > 0 || state.durableAppends.Load() > 0 {
-		s.scheduleSettleLocked(room, state)
+		s.scheduleSettleLocked(room, state, nil)
 		s.unlockState(room, state)
 		leftOpen("an update of this room's has not been stored yet; the settlement is armed again")
 		return
@@ -2472,7 +2477,7 @@ func (s *Service) closeReservedRoom(ctx context.Context, reservation roomCloseRe
 	state.reservedFor = nil
 	s.unlockState(reservation.room, state)
 	if reservation.owesSettlement {
-		s.scheduleSettle(reservation.room)
+		s.scheduleSettleForAttempt(reservation.room, store.AttemptFrom(ctx))
 	}
 	return closed, err
 }
@@ -2742,7 +2747,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// the lock first never reads a stored update as one still to store and stores it a second
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
-	ledger := &Ledger{service: s, ownTx: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.AttemptFrom(ctx)}
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)
 	if err != nil {
@@ -2803,6 +2808,7 @@ func (s *Service) waitEvictions(ctx context.Context) {
 // work it cannot cancel.
 func waitGroup(ctx context.Context, wg *sync.WaitGroup) {
 	done := make(chan struct{})
+	store.AttemptFrom(ctx).RecordLaunch("document worker drain")
 	go func() {
 		wg.Wait()
 		close(done)
@@ -3044,7 +3050,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 // none, and close nothing, and one that names none would close by name whatever room holds the
 // name now - a room a browser loaded since among them. The record is read for the log line
 // otherwise, a record that read the issue open being the only one that is news.
-func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
+func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance, attempt *store.Attempt) {
 	if instance != nil && !instance.issueCloseStarted.CompareAndSwap(false, true) {
 		return
 	}
@@ -3060,6 +3066,7 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 	// Shutdown joins the close, as it does a failed room's eviction (failRoomLocked); one that
 	// begins after Shutdown stopped accepting work runs unjoined, since the room still must close.
 	tracked := s.addUnlessStopping(&s.evictWG)
+	attempt.RecordLaunch("close room after refused append")
 	go func() {
 		if tracked {
 			defer s.evictWG.Done()
@@ -3615,21 +3622,16 @@ func (s *Service) failRoom(room string, cause error) {
 func (s *Service) failRoomForAttempt(room string, cause error, attempt *store.Attempt) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
-	s.failRoomLocked(room, state, cause)
-	if attempt != nil {
-		failure := state.recovery
-		attempt.AddRoomWait(failure.room, func(ctx context.Context) (time.Time, error) {
-			return s.waitForFailedRoom(ctx, failure)
-		})
-	}
+	s.failRoomLocked(room, state, cause, attempt)
 }
 
 // failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
 // (evictFailed), which closes the room's sockets. It logs the failure and its cause once,
 // whichever of its callers made it; some of them log a cause of their own first, as livewrite.go
 // and the settlement retry above do.
-func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
+func (s *Service) failRoomLocked(room string, state *roomState, cause error, attempt *store.Attempt) {
 	if state.failed != nil {
+		s.recordFailedRoomWait(state.recovery, attempt)
 		return
 	}
 	s.log().Warn("dispatch: a document room failed", "room", room, "error", cause)
@@ -3642,6 +3644,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		ArtifactID: room, FailedAt: time.Now(), Generation: state.roomGeneration,
 	}}
 	state.recovery = failure
+	s.recordFailedRoomWait(failure, attempt)
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
 	// The failed room's updates are dropped, or stored as their observer recorded them once
@@ -3671,6 +3674,15 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		}
 		close(done)
 	}()
+}
+
+func (s *Service) recordFailedRoomWait(failure *failedRoomRecovery, attempt *store.Attempt) {
+	if attempt == nil {
+		return
+	}
+	attempt.AddRoomWait(failure.room, func(ctx context.Context) (time.Time, error) {
+		return s.waitForFailedRoom(ctx, failure)
+	})
 }
 
 // failedRoomRecovery keeps the failure's own generation even if the room's state is replaced.

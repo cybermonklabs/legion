@@ -2322,6 +2322,15 @@ TEXT_CHECK_TESTS = {
         "TestEveryRouteThatWritesADocumentChecksItsWriter",
         "TestTheSpecWriterExemptionsStillHold",
         "TestTheSpecWriterGuardSeesAPlantedWriter"},
+    f"{ENVOY}/internal/dispatch/api/write_attempt_rework_test.go": {
+        "TestEveryPlaceANewAttemptDoesAgainHasItsReason",
+        "TestTheReworkCheckSeesWhatItGuards"},
+    f"{ENVOY}/internal/dispatch/api/write_transaction_entry_test.go": {
+        "TestEveryWriteTransactionComesFromTheType",
+        "TestTheOneWayInCheckSeesWhatItGuards"},
+    f"{ENVOY}/internal/dispatch/api/write_transaction_external_test.go": {
+        "TestNoCallLeavesPostgresInsideAWriteTransaction",
+        "TestTheExternalCallCheckSeesWhatItGuards"},
     f"{ENVOY}/internal/dispatch/store/bookkeeping_guard_test.go": {
         "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable"},
 }

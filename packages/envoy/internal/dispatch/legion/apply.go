@@ -365,6 +365,8 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	result, reason := judge(current, held, stateURL, message, attempt.readMade, attempt.readGood)
 	attempt.cursor, attempt.reason = current, reason
 	if finishes, _ := current.finishesUnapplied(message, stateURL, attempt.seq); finishes {
+		// Release the transaction before handing a whole-state HTTP read to the project runner.
+		_ = tx.Rollback(ctx)
 		in.callRead(project, current)
 		return result, nil, nil
 	}

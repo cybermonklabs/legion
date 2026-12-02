@@ -220,10 +220,10 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 // read point, so any room that holds the document is merged.
 func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
 	live := s.srv.GetDoc(write.artifactID)
-	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
+	if live == nil || !s.committedSince(write.artifactID, live, write.point, write.attempt) {
 		return nil, nil
 	}
-	state, _, _, err := s.readPoint(write.artifactID, live)
+	state, _, _, err := s.readPoint(write.artifactID, live, write.attempt)
 	if err != nil {
 		return nil, err
 	}

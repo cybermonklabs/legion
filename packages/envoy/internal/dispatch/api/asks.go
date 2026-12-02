@@ -181,17 +181,13 @@ func (readBack askReadBack) read(ctx context.Context, q queryer, id string) erro
 	return readBack(ctx, q, id)
 }
 
-// commit commits the transaction ledger joined, running readBack where there is one between its
-// write phase and its commit (docs.Ledger.CommitReading): the writes such a route answers are
-// queued on the ledger, so the rows readBack reads are there only once the write phase has run
-// them, and a read that fails still rolls them back.
-func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) error {
+// forCommit reads the answer on the ledger's transaction after the write phase. An absent
+// read-back leaves the ledger's commit with no read to run.
+func (readBack askReadBack) forCommit(id string) func(context.Context, pgx.Tx) error {
 	if readBack == nil {
-		return ledger.Commit(ctx)
+		return nil
 	}
-	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return readBack(ctx, tx, id)
-	})
+	return func(ctx context.Context, tx pgx.Tx) error { return readBack(ctx, tx, id) }
 }
 
 // openAsk opens the question ask input asks on owner, once the route has read its body: the ask's
@@ -438,7 +434,7 @@ func (s *server) openAsk(
 	}
 	// A /api/v2 route reads its answer between the write phase, which writes the rows it reads,
 	// and the commit (askReadBack).
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -724,7 +720,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}

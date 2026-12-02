@@ -3756,6 +3756,9 @@ the four that preceded the supervise pins take 4 minutes 4 seconds with an empty
 and the pins' call adds about a quarter more cold time
 (.github/workflows/ci-job-text-checks.yaml's header).
 
+The Dispatch write guards share one typed call graph, which loads all of `internal/dispatch`, `cmd/dispatch`, and the guard fixtures explicitly.
+Their tests reject raw request transactions and calls outside Postgres while a write transaction is open, and require a reason for each repeatable effect and a launch record or join for each hand-off.
+
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
 The race lane: delivery (its intake handler reads the routing settings the poll loop

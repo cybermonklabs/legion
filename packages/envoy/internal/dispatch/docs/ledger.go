@@ -1105,7 +1105,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	l.publishEvents()
 	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
-		l.service.scheduleSettle(copy)
+		l.service.scheduleSettleForAttempt(copy, l.attempt)
 	}
 	return nil
 }
@@ -1226,7 +1226,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	}
 	for _, flush := range l.flushes {
 		if flush.storedContentChange() {
-			l.service.scheduleSettleAfterAppend(flush.room)
+			l.service.scheduleSettleAfterAppend(flush.room, l.attempt)
 		}
 	}
 	l.noteAppended()

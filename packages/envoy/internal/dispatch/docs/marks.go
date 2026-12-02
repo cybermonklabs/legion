@@ -716,7 +716,7 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 		}
 	}
 	if next > 0 {
-		s.scheduleSettleAfterLocked(room, state, next)
+		s.scheduleSettleAfterLocked(room, state, next, nil)
 	}
 	s.unlockState(room, state)
 	if len(expired) == 0 {

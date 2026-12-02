@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -61,19 +62,19 @@ const statementTimeout = 3 * time.Second
 
 // defaultPublishTimeout bounds one publish: its context, which the bus client gives the reconnect
 // wait, the flush and the acknowledgement alike, and once it ends sends nothing. The bus client
-// bounds its own publish too, but a client that is still dialling or reconnecting must not hold the
-// publishing transaction, and with it every other process's publish, for longer than this: the
+// bounds its own publish too, but a client that is still dialling or reconnecting must not hold
+// the publisher's lock, and with it every other process's publish, for longer than this: the
 // next pass tries again. New defaults every Announcer's publishTimeout to it, and only this
 // package's tests set that field, each on an Announcer of its own, so no test shortens another's
 // (docs/testing.md).
 const defaultPublishTimeout = 10 * time.Second
 
-// publishPassTimeout bounds a pass's publishing transaction as a whole, its statements and its
-// publishes together, so a database link that stalls mid-pass ends the pass rather than the loop.
+// publishPassTimeout bounds a publishing pass as a whole, so a database link that stalls mid-pass
+// ends the pass rather than the loop.
 const publishPassTimeout = 30 * time.Second
 
-// announceLock is the transaction advisory lock a pass takes, with pg_try_advisory_xact_lock,
-// before it announces and again before it publishes, so one process at a time does either: two
+// announceLock is an advisory lock a pass takes for its announcing transaction, and again on
+// its connection without a transaction while it publishes, so one process at a time does either: two
 // processes finding the fleet agreeing at once insert one row, and two with a connected bus
 // publish it once. A pass that finds the lock held skips that step, since the holder is doing
 // it. It is a single 64-bit key ("DANNOUNC"), apart from every other single-key advisory lock of
@@ -267,20 +268,29 @@ func (a *Announcer) publish(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, publishPassTimeout)
 	defer cancel()
-	tx, err := a.deps.Pool.Begin(ctx)
+	conn, err := a.deps.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
 	var locked bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&locked); err != nil {
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, announceLock).Scan(&locked); err != nil {
+		// Without an answer we do not know whether Postgres took the session lock.
+		dead := conn.Hijack()
+		closeCtx, cancelClose := duty.LeaseCall()
+		defer cancelClose()
+		_ = dead.Close(closeCtx)
 		return err
 	}
 	if !locked {
+		conn.Release()
 		return nil
 	}
-	rows, err := tx.Query(ctx, `
+	defer func() {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, announceLock); err != nil {
+			slog.Warn("dispatch: release the announcement publisher's lock", "error", err)
+		}
+	}()
+	rows, err := conn.Query(ctx, `
 		select seq, commit, announced_at from server_build_announcements
 		where published_at is null
 		order by seq`)
@@ -296,6 +306,7 @@ func (a *Announcer) publish(ctx context.Context) error {
 		return fmt.Errorf("read the unpublished announcements: %w", err)
 	}
 	var failed error
+	published := 0
 	for _, p := range unpublished {
 		item, err := Envelope(p.commit, p.seq, p.announcedAt)
 		if err != nil {
@@ -309,11 +320,23 @@ func (a *Announcer) publish(ctx context.Context) error {
 			failed = fmt.Errorf("publish %s: %w", item.EventID, err)
 			break
 		}
-		if _, err := tx.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
-			failed = fmt.Errorf("record %s published: %w", item.EventID, err)
-			break
-		}
+		published++
 		slog.Info("dispatch: published the server fleet's build", "commit", p.commit, "seq", p.seq, "event_id", item.EventID, "duplicate", duplicate)
+	}
+	if published == 0 {
+		return failed
+	}
+	// The session lock still orders publishers. Only now open the transaction that records
+	// acknowledgements: a broker that does not answer cannot hold a Postgres transaction open.
+	tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
+	if err != nil {
+		return errors.Join(failed, err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, p := range unpublished[:published] {
+		if _, err := tx.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
+			return errors.Join(failed, fmt.Errorf("record %d published: %w", p.seq, err))
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return errors.Join(failed, err)

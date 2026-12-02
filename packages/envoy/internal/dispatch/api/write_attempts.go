@@ -88,18 +88,17 @@ func (w errorStatusWriter) WriteHeader(status int) {
 
 func (w errorStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// authenticateBeforeWriteSpool lets the route's body drain handle authentication refusals
-// without spooling the body or asking a client waiting for 100 Continue to send it.
+// authenticateBeforeWriteSpool resolves the caller once before the attempts, including
+// bodyless writes. A request with a body can be refused before the reader asks the client to
+// continue; a bodyless request still lets the handler decide how to report authentication.
 // It runs inside keyedWrites, so a keyed request keeps its existing claim and refusal order.
 func (s *server) authenticateBeforeWriteSpool(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil && r.Body != http.NoBody {
-			if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-				r = s.withResolvedCaller(r)
-			}
-			if !s.requireAuthenticated(w, r) {
-				return
-			}
+		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+			r = s.withResolvedCaller(r)
+		}
+		if r.Body != nil && r.Body != http.NoBody && !s.requireAuthenticated(w, r) {
+			return
 		}
 		handler(w, r)
 	}

@@ -473,6 +473,17 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	return conn.Hijack(), nil
 }
 
+// ListenChannels subscribes a dedicated listener before its caller advertises that it is ready.
+// Leaving this on the listener session avoids opening a transaction on the request pool.
+func ListenChannels(ctx context.Context, conn *pgx.Conn, channels ...string) error {
+	statements := make([]string, len(channels))
+	for i, channel := range channels {
+		statements[i] = "listen " + pgx.Identifier{channel}.Sanitize()
+	}
+	_, err := conn.Exec(ctx, strings.Join(statements, "; "))
+	return err
+}
+
 // Dedicated returns one connection of its own, as Listener does, that pg_stat_activity names
 // applicationName. The caller closes it. It is outside the nested-acquire guard
 // (ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no

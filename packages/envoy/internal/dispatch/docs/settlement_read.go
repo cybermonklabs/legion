@@ -132,7 +132,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// credited at its commit and published after the read; the supersession check in applyStamp
 	// then writes no version, since the write still holds its slot or its publish moved the
 	// generation.
-	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
+	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false, st.ledger.attempt)
 	if err != nil {
 		if skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}

@@ -422,10 +422,11 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
 	const logout = "/auth/logout"
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
-	mux.HandleFunc("POST "+logout, accesslog.HandlerFunc(logout, background.WrapWriteMount(http.MethodPost, logout, r.authLogout)))
+	mux.HandleFunc("POST "+logout, accesslog.HandlerFunc(logout,
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, logout, r.authLogout))))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix,
-		background.WrapWriteMount("", githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest))))
+		r.resolveWriteMountLogin(background.WrapWriteMount("", githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))))
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -591,10 +592,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 }
 
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
-	email, ok := r.login(w, req)
-	if !ok {
-		return
-	}
+	email := req.Context().Value(writeMountLoginKey{}).(string)
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
@@ -607,6 +605,20 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type writeMountLoginKey struct{}
+
+// resolveWriteMountLogin authenticates before an attempt. An issuer refresh or discovery
+// belongs to the request's identity, not to the logout or proxy work that might run again.
+func (r *router) resolveWriteMountLogin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		email, ok := r.login(w, req)
+		if !ok {
+			return
+		}
+		next(w, req.WithContext(context.WithValue(req.Context(), writeMountLoginKey{}, email)))
+	}
 }
 
 // whoamiAnswer is what GET /auth/whoami answers a signed-in person, the Go mirror of
@@ -658,9 +670,6 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 
 // apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
-		return
-	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 

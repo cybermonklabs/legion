@@ -1,0 +1,402 @@
+//go:build !race
+
+package api
+
+import (
+	"go/ast"
+	"go/types"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/tools/go/cfg"
+)
+
+// Each entry explains why the whole effect is safe to perform again, or why it does not run
+// until retry has already become impossible. A new site needs its own reason.
+var attemptReworkReasons = map[guardSite]string{
+	{"api", "server.checkSourceAccess"}:             "Checks repository rights, takes an installation token, and reads the branch; none changes the repository before the source is saved.",
+	{"api", "server.putUploadedFile"}:               "Put is keyed by the SHA-256 of the same uploaded bytes. It keeps the existing object without writing it again.",
+	{"api", "server.resolveBroadcastSessions"}:      "Reads the named listener sessions and their current state before writing the broadcast.",
+	{"api", "server.roleHolderMayBe"}:               "Reads the current role holder to decide whether a delivery has reached its intended session.",
+	{"api", "server.sendResolvedDelivery"}:          "A persisted delivery is sent after its message or comment has committed, using its stable delivery key at the listener.",
+	{"api", "server.approveCredentialRecord"}:       "Dispatch relays the broker's only mutation. There is no subsequent Dispatch transaction that could restart the request.",
+	{"api", "server.denyCredentialRecord"}:          "The broker alone decides the identified record and Dispatch only relays its answer; it runs no later transaction.",
+	{"api", "server.lookupMachineCredential"}:       "Looks up a machine login by code without deciding it or granting credentials.",
+	{"api", "server.dismissCredentialRecord"}:       "Dismisses one expired broker record and relays the answer without a subsequent Dispatch transaction.",
+	{"api", "server.revokeCredentialGrant"}:         "The broker ends a grant by its ID. Dispatch relays the answer with no subsequent transaction.",
+	{"api", "server.revokeMachineLogin"}:            "The broker ends a machine login by ID. Dispatch relays the answer with no subsequent transaction.",
+	{"api", "server.revokeSignIn"}:                  "The broker ends one sign-in by ID. Dispatch relays the answer with no subsequent transaction.",
+	{"api", "server.resolveDeliveryTarget"}:         "Reads the listener's role holder or session record; a later attempt needs the current target.",
+	{"api", "server.fetchHolderLiveness"}:           "Reads current holder liveness before the claim transaction; it does not change the listener's record.",
+	{"api", "server.lookUpRoleHolderReply"}:         "Reads a role holder and its successors; it does not send the reply.",
+	{"api", "server.embedQuery"}:                    "Computes a query vector; repeating the read does not write any Dispatch or model-service record.",
+	{"api", "server.putDeliverySettings"}:           "Reads GitHub installation access before the settings write; it does not change the installation.",
+	{"api", "server.unsubscribeSession"}:            "Reads current topics before the write, and removes the exact topics only after committing the pending-removal event.",
+	{"api", "server.revokeCredentialGrantV2"}:       "The broker alone ends the identified grant. The v2 response shaping runs no later transaction.",
+	{"api", "server.putCredentialRequestStateV2"}:   "The broker alone decides the identified credential record. Dispatch shapes its answer without a subsequent transaction.",
+	{"api", "dismissCredentialRequestV2"}:           "The broker dismisses the identified expired record. Dispatch shapes its answer without a subsequent transaction.",
+	{"api", "lookupMachineRecord"}:                  "Reads the machine login so the broker can check the approver's code; lookup does not decide it.",
+	{"api", "server.lookupMachineLoginV2"}:          "Looks up a machine login by code without deciding it or granting credentials.",
+	{"api", "server.revokeMachineLoginV2"}:          "The broker alone ends the identified machine login, and the handler runs no transaction after the answer.",
+	{"api", "server.revokeSignInV2"}:                "The broker alone ends the identified sign-in, and the handler runs no transaction after the answer.",
+	{"api", "server.queueForUnknownSession"}:        "Publishes the already committed message using its stable event deduplication key.",
+	{"architecture", "Importer.syncOnce"}:           "Reads the configured GitHub ref, tree and file bytes; it starts only in the recorded sync flight.",
+	{"architecture", "Importer.resolve"}:            "Reads the repository installation and gets its short-lived read token for the recorded sync flight.",
+	{"delivery", "repositoryRead"}:                  "Gets a read token for the repository whose commit will be checked; it does not mutate the repository.",
+	{"delivery", "RepositoryHoldsCommit"}:           "Checks that a commit exists on GitHub before storing the Dispatch record that refers to it.",
+	{"delivery", "readGitHubPage"}:                  "Reads a page of repository data; it neither changes the repository nor starts delivery.",
+	{"delivery", "readGitHubPageWithin"}:            "Reads a page under a caller's deadline; the read-through attribution also runs only after the result committed.",
+	{"delivery", "queryGitHubPage"}:                 "Runs a GitHub GraphQL read; attribution can ask for the same facts again without changing GitHub.",
+	{"delivery", "fetchAttributionFacts"}:           "Gets a token to read attribution facts from GitHub; it does not change the repository.",
+	{"delivery", "fetchCommitMessages"}:             "Gets a token to read commit messages; the call does not write GitHub state.",
+	{"delivery", "Intake.recordPullRequestHead"}:    "Gets a read token to fetch pull request facts before recording its head.",
+	{"docs", "roomQueries.askMembers"}:              "Asks peers to flush only their still-pending updates. A fresh query ID separates replies, and a peer that already flushed cannot append those updates again.",
+	{"api", "testHookFanout.call"}:                  "The attempt records the fanout before sending a call; no second attempt can repeat a hook whose peers may have started it.",
+	{"docs", "AnnounceDocumentRemoved"}:             "Postgres sends this only when the transaction that deleted the document commits; the deletion already makes the attempt durable.",
+	{"legion", "settingWritten"}:                    "The notification is part of the transaction that deletes or changes the setting. A rollback sends none.",
+	{"workflowstore", "PutPlan"}:                    "Postgres sends only after committing the newly appended plan facts; the append prevents a retry.",
+	{"workflowstore", "PutStep"}:                    "Postgres sends only after committing the newly appended run facts; the append prevents a retry.",
+	{"routes", "router.apiGithubRest"}:              "The proxy sends only GET requests to GitHub and dispatches no write there.",
+	{"specresults", "Repository.installationToken"}: "Gets the repository token for reading CI evidence, without changing the check or commit.",
+	{"specresults", "Reads.CheckRun"}:               "Reads the check run's immutable identity and latest state before recording its result.",
+	{"specresults", "Reads.FilesAt"}:                "Reads the tree and files of the same commit to verify the result's evidence.",
+	{"specresults", "Reads.workflowAt"}:             "Reads a workflow file at the recorded commit; it neither starts nor changes a workflow.",
+	{guardModule + "going", "runLoop"}:              "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
+}
+
+// optionalActor inside a write route reads resolvedCaller. The broker decision, the
+// pre-spool authentication and the keyed claim resolve credentials outside the attempts.
+var attemptReadBoundaries = map[guardSite]string{
+	{"api", "server.optionalActor"}: "The route middleware resolves and caches the writer's identity before attempts, including the broker's proof check and upstream discovery.",
+}
+
+// A hand-off may use a lifetime tracker or queue instead of starting a goroutine at its call
+// site. We examine the implementation for its launch record as well as naming its contract.
+var attemptHandoffs = map[guardSite]string{
+	{"api", "backgroundWork.goDetached"}:    "Records the launch on the request attempt before starting counted work, even if the request never waits for it.",
+	{"api", "server.goReadWorker"}:          "Records the launch because the request can stop waiting at its deadline while the read worker is still running.",
+	{"api", "mentionSender.queueLocked"}:    "Records an accepted enqueue before exposing it to a worker, under the queue mutex; a rejected enqueue starts no work.",
+	{"api", "server.ensureSearchTermStats"}: "Records the launch before handing the refresh to singleflight on the server's lifetime.",
+	{"docs", "Service.failRoomLocked"}:      "The eviction registers a wait on this failed room's recovery; the attempt runner waits for it outside the failed transaction before retrying.",
+}
+
+func TestEveryPlaceANewAttemptDoesAgainHasItsReason(t *testing.T) {
+	s := newWriteGuardGraph(t)
+	s.report(t, s.attemptRework(writeRouteRoots(t, s), attemptReworkReasons))
+}
+
+func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
+	s := newWriteGuardGraph(t)
+	got := s.attemptRework([]*lockFunction{
+		s.named["writeguards.ReworkHandler"], s.named["writeguards.JoinedWorker"], s.named["writeguards.SometimesJoinedWorker"],
+	}, nil)
+	assertGuardFinds(t, got,
+		"writeguards.ReworkHandler: missing retry reason for HTTP client net/http.Get",
+		"writeguards.ReworkHandler: go statement neither records a launch nor is joined",
+		"writeguards.SometimesJoinedWorker: (*golang.org/x/sync/errgroup.Group).Go neither records a launch nor is joined")
+	for _, d := range got {
+		if d.fn.site == "writeguards.JoinedWorker" {
+			t.Errorf("joined worker was refused: %s", d.why)
+		}
+	}
+}
+
+var postgresNotify = regexp.MustCompile(`(?i)\bpg_notify\s*\(|^\s*notify\s`)
+
+func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guardSite]string) []guardDiagnostic {
+	var out []guardDiagnostic
+	parent := map[*lockFunction]*lockFunction{}
+	for _, fn := range roots {
+		parent[fn] = nil
+	}
+	goSites := map[*ast.CallExpr]*ast.GoStmt{}
+	for _, fn := range s.functions {
+		ast.Inspect(fn.body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.GoStmt:
+				goSites[n.Call] = n
+			}
+			return true
+		})
+	}
+	edges := func(fn *lockFunction, call *ast.CallExpr) []*lockFunction {
+		if len(s.outboundAt(call)) != 0 || s.roomNotify(call) || strings.TrimSpace(attemptReadBoundaries[fn.guardSite()]) != "" {
+			return nil
+		}
+		return s.callees(call)
+	}
+	reached := s.walk(roots, func(fn *lockFunction, call *ast.CallExpr) []*lockFunction {
+		next := edges(fn, call)
+		for _, child := range next {
+			if _, known := parent[child]; !known {
+				parent[child] = fn
+			}
+		}
+		return next
+	})
+	// A goroutine that was already recorded can hand its own work to another goroutine
+	// without making the original attempt any more durable. Keep following its effects above.
+	needsLaunch := s.walk(roots, func(fn *lockFunction, call *ast.CallExpr) []*lockFunction {
+		if launch := goSites[call]; launch != nil && s.launchBefore(fn, launch) {
+			return nil
+		}
+		if s.handoffCall(call) != "" {
+			if s.launchBefore(fn, call) {
+				return nil
+			}
+			// The clock's implementation is not a second hand-off.
+			var passed []*lockFunction
+			for _, arg := range call.Args {
+				passed = append(passed, s.bodies(arg)...)
+			}
+			return passed
+		}
+		f := s.called(call.Fun)
+		if guardMethod(f, guardDispatch+"api.backgroundWork", "goDetached") || guardMethod(f, guardDispatch+"api.server", "goReadWorker") {
+			return s.direct(call) // Verify the helper's record; it owns its callback's lifetime.
+		}
+		return edges(fn, call)
+	})
+	for fn := range reached {
+		path := func() string {
+			var sites []string
+			for prev := parent[fn]; prev != nil; prev = parent[prev] {
+				sites = append(sites, prev.site)
+			}
+			slices.Reverse(sites)
+			if len(sites) == 0 {
+				return ""
+			}
+			return " (reached from " + strings.Join(sites, " -> ") + ")"
+		}
+		why := func(at ast.Node, effect string) {
+			if strings.TrimSpace(reasons[fn.guardSite()]) == "" {
+				out = append(out, guardDiagnostic{fn, at, "missing retry reason for " + effect + path()})
+			}
+		}
+		for _, call := range s.calls[fn] {
+			for _, effect := range s.outboundAt(call) {
+				why(call, effect)
+			}
+			if s.roomNotify(call) {
+				why(call, "room-sync NOTIFY to another process")
+			}
+			if op, ok := s.sqlCall(call); ok {
+				if op.raw && op.method == "CopyFrom" {
+					why(call, "CopyFrom on a separate pool")
+				}
+				for _, sql := range op.texts {
+					s.checkSQL(guardCall{fn, call}, sql, nil, func(at guardCall, text string, known bool) {
+						if !reached[at.fn] {
+							return
+						}
+						if op.raw && (!known || sqlWrites(text) && !s.selfContainedRead(op)) {
+							why(call, "write on a separate pool: "+displaySQL(text, known))
+						}
+						if postgresNotify.MatchString(text) && (!op.tx || !sqlWrites(text)) {
+							why(call, "NOTIFY to another process")
+						}
+					})
+				}
+			}
+			if kind := s.handoffCall(call); needsLaunch[fn] && kind != "" && !s.launchBefore(fn, call) && !s.joined(fn, call, s.variable(s.receiver(call.Fun))) {
+				out = append(out, guardDiagnostic{fn, call, kind + " neither records a launch nor is joined before returning" + path()})
+			}
+		}
+		ast.Inspect(fn.body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.GoStmt:
+				if needsLaunch[fn] && !s.launchBefore(fn, n) && !s.joined(fn, n, s.doneGroup(n.Call)) &&
+					!s.countedLaunch(fn, needsLaunch) && !s.recoveryWaitBefore(fn, n) {
+					out = append(out, guardDiagnostic{fn, n, "go statement neither records a launch nor is joined before returning" + path()})
+				}
+			}
+			return true
+		})
+	}
+	return out
+}
+
+func (s *writeGuardGraph) roomNotify(call *ast.CallExpr) bool {
+	return guardMethod(s.called(call.Fun), guardDispatch+"docs.roomSyncSender", "Notify")
+}
+
+func (s *writeGuardGraph) handoffCall(call *ast.CallExpr) string {
+	for _, f := range s.symbols(call.Fun) {
+		pkg, recv, name := guardPackage(f), guardReceiver(f), f.Name()
+		switch {
+		case (recv == "sync.WaitGroup" || recv == "golang.org/x/sync/errgroup.Group") && (name == "Go" || name == "TryGo"):
+			return f.FullName()
+		case recv == "golang.org/x/sync/singleflight.Group" && name == "DoChan":
+			return f.FullName()
+		case name == "AfterFunc" && (pkg == "time" || pkg == "context" || pkg == guardModule+"internal/clock"):
+			return f.FullName()
+		}
+	}
+	return ""
+}
+
+func (s *writeGuardGraph) recordsLaunch(call *ast.CallExpr) bool {
+	return guardMethod(s.called(call.Fun), guardStore+".Attempt", "RecordLaunch")
+}
+
+// launchBefore asks whether a path reaches the hand-off without recording a launch. It cuts a
+// path when the record is made; a RecordLaunch on another branch cannot protect this one.
+func (s *writeGuardGraph) launchBefore(fn *lockFunction, target ast.Node) bool {
+	return s.callBefore(fn, target, s.recordsLaunch)
+}
+
+func (s *writeGuardGraph) recoveryWaitBefore(fn *lockFunction, target ast.Node) bool {
+	if fn.guardSite() != (guardSite{"docs", "Service.failRoomLocked"}) || strings.TrimSpace(attemptHandoffs[fn.guardSite()]) == "" {
+		return false
+	}
+	return s.callBefore(fn, target, func(call *ast.CallExpr) bool {
+		if !guardMethod(s.called(call.Fun), guardDispatch+"docs.Service", "recordFailedRoomWait") {
+			return false
+		}
+		for _, target := range s.direct(call) {
+			for _, nested := range s.calls[target] {
+				if guardMethod(s.called(nested.Fun), guardStore+".Attempt", "AddRoomWait") {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+func (s *writeGuardGraph) callBefore(fn *lockFunction, target ast.Node, protects func(*ast.CallExpr) bool) bool {
+	var found bool
+	for _, b := range s.flow(fn).Blocks {
+		for _, n := range b.Nodes {
+			if n.Pos() <= target.Pos() && target.End() <= n.End() {
+				found = true
+			}
+		}
+	}
+	if !found {
+		return false
+	}
+	seen := map[*cfg.Block]bool{}
+	var unrecorded func(*cfg.Block) bool
+	unrecorded = func(block *cfg.Block) bool {
+		if seen[block] {
+			return false
+		}
+		seen[block] = true
+		for _, n := range block.Nodes {
+			var recorded, hit bool
+			guardDescend(n, func(call *ast.CallExpr) {
+				if call.Pos() >= target.Pos() && call.End() <= target.End() {
+					hit = true
+				}
+				if !hit && call.End() <= target.Pos() && protects(call) {
+					recorded = true
+				}
+			})
+			if recorded {
+				return false
+			}
+			if hit || n == target {
+				return true
+			}
+		}
+		for _, next := range block.Succs {
+			if unrecorded(next) {
+				return true
+			}
+		}
+		return false
+	}
+	return !unrecorded(s.flow(fn).Blocks[0])
+}
+
+func (s *writeGuardGraph) countedLaunch(fn *lockFunction, reached map[*lockFunction]bool) bool {
+	if fn.guardSite() != (guardSite{"api", "backgroundWork.goCounted"}) {
+		return false
+	}
+	var called bool
+	for caller := range reached {
+		for _, call := range s.calls[caller] {
+			if !guardMethod(s.called(call.Fun), guardDispatch+"api.backgroundWork", "goCounted") {
+				continue
+			}
+			called = true
+			if strings.TrimSpace(attemptHandoffs[caller.guardSite()]) == "" || !s.launchBefore(caller, call) {
+				return false
+			}
+		}
+	}
+	return called
+}
+
+func (s *writeGuardGraph) doneGroup(call *ast.CallExpr) *types.Var {
+	for _, fn := range s.direct(call) {
+		for _, statement := range fn.body.List {
+			if deferDone, ok := statement.(*ast.DeferStmt); ok && guardMethod(s.called(deferDone.Call.Fun), "sync.WaitGroup", "Done") {
+				return s.variable(s.receiver(deferDone.Call.Fun))
+			}
+		}
+	}
+	return nil
+}
+
+// joined requires a Wait on the same group on every path from this launch to the return.
+func (s *writeGuardGraph) joined(fn *lockFunction, start ast.Node, group *types.Var) bool {
+	if group == nil {
+		return false
+	}
+	flow := s.flow(fn)
+	var startBlock *cfg.Block
+	var index int
+	for _, block := range flow.Blocks {
+		for i, n := range block.Nodes {
+			if n.Pos() <= start.Pos() && start.End() <= n.End() {
+				startBlock, index = block, i
+			}
+		}
+	}
+	if startBlock == nil {
+		return false
+	}
+	type position struct {
+		block *cfg.Block
+		index int
+	}
+	seen := map[position]bool{}
+	var canReturn func(*cfg.Block, int) bool
+	canReturn = func(block *cfg.Block, from int) bool {
+		key := position{block, from}
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		for _, n := range block.Nodes[from:] {
+			var waited bool
+			guardDescend(n, func(call *ast.CallExpr) {
+				if f := s.called(call.Fun); f != nil && f.Name() == "Wait" && s.variable(s.receiver(call.Fun)) == group {
+					waited = true
+				}
+			})
+			if waited {
+				return false
+			}
+			if _, returns := n.(*ast.ReturnStmt); returns {
+				return true
+			}
+		}
+		for _, next := range block.Succs {
+			if canReturn(next, 0) {
+				return true
+			}
+		}
+		return false
+	}
+	return !canReturn(startBlock, index+1)
+}

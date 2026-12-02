@@ -602,7 +602,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(ctx, readBack.forCommit(ask.ID)); err != nil {
 		return model.Ask{}, err
 	}
 	s.publish(ctx, appendedEvents(events...)...)

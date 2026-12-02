@@ -239,7 +239,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
-	ledger := &Ledger{service: s, ownTx: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.AttemptFrom(parent)}
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := s.store.Pool.Begin(ctx)
@@ -421,7 +421,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 	}
 	if len(st.slots) > 0 {
 		st.service.discardSuppressedPersistence(st.room, st.slots...)
-		st.service.failRoom(st.room, err)
+		st.service.failRoomForAttempt(st.room, err, st.ledger.attempt)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.stoppedShort(err)
@@ -453,7 +453,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
-	s.refuseClosedIssueAppend(st.room, s.instanceOf(st.doc))
+	s.refuseClosedIssueAppend(st.room, s.instanceOf(st.doc), st.ledger.attempt)
 	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
 		"room", st.room)
 	return settleOutcome{}
@@ -486,7 +486,7 @@ func (st *settlement) roomRefusedUpdate() bool {
 // update of fails too, and reloads the durable document whichever way the commit went.
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	if advanced && len(st.slots) == 0 {
-		st.service.failRoom(st.room, err)
+		st.service.failRoomForAttempt(st.room, err, st.ledger.attempt)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.abandon(err)
@@ -673,7 +673,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		// before them: a peer's edit made since is in the room, its browsers and, stored here, its
 		// stored updates, and a version rendered from the earlier tree would leave it out. An edit
 		// made after this read is in neither the version nor its authors.
-		if versionRead, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
+		if versionRead, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true, ledger.attempt); err != nil {
 			return settleDone, st.abandon(err)
 		}
 		if err := ledger.flushThrough(ctx, tx, room, versionRead.point); err != nil {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // DocumentStamp names one stored state of a document: Version is the head Load folds the stored
@@ -400,7 +401,7 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, ctxErr
 		}
-		s.failRoom(artifactID, err)
+		s.failRoomForAttempt(artifactID, err, store.AttemptFrom(ctx))
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if stamp.Version == 0 {
@@ -410,6 +411,8 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		return read, nil, nil
 	}
 	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row
+	// A canceled caller can leave the shared fold running for other readers.
+	store.AttemptFrom(ctx).RecordLaunch("cold document fold")
 	flight := s.reads.flights.DoChan(key, func() (any, error) {
 		fold, err := s.foldDocument(ctx, artifactID)
 		if err != nil {

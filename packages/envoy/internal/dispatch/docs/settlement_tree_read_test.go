@@ -27,7 +27,7 @@ import (
 // returns the error both gave, which a room outside the schema holds to the refusal it expects.
 func settlementTreeReads(t *testing.T, at corpusRoom) error {
 	t.Helper()
-	state, point, _, err := at.service.readPoint(at.room, at.live)
+	state, point, _, err := at.service.readPoint(at.room, at.live, nil)
 	if err != nil {
 		t.Fatalf("%s: read the room's point: %v", at.stage, err)
 	}
