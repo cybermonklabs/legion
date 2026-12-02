@@ -59,8 +59,9 @@ var migrationFiles embed.FS
 // nobody reads.
 //
 // The other pool parameters are not refused because they are not ignored: the shared pool
-// keeps whatever minimums the connection string sets, and only the rooms and health pools
-// override them, deliberately and per pool (Pool.separate).
+// keeps whatever minimums the connection string sets, and so does the request pool, which keeps
+// at least requestPoolMinConns open (openRequestPool); only the rooms and health pools override
+// them, deliberately and per pool (Pool.separate).
 const poolSizeParam = "pool_max_conns"
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
@@ -166,11 +167,12 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 
 // OpenRequestPool opens the request pool beside system, after Migrate has run on system (on a
 // fresh database RequestRole does not exist before the migrations make it): a pool of
-// requestPoolSize connections copied from system's configuration, whose every connection scans
-// timestamptz in UTC and runs as RequestRole (set role), and which hands out no side pool
-// (ErrRequestPoolRefuses). Before it answers, it reads the role's facts on one of its connections
-// (readRequestRoleFacts) and refuses, closing the pool, unless checkRequestRole passes them
-// (plan D1). system closes it with itself and counts its connections in Use.
+// requestPoolSize connections, requestPoolMinConns of them kept open while it is idle, copied from
+// system's configuration, whose every connection scans timestamptz in UTC and runs as RequestRole
+// (set role), and which hands out no side pool (ErrRequestPoolRefuses). Before it answers, it
+// reads the role's facts on one of its connections (readRequestRoleFacts) and refuses, closing the
+// pool, unless checkRequestRole passes them (plan D1). system closes it with itself and counts its
+// connections in Use.
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asRequestRole, requestPoolSize)
 }
@@ -211,6 +213,10 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	asRole := form == asRequestRole
 	config := system.Config()
 	config.MaxConns = size
+	// The idle floor a hedged search's second read finds open (requestPoolMinConns), or the
+	// connection string's own minimum where that is larger, and never past size: a test's pool
+	// pinned to one connection keeps one.
+	config.MinConns = min(max(config.MinConns, requestPoolMinConns), size)
 	config.AfterConnect = scanTimestampsInUTC
 	if asRole {
 		config.AfterConnect = runAsRequestRole
