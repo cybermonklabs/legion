@@ -627,12 +627,12 @@ func (d *heldDurable) createConfig(name string, deployed *natsgo.ConsumerInfo) n
 }
 
 // adoptionCreate is the create createFresh would send for candidate name replacing old, read as
-// the listener's adoption check and its correction read a family's create: createConfig over old's
-// predecessor as predecessorOf answers it -- the info this process last read of it, the one the
-// take-over deleted to free its slot at the stream's max_consumers (freshNaming.replaced), else
-// the server's -- so a newer build's config of that predecessor is kept, and this build's config
-// where predecessorOf finds none; never the candidate itself. A read of old that fails is its own
-// error, so the operation stays open.
+// the listener's adoption check and its correction read a family's create: createConfig over old,
+// the candidate's predecessor, as predecessorOf answers it -- the info this process last read of
+// it, the one the take-over deleted to free its slot at the stream's max_consumers
+// (freshNaming.replaced), else the server's -- so a newer build's config of old is kept, and this
+// build's config where predecessorOf finds none; never the candidate itself. A read of old that
+// fails is its own error, so the operation stays open.
 func (d *heldDurable) adoptionCreate(ctx context.Context, name, old string) (jetstream.ConsumerConfig, error) {
 	predecessor, err := d.predecessorOf(ctx, old)
 	if err != nil {
@@ -648,14 +648,14 @@ func (d *heldDurable) adoptionCreate(ctx context.Context, name, old string) (jet
 // adopt is consumernames.Config.Adopt, the listener's check (bus.Client.ConsumerAdoptable): a
 // candidate this take-over did not see created -- one an interrupted take-over left, of this
 // process or another -- is published only when every setting no update changes is as createFresh
-// would have created it for op (adoptionCreate, built from op.Old's predecessor where held, else
-// this build's config, never from the candidate itself), its explicit acks and its deliver
-// subject's kind among them, and it holds no setting this build does not know. A refusal leaves
-// the operation open, so every later take-over refuses again, at ERROR naming the candidate, and
-// the intake delivers nothing. The remedy is the operator's: delete the named candidate from
-// ENVOY_NOTIFICATIONS; the next take-over's Step 0 then finds it gone, retires it once the
-// operation is SettleAge old, and creates a fresh generation at the saved start
-// (consumernames.Names, settleOp). When the candidate is adoptable, its create is kept in
+// would have created it for op (adoptionCreate, built from op.Old, the candidate's predecessor, as
+// predecessorOf answers it, else from this build's config, never from the candidate itself), its
+// explicit acks and its deliver subject's kind among them, and it holds no setting this build does
+// not know. A refusal leaves the operation open, so every later take-over refuses again, at ERROR
+// naming the candidate, and the intake delivers nothing. The remedy is the operator's: delete the
+// named candidate from ENVOY_NOTIFICATIONS; the next take-over's Step 0 then finds it gone,
+// retires it once the operation is SettleAge old, and creates a fresh generation at the saved
+// start (consumernames.Names, settleOp). When the candidate is adoptable, its create is kept in
 // freshNaming.adopted for correctAdopted, which corrects the settings an update changes, its
 // filter among them, in place before the intake delivers from it, after publish may have deleted
 // op.Old.
