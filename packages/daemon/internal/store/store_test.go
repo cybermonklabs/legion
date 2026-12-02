@@ -1151,6 +1151,10 @@ var thisRelease = map[int]bool{
 	// The phase step key (20261202142038) keys phases by 20261117034837's step_task and step_place:
 	// applied as main's, before those columns exist, it fails on the missing column.
 	phaseStepKeyVersion: true,
+	// The claim's session agent (20261202164935) defines claim_agent_from_steps over
+	// 20261117034837's plan_steps and 20261117004117's step_starts: applied as main's, before those
+	// tables exist, it fails on the missing table.
+	claimSessionAgentVersion: true,
 }
 
 const idleRelease = 20261101222956
