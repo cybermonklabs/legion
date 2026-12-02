@@ -112,9 +112,7 @@ function installPageLayout(section: string = ARCHITECTURE_SOURCES_HEADING_ID): {
       (heading) => heading.textContent === "Live grants"
     );
     const top =
-      this.id === section
-        ? (grantsDrawn ? SECTION_TOP_UNDER_GRANTS : SECTION_TOP) - scrolled
-        : 0;
+      this.id === section ? (grantsDrawn ? SECTION_TOP_UNDER_GRANTS : SECTION_TOP) - scrolled : 0;
     return { bottom: top, height: 0, top } as DOMRect;
   });
   return {
