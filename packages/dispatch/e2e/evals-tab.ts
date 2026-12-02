@@ -85,3 +85,14 @@ export async function openEvalsTimeline(
   await expectEvalsTab(page);
   return openMergeTimeline(page);
 }
+
+/** The drill-down of deploy run `id`, opened from the merge list `timeline` holds. */
+export async function openDeployRun(timeline: Locator, page: Page, id: number): Promise<Locator> {
+  await timeline
+    .getByRole("button", { name: `Open deploy run #${id}` })
+    .first()
+    .click();
+  const details = page.getByRole("dialog", { name: "Details" });
+  await expect(details.getByRole("heading", { name: `Deploy: run #${id}` })).toBeVisible();
+  return details;
+}

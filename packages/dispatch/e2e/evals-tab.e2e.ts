@@ -71,6 +71,7 @@ import {
 import {
   evalsSection,
   graphValues,
+  openDeployRun,
   openEvalsTimeline,
   openMergeTimeline,
   paintedSection,
@@ -750,17 +751,6 @@ test("a logged eval shows with no code of its own, before and after its register
 /** What k17 writes into the deploy record. */
 const FLAG_NOTE = "Checkout broke for every widget after this deploy.";
 const REJECT_REASON = "The check failed on a flaky probe, not on this deploy.";
-
-/** The drill-down of deploy run `id`, opened from the merge list. */
-async function openDeployRun(timeline: Locator, page: Page, id: number): Promise<Locator> {
-  await timeline
-    .getByRole("button", { name: `Open deploy run #${id}` })
-    .first()
-    .click();
-  const details = page.getByRole("dialog", { name: "Details" });
-  await expect(details.getByRole("heading", { name: `Deploy: run #${id}` })).toBeVisible();
-  return details;
-}
 
 // SLOW(>=2s): seeds a deploy record and writes a flag, a restore and a reject through its controls.
 test("the drill-down's controls flag, restore and reject, and the failure measures count them @evals k17", async ({
