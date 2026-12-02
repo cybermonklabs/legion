@@ -438,7 +438,8 @@ func TestARollbackFindsItsVersionFilledAfterTheRetention(t *testing.T) {
 	mustExec(t, database, `update text_tree_rebuild set through = now() - interval '10 seconds' where version = $1`, version-1)
 	RunOnce(ctx, database.Pool)
 	requireVersions(t, database, map[int]int{version: 1, version + 1: 1})
-	// These are the two statements of openCursor at e4cb76f8. Its fill takes no batch when done.
+	// These are the two statements of openCursor in the release before this change.
+	// Its fill takes no batch when done.
 	mustExec(t, database, previousOpenCursor, version-1)
 	var through time.Time
 	var done bool

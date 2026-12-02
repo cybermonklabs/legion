@@ -6,7 +6,6 @@
 // A row is keyed by parser version, display mode and the text's sum. Mode 0 is
 // pmdoc.DisplayLatest, mode 1 is pmdoc.DisplayVersion and mode 2 is pmdoc.DisplayBody.
 // Body mode drops the HTML comments that latest mode keeps for documents.
-// The mode column is an unrestricted smallint, so adding body mode required no schema change.
 //
 // The package also holds the shared walk of an ask's stored texts (VisitAskTexts).
 package texttrees

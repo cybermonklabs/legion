@@ -30,7 +30,7 @@ var writeBoundIssueTitles = [4]string{
 
 // writeBoundParagraphs is how many paragraphs the document a version write and an upload rewrite
 // holds: a ~20 KB spec, the size of a document people upload a new version of, so the markdown
-// the write renders and the tree its commit stores are the size a real write carries.
+// the write renders is the size a real write carries.
 const writeBoundParagraphs = 80
 
 // writeBoundBody is the markdown a benchmarked comment and a benchmarked ask question carry: a
@@ -46,20 +46,16 @@ stored:
 
 Next step is a benchmark of each write path at the base and at the head.`
 
-// BenchmarkTheWritePathsThatStoreADisplayTree measures the four write paths A6 bounds - "each
-// write path's added cost is at most 1.5 times the base by benchmark", over the document version
-// write, an upload, a comment write and the event append - each as one request through the mux
-// Register mounts, so what is timed is the whole write a caller waits for, including any display
-// trees it stores.
-//
-// The four sub-benchmarks are those four paths:
+// BenchmarkDocumentVersionUploadCommentAndAskEditWrites measures each write as one request
+// through the mux Register mounts, including any display trees the write stores.
 //
 //   - "the document version write" is POST /api/v1/artifacts/{id}/edits, the route that writes a
 //     version through the document service (docs' writeVersionTx) without storing a display tree.
 //   - "an upload" is POST /api/v1/issues/{key}/artifacts, the next version of a document that is
-//     already there, which renders the uploaded markdown and writes the version row itself.
-//   - "a comment write" is POST /api/v1/issues/{key}/comments, whose commit stores the body's
-//     tree in the body mode (api's storeBodyDisplayTrees).
+//     already there, which renders the uploaded markdown and writes the version row without
+//     storing a display tree.
+//   - "a comment write" is POST /api/v1/issues/{key}/comments, which stores the body's tree
+//     in body mode after the commit (api's storeBodyDisplayTrees).
 //   - "the event append" is PATCH /api/v1/asks/{id}. An append's trees are stored in the publish
 //     path (storeEventDisplayTrees), and an ask edit is the write whose event payload carries
 //     texts no row holds any more - the question and the option labels it replaced - so the
@@ -71,7 +67,7 @@ Next step is a benchmark of each write path at the base and at the head.`
 // is not what the first write costs.
 //
 // To measure the change in cost, compare runs that send the same requests at both revisions.
-func BenchmarkTheWritePathsThatStoreADisplayTree(b *testing.B) {
+func BenchmarkDocumentVersionUploadCommentAndAskEditWrites(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 	// An hour's settlement delay keeps the document closer out of the timed writes: a settlement
 	// firing mid-run would be timed as part of whichever write it landed in.
@@ -159,8 +155,7 @@ func writeBoundProject(b testing.TB, handler http.Handler) {
 // document and one issue, opened seconds apart in one project. Without it the near-copy gate
 // answers 409 POSSIBLE_DUPLICATE to the upload's issue inside the first round and to every path
 // from the second round on, since `go test -count 10` re-invokes each sub-benchmark against the
-// same server and the same database, and A6's own command is exactly that run at the base and at
-// the head (TestTheWriteBoundBenchmarksOpenTheirIssues holds this).
+// same server and the same database (TestTheWriteBoundBenchmarksOpenTheirIssues holds this).
 func writeBoundIssue(b testing.TB, handler http.Handler, title string) struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`

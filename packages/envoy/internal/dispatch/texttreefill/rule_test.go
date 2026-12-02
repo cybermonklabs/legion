@@ -268,7 +268,7 @@ func TestTheRuleBoundsTheTablePerItem(t *testing.T) {
 	}
 }
 
-// These are the release before's statements at e4cb76f8, kept literal so a change
+// These are the statements of the release before this change, kept literal so a change
 // to this build's SQL cannot hide a loss of compatibility.
 const previousRetain = `
 	with newest as (
@@ -317,10 +317,14 @@ func preparePreviousRule(t *testing.T, ctx context.Context, database *store.Stor
 	t.Helper()
 	conn := ruleConn(t, ctx, database)
 	for name, query := range map[string]string{
-		"store_trees": `insert into text_trees (sum, mode, version, tree)
-			select stored.sum, $1, $2, stored.tree from unnest($3::bytea[], $4::bytea[]) as stored (sum, tree)
-			order by stored.sum on conflict do nothing`,
-		"read_trees": `select sum, tree from text_trees where version = $1 and mode = $2 and sum = any($3)`,
+		"store_trees": `
+			insert into text_trees (sum, mode, version, tree)
+			select stored.sum, stored.mode, $1, stored.tree
+			from unnest($2::bytea[], $3::smallint[], $4::bytea[]) as stored (sum, mode, tree)
+			order by stored.sum, stored.mode
+			on conflict do nothing
+		`,
+		"read_trees": `select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)`,
 		"retain":     previousRetain, "open_cursor": previousOpenCursor, "read_cursor": previousReadCursor,
 		"move_cursor": `update text_tree_rebuild set through = $2 where version = $1`, "finish_cursor": previousFinishCursor,
 	} {
@@ -342,10 +346,15 @@ func runPreparedPreviousRule(t *testing.T, ctx context.Context, conn *pgx.Conn, 
 	const body = "Text stored by the release before after the rename."
 	sum := pmdoc.TextSum(body)
 	tree := pmdoc.DisplayTreeToStore(body, pmdoc.DisplayLatest)
-	exec("store_trees", int16(pmdoc.DisplayLatest), version, [][]byte{sum[:]}, [][]byte{tree})
+	sums, modes := [][]byte{sum[:]}, []int16{int16(pmdoc.DisplayLatest)}
+	exec("store_trees", version, sums, modes, [][]byte{tree})
 	var gotSum, gotTree []byte
-	if err := conn.QueryRow(ctx, "read_trees", version, int16(pmdoc.DisplayLatest), [][]byte{sum[:]}).Scan(&gotSum, &gotTree); err != nil || !bytes.Equal(gotSum, sum[:]) || !bytes.Equal(gotTree, tree) {
+	var gotMode int16
+	if err := conn.QueryRow(ctx, "read_trees", version, modes, sums).Scan(&gotSum, &gotMode, &gotTree); err != nil {
 		t.Fatalf("prepared read did not find the prepared write after replacing text_trees: %v", err)
+	}
+	if !bytes.Equal(gotSum, sum[:]) || gotMode != modes[0] || !bytes.Equal(gotTree, tree) {
+		t.Fatalf("the prepared read returned (%x, %d, %s), not the tree the prepared insert wrote", gotSum, gotMode, gotTree)
 	}
 	var trees, cursors int64
 	// With only version's tree in the replacement, the old statement prunes the older cursor.

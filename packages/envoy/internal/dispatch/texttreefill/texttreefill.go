@@ -43,13 +43,18 @@ const (
 	fillPeriod = time.Hour
 )
 
-// Retention bounds each delete by rows and stored tree bytes so it commits promptly. A
-// newly finished parser version keeps older trees for a day to cover a rolling deploy.
+// Retention bounds each delete by rows and stored tree bytes so it commits promptly.
+// Tests can lower the bounds to exercise multiple batches.
 var (
 	retainBatch      = 200
 	retainBatchBytes = 8 << 20
-	retainAfterFill  = 24 * time.Hour
-	treeRetention    = 30 * 24 * time.Hour
+)
+
+// A newly finished parser version keeps older versions' trees for a day to cover a rolling
+// deploy. The age bound applies to all versions.
+const (
+	retainAfterFill = 24 * time.Hour
+	treeRetention   = 30 * 24 * time.Hour
 )
 
 // fillWorkers is how many of the batch's texts are read for display at once. A reading is the

@@ -123,17 +123,17 @@ func TestTheTextTreesRetireEmptiesTheTableAndKeepsItsShape(t *testing.T) {
 	}
 }
 
-// previousTreeStatements holds the release before's SQL (e4cb76f8), not this build's SQL.
+// previousTreeStatements holds the SQL of the release before this change, not this build's SQL.
 var previousTreeStatements = [...]struct{ name, sql string }{
 	{"store_trees", `
 		insert into text_trees (sum, mode, version, tree)
-		select stored.sum, $1, $2, stored.tree
-		from unnest($3::bytea[], $4::bytea[]) as stored (sum, tree)
-		order by stored.sum
+		select stored.sum, stored.mode, $1, stored.tree
+		from unnest($2::bytea[], $3::smallint[], $4::bytea[]) as stored (sum, mode, tree)
+		order by stored.sum, stored.mode
 		on conflict do nothing
 	`},
 	{"read_trees", `
-		select sum, tree from text_trees where version = $1 and mode = $2 and sum = any($3)
+		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
 	`},
 	{"retain", `
 		with newest as (
@@ -165,10 +165,13 @@ const (
 
 func previousTreeArguments() [len(previousTreeStatements)][]any {
 	sum := sha256.Sum256([]byte("a tree from the release before"))
-	const version = 6
+	const (
+		version = 6
+		mode    = int16(0)
+	)
 	return [len(previousTreeStatements)][]any{
-		{int16(0), version, [][]byte{sum[:]}, [][]byte{[]byte(`{"tree":"from the release before"}`)}},
-		{version, int16(0), [][]byte{sum[:]}},
+		{version, [][]byte{sum[:]}, []int16{mode}, [][]byte{[]byte(`{"tree":"from the release before"}`)}},
+		{version, []int16{mode}, [][]byte{sum[:]}},
 		{version}, {version}, {version},
 		{version, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}, {version},
 	}
@@ -228,11 +231,13 @@ func TestThePreviousReleasesTreeStatementsRunAcrossTheRename(t *testing.T) {
 	}
 	execOne(priorStoreTrees)
 	var sum, tree []byte
-	if err := conn.QueryRow(ctx, "read_trees", args[priorReadTrees]...).Scan(&sum, &tree); err != nil {
+	var mode int16
+	if err := conn.QueryRow(ctx, "read_trees", args[priorReadTrees]...).Scan(&sum, &mode, &tree); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(sum, args[priorStoreTrees][2].([][]byte)[0]) || !bytes.Equal(tree, args[priorStoreTrees][3].([][]byte)[0]) {
-		t.Errorf("the prepared read returned (%x, %s), not the tree the prepared insert wrote", sum, tree)
+	wrote := args[priorStoreTrees]
+	if !bytes.Equal(sum, wrote[1].([][]byte)[0]) || mode != wrote[2].([]int16)[0] || !bytes.Equal(tree, wrote[3].([][]byte)[0]) {
+		t.Errorf("the prepared read returned (%x, %d, %s), not the tree the prepared insert wrote", sum, mode, tree)
 	}
 	var trees, cursors int64
 	if err := conn.QueryRow(ctx, "retain", args[priorRetain]...).Scan(&trees, &cursors); err != nil {

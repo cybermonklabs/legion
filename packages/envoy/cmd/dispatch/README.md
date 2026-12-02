@@ -4209,7 +4209,7 @@ These migrations replace the display tree cache with an empty table and drop the
 They do not change the markdown that display reads use to rebuild missing trees.
 
 - `20261202100000_text_tree_rebuild_done_at` adds nullable `done_at` to `text_tree_rebuild` and deletes only unfinished cursors, with one row per parser version rather than one row per text.
-  A fill that was part-way at deploy starts again on its next pass and repeats the work it had done within the 30-day window because the following migration retires those trees.
+  A fill that was part-way at the deploy opens a new cursor on its next pass and repeats, within the 30-day window, the work it had done, because the following migration retires the trees it wrote.
   Finished cursors stay, and a finished cursor with no timestamp counts as having finished long ago.
 
 - `20261202100001_text_trees_retire` renames `text_trees` to `text_trees_retired` and creates an empty `text_trees` in the same transaction, with the same columns and a primary key that leads with parser version.
@@ -4225,9 +4225,21 @@ They do not change the markdown that display reads use to rebuild missing trees.
 - `20261202100003_text_trees_created_at` builds the replacement's `created_at` index concurrently for the batched age deletes.
   The census still sees the original table under that name, but the concurrent index build is exempt from the size limit.
 
+During the rollout, a pass already running in the release before this change keeps its `through` timestamp in memory.
+It keeps writing below that timestamp into the replacement `text_trees`, with no 30-day limit and with document versions included, until the pass ends or its pod stops.
+Its `update text_tree_rebuild set through …` matches no row after the deletion and returns no error.
+If that release next wins the `text-tree-fill` lease and the cursor is still absent, its `openCursor` starts another whole-corpus pass from the current time.
+The table can grow back toward its size at `main` by as much as those passes store before the old pods stop serving.
+For trees at the same parser version as the new build, version retention leaves those rows in place, but the replacement records `created_at` when each row is stored, so the first age-retention pass after it turns 30 days old removes it.
+
+Both builds use the same lease, so their passes do not overlap.
+If the release before reopened the cursor at the new build's parser version, the new build skips the fill when that cursor is done.
+If that cursor is still unfinished, the new build resumes below its saved `through`, with a horizon 30 days before its own pass started, and fills only non-document texts in that range.
+If `through` is already at or below the horizon, that pass has nothing left to fill.
+
 A rollback to the release before leaves the replacement table in place.
 That release reads the replacement, parses the markdown for misses and stores their trees.
-Its finished fill cursor remains in place, so it does not fill again.
+If its finished fill cursor remains in place, it does not fill again.
 If the new build's fill at the rollback build's own parser version is still part-way, the rollback build resumes that cursor without the 30-day limit and fills older texts, including document versions.
 The cache can then grow back toward its previous size until the new build runs again.
 
