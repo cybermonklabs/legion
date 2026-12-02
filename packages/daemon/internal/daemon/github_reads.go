@@ -95,6 +95,7 @@ type githubPullRequest struct {
 	MergeableState     string     `json:"mergeable_state"`
 	Merged             bool       `json:"merged"`
 	MergeCommitSHA     string     `json:"merge_commit_sha"`
+	MergedAt           time.Time  `json:"merged_at"`
 	RequestedReviewers []struct{} `json:"requested_reviewers"`
 	RequestedTeams     []struct{} `json:"requested_teams"`
 	batch              *batchRead

@@ -386,8 +386,9 @@ html:has([data-issue-page]) {
 }
 
 /* Compact layouts reserve vertical space for the fixed review sheet. Keep controls touch-sized
-   through tablet widths so the sheet remains directly operable. */
-@media (max-width: 1279px) {
+   through tablet widths so the sheet remains directly operable. Below `xl`, as
+   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit. */
+@media (width < 80rem) {
   input,
   select,
   textarea {
@@ -410,7 +411,7 @@ html:has([data-issue-page]) {
   }
 }
 
-@media (max-width: 1279px) {
+@media (width < 80rem) {
   html {
     scroll-padding-bottom: 5rem;
   }
@@ -493,7 +494,7 @@ html:has([data-issue-page]) {
      A font whose text box is r em tall leaves a clearance of
      (line-height - (2r - 1.2) * font-size) / 2, so it reaches into the line above wherever
      (2r - 1.2) * font-size > line-height. Segoe UI (`system-ui` on Windows, in a window
-     narrower than 1280px) has r = 1.33 by its published metrics, ascent 2210 plus descent 514
+     narrower than 80rem) has r = 1.33 by its published metrics, ascent 2210 plus descent 514
      of 2048 units per em, not measured here; at each pitch above that gives: reasoning,
      12px on 16px, -0.76px (overlaps); an agent-view message body, 14px on 20px, -0.22px
      (overlaps); a message turn, 16px on 24px, 0.32px; a document, 16px on 25.6px, 1.12px; an
@@ -512,11 +513,12 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Below 1280 px a row of the new issue page takes none of the 44 px floor above on its fold
-   control and its inline controls (part G, R1; the floor itself stays as
-   it is on every other page and control). A node's bullet is its fold control, the prototype's
-   18 by 24 px `.bul`, and 24 by 24 px at 760 px and below (`NODE_ROW_LAYOUT.foldControl`):
-   nothing else in its row is a target beside it, so a 24 px circle on it meets no other target
+/* Below `xl` (1280 px at a 16 px default font) a row of the new issue page takes none of the
+   44 px floor above on its fold control and its inline controls (part G, R1; the floor itself
+   stays as it is on every other page and control). A node's bullet is its fold control, the
+   prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below
+   (`NODE_ROW_LAYOUT.foldControl`): nothing else in its row is a target beside it, so a 24 px
+   circle on it meets no other target
    (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
    row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
    links in its words stand in a line of text, keep its line box and take the 6 px of padding
@@ -529,7 +531,7 @@ html:has([data-issue-page]) {
    the page added recalculated the style of every button and link of the page. A
    link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    which a link outside a `.prose` text matches, as the scope did. */
-@media (max-width: 1279px) {
+@media (width < 80rem) {
   [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
@@ -569,9 +571,10 @@ html:has([data-issue-page]) {
    target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
    ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
    which their own classes draw shorter (`pageComposerControl` only centres their words). Below
-   1280 px that 24 px stands in place of the 44 px floor above on its buttons, and its line takes
-   none of the floor: at rest it is one line, its form at most 40 px tall, its line 26 px, the
-   height its own classes give it. There each button also takes back the display its own classes
+   `xl` (1280 px at a 16 px default font) that 24 px stands in place of the 44 px floor above on
+   its buttons, and its line takes none of the floor: at rest it is one line, its form at most
+   40 px tall, its line 26 px, the height its own classes give it. There each button also takes
+   back the display its own classes
    give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's chip is hidden at
    760 px and below until the box holds the caret (`pageComposer.chip`). A menu or a dialog the
    box opens, and the reference picker's list, keep the floor, as every box's do. */
@@ -582,7 +585,7 @@ html:has([data-issue-page])
   min-height: 24px;
 }
 
-@media (max-width: 1279px) {
+@media (width < 80rem) {
   html:has([data-issue-page])
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
@@ -1081,7 +1084,7 @@ html:has([data-issue-page])
    foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
    `!important` beats the inline `top` and `left` the library writes beside a selection; the
    docked styling is the library's own, for the bar that is already docked. */
-@media (max-width: 1279px) {
+@media (width < 80rem) {
   body:has([data-testid="margin-sheet"][data-expanded="true"]) .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
