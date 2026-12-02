@@ -1275,8 +1275,8 @@ type fifoRow struct {
 // git looks up the object each ref names, since it packs no ref that resolves to no object; one in
 // place of config.worktree, under the extensions.worktreeConfig every redirect of it comes with
 // (fixturegit.GitPath.Configure), and the one an include.path names, both of which git opens as it
-// reads its configuration; and one at an alternate's info/alternates or pack/multi-pack-index,
-// which git opens as it borrows that object directory.
+// reads its configuration; and one at an alternate's info/alternates, which git opens as it
+// borrows that object directory.
 var gitWaits = []fifoRow{
 	{"objects/[0-9a-f][0-9a-f]/[0-9a-f]{38}", fixturegit.FIFOInPlace},
 	{"objects/pack/pack-[0-9a-f]{40}.idx", fixturegit.FIFOInPlace},
@@ -1284,15 +1284,16 @@ var gitWaits = []fifoRow{
 	{"config.worktree", fixturegit.FIFOInPlace},
 	{"config", fixturegit.IncludeFIFO},
 	{"objects/info/alternates", fixturegit.AlternateAlternatesFIFO},
-	{"objects/info/alternates", fixturegit.AlternateMultiPackIndexFIFO},
 }
 
 // versionWaits is each row of TestRefPackFollowsNoLink whose git waits so at some versions only:
 // git 2.56.1 opens a fifo in place of shallow and of info/grafts for the pack, and git 2.47.3
-// opens neither.
+// opens neither; git 2.47.3 waits on a fifo at an alternate's pack/multi-pack-index, and git
+// 2.56.1 ends without opening it.
 var versionWaits = []fifoRow{
 	{"shallow", fixturegit.FIFOInPlace},
 	{"info/grafts", fixturegit.FIFOInPlace},
+	{"objects/info/alternates", fixturegit.AlternateMultiPackIndexFIFO},
 }
 
 // firstPass runs the launcher's own first pass of s (serve), under s.firstBound, and answers how
