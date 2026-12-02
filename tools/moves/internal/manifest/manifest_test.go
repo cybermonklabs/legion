@@ -114,6 +114,37 @@ func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
 	}
 }
 
+// A missing map reports the Git object that was read without presenting its repository path raw.
+func TestReadMissingMapKeepsGitDiagnosticSafe(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := testrepo.Init(t, map[string]string{"src/a.txt": "a\n"})
+	r, err := gitx.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	id := "ordinary map café"
+	file := registry(id)
+
+	_, err = manifest.Read(ctx, r, head, id)
+	var refusal *refuse.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind != "no-move-map" {
+		t.Fatalf("Read missing map = %v, want no-move-map refusal", err)
+	}
+	var output strings.Builder
+	if code := refuse.Print(&output, err); code != 1 {
+		t.Fatalf("Print missing map returned %d, want 1", code)
+	}
+	diagnostic := output.String()
+	if strings.Contains(diagnostic, file) {
+		t.Fatalf("missing-map diagnostic contains raw path %q: %q", file, diagnostic)
+	}
+	if object := refuse.Path(head + ":" + file); !strings.Contains(diagnostic, object) {
+		t.Fatalf("missing-map diagnostic does not identify Git object argument %q: %q", object, diagnostic)
+	}
+}
+
 // The maps a carry applies are the registry directories the target holds and the base does not,
 // read from the target, in the order the target's first-parent history added them: a map a
 // backdated branch added in a merge comes after the one main took first, a map only the branch

@@ -3,7 +3,6 @@ package check
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -14,7 +13,7 @@ import (
 
 // Report describes one registry check. Head and Base name its checked endpoint and starting
 // point; in Head mode Base is the merge base, and in MergedRange mode it is the supplied range
-// base. Moves are the maps it found and Problems are verified map or immutability mismatches.
+// base. Moves are the maps it found and Problems are mismatches or read and transform failures.
 type Report struct {
 	Head, Base string
 	Moves      []string
@@ -49,6 +48,9 @@ func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (Re
 		return Report{}, err
 	}
 	report := Report{Head: head, Base: base}
+	if head == base {
+		return report, nil
+	}
 	ancestor, err := r.IsAncestor(ctx, base, head)
 	if err != nil {
 		return report, err
@@ -56,11 +58,23 @@ func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (Re
 	if !ancestor {
 		return report, fmt.Errorf("registry range base %s is not an ancestor of %s", base, head)
 	}
-	firstParent, err := r.Line(ctx, "rev-list", "--first-parent", head)
+	firstParent, err := r.Line(ctx, "rev-list", "--first-parent", "--reverse", base+".."+head)
 	if err != nil {
 		return report, err
 	}
-	if !slices.Contains(strings.Fields(firstParent), base) {
+	var oldest string
+	for commit := range strings.FieldsSeq(firstParent) {
+		oldest = commit
+		break
+	}
+	if oldest == "" {
+		return report, fmt.Errorf("registry first-parent range %s..%s has no commits", base, head)
+	}
+	parent, err := r.Commit(ctx, oldest+"^1")
+	if err != nil {
+		return report, err
+	}
+	if parent != base {
 		return report, &refuse.Refusal{
 			Kind:    "base-not-first-parent",
 			Subject: gitx.Short(base),

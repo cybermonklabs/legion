@@ -17,6 +17,18 @@ import (
 // Jujutsu argument: callers keep the original path there.
 func Path(path string) string { return strconv.QuoteToASCII(path) }
 
+// Paths returns paths as comma-separated ASCII-only Go string literals for diagnostics.
+func Paths(paths []string) string {
+	var listed strings.Builder
+	for i, path := range paths {
+		if i > 0 {
+			listed.WriteString(", ")
+		}
+		listed.WriteString(Path(path))
+	}
+	return listed.String()
+}
+
 // Refusal is a checkout, a history or a tree the carry will not touch, found before anything is
 // written: Kind names the case (dirty-tree, multiple-merge-bases, occupied-destination, ...),
 // Subject is Path-formatted where it is a repository path, or names a symbol or commit; Reason

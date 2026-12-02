@@ -2,7 +2,9 @@ package check_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -140,8 +142,9 @@ func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 	}
 }
 
-// A move map mismatch is distinct from a history that cannot identify one base: no common
-// history and a criss-cross history preserve their history-specific refusals and recovery advice.
+// A move map mismatch is distinct from history that cannot identify one base: unrelated
+// histories, a shallow checkout hiding shared history and a criss-cross history preserve their
+// history-specific refusals and recovery advice.
 func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -158,6 +161,47 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 		}
 		if !strings.Contains(refusal.Next, "carry onto a target") {
 			t.Fatalf("no-merge-base guidance is not history-specific: %q", refusal.Next)
+		}
+	})
+
+	t.Run("shallow checkout without a visible merge base", func(t *testing.T) {
+		source := newRepo(t)
+		testrepo.Git(t, source.dir, "checkout", "-q", "-b", "move", source.main)
+		data, err := json.Marshal(asksMap())
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := testrepo.Commit(t, source.dir, map[string]string{
+			manifest.RegistryDir + "/" + moveID + "/manifest.json": string(data) + "\n",
+		}, nil, "move map")
+		testrepo.Git(t, source.dir, "checkout", "-q", "main")
+		target := testrepo.Commit(t, source.dir, map[string]string{"README.md": "target\n"}, nil, "target")
+		if got := testrepo.Git(t, source.dir, "merge-base", head, target); got != source.main {
+			t.Fatalf("source history merge base = %s, want %s", got, source.main)
+		}
+
+		parent := t.TempDir()
+		shallow := filepath.Join(parent, "shallow")
+		testrepo.Git(t, parent, "clone", "-q", "--no-local", "--depth=1", "--no-single-branch", source.dir, shallow)
+		testrepo.Git(t, shallow, "checkout", "-q", "--detach", "origin/move")
+		if got := testrepo.Git(t, shallow, "rev-parse", "--is-shallow-repository"); got != "true" {
+			t.Fatalf("clone shallow state = %q, want true", got)
+		}
+		if got, err := testrepo.Try(shallow, "git", "merge-base", "HEAD", "origin/main"); err == nil || got != "" {
+			t.Fatalf("shallow checkout unexpectedly has visible merge base %q: %v", got, err)
+		}
+		r, err := gitx.Open(ctx, shallow)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = check.CheckRegenerates(ctx, r, "HEAD", "origin/main", loaded(t, repo{dir: shallow, r: r}, "HEAD"))
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "incomplete-history" {
+			t.Fatalf("CheckRegenerates with hidden shared history = %T %v, want incomplete-history refusal", err, err)
+		}
+		if !strings.Contains(refusal.Next, "fetch") || !strings.Contains(refusal.Next, "history") {
+			t.Fatalf("shallow history guidance does not say to fetch missing history: %q", refusal.Next)
 		}
 	})
 

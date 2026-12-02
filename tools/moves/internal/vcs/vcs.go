@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
 // Outcome is what a run left in the checkout, for the Next line that tells the author what to do.
@@ -82,17 +81,6 @@ const (
 	indexOursStage   = 2
 	indexTheirsStage = 3
 )
-
-func pathList(paths []string) string {
-	var listed strings.Builder
-	for i, p := range paths {
-		if i > 0 {
-			listed.WriteString(", ")
-		}
-		listed.WriteString(refuse.Path(p))
-	}
-	return listed.String()
-}
 
 // Paths lists the distinct paths of m.Stages, in their order.
 func (m Merge) Paths() []string {

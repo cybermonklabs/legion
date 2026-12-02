@@ -126,7 +126,7 @@ type exitError struct {
 }
 
 func (e *exitError) Error() string {
-	return fmt.Sprintf("git %s: exit status %d: %s", strings.Join(e.args, " "), e.code, e.stderr)
+	return fmt.Sprintf("git %s: exit status %d: %s", refuse.Paths(e.args), e.code, refuse.Path(e.stderr))
 }
 
 // exec runs git with args, stdin as its standard input, and extra appended to the environment.
@@ -146,7 +146,7 @@ func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...s
 		if errors.As(err, &exit) {
 			return stdout.Bytes(), &exitError{args: args, code: exit.ExitCode(), stderr: strings.TrimSpace(stderr.String())}
 		}
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return nil, fmt.Errorf("git %s: %w", refuse.Paths(args), err)
 	}
 	return stdout.Bytes(), nil
 }
@@ -171,17 +171,6 @@ func exitCode(err error) int {
 		return exit.code
 	}
 	return -1
-}
-
-func pathList(paths []string) string {
-	var listed strings.Builder
-	for i, path := range paths {
-		if i > 0 {
-			listed.WriteString(", ")
-		}
-		listed.WriteString(refuse.Path(path))
-	}
-	return listed.String()
 }
 
 // Commit is the SHA of the commit rev names, or an error where rev names none.
@@ -493,7 +482,7 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 		return MergeResult{}, fmt.Errorf("git merge-tree reported a conflict and named no unmerged path")
 	}
 	if clean && len(result.Stages) > 0 {
-		return MergeResult{}, fmt.Errorf("git merge-tree exited 0 and named unmerged paths: %s", pathList(result.Conflicted))
+		return MergeResult{}, fmt.Errorf("git merge-tree exited 0 and named unmerged paths: %s", refuse.Paths(result.Conflicted))
 	}
 	return result, nil
 }

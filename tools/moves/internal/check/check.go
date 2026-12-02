@@ -14,8 +14,9 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// mergeBase is the one merge base of head and main. It keeps history read failures and no or
-// multiple bases as their own refusals, so callers do not mistake them for a verified map mismatch.
+// mergeBase is the one merge base of head and main. It keeps history read failures, missing
+// history and no or multiple bases as their own refusals, so callers do not mistake them for a
+// verified map mismatch.
 func mergeBase(ctx context.Context, r *gitx.Repo, head, main string) (string, error) {
 	bases, err := r.MergeBases(ctx, head, main)
 	if err != nil {
@@ -34,6 +35,19 @@ func mergeBase(ctx context.Context, r *gitx.Repo, head, main string) (string, er
 	case 1:
 		return bases[0], nil
 	case 0:
+		shallow, shallowErr := r.Line(ctx, "rev-parse", "--is-shallow-repository")
+		if shallowErr != nil || shallow != "false" {
+			history := "shallow"
+			if shallowErr != nil || shallow != "true" {
+				history = "of unknown completeness"
+			}
+			return "", &refuse.Refusal{
+				Kind:    "incomplete-history",
+				Subject: gitx.Short(head),
+				Reason:  fmt.Sprintf("the branch %s and target %s have no visible merge base in this checkout, whose history is %s", gitx.Short(head), gitx.Short(main), history),
+				Next:    "fetch the missing branch and target history into this checkout, then run the command again",
+			}
+		}
 		return "", &refuse.Refusal{
 			Kind:    "no-merge-base",
 			Subject: gitx.Short(head),
