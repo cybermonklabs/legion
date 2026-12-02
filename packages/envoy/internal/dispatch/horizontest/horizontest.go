@@ -472,8 +472,7 @@ func (w *Watch) Poll(t *testing.T, what string, every time.Duration, detail func
 }
 
 // InProcessWatch is the wait on a server of the test's own process (NewWatchInProcess, and so
-// WaitInProcess, PollInProcess and AwaitPersisted), for a wait the caller drives itself as well:
-// api's awaitHorizonRead asks it after each read whether to read again. It reads no warning, and
+// WaitInProcess, PollInProcess and AwaitPersisted). It reads no warning, and
 // silence never ends it (the package doc says why). It reads the database's oldest event writer itself, Base
 // after it began and again Extension after the newest holder a read found, but no more often than
 // every Poll, and only a holder of the test's own database past OwnHoldBound that a read found, or

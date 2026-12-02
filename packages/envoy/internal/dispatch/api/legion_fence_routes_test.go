@@ -350,8 +350,8 @@ const daemonClientSource = "packages/daemon/internal/dispatch/client.go"
 // The count of what daemonClientSource writes through today, which daemonClientWriteRoutes holds
 // the client to, so a write route added to the client, or taken out of it, is seen here.
 const (
-	daemonClientWriteRouteCount = 11
-	daemonClientWriteCallCount  = 12
+	daemonClientWriteRouteCount = 12
+	daemonClientWriteCallCount  = 13
 )
 
 // daemonClientWriteRoute is one write route the Legion daemon's client calls: the route a

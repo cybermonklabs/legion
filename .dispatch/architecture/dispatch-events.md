@@ -81,5 +81,5 @@ A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EX
 Each partial index that serves a shadow uses the shadow's list of types in its predicate.
 The ten indexes are `events_issue_state` (`20261120004315`, the newest state of each issue), `events_ask_state` (`20261120004316`, the newest state of each ask), `events_created_at` (`20261120004317`, the newest id at the cut), `events_issue_claim` (`20261120140001`, an issue's claim), `events_issue_activity` (`20261120140002`, an issue's `updated_at` and `last_seq`), `events_comment_state` (`20261120140003`, a comment's events), `events_message_state` (`20261120140004`, a message's events), `events_ask_follower` (`20261120140006`, an ask's follows), `events_artifact_renamed` (`20261120140007`, a document's name) and `events_project_setting` (`20261120140008`, a project's settings).
 `events_repo_project` (`20261120140005`) serves no read in this release.
-The index stays because this release adds no migration.
+The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
 `internal/dispatch/store/README.md` gives each index's key and the read that it serves.
