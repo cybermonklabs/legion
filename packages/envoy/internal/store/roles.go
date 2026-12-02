@@ -716,11 +716,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 			_, answered, err := bus.Bounded(ctx, roles.Conn(), func() (struct{}, error) {
 				return struct{}{}, roles.Delete(entry.Key, nats.LastRevision(entry.Revision))
 			})
-			if !answered {
-				r.logger().Warn("role claim scan left expired takeover evidence it could not delete",
-					slog.String("key", entry.Key),
-					slog.String("error", err.Error()))
-			} else if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !bus.IsCASConflict(err) {
+			if !answered || (err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !bus.IsCASConflict(err)) {
 				r.logger().Warn("role claim scan left expired takeover evidence it could not delete",
 					slog.String("key", entry.Key),
 					slog.String("error", err.Error()))

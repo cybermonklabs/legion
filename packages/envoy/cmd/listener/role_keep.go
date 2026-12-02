@@ -1719,28 +1719,27 @@ type keptCopyVerdict struct {
 //     report: it was dropped inside its hour for its delivery mode, so it is no expired copy however
 //     old it is when its end is sent again, and nothing is counted on envoy_role_kept_expired_total
 //     for it.
-//  4. A recovery copy the stream stored at or after its recovery deadline is dropped through the
-//     normal expiry path, including its dead letter or Dispatch expiry notice.
-//  5. A copy whose hour ended (keptCopyEnded), and a copy under an expiry's claim that this walk
-//     takes over (keptCopyExpiryClaimed) whatever its age by this walk's clock, since the walk
-//     that made the claim found its hour ended, is dropped, counted and logged
-//     (keptRoleDroppedReport). It is owed a dead letter when the listener kept it and its publish
-//     named a sender session (bus.KeptCopySession), unless no walk claimed it and its hour ended
-//     more than an hour before (roleKeepStaleAge): a copy a walk claimed is owed one whatever its
-//     age. A walk for a holder names that holder in the dead letter as the session that holds the
-//     role now (keptRoleDrop.holder), since telling the sender no session held the role would be
-//     false; the dead letter of a copy whose forward may have reached the holder (below) says that
-//     instead. A copy Dispatch's outbox kept (bus.KeptCopyOutbox) is owed an expiry notice to
-//     Dispatch in place of a dead letter (keptCopyExpiryNotice, endKeptCopyWithExpiryNotice),
-//     whatever its age: Dispatch decides what becomes of the event, and a copy no walk reached for
-//     hours is the very one it must hear of, where a stale dead letter would tell a session of a
-//     message it sent hours ago. So is a copy of Dispatch's delivery of a post, whatever its age:
-//     Dispatch settles the delivery's attempt by the notice, however late the walk that reads the
-//     copy is. A copy the listener kept whose publish named no sender session
-//     (bus.KeptCopyUnanswered) is owed neither, so its end tells no one: its drop line is an
-//     ERROR, and it is counted on envoy_role_kept_expired_unaccounted_total too.
-//  6. A walk with no holder stops at every other copy.
-//  7. A walk for a holder applies beforeForward: an allowed copy is
+//  4. A copy whose hour ended (keptCopyEnded), a recovery copy the stream stored at or after its
+//     recovery deadline, and a copy under an expiry's claim that this walk takes over
+//     (keptCopyExpiryClaimed) whatever its age by this walk's clock, since the walk that made the
+//     claim found its hour ended, is dropped, counted and logged (keptRoleDroppedReport). It is
+//     owed a dead letter when the listener kept it and its publish named a sender session
+//     (bus.KeptCopySession), unless no walk claimed it and its hour ended more than an hour before
+//     (roleKeepStaleAge): a copy a walk claimed is owed one whatever its age. A walk for a holder
+//     names that holder in the dead letter as the session that holds the role now
+//     (keptRoleDrop.holder), since telling the sender no session held the role would be false; the
+//     dead letter of a copy whose forward may have reached the holder (below) says that instead. A
+//     copy Dispatch's outbox kept (bus.KeptCopyOutbox) is owed an expiry notice to Dispatch in
+//     place of a dead letter (keptCopyExpiryNotice, endKeptCopyWithExpiryNotice), whatever its age:
+//     Dispatch decides what becomes of the event, and a copy no walk reached for hours is the very
+//     one it must hear of, where a stale dead letter would tell a session of a message it sent hours
+//     ago. So is a copy of Dispatch's delivery of a post, whatever its age: Dispatch settles the
+//     delivery's attempt by the notice, however late the walk that reads the copy is. A copy the
+//     listener kept whose publish named no sender session (bus.KeptCopyUnanswered) is owed neither,
+//     so its end tells no one: its drop line is an ERROR, and it is counted on
+//     envoy_role_kept_expired_unaccounted_total too.
+//  5. A walk with no holder stops at every other copy.
+//  6. A walk for a holder applies beforeForward: an allowed copy is
 //     forwarded; an echo or a repeat is passed over; and a copy whose delivery mode the holder
 //     does not take is dropped as the lane refuses it, and owed a dead letter naming that holder
 //     when the listener kept it and its publish named a sender session. A copy Dispatch answers
@@ -1752,7 +1751,7 @@ type keptCopyVerdict struct {
 //     tells no one: its delivery mode line is an ERROR, and it is counted on
 //     envoy_role_kept_expired_unaccounted_total.
 //
-// The ERROR line of a copy whose end tells no one, by rule 5 or 7, names forward_unconfirmed when
+// The ERROR line of a copy whose end tells no one, by rule 4 or 6, names forward_unconfirmed when
 // the claim this walk takes over says its forward may have reached the holder (keptCopyUntold).
 //
 // A persisted key-conflict claim is handled after the withdrawal check and before a delivery-mode
@@ -1809,13 +1808,8 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	// The recovery header is judged against the broker's time of this copy, not this listener's
 	// clock. At the boundary the copy takes the normal expiry path, including its dead letter or
 	// Dispatch expiry notice, before any branch can forward it.
-	if !stored.RecoveryDeadline.IsZero() && !stored.Time.Before(stored.RecoveryDeadline) {
-		age := at.Sub(stored.Time)
-		stale := claim.kind == keptCopyUnclaimed && age > roleKeepStaleAge
-		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder}, stale)
-	}
-	if claim.kind == keptCopyExpiryClaimed || keptCopyEnded(at, stored.Time) {
+	recoveryExpired := !stored.RecoveryDeadline.IsZero() && !stored.Time.Before(stored.RecoveryDeadline)
+	if recoveryExpired || claim.kind == keptCopyExpiryClaimed || keptCopyEnded(at, stored.Time) {
 		age := at.Sub(stored.Time)
 		stale := claim.kind == keptCopyUnclaimed && age > roleKeepStaleAge
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale, untold)

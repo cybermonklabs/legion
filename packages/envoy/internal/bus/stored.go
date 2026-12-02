@@ -287,8 +287,10 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 	if len(message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
-			if ms, err := strconv.ParseInt(header.Get(RecoveryDeadlineHeader), 10, 64); err == nil && ms > 0 {
-				stored.RecoveryDeadline = time.UnixMilli(ms)
+			if deadline := header.Get(RecoveryDeadlineHeader); deadline != "" {
+				if ms, err := strconv.ParseInt(deadline, 10, 64); err == nil && ms > 0 {
+					stored.RecoveryDeadline = time.UnixMilli(ms)
+				}
 			}
 		}
 	}

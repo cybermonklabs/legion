@@ -116,7 +116,7 @@ func crashRecordWhoseClaimNeverLanded(t *testing.T) {
 
 func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 	// Not parallel: it sets ENVOY_TAKEOVER_RECOVERY for the whole process with t.Setenv.
-	t.Setenv("ENVOY_TAKEOVER_RECOVERY", "on")
+	t.Setenv(takeoverRecoverySetting, "on")
 	for _, tc := range []struct {
 		name               string
 		releaseBeforeClaim bool
@@ -287,7 +287,7 @@ func TestRecoveryDeadlineStaysWithTheCommittedClaimWhoseReplyWasLost(t *testing.
 // through the listener's store-time seam (takeoverFaultHooks.storedAt), inside the winner's hour.
 func recoveryDeadlineAfterLostClaimReply(t *testing.T, reaped bool, winnerAge time.Duration, wantDelivery bool) {
 	t.Helper()
-	t.Setenv("ENVOY_TAKEOVER_RECOVERY", "on")
+	t.Setenv(takeoverRecoverySetting, "on")
 	rig := newCrashRig(t)
 	const (
 		previous    = "ses_recovery_previous"
