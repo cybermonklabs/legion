@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -76,6 +75,9 @@ func TestACreateRefusesAnInvalidSpecWhileItsProjectsLocksAreHeld(t *testing.T) {
 		t.Fatalf("hold the project's owner lock: %v", err)
 	}
 
+	// The holder keeps both locks until the test ends. A create that needs either lock
+	// cannot answer while we wait. Use only the test binary's deadline less its margin
+	// so slow spec preparation does not look like a lock wait.
 	for _, route := range routes {
 		for _, spec := range specs {
 			t.Run(route.name+"/"+spec.name, func(t *testing.T) {
@@ -83,15 +85,14 @@ func TestACreateRefusesAnInvalidSpecWhileItsProjectsLocksAreHeld(t *testing.T) {
 				if route.parent != "" {
 					body["parent"] = route.parent
 				}
-				request := newDispatchRequest(t, http.MethodPost, route.path, body, "alice")
-				const bound = 5 * time.Second
-				ctx, cancel := context.WithTimeout(t.Context(), bound)
-				defer cancel()
-				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, request.WithContext(ctx))
-				if ctx.Err() != nil {
-					t.Fatalf("create waited on the held project locks for %s instead of refusing its invalid spec (status=%d)", bound, response.Code)
-				}
+				request := newDispatchRequest(t, http.MethodPost, route.path, body, "alice").WithContext(t.Context())
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					answered <- response
+				}()
+				response := testwait.Receive(t, route.name+" create with "+spec.name+" to answer while the project's dependency and owner locks are held", answered)
 				checkRefusal(t, response, spec.code, route.v2)
 			})
 		}
