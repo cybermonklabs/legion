@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
-  Dispatch opens its database connections in pools of their own, inside the same 122 connections
+  Dispatch opens its database connections in pools of their own, inside the same 123 connections
   each process opens (`store.ConnectionsPerProcess`): the request pool has 48 (it had 64), and a
   background pool of 6, a live pool of 4 and a settlements pool of 4 are new. The lease pool keeps
-  one connection for each lease caller and 2 more (33). The background loops of `envoy-dispatch`
+  one connection for each lease caller and 2 more (34). The background loops of `envoy-dispatch`
   that ran on the request pool, the boot's passes that no request waits on (the block schema's
   install, the move of the change log's pending rows, the repair of issues' asks, the one-time fix of parents' statuses and the owner it gives
   each project with none), the API's work that runs after its request has its answer, the event
