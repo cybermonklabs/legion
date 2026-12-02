@@ -233,13 +233,15 @@ func TestAHeldProbeConnectionGetsItsOwnProbesCreateAlone(t *testing.T) {
 }
 
 // A daemon names each generation's connection with its build after it, as it names its own
-// connection (natsauth.ConnectionName): <name>/<gen> legion@<commit>, a whole commit id. The grant
-// reads the name before that one token, so a consumer's or a probe's connection that names its
-// build is granted exactly what the bare name is: a consumer's generation its four calls, a
-// probe's generation its create. Any other text after the generation adds nothing: a second
-// token, a token whose commit is short, long, upper-case or no hex, a token after no space or two,
-// any other word, a trailing space and a tab. One subtest for each consumer and probe of the
-// table. The control is the same grant on no connection, which admits none of those calls.
+// connection (natsgrant.DaemonConnectionName): <name>/<gen> legion@<commit>, a whole commit id. The
+// grant reads the name before that one token, so a consumer's or a probe's connection that
+// DaemonConnectionName names with its build is granted exactly what the bare name is: a
+// consumer's generation its four calls, a probe's generation its create. Any other text after the
+// generation adds nothing: a second token, a token whose commit is short, long, upper-case or no
+// hex, a token after no space or two, any other word, a trailing space and a tab. A revision that
+// is no whole commit id, empty, 39 digits or upper-case, DaemonConnectionName writes as the bare
+// name. One subtest for each consumer and probe of the table. The control is the same grant on no
+// connection, which admits none of those calls.
 func TestAGenerationConnectionThatNamesItsBuildIsGrantedItsGeneration(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	build := " legion@" + commit
@@ -257,9 +259,10 @@ func TestAGenerationConnectionThatNamesItsBuildIsGrantedItsGeneration(t *testing
 	}
 	for _, g := range generations {
 		t.Run(kindOf("PRIV", g.name), func(t *testing.T) {
-			bare := natsgrant.DaemonGenerationConnection(g.name + "~" + ownGeneration)
+			fresh := g.name + "~" + ownGeneration
+			bare := natsgrant.DaemonGenerationConnection(fresh)
 			require.Equal(t, g.name+"/"+ownGeneration, bare)
-			named := bare + build
+			named := natsgrant.DaemonConnectionName(natsgrant.DaemonGenerationConnection(fresh), commit)
 			held := connectedGrant(t, named, "PRIV")
 			for _, subject := range g.calls {
 				require.True(t, admits(held.Publish, subject), "the connection %q is granted %s", named, subject)
@@ -267,6 +270,7 @@ func TestAGenerationConnectionThatNamesItsBuildIsGrantedItsGeneration(t *testing
 			}
 			require.Len(t, addedEntries(held, without), len(g.calls), "the connection %q adds its generation's calls and nothing else", named)
 			require.Equal(t, connectedGrant(t, bare, "PRIV"), held, "the connection %q is granted what the bare name %q is", named, bare)
+			require.Equal(t, bare+build, named, "DaemonConnectionName(%q, %q)", bare, commit)
 
 			for _, trailing := range []string{
 				build + build, build + " legion@" + strings.Repeat("f", 40),
@@ -276,6 +280,9 @@ func TestAGenerationConnectionThatNamesItsBuildIsGrantedItsGeneration(t *testing
 				" legion@", " legion", " legion@main", " build", " ", "\t", build + " ", build + "\t",
 			} {
 				require.Equal(t, without, connectedGrant(t, bare+trailing, "PRIV"), "connection %q", bare+trailing)
+			}
+			for _, revision := range []string{"", commit[:39], strings.ToUpper(commit)} {
+				require.Equal(t, bare, natsgrant.DaemonConnectionName(natsgrant.DaemonGenerationConnection(fresh), revision), "DaemonConnectionName(%q, %q)", bare, revision)
 			}
 		})
 	}
