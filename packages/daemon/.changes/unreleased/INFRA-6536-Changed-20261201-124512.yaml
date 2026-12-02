@@ -7,10 +7,11 @@ body: |-
   It reports HTTP 401 and 403 as credential failures and opens one finding ask without compacting.
   On a provider error with no HTTP status, it compacts the agent once.
   After a compaction that ran, a second such notice takes a fresh session.
-  If compaction did not run (compacted false, CLAIM_IN_A_TURN, CLAIM_UNSETTLED or COMPACTION_FAILED), the controller starts a fresh session only once the claim's run of provider errors is higher than it read right after that answer, which is a new provider-error turn; CLAIM_NOT_RUNNING for a claim that is not failed, retired or suspended takes a fresh session.
+  If the compaction did not reset the run (compacted false, CLAIM_IN_A_TURN, CLAIM_UNSETTLED, or COMPACTION_FAILED, which compacted nothing or could not give the claim back), the controller starts a fresh session only once the claim's run of provider errors is higher than it read right after that answer, which is a new provider-error turn; CLAIM_NOT_RUNNING for a claim that is not failed, retired or suspended takes a fresh session.
   If that notice recurs after the fresh session, the controller opens one finding ask for the operator because the provider key may be unreadable.
   It does not compact or start another fresh session in that case.
   For the session's cost cap, it asks the operator to raise the cap without compacting.
+  A compaction refused CLAIM_NOT_RUNNING for a suspended claim now names resume_agent (`legion claims resume`) as what starts it again, in place of the fresh session.
 time: 2026-12-01T12:45:12Z
 custom:
   Issue: INFRA-6536

@@ -555,8 +555,9 @@ func TestAStartDropsTheDaemonsHoldAndTheIdleClaimItLeavesIsCompacted(t *testing.
 }
 
 // A claim whose agent is not running has no session to compact, and the refusal names the
-// operation that does reach it: a suspended claim, one an operator stopped, and a failed one.
-func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingFreshSession(t *testing.T) {
+// operation that does reach it: the resume for a suspended claim, and the fresh session for one an
+// operator stopped and for a failed one.
+func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingWhatStartsItAgain(t *testing.T) {
 	for _, tc := range freshSessionCases() {
 		if tc.name == "a phase worker idle on the provider-error ladder" || tc.name == "an idle root architect" {
 			continue
@@ -570,9 +571,13 @@ func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingFreshSess
 
 				recorder := door.ask(t, h, tc.issue, tc.role)
 
+				wantRecovery := freshSessionName
+				if state == supervise.StateSuspended {
+					wantRecovery = resumeAgentName
+				}
 				refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
 					string(token)+" is "+string(state)+", so it runs no Oh My Pi session to compact; "+
-						freshSessionName+" starts it again instead")
+						wantRecovery+" starts it again instead")
 			})
 		}
 	}

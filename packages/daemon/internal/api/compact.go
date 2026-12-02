@@ -478,6 +478,9 @@ func (s *server) refuseDeadController(w http.ResponseWriter, r *http.Request, to
 // claim instead, spelled as both doors' callers know it.
 const freshSessionName = "fresh_session (`legion claims retry --fresh-session`)"
 
+// resumeAgentName names the resume operation as callers of both compaction doors know it.
+const resumeAgentName = "resume_agent (`legion claims resume`)"
+
 // controllerKeeperName is what starts the project's own controller again, in the words the
 // fresh session's own refusal of the controller gives it (freshSession). It names the one state
 // the keeper does not start, because the keeper's resume is the rule's: a controller an operator
@@ -509,10 +512,14 @@ func startsAgainName(role claim.Role) string {
 // which its keeper retries no more (supervise.Claim.KeeperRetries). That controller's way back is
 // the operator's retry, which starts its agent again in a new session (supervise.RetryCommand); the
 // controller's own fresh_session cannot name the controller's claim, so freshSessionName would
-// send the operator to a door that does not reach it.
+// send the operator to a door that does not reach it. A suspended workflow claim is started again
+// by a resume, in the session it holds (resumeAgentName), not by a fresh session that leaves it.
 func startsAgainOf(c supervise.Claim) string {
 	if c.Role == claim.RoleController && !c.KeeperRetries() {
 		return "the operator's `" + supervise.RetryCommand(c.Token) + "`"
+	}
+	if c.State == supervise.StateSuspended && c.Role != claim.RoleController {
+		return resumeAgentName
 	}
 	return startsAgainName(c.Role)
 }

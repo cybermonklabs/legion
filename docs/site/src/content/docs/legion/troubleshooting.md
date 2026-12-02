@@ -813,7 +813,7 @@ For any other claim, the controller reads the cause in the notice:
 
 - For `a provider error` with no HTTP status, `compact` the agent once.
   An answer `compacted: true` puts the run back at zero, so a second notice of this class takes `fresh_session`.
-  An answer `compacted: false`, `CLAIM_IN_A_TURN`, `CLAIM_UNSETTLED` or `COMPACTION_FAILED` compacted nothing and keeps the run: note the claim's `providerErrorRun` in the `read_state` read right after that answer, and start a fresh session only once a later `read_state` shows a higher `providerErrorRun`, which is a new provider-error turn.
+  An answer `compacted: false`, `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED` compacted nothing and keeps the run, and an answer `COMPACTION_FAILED` compacted nothing (the claim was not taken) or compacted and could not give the claim back, which can leave the stored run as it was: note the claim's `providerErrorRun` in the `read_state` read right after that answer, and start a fresh session only once a later `read_state` shows a higher `providerErrorRun`, which is a new provider-error turn.
   An answer `CLAIM_NOT_RUNNING` for a claim that is not `failed`, `retired` or `suspended` is a claim no process stands behind, and takes `fresh_session`.
   An answer `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact, and takes `fresh_session` in place of the compaction.
   If this notice comes again after your `fresh_session` of the agent, open one finding ask for the operator because the provider key may be unreadable.
@@ -1055,8 +1055,8 @@ It does not use Oh My Pi's `compact` request, whose summary request Anthropic re
 The daemon sends the task the claim owes again.
 The session, workspace and issue knowledge stay, but the provider reads a shorter transcript.
 It reaches a claim whose agent is ready or idle, a root architect included, and refuses a
-suspended, failed or retired claim naming what starts it again: `--fresh-session` for a workflow
-role, and the daemon's controller keeper for the project's own controller claim, which only
+suspended, failed or retired claim naming what starts it again: `legion claims resume` for a
+suspended workflow role, `--fresh-session` for a failed or retired one, and the daemon's controller keeper for the project's own controller claim, which only
 `--claim` can name and which `--fresh-session` refuses in every state but failed or retired under
 `cyber_policy`, a keeper whose resume an operator's own suspension holds. For a controller held for
 `cyber_policy`, which its keeper retries no more, it names `legion claims retry --claim <token>`.
