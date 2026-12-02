@@ -2509,18 +2509,18 @@ func abandonedTask(c Claim, last bool) string {
 			"agent's, of an earlier step, and was left behind: %q. You start in a session of your own, and nothing of that "+
 			"session is yours: what the earlier steps did is in what they pushed and committed and in what they reported. "+
 			"Before you begin, %s.", c.Abandoned.Session, c.Abandoned.Why, read)
+		if last {
+			sentence += " Then do the task."
+		}
 	} else {
 		sentence = fmt.Sprintf("The session this claim ran before this one, %q, was abandoned where it stood: %q. "+
 			"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
 			"gone, and only what it pushed and committed survives. Before you repeat any of that work, %s, and "+
 			"tell the architect your Legion addressing line names what you found, unless that is you or it names none.",
 			c.Abandoned.Session, c.Abandoned.Why, read)
-	}
-	switch {
-	case last && another:
-		sentence += " Then do the task."
-	case last:
-		sentence += " Then continue the task."
+		if last {
+			sentence += " Then continue the task."
+		}
 	}
 	return sentence + "\n\n"
 }

@@ -210,11 +210,9 @@ type Claim struct {
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
 	// name a stopped task's agent ran under to a new agent — and this is the one record of which of
-	// them the session is. Its one writer is the admission of the decision that brings the claim
-	// back for a step's agent (revive), the decision that begins or takes the session for that
-	// agent: a spawn for it, a resume or a retry of the session the claim holds for it, and a start
-	// for another agent, which leaves the session behind first. No other code writes it, and a
-	// forget for any other cause keeps it: the claim then relaunches in a new session the same
+	// them the session is. The admission of the decision that brings the claim back for a step's
+	// agent (revive), the decision that begins or takes the session for that agent, records it, and
+	// a forget for any other cause keeps it: the claim then relaunches in a new session the same
 	// agent's work it holds. "" is a claim no start for a step's agent has brought back yet — the
 	// claim of an issue with no plan rows, of a role no step names, or one the release before last
 	// ran and no plan row names — whose session the next such start takes. The store keeps it in
@@ -5469,24 +5467,13 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // It is the one place a claim leaves its session behind, so every start, retry or resume of a
 // claim relaunches the session the claim records — by its file, or by its id where it records no
 // file (start) — unless that launch forgets the session here, and a claim starts in a new session
-// only after this ran. It has six callers: the launch's startFresh, for a session no store holds
-// any more, one the pod's launcher could not look up and Oh My Pi did not resume by its id, and
-// one a Claude Code claim records with no transcript file; the launch's replaceEndedSession, for
-// the project controller's session whose launches keep ending before it finishes a turn
-// (SessionRun); the launch's replaceAgedSession, for the project controller's session older than
-// its age at a daemon-driven relaunch; retry, when freshSession says the retry needs a new session;
-// the start of a step's agent whose session the claim does not hold (revive), in a spawn, a resume
-// by rule or a retry; and the forget of a recorded session (forgetSession, the table's): the
-// operator's forget-session, which `legion claims retry --fresh-session` runs too, and the
-// controller's own forget, which its fresh_session sends (api's forgetRecordedSession;
-// RequestForgetSession.By names which, forgottenBy). None of them changes the agent the claim
-// records as its session's (Claim.SessionAgent): the start of another agent records its own once
-// it is admitted (revive), after this ran. The session it drops is recorded as the session of the
-// agent the claim records then (AbandonedSession.Agent). It clears the claim's mark of a start by
-// Oh My Pi's own lookup with the session (Claim.AgentResumeGeneration), and, where it drops a
-// session, the cause of an earlier forget the machine keeps for the fresh agent's launches;
-// Machine.lostCause says why one that drops nothing keeps it. startFresh sets the cause of its own
-// forget after this call.
+// only after this ran. It does not change the agent the claim records as its session's
+// (Claim.SessionAgent): the start of another agent records its own once it is admitted (revive),
+// after this ran. The session it drops is recorded as the session of the agent the claim records
+// then (AbandonedSession.Agent). It clears the claim's mark of a start by Oh My Pi's own lookup
+// with the session (Claim.AgentResumeGeneration), and, where it drops a session, the cause of an
+// earlier forget the machine keeps for the fresh agent's launches; Machine.lostCause says why one
+// that drops nothing keeps it. startFresh sets the cause of its own forget after this call.
 //
 // A fresh session is not told the old session's record of what the last let-go of its process
 // ended (EndedWork), and this is the one place that rule is written. When it records the

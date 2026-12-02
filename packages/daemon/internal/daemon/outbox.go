@@ -3691,8 +3691,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		}
-		held := machine.Claim()
-		state := held.State
+		found := machine.Claim()
+		state := found.State
 		// A phase worker's start is one row that carries its task, so the claim is brought back
 		// and told its work here, in that order, and nothing of the start waits on another row.
 		// Whether the row waited for the issue's admission slot before the lane took it is
@@ -3705,7 +3705,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// left since starts none and is finished without acting here (supervise.ErrStartLeft). So
 		// does the agent of the start's step (startAgent): the decision that brings the claim back
 		// leaves the claim's session behind where it is another agent's, and records this one.
-		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, held)
+		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
 		if err != nil {
 			return err
 		}
@@ -4081,16 +4081,15 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 
 // startAgent is the agent a start of the claim token of issue is a run of, the one value of it the
 // start hands the decision that brings the claim back (supervise.StartWork.Agent): the agent the
-// start names (record.SuperviseRequest.Agent); and, for a start that names none of a claim that
-// records none (supervise.Claim.SessionAgent) and has run nothing (supervise.Claim.Launched), the
-// agent the steps give the claim's name (store.ClaimAgentFromSteps), the rule the migration that
-// added the record filled every claim of the release before by. A start that names none is one
-// that release queued, or one no step names. held is the claim as the start finds it, made by
-// this try or an earlier one. The steps are asked whichever try of the start made the claim: a
-// try that made it and failed before it was brought back leaves it so, and the retry finds it
-// made, recording no agent. A claim that has run a process holds a session whose agent the steps
-// do not show, so it records the agent of the next start that names one. The row itself is not
-// written, so it reads as that release wrote it.
+// start names (record.SuperviseRequest.Agent), and, where it names none, the agent the steps give
+// the claim's name for a claim that records none (supervise.Claim.SessionAgent) and has run nothing
+// (supervise.Claim.Launched) (store.ClaimAgentFromSteps), the rule the migration that added the
+// record filled every claim of the release before by; every other start that names none hands
+// none. held is the claim as the start finds it, made by this try or an earlier one. The steps are
+// asked whichever try of the start made the claim: a try that made it and failed before it was
+// brought back leaves it so, and the retry finds it made, recording no agent. A claim that has run
+// a process holds a session whose agent the steps do not show, so this hands none for it and the
+// claim keeps recording none. The row itself is not written, so it reads as that release wrote it.
 func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token, named stepplan.AgentID, held supervise.Claim) (stepplan.AgentID, error) {
 	if named != "" || held.SessionAgent != "" || held.Launched() {
 		return named, nil

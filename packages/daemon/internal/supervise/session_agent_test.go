@@ -90,13 +90,13 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 				h := newHarnessOf(t, c)
 				h.reach(StateIdle)
 				bring.stop(h)
-				spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
+				resumes, spawns := h.startsSoFar()
 
 				h.must(bring.start(tc.agent))
 
 				got := h.claim()
-				spawned, resumed := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes
 				if tc.fresh {
+					spawned, resumed := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes
 					if spawned != 1 || resumed != 0 || got.Session != "" {
 						t.Fatalf("the start for %s of a claim whose session is %s's made %d spawns and %d resumes, the claim recording session %q; want one spawn of a new session",
 							tc.agent, tc.recorded, spawned, resumed, got.Session)
@@ -104,9 +104,8 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 					if got.Abandoned.Session != session {
 						t.Fatalf("the claim records the abandoned session %+v, want %q left behind", got.Abandoned, session)
 					}
-				} else if resumed != 1 || spawned != 0 || got.Session != session {
-					t.Fatalf("the start for %q of a claim whose session is %q's made %d spawns and %d resumes, the claim recording session %q; want the session %q resumed",
-						tc.agent, tc.recorded, spawned, resumed, got.Session, session)
+				} else {
+					h.wantResumedSince(resumes, spawns, session)
 				}
 				if got.SessionAgent != tc.recordsAfterward {
 					t.Fatalf("the claim records the agent %q of its session, want %q", got.SessionAgent, tc.recordsAfterward)
@@ -162,10 +161,17 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 				t.Errorf("the first task is %q, want it to end with the task itself", first)
 			}
 			if tc.another {
-				for _, want := range []string{strconv.Quote(session), "legion/LEGION-209", "dispatch handoff-read --issue LEGION-209 --phase", handoffWordsClause()} {
+				for _, want := range []string{"You are a new agent on this step", strconv.Quote(session), "legion/LEGION-209", "dispatch handoff-read --issue LEGION-209 --phase", handoffWordsClause()} {
 					if !strings.Contains(first, want) {
 						t.Errorf("the first task of the new agent does not name %q:\n%s", want, first)
 					}
+				}
+			} else {
+				if !strings.Contains(first, "was abandoned where it stood") {
+					t.Errorf("the first task of the control does not say its own session was abandoned where it stood:\n%s", first)
+				}
+				if strings.Contains(first, "new agent") {
+					t.Errorf("the first task of the control calls it a new agent, want the own-session sentence:\n%s", first)
 				}
 			}
 		})
@@ -221,6 +227,9 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	first := r.wantPrompts(base + 1)[base].Message
 	if !strings.Contains(first, strconv.Quote(idSession)) {
 		t.Errorf("the first task of %s does not name %s, the session of the agent before:\n%s", keyAgentB, idSession, first)
+	}
+	if !strings.Contains(first, "You are a new agent on this step") {
+		t.Errorf("the first task of %s does not say it is a new agent on this step:\n%s", keyAgentB, first)
 	}
 }
 

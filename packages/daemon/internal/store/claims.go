@@ -1240,7 +1240,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.FailureCause, c.PendingCause = supervise.DecodeCause(cause, held), supervise.DecodeCause(pendingCause, held)
 	c.FailedAt = orZero(failedAt)
 	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)
-	c.AgentResumeGeneration, c.SessionAgent = uint64(agentResumeGeneration), plan.AgentID(sessionAgent)
+	c.AgentResumeGeneration = uint64(agentResumeGeneration)
 	c.ReviewLaunchGeneration = uint64(reviewLaunchGeneration)
 	c.ServingCheckLook = supervise.CheckLook{Look: servingCheckLook, OpenedAt: orZero(servingCheckOpened)}
 	c.ServingRetroRun = supervise.RetroRun(servingRetroRun)
@@ -1298,6 +1298,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	// them, and a claim that named none keeps the nil slice rather than one empty kind.
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
 	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration)}
+	c.SessionAgent = plan.AgentID(sessionAgent)
 	if kinds != "" {
 		c.ActivityKinds = strings.Split(kinds, ",")
 	}

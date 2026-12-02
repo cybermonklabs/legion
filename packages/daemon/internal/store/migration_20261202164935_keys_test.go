@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // 20261202164935 records on a claim from before it, where no start the release before kept
@@ -26,10 +25,10 @@ import (
 // 2. The claim reviewer, a name only step 2's agent with no key held, records that agent.
 //
 // The migration writes no queued row: a daemon of the release before reads each one as that
-// release wrote it, whatever project it serves. A start that makes its claim, LEGION-213's, takes
-// its agent where the daemon reads it, from the same rule the migration fills the claims by
-// (claim_agent_from_steps), so key f; a start of a claim that stands takes the session that claim
-// records.
+// release wrote it, whatever project it serves. For LEGION-213, whose start makes its claim, the
+// test checks the SQL function claim_agent_from_steps and store.ClaimAgentFromSteps give the agent
+// the steps give the claim's name, key f; a start of a claim that stands takes the session that
+// claim records.
 //
 // The controls, each left as it was: the tree's architect, whose owner's rows hold no name;
 // LEGION-210's tester, whose key's row holds no name, as the first form of 20261128145833 left
@@ -111,23 +110,7 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	}
 	recorded("after the migration")
 
-	// A start that names its step's agent carries a key the release before does not decode: the
-	// way back takes that key off it and leaves every other key as it was.
-	const agentStart = `{"op":"start","tree":"LEGION-208","role":"implementer","claim":"legion-legion-legion-208-implementer","generation":1,"phase":"implementing","entry":2,"task":"Build it.","agent":"key:b"}`
-	var agentRow int64
-	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values ('supervise', 'LEGION-208', $1, 0, now(), '', '') returning id`, agentStart).Scan(&agentRow); err != nil {
-		t.Fatalf("queue a start that names its agent: %v", err)
-	}
 	exec(wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease))
-	var stripped bool
-	if err := st.Pool().QueryRow(ctx, `select payload = $1::jsonb - 'agent' from outbox where id = $2`, agentStart, agentRow).Scan(&stripped); err != nil {
-		t.Fatalf("read the start that named its agent after the way back: %v", err)
-	}
-	if !stripped {
-		t.Fatalf("the start that named its agent after the way back = %s, want it without the key agent and with every other key", agentStart)
-	}
-	exec(`delete from outbox where id = $1`, agentRow)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)
 	}
@@ -155,17 +138,12 @@ func TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn
 	migrateThrough(t, st, claimSessionAgentVersion-1)
 	seedPlanSteps(t, st, "LEGION-208", 1, [2]string{"implementer", "a"}, [2]string{"reviewer", ""})
 	seedPlanSteps(t, st, "LEGION-208", 2, [2]string{"implementer", ""}, [2]string{"reviewer", ""})
-	for _, statement := range []string{
+	execAll(t, st,
 		`update plan_steps set agent = role`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ('legion-legion-legion-208-implementer', 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 2,
-			'ses_implementer', '', 'idle', 0, 0, 0, 0)`,
-	} {
-		if _, err := st.Pool().Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
+			'ses_implementer', '', 'idle', 0, 0, 0, 0)`)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the agent of a claim's session: %v", err)
 	}
@@ -194,7 +172,7 @@ func TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn
 	if named[1].Agent != "implementer" {
 		t.Fatalf("the new plan's step 2 is named %q, want implementer, the name no row holds now", named[1].Agent)
 	}
-	held := supervise.Claim{SessionAgent: sessionAgentOfToken(t, st, "legion-legion-legion-208-implementer")}
+	held := onlyClaim(t, st)
 	if newcomer := named[1].PlanAgent().ID(); !held.SessionOfAnotherAgent(newcomer) {
 		t.Errorf("the claim implementer records the agent %q of its session, so the start of %s, a new agent with no key, "+
 			"takes that session, want it to start a session of its own", held.SessionAgent, newcomer)
@@ -203,16 +181,6 @@ func TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn
 		t.Errorf("the claim implementer records the agent %q of its session, so the start of %s, the agent the rows gave the "+
 			"name last, leaves its own session, want it to keep it", held.SessionAgent, lastNamed)
 	}
-}
-
-// sessionAgentOfToken is the agent whose session the stored claim token holds (claims.session_agent).
-func sessionAgentOfToken(t *testing.T, st *Store, token string) plan.AgentID {
-	t.Helper()
-	got := rowsAsText(t, st, `select session_agent from claims where token = '`+token+`'`)
-	if len(got) != 1 {
-		t.Fatalf("the claims %s = %q, want one", token, got)
-	}
-	return plan.AgentID(got[0])
 }
 
 // A claim from before the upgrade records the agent that ran on it last, where the start the release

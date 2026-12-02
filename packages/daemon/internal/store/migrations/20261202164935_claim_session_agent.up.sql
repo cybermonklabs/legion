@@ -4,11 +4,14 @@
 -- in the identity a step's start names it by (plan.Agent.ID): `key:<key>` for the agent of a key,
 -- `step:<place>:<task>` for the agent of a step with no key. One name can go to two agents of an
 -- issue in turn — a later version of a plan can give the name a stopped task's agent ran under to
--- a new agent — so the claim records which of them its session is. A start names its step's agent
--- (record.SuperviseRequest.Agent). The decision that brings the claim back leaves the session
--- behind where the two differ, so the new agent starts in a session of its own, and records the
--- start's agent once the claim is admitted (supervise's revive). Besides this file, nothing else
--- writes it.
+-- a new agent — so the claim records which of them its session is. A start names its agent where
+-- its request carries one (record.SuperviseRequest.Agent), and the daemon takes the agent the
+-- steps give the name of a claim that records none and has run nothing, as this file fills it
+-- (store.ClaimAgentFromSteps). The decision that brings the claim back leaves the session behind
+-- where a start names another agent than the one the claim records, so the new agent starts in a
+-- session of its own, and records the start's agent once the claim is admitted (supervise's
+-- revive). This file writes the column on each claim it fills; the admission's record writes it
+-- too, through the claim store's upsert.
 --
 -- Every row the table already holds records the agent that ran on it last where a start the
 -- release before kept shows which, else the agent the issue's plan rows give its name last, and
@@ -96,6 +99,12 @@
 -- the next start that reaches it of the agent it records, or of any agent where it records none,
 -- as the release before resumed it. What the update costs is that same record on each start it
 -- strips: the release before resumes the claim's session for it.
+-- The abandoned_session column carries a new key too, the agent whose session was left behind
+-- (supervise.AbandonedSession.Agent): the release before reads that column with a plain
+-- json.Unmarshal and drops the key at its next write of the claim, so after the roll-forward a
+-- session left behind that nobody was told of yet records no agent, and the new agent's first
+-- task tells it as a session of its own rather than another agent's
+-- (supervise.AbandonedSession.OfAnotherAgent).
 --
 -- begin;
 -- update outbox set payload = payload - 'agent' where kind = 'supervise' and payload ? 'agent';

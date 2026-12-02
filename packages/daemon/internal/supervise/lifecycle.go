@@ -98,9 +98,9 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // leads to the process under it (mayForget), which is judged before the admission; until then the
 // decision is refused and the claim left as it was. A refused admission leaves the session and the
 // record of its agent as they were, as it leaves the rest of the claim, so the agent that session
-// is of still resumes it at its own next start. Every caller reaches it with a claim that runs
-// nothing — queued, suspended, failed or retired — so the forget writes no record of a process
-// that still runs.
+// is of still resumes it at its own next start. It runs only on a claim that runs nothing —
+// queued, suspended, failed or retired — so the forget writes no record of a process that still
+// runs.
 //
 // The claims it starts — spawned, resumed, retried, a suspended claim given a task — record no
 // process, so its launch lets none go and records nothing of one (noEnd). Each was raised by a

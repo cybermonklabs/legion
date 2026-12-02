@@ -48,15 +48,15 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	const releaseBeforesClaim = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', 'idle', 0, 0, 0, 0)`
-	exec(releaseBeforesClaim, "legion-LEGION-208-implementer")
+	exec(releaseBeforesClaim, "legion-legion-legion-208-implementer")
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the agent of a claim's session: %v", err)
 	}
-	if got := rowsAsText(t, store, `select concat(token, '=', session_agent) from claims`); !reflect.DeepEqual(got, []string{"legion-LEGION-208-implementer="}) {
+	if got := rowsAsText(t, store, `select concat(token, '=', session_agent) from claims`); !reflect.DeepEqual(got, []string{"legion-legion-legion-208-implementer="}) {
 		t.Fatalf("the claims after the migration = %v, want the release before's claim recording no agent", got)
 	}
-	exec(releaseBeforesClaim, "legion-LEGION-209-implementer")
-	exec(`update claims set session_agent = 'key:a' where token = 'legion-LEGION-208-implementer'`)
+	exec(releaseBeforesClaim, "legion-legion-legion-209-implementer")
+	exec(`update claims set session_agent = 'key:a' where token = 'legion-legion-legion-208-implementer'`)
 
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","entry":2,"task":"Build it.","agent":"key:a"}`
 	const notice = `{"kind":"task-stopped","role":"implementer","agent":"key:a"}`
@@ -99,7 +99,7 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	if got := decoded.(record.SuperviseRequest).Agent; got != "" {
 		t.Fatalf("the start after the way back names the agent %q, want none", got)
 	}
-	if got := rowsAsText(t, store, `select payload::text from outbox where kind = 'notice'`); len(got) != 1 || !jsonHas(t, got[0], "agent") {
+	if got := rowsAsText(t, store, "select (payload ? 'agent')::text from outbox where id = $1", noticeID); !reflect.DeepEqual(got, []string{"true"}) {
 		t.Fatalf("the notice after the way back = %v, want it as it was: the way back takes the key off supervise rows alone", got)
 	}
 	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, claimSessionAgentVersion); !reflect.DeepEqual(got, []string{"0"}) {
@@ -110,18 +110,7 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 		t.Fatalf("roll forward: %v", err)
 	}
 	if got := rowsAsText(t, store, `select concat(token, '=', session_agent) from claims order by token`); !reflect.DeepEqual(got,
-		[]string{"legion-LEGION-208-implementer=", "legion-LEGION-209-implementer="}) {
+		[]string{"legion-legion-legion-208-implementer=", "legion-legion-legion-209-implementer="}) {
 		t.Fatalf("the claims after the roll forward = %v, want each recording no agent", got)
 	}
-}
-
-// jsonHas is whether the JSON object text holds key at its top level.
-func jsonHas(t *testing.T, text, key string) bool {
-	t.Helper()
-	var object map[string]any
-	if err := json.Unmarshal([]byte(text), &object); err != nil {
-		t.Fatalf("decode %s: %v", text, err)
-	}
-	_, ok := object[key]
-	return ok
 }

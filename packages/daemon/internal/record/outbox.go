@@ -1350,8 +1350,8 @@ func NoticePerClaim(kind NoticeKind) bool {
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
-// than starting fresh (supervise's RequestIssueClose), but where a start of that run is of another
-// agent than the one whose session the claim holds, which starts in a session of its own
+// than starting fresh (supervise's RequestIssueClose); a start of that run that is of another
+// agent than the one whose session the claim holds starts in a session of its own
 // (supervise.Claim.SessionAgent); "retire_task" takes back the task the
 // role's claim holds for a phase the workflow stopped under its worker (Phase, at the generation
 // and no later than Entry), and stops nothing: the worker keeps its process, its turn and its
@@ -1551,14 +1551,13 @@ type SuperviseRequest struct {
 	FreshSession bool `json:"freshSession,omitempty"`
 	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
 	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a
-	// step with no key. Where a start names none, of a claim that records none and has run nothing,
-	// whichever try of the start made the claim, the runner takes the agent the steps give the
-	// claim's name (store.ClaimAgentFromSteps, internal/daemon's startAgent), and nothing writes
-	// that agent into the row. The runner hands it to the decision that brings the claim back
+	// step with no key, or empty, a start that names none. Of a start that names none, of a claim
+	// that records none (supervise.Claim.SessionAgent) and has run nothing, whichever try of the
+	// start made the claim, the runner takes the agent the steps give the claim's name
+	// (store.ClaimAgentFromSteps). It hands the agent to the decision that brings the claim back
 	// (supervise.StartWork.Agent), which leaves the claim's session behind where it is another
-	// agent's (supervise.Claim.SessionAgent) and records this agent as the agent of the session it
-	// begins or takes. Any other start that names none, one the release before queued among them,
-	// takes the session its claim holds. The release before decodes strictly
+	// agent's and records this agent as the agent of the session it begins or takes. A start that
+	// hands no agent takes the session its claim holds. The release before decodes strictly
 	// (DisallowUnknownFields), so the way back of 20261202164935_claim_session_agent takes the key
 	// off each queued supervise row.
 	Agent plan.AgentID `json:"agent,omitempty"`
