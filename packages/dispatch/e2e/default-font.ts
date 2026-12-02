@@ -8,10 +8,9 @@ export const LARGE_FONT = 20;
 
 /** Tailwind's `xl` in rem (`--breakpoint-xl` in its `theme.css`, the `80rem` of
  *  `READING_PANE_QUERY` in `web/src/features/shell/useDialog.ts`): from it the Inbox draws its
- *  reading column beside the list, at a width that moves with the default font. The shell's
- *  compact bar with its Menu (`COMPACT_VIEWPORT_QUERY`) and the 44 px touch floor every button
- *  takes under it (`web/src/styles.css`) do not move: they switch at `max-width: 1279px` at any
- *  default font size. */
+ *  reading column beside the list, and under it the shell draws its compact bar with its Menu
+ *  (`COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`) and every button takes the 44 px touch floor
+ *  (`web/src/styles.css`, the same query), each at a width that moves with the default font. */
 export const XL = 80;
 
 /**

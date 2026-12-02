@@ -108,9 +108,9 @@ import { asUser } from "./users";
  * (`ASK_BODY_STACKED`) and 32rem (`ASK_BODY_WIDE`), and the one container size `styles.css`'s
  * `@theme` names (`--container-ask-block-line`), all read from `e2e/ask-header-rows.ts`. They
  * read each header just under and at each of those widths alone rather than every width, on both
- * sides of the touch floor, which is written in px and does not move with the font - one pixel
- * under the shell's compact width, and at `xl` (`XL_SIDES`) - and hold the same seven assertions
- * there.
+ * sides of the touch floor, which switches at `xl` and so moves with the font too - at 1279 px,
+ * under the shell's compact width at the 16 px default and so under `xl` at 20 px as well, and at
+ * `xl` (`XL_SIDES`) - and hold the same seven assertions there.
  *
  * The rows that read headers at the one width a reader meets each at are
  * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same seven assertions there. What the rows of
@@ -1429,10 +1429,11 @@ test("in German the margin card's header, as the reader narrows its column to 28
 });
 
 /** The viewport widths on either side of the touch floor at `LARGE_FONT`: one pixel under the
- *  shell's compact width (`COMPACT_VIEWPORT_WIDTH`), where every button is the 44 px touch box,
- *  and `xl`, where each control draws its own box. Of the viewport's own switches the touch floor
- *  is the one a header draws differently across (`web/src/styles.css`, unlayered, so it outranks
- *  the `md:` size a control's classes give it). */
+ *  shell's compact width at the 16 px default (`COMPACT_VIEWPORT_WIDTH`), which is under `xl` at
+ *  `LARGE_FONT` too, where every button is the 44 px touch box, and `xl`, where each control
+ *  draws its own box. Of the viewport's own switches the touch floor is the one a header draws
+ *  differently across (`web/src/styles.css`, unlayered, so it outranks the `md:` size a control's
+ *  classes give it). */
 const XL_SIDES = [COMPACT_VIEWPORT_WIDTH - 1, XL * LARGE_FONT] as const;
 
 /** Holds a switch-width row to what it says it reads, by what the page draws: the root at
@@ -1475,8 +1476,9 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
     await setDefaultFont(page, LARGE_FONT);
     const widths = switchWidths(LARGE_FONT);
     const card = atRem(CARD_HEADER, LARGE_FONT);
-    // Main switches to the compact shell at 1279 px at any default font size (`useDialog.ts`'s
-    // `COMPACT_VIEWPORT_QUERY`); its rem form is a separate finding (acd064add).
+    // The shell switches to its compact bar under `xl` at the default font in force
+    // (`useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`), as the touch floor does:
+    // here under `XL * LARGE_FONT`.
     for (const viewport of XL_SIDES) {
       const compact = viewport < XL * LARGE_FONT;
       const at = `at ${viewport} px with a ${LARGE_FONT} px default font`;
@@ -1561,8 +1563,9 @@ test("at a 20 px default font a closed issue's answered block's header holds its
   const { alice, page } = await alicePage(browser);
   try {
     await setDefaultFont(page, LARGE_FONT);
-    // Main switches to the compact shell at 1279 px at any default font size (`useDialog.ts`'s
-    // `COMPACT_VIEWPORT_QUERY`); its rem form is a separate finding (acd064add).
+    // The shell switches to its compact bar under `xl` at the default font in force
+    // (`useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`), as the touch floor does:
+    // here under `XL * LARGE_FONT`.
     for (const viewport of XL_SIDES) {
       const compact = viewport < XL * LARGE_FONT;
       await page.setViewportSize({ height: 900, width: viewport });
