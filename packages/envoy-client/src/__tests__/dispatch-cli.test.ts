@@ -1278,7 +1278,11 @@ describe("the dispatch CLI", () => {
     }) as typeof fetch;
     const result = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--json"],
-      { DISPATCH_HOST: host, ENVOY_SESSION_ID: "ses-1", CODEX_THREAD_ID: "ses-1" },
+      {
+        DISPATCH_HOST: host,
+        ENVOY_SESSION_ID: host === "claude" ? "ses-1" : undefined,
+        CODEX_THREAD_ID: host === "codex" ? "ses-1" : undefined,
+      },
       "",
       { fetchImpl }
     );

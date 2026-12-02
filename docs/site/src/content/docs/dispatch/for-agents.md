@@ -60,7 +60,10 @@ A broker that predates sign-ins knows no such refusal, and the command prints it
 The command prints a code.
 The person opens Dispatch's **Machine login** page (`/credentials/machine`), types the code, reads what the session or tool asks for, and approves the scopes they tick.
 Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within its person's projects; `person` adds acting as the person.
-A session that must make work P0 asks for `p0` too (`--scope person,p0`): to set P0, to move work under a P0 issue, to clear the priority of work under one, or to file work under one whose architect it is not; the page shows **Set P0** unticked, and the sign-in holds `p0` only where the person ticks it.
+A session that needs the `p0` scope asks for it at sign-in (`--scope person,p0`).
+The sign-in holds `p0` only if the person selects **Set P0**, which starts clear.
+A registered Legion controller can [make work P0 in its own project](/legion/dispatch/issues-and-projects/#priority) with a broker credential that proves its session.
+It does not need the `p0` scope.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
 A sign-in never holds `approve`, enrolls no session at the secrets broker and reads no secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.
@@ -540,7 +543,7 @@ prints that refusal and none of those words: the write did not take effect. Read
 `dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
 `dispatch delete-comment` and `dispatch delete-message`, carry no key. Each is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-`GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
+`GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline. Otherwise each goes again only where
 Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
 old build's "no route" during a rolling release. Such a `PUT` or `DELETE` may or
@@ -550,7 +553,7 @@ own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to chec
 before retrying it.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-`GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
+`GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline, and otherwise once more only after
 Dispatch calls the token it presented dead. Its write (any method but `GET`) may or may not have
 taken effect too when it failed in transport after it went out, its answer's body broke off after
