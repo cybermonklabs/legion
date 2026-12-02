@@ -15,8 +15,11 @@
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 AS builder
 
 # The base's pgdg source provides postgresql-server-dev-18; with_llvm=no skips PGXS's clang bitcode.
+# The headers are the base server's own version ($PG_VERSION): a module built against an older
+# minor release works on a newer server, not the reverse. When pgdg drops that version, this build
+# fails and the base row moves.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git ca-certificates \
+    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18="$PG_VERSION" git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch

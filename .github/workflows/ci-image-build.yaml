@@ -55,8 +55,12 @@ on:
 
 concurrency:
   # These calls run in parallel at the same SHA. One image must not cancel the other.
-  # Hold the group across the decision, all build legs, and publication.
-  group: ci-image-build-${{ inputs.dockerfile }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  # Hold the group across the decision, all build legs, and publication. A scheduled run keys on
+  # its run id (a called workflow's `github` context is its caller's), as ci.yaml's own group
+  # does: keyed on github.sha, it would share main's tip's group with the bypass check's dispatch
+  # there, and GitHub cancels a pending run of a group when another is queued in it, whatever
+  # cancel-in-progress says (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+  group: ci-image-build-${{ inputs.dockerfile }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -65,16 +69,16 @@ permissions:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
-    # The old job allowed 2 minutes outside the build. Use that allowance for checkout,
-    # crane setup and the recipe lookup; this job has not been measured separately.
+    # Run 46662415000: 24 s (job 142699517807), 26 s (job 142699517769); checkout took up to 20 s.
+    # 26 s x 1.15 rounds to 30 s, so use the 2-minute floor.
     timeout-minutes: 2
     # The commit each job checks out: the PR head on a pull request (github.sha would be the
     # ephemeral merge commit there), the triggering commit on every other event, where no
     # pull_request payload exists. Each job that checks out names it itself, as worker-image.yaml's
     # build job does: held at workflow level, CodeQL's actions/cache-poisoning/poisonable-step
     # query read it as a checkout of a pull request's code in workflow_dispatch's default-branch
-    # context (alerts 406 to 408 on cybermonklabs/legion#6677), which it never is, since a dispatch
-    # carries no pull_request payload and takes github.sha.
+    # context, which it never is, since a dispatch carries no pull_request payload and takes
+    # github.sha.
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     outputs:
@@ -130,14 +134,16 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
     strategy:
+      # One leg's failure leaves the others running. A runner shutdown cancels no sibling, so
+      # runner-shutdown.sh sees only the killed leg's failure and the report job's restatement.
+      fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
     # Each leg runs natively; no emulation.
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    # The browser build took 47 s cold (job 128574128282). Allow 8 minutes for apt downloads,
-    # C compilation and a PostgreSQL startup check, plus 2 minutes for the other steps.
-    # The pgvector-textsearch budget, including the native arm64 leg, is not yet measured.
-    timeout-minutes: 10
+    # Run 46662415000: the other steps took at most 42 s (job 142704637533, 92 s minus 50 s).
+    # The build step's 5-minute bound plus 42 s rounds up to 6 minutes.
+    timeout-minutes: 6
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
     permissions:
@@ -161,9 +167,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Run 46662415000: 45 s (job 142704637544), 50 s (job 142704637533) and 250 s (the browser,
+      # job 142704689659). 250 s x 1.15 = 288 s, rounded up to 5 minutes.
       - name: Build and push
         id: build
-        timeout-minutes: 8
+        timeout-minutes: 5
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # The action logs its metadata even with provenance: false. Keep the event payload
@@ -209,8 +217,9 @@ jobs:
           ((needs.prepare.outputs.publish == 'false' && needs.build.result == 'skipped') ||
            (needs.prepare.outputs.publish == 'true' && needs.build.result == 'success')) }}
     runs-on: ubuntu-24.04
-    # Provisional: download tiny digest artifacts and write the index and its tag, not layers.
-    timeout-minutes: 3
+    # Run 46662415000: 18 s (job 142710422619), 13 s (job 142713023994).
+    # 18 s x 1.15 rounds to 21 s, so use the 2-minute floor.
+    timeout-minutes: 2
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
     permissions:
@@ -303,7 +312,7 @@ jobs:
     needs: [prepare, build, publish, attest]
     if: always()
     runs-on: ubuntu-24.04
-    # Provisional: checkout and the ci-ok report, previously part of the 2-minute overhead.
+    # Run 46662415000: 7 s (job 142715067214); 7 s x 1.15 is below the 2-minute floor.
     timeout-minutes: 2
     permissions:
       contents: read
@@ -316,10 +325,16 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
-      # The report action reads job.status; give it the result of a failed prerequisite.
-      - name: Carry forward a failed image job
-        if: contains(needs.*.result, 'failure')
-        run: exit 1
+      # A job its own timeout-minutes stops reaches needs as cancelled, and it decides the group as
+      # a failure does (.github/scripts/ci-ok-report.sh's header). The error says this job restates
+      # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
+      # holds, so a build leg the platform killed still reads as a runner shutdown: this job's
+      # failure only follows the leg's, and read as its own it would hide the leg's.
+      - name: Pass only when every leg passed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::the image jobs ended ${{ join(needs.*.result, ', ') }}, and this job restates its legs' result: each job's own check run says why it did not pass"
+          exit 1
       - name: Report ci-ok when this is the run's last job
         if: always()
         uses: ./.github/actions/ci-ok-report

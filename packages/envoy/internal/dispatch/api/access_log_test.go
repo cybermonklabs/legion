@@ -437,6 +437,35 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		}
 		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
 	})
+
+	t.Run("failed hedged keyword read keeps the meaning timeout", func(t *testing.T) {
+		// The hedge starts the keyword read beside the meaning statement, and the read fails at its
+		// settings long before the meaning statement runs out, so the read's own context had not
+		// ended when it failed, however late the search reads the failure.
+		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
+		w := newHedgeWorld(t, hedge)
+		endSearchStatementsAt(t, bound)
+		settings := searchKeywordScan
+		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
+		t.Cleanup(func() { searchKeywordScan = settings })
+		release := holdMeaningStatements(t, w.database)
+		defer release()
+		before := len(accessLines(t, logged))
+		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
+		requireSearchTimedOut(t, answer, bound, w.issue)
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
+		}
+		if fallback, _ := horizontest.Field(lines[0], "search_fallback"); fallback != searchFallbackKeyword {
+			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, searchFallbackKeyword, lines[0])
+		}
+		key, found := horizontest.Field(lines[0], "search_key")
+		if !found || key == "" {
+			t.Fatalf("hedged search request line has no search key: %s", lines[0])
+		}
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
+	})
 }
 
 // requireSearchWarning checks the warning that belongs to the request identified by key.

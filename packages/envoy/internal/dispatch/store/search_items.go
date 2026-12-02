@@ -14,7 +14,7 @@ import (
 )
 
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
-// arms search (api/search.go, searchKeywordLegsIn), and nothing in this release reads it: a
+// arms search (api/search.go, buildSearchKeywordLegs), and nothing in this release reads it: a
 // later release builds its bm25 indexes on the filled table and moves search onto it. Two writers
 // keep it, and only these two: the worker, which takes the queue 20261201082432's triggers fill
 // inside each person's write (DrainSearchItemsQueue), and the fill, which walks every item once
@@ -130,7 +130,7 @@ type searchItemSource struct {
 }
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and
-// where are its arm's (api/search.go searchKeywordLegsIn, searchDocumentKeywordLegIn), each text
+// where are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
 // the functions that make the kind's search column today, and each vector computed here by the
 // expression the kind's trigger computes it by today, so a row's vector is the one the trigger
 // wrote for the same text, and the table needs no trigger's column to fill it:

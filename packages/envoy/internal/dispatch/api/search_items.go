@@ -70,8 +70,8 @@ const searchItemsFillLease = "search-items-fill"
 // searchItemsFillRetry is how long a process waits before trying for the lease again after a try
 // that neither finished the fill nor ran at all, for the reason embeddingProjectKeyFillRetry gives:
 // a holder that dies mid-pass costs the fill that wait rather than lasting until something next
-// boots. It is a variable only so a test can drive the retry without waiting five minutes.
-var searchItemsFillRetry = 5 * time.Minute
+// boots.
+const searchItemsFillRetry = 5 * time.Minute
 
 // RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
 // trying for that lease until the fill's record reads done, whichever process finishes it. The boot
@@ -85,7 +85,13 @@ var searchItemsFillRetry = 5 * time.Minute
 // stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
 // progressRowGone): waiting brings neither the row nor its table back.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runLeasedFill(ctx, clock.Real(), leases, leasedFill{
+	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
+}
+
+// runSearchItemsFillOn is RunSearchItemsFill with its wait between tries on c, so a test moves a
+// fake to the next try.
+func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+	runLeasedFill(ctx, c, leases, leasedFill{
 		lease:          searchItemsFillLease,
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,

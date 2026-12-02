@@ -10,7 +10,7 @@ const filterNames = ["project", "status", "author", "updated_since"] as const;
 type FilterName = (typeof filterNames)[number];
 
 /** The filters one run sends with every request, by parameter name. */
-export type SearchFilters = Partial<Record<FilterName, string>>;
+type SearchFilters = Partial<Record<FilterName, string>>;
 
 /** The line the command prints for one tier and one query class. `p50Ms` and `p95Ms` are the
  *  HTTP wall time of every send, and `tookP50Ms` and `tookP95Ms` the server's own `took_ms` of
