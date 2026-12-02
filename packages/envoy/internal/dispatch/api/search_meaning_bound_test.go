@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -383,10 +385,12 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 // that meets a context already ended. The test stages that meeting with no race: the search runs
 // while embeddings is held (holdMeaningStatements) under a shortened bound, which ends its
 // meaning statement with 57014, and the tracer ends the request's context the moment that answer
-// comes back (leaveAsTheStatementEnds), before the search reads it. A route that read every
-// 57014 as its bound answers this search 503 SEARCH_TIMEOUT.
+// comes back (leaveAsTheStatementEnds), before the search reads it. The route answers this search
+// as a request its client closed: 503 DOC_SERVICE_UNAVAILABLE, with its request line 499, and
+// never 503 SEARCH_TIMEOUT, which a route that read every 57014 as its bound answers.
 func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
-	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt).
+	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt)
+	// and swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
@@ -400,6 +404,8 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 	if healthy.Degraded != "" || len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 		t.Fatalf("search before the bound was shortened = %+v, want the issue %s found by meaning", healthy, issue.Key)
 	}
+	// Captured after the healthy search, so the one search line it holds is the leaving search's.
+	logged := captureDebugLog(t)
 
 	endSearchStatementsAt(t, time.Millisecond)
 	release := holdMeaningStatements(t, database)
@@ -412,9 +418,16 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 		t.Fatalf("no statement of the search came back ended by the server, so its client never left: the search "+
 			"answered %d %s", answer.Code, answer.Body.String())
 	}
-	if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
-		t.Fatalf("a search whose client had left when Postgres's 57014 came back answered %d %s, want no 503 "+
-			"SEARCH_TIMEOUT: nobody waited on the bound", answer.Code, answer.Body.String())
+	if code := refusalCode(answer.Body.Bytes()); answer.Code != http.StatusServiceUnavailable ||
+		code != apicode.DocServiceUnavailable.V1Name() || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
+		t.Fatalf("a search whose client had left when Postgres's 57014 came back answered %d %s, want 503 %s "+
+			"and no SEARCH_TIMEOUT: nobody waited on the bound", answer.Code, answer.Body.String(),
+			apicode.DocServiceUnavailable.V1Name())
+	}
+	if lines := routeLines(t, logged, http.MethodGet, "/api/v1/search"); len(lines) != 1 ||
+		!strings.Contains(lines[0], fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
+		t.Fatalf("the leaving search's request lines %q, want one with status=%d, a request its client closed",
+			lines, accesslog.StatusClientClosed)
 	}
 }
 
