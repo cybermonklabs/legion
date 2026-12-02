@@ -486,8 +486,9 @@ export interface ReferenceTargetsAnswer {
  *  members it names: the new issue page's outline and Dashboard draw a plan task's words from this
  *  answer, and read the names of what those words cite in the same read. Its key is the set's
  *  with `"cites"` after it, since its answer holds more, so it shares no answer with a read of
- *  the same set that does not ask; the event feed's rules read the set at the key's second place
- *  either way (`api/event-refresh.ts`).
+ *  the same set that does not ask. The event feed's rules read the set at the key's second place
+ *  either way, and the members of a `cites` read's answer too, since no key holds the addresses
+ *  of the members it adds (`api/event-refresh.ts`).
  */
 export const referenceTargetsQuery = (
   refs: readonly string[],
@@ -925,8 +926,8 @@ export const nextOffsetPage = (last: {
 // It is a cache seed and never a second data path - each part is written under the key the
 // route it stands in for already uses, and the client's default `staleTime` is 30,000 ms
 // (`main.tsx`), so a component that mounts with its key seeded reads the cache and sends no
-// request of its own. A part the answer leaves null is left unseeded, and its own query runs as
-// it ran before.
+// request of its own. A part the answer leaves null is left unseeded, and its own query reads it
+// from its route.
 // ---------------------------------------------------------------------------------------------
 
 /** What the landing route is asked for: the page, and the names that page is about. */

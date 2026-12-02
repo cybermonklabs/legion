@@ -39,13 +39,14 @@ export interface DashboardTabProps {
   readonly page: DashboardPage;
 }
 
-/** What the reads of the threads drawn answer: the texts each holds (`threadQuery`), in the
- *  threads' order, and undefined for one that has not answered. One function for every render,
- *  so `useQueries` combines the answers again only when they change. */
+/** What the reads of the threads drawn answer, in the threads' order: the texts each holds
+ *  (`threadQuery`), undefined for one that has not answered, and whether it is still out, which
+ *  a read that failed with nothing in hand is not. One function for every render, so
+ *  `useQueries` combines the answers again only when they change. */
 function threadReads(
-  answers: readonly { readonly data: readonly string[] | undefined }[]
-): readonly (readonly string[] | undefined)[] {
-  return answers.map((answer) => answer.data);
+  answers: readonly { readonly data: readonly string[] | undefined; readonly isPending: boolean }[]
+): readonly { readonly pending: boolean; readonly texts: readonly string[] | undefined }[] {
+  return answers.map((answer) => ({ pending: answer.isPending, texts: answer.data }));
 }
 
 /**
@@ -94,7 +95,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   // The issue's lists a thread's own read answers the texts of too (`heldThreadTexts`), as the
   // cache holds them: the landing seeds all three, and the new page's outline reads them. They
   // are read from the cache alone and never fetched here, so a page that holds none of them
-  // waits on the threads' own reads as before and sends nothing more.
+  // waits on the threads' own reads and sends nothing more.
   const heldAsks = useQuery({ ...ownerAsksQuery({ issue: issueKey }), enabled: false }).data;
   const heldComments = useQuery({
     ...ownerCommentsQuery({ issue: issueKey }),
@@ -103,20 +104,23 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const heldMessages = useQuery({ ...issueMessagesQuery(issueKey), enabled: false }).data;
   // Each drawn thread's texts: what its own read answered and what the held lists answer of it,
   // both, so the set of what they cite only grows as its own read lands, and the names read is
-  // asked again only where that read holds a text the lists did not; undefined while neither
-  // has answered.
+  // asked again only where that read holds a text the lists did not; undefined while its own
+  // read is out and no list holds the thread. A thread whose read failed with no list holding it
+  // adds no text, so the names read goes out for the rest of the tab rather than wait for good
+  // on a read that may fail on every try; once that read answers, what its texts cite joins the
+  // set the names read is asked for.
   const threadTexts = useMemo(
     () =>
       shownThreads.map((row, index) => {
-        const answered = threads[index];
+        const read = threads[index];
         const held = heldThreadTexts(row, {
           asks: heldAsks,
           comments: heldComments,
           messages: heldMessages,
         });
-        return answered === undefined && held === undefined
+        return held === undefined && read?.pending !== false
           ? undefined
-          : [...(held ?? []), ...(answered ?? [])];
+          : [...(held ?? []), ...(read?.texts ?? [])];
       }),
     [heldAsks, heldComments, heldMessages, shownThreads, threads]
   );

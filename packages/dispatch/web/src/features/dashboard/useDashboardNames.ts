@@ -15,8 +15,9 @@ export interface DashboardNameSources {
   /** The references Dashboard draws as links by their names: a tile's entries, and the
    *  statements a decision shaped. */
   readonly references: readonly string[];
-  /** Whether every read that adds a text or a reference has answered, so the batched read asks
-   *  for them all at once rather than once for each read that lands. */
+  /** Whether every read that adds a text or a reference has answered, or has failed where the tab
+   *  is drawn without it, so the batched read asks for them all at once rather than once for each
+   *  read that lands. */
   readonly settled: boolean;
 }
 

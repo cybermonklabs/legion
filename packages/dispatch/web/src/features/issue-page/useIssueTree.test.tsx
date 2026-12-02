@@ -624,8 +624,8 @@ test("the names wait on the results read of an issue with a Verification documen
 // A plan task's words come from the batched names read's own answer, and the server answers what
 // those words cite in that same answer, after the members it was asked for
 // (`citedTargets` in `reference_targets.go`). So the page asks no more read for it: an address
-// the first answer holds a member for is named from that answer, where it was a read after it,
-// the third wave of a cold page (`e2e/landing-reads.e2e.ts`).
+// the first answer holds a member for is named from that answer, and the row holds the page to
+// that one names read.
 test("what a block's words cite is read no more where the batched read answered it", async () => {
   const cited = "dispatch://CORE-5";
   const asked: string[][] = [];
@@ -731,9 +731,9 @@ const specOnlyLanding: LandingResponse = {
 // The outline reader's cold issue page: the landing answers every read the tree waits on before
 // its names, and the issue holds no Verification document, so the one batched names read goes out
 // with the page's first reads - here while the results read, which this landing does not carry, is
-// still out - and never after one of them has answered. A names read that waited on the messages
-// read or on the results read was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every
-// read but the landing and the names is held unanswered.
+// still out - and never after one of them has answered: the row holds the page to one names read
+// that waits on neither the messages read nor the results read. Every read but the landing and
+// the names is held unanswered.
 test("on a cold landing of an issue with no Verification document, the names are read with the page's first reads", async () => {
   const asked: string[][] = [];
   const held = () => new Promise<never>(() => undefined);
@@ -792,10 +792,9 @@ const whole: IssueDetails = {
 // and a decisions document: the landing carries each one's blocks and the results, whose result
 // cites an issue no other read of the page names. So the names read's wait on the results is met
 // at once, and the one batched names read goes out with the page's first reads, given the plan's
-// task, the check and what the result cites, and is not asked again: a names read that waited on
-// those blocks or on the results from their own routes, or one asked again once the results
-// landed, was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every read but the
-// landing and the names is held unanswered.
+// task, the check and what the result cites, and is not asked again: the row holds the page to
+// that one names read, which waits on no read of those blocks or of the results from their own
+// routes. Every read but the landing and the names is held unanswered.
 test("on a cold landing of an issue with a plan, a Verification and a decisions document, the names are read once with the page's first reads", async () => {
   const cited = "dispatch://CORE-9";
   const checkRef = `dispatch://${KEY}/artifact/${VERIFICATION_SLUG}#b-c1`;
@@ -1461,11 +1460,12 @@ test("once the second read has nothing left to name, the first read's newer name
 });
 
 // A published name stands in for the one a link beside the tree would read of its own
-// (`useKnownReferenceName`), and the feed refreshes only a names read whose key holds the address,
-// so the page publishes a name only for an address one of its reads asks for now. A plan task's
-// words cite an issue, which the one more read names. The task is reworded to cite nothing, and
-// a comment arriving reads the tree's new set: nothing is left for the one more read to name, its
-// query is disabled and never answers again, and the name it gave goes.
+// (`useKnownReferenceName`), and the feed refreshes a names read only where its key, or a `cites`
+// read's answer, holds the address, so the page publishes a name only for an address one of its
+// reads asks for or answers now. A plan task's words cite an issue, which the one more read
+// names. The task is reworded to cite nothing, and a comment arriving reads the tree's new set:
+// nothing is left for the one more read to name, its query is disabled and never answers again,
+// and the name it gave goes.
 test("once a plan task's words stop citing an address, the page publishes no name for it", async () => {
   const cited = "dispatch://CORE-7";
   let words = `Draw the tree as ${cited} asks.`;

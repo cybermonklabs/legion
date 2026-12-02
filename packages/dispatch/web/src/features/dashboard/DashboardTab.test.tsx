@@ -3,7 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { readLanding, whoAmIQuery } from "../../api/queries";
 import type { CommentWithTrees, LandingResponse, LegionIssueResponse } from "../../api/types";
@@ -75,10 +75,10 @@ function held(): Promise<never> {
 // The outline reader's cold issue page: Dashboard is the view the new page opens on, and it reads
 // each unread thread it lists by the thread's own route (`threadQuery`). The landing carries the
 // reader's unread threads of the issue, so Dashboard asks for that read as it mounts, beside its
-// own first reads, and never after one of them has answered: a thread read that waited on the
-// unread threads' own route was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every
-// read here but the landing is held unanswered, so the thread's read goes out only if it waits on
-// no answer but the landing's.
+// own first reads, and never after one of them has answered: the row holds the thread's read to
+// the page's first reads, with no wait on the unread threads' own route. Every read here but the
+// landing is held unanswered, so the thread's read goes out only if it waits on no answer but the
+// landing's.
 test("a cold landing has Dashboard ask for an unread thread's own read before any other read answers", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(LANDING);
   const reads = {
@@ -128,10 +128,10 @@ const REPLIED = "dispatch://CORE-9";
 // The outline reader's cold issue page, whose Dashboard cites references: an open ask waiting on
 // the reader whose question cites one, and an unread comment thread whose reply cites another.
 // The landing carries the open asks (`openAsksQuery`) and the issue's comments, which hold the
-// thread's root and its reply (`heldThreadTexts`), so Dashboard's one names read goes out with
-// its first reads, given both, and waits on no other answer: on the open asks' own route, on the
-// results or on the thread's own read, each of which was a third wave of that page
-// (`e2e/landing-reads.e2e.ts`). Every read but the landing and the names is held unanswered.
+// thread's root and its reply (`heldThreadTexts`), so the row holds the page to one names read of
+// Dashboard's, which goes out with its first reads, given both, and waits on no other answer: not
+// on the open asks' own route, the results or the thread's own read. Every read but the landing
+// and the names is held unanswered.
 test("a cold landing has Dashboard ask for the names its items cite before any other read answers", async () => {
   const root: CommentWithTrees = { ...comment, body: "Which issue holds the waves?", id: THREAD };
   const reply: CommentWithTrees = {
@@ -206,6 +206,86 @@ test("a cold landing has Dashboard ask for the names its items cite before any o
     expect(reads.getComment).toHaveBeenCalledWith(THREAD);
     expect(reads.listIssueAsks).not.toHaveBeenCalled();
     expect(reads.listMyReplies).not.toHaveBeenCalled();
+  } finally {
+    view?.unmount();
+    getLanding.mockRestore();
+    getReferenceTargets.mockRestore();
+    for (const spy of Object.values(reads)) spy.mockRestore();
+    client.clear();
+  }
+});
+
+// A thread's own read that is refused, on a page whose lists hold no entry of that thread (the
+// landing's comments hold none of it), leaves the thread with no text to add. The names read waits
+// on each thread's read only while that read is out, so the refusal holds back no other name of
+// the tab: the open ask's question is still named, in one names read of the tab's first reads.
+test("a refused thread read, with no list holding the thread, holds back none of the tab's other names", async () => {
+  const landed: LandingResponse = {
+    ...LANDING,
+    page: {
+      ...LANDING.page,
+      issue:
+        LANDING.page.issue === null
+          ? null
+          : {
+              ...LANDING.page.issue,
+              open_asks: [
+                askRecord("ask-open", {
+                  question: `Does ${ASKED} hold the plan?`,
+                  waiting_on: "human",
+                  waiting_on_person: "alice",
+                }),
+              ],
+            },
+    },
+  };
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(landed);
+  const asked: string[][] = [];
+  const reads = {
+    getArtifactBlocks: spyOn(api, "getArtifactBlocks").mockImplementation(held),
+    getComment: spyOn(api, "getComment").mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "the thread is not the reader's to read" })
+    ),
+    getIssueResults: spyOn(api, "getIssueResults").mockImplementation(held),
+    listComments: spyOn(api, "listComments").mockImplementation(held),
+    listHandoffs: spyOn(api, "listHandoffs").mockImplementation(held),
+    listIssueAsks: spyOn(api, "listIssueAsks").mockImplementation(held),
+    listIssueMessages: spyOn(api, "listIssueMessages").mockImplementation(held),
+    listMyReplies: spyOn(api, "listMyReplies").mockImplementation(held),
+  };
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
+    asked.push([...refs]);
+    return {
+      targets: refs.includes(ASKED)
+        ? [{ gone: false, kind: "issue", name: "Hold the plan here", ref: ASKED }]
+        : [],
+    };
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  client.setQueryData(legionIssueQuery(issue.key).queryKey, {
+    configured: false,
+  } as unknown as LegionIssueResponse);
+  let view: RenderResult | undefined;
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, `/issues/${issue.key}`),
+    });
+    view = render(
+      <MemoryRouter>
+        <AppProviders client={client}>
+          <DashboardTab issueKey={issue.key} page="new" />
+        </AppProviders>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(reads.getComment).toHaveBeenCalledWith(THREAD));
+    await waitFor(() => expect(asked, "no names read went out").toHaveLength(1));
+    expect(asked[0]).toContain(ASKED);
+    const drawn = view.container;
+    await waitFor(() => expect(drawn).toHaveTextContent("Hold the plan here"));
   } finally {
     view?.unmount();
     getLanding.mockRestore();

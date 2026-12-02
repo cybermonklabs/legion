@@ -20,6 +20,7 @@ import {
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
+  type ReferenceTargetsAnswer,
   userAgentStateQuery,
   userStateQuery,
 } from "./queries";
@@ -1932,9 +1933,9 @@ function askThreadsOn(issue: string): RefreshTarget {
  *  (`heldAfterSearchTimeout` in `query-client.ts`). A
  *  create needs none: a kept answer that misses a post written since shows no text of it. The
  *  names reads (`referenceTargetsQuery`) hold a post's words and marks too, but under the
- *  addresses they name, so a correction reads again only those whose key names an address of the
- *  issue or the project document the post is on, or names the post by its id under any other
- *  owner (`referenceNameTargets`). */
+ *  addresses they name, so a correction reads again only those whose key, or a `cites` read's
+ *  answer, names an address of the issue or the project document the post is on, or names the
+ *  post by its id under any other owner (`referenceNameTargets`). */
 const POST_CORRECTIONS: Partial<Record<EventType, "comment" | "message">> = {
   "comment.edited": "comment",
   "comment.deleted": "comment",
@@ -2072,7 +2073,10 @@ export function correctedPostAddresses(
  * `event` can change the words under (`eventAddresses`), one that names the post a correction is
  * of under any owner (`correctedPostAddresses`), or one written in a form other than
  * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
- * missed. An event on neither an issue nor a project document refreshes every names read.
+ * missed; and every `cites` read (`["reference-targets", <sorted addresses>, "cites"]`) whose
+ * answer holds a member under such an address, since the server answers in it what the words of a
+ * block it names cite, each under an address its key does not hold. An event on neither an issue
+ * nor a project document refreshes every names read.
  */
 function namesReadsNaming(event: DispatchEvent): RefreshTarget {
   const touched = eventAddresses(event);
@@ -2080,27 +2084,31 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
     return { queryKey: ["reference-targets"] };
   }
   const post = correctedPostAddresses(event);
+  // One test for an address of the key and a member of the answer, so the two never disagree.
+  const changed = (address: unknown) =>
+    typeof address === "string" &&
+    (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true);
   return {
     queryKey: ["reference-targets"],
-    when: (_data, query) =>
-      rowsOf<unknown>(query.queryKey[1]).some(
-        (address) =>
-          typeof address === "string" &&
-          (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true)
-      ),
+    when: (data, query) =>
+      rowsOf<unknown>(query.queryKey[1]).some(changed) ||
+      (query.queryKey[2] === "cites" &&
+        ((data as ReferenceTargetsAnswer | undefined)?.targets ?? []).some((target) =>
+          changed(target.ref)
+        )),
   };
 }
 
 /**
  * Which names reads (`referenceTargetsQuery`, `["reference-targets", <sorted addresses>]`) an
- * event refreshes: those whose key holds an address it changes the words under, on an edit or a
- * delete of a comment or an issue message (its body, which a delete empties, and the marks the
- * read answers for the post, `edited_at`, `deleted_at` and `deleted_by`), an ask's edit (its
- * question) and a document's new version (its blocks' words), and none on any other event. The
- * issue page's names reads are kept fresh by events (`reference-target.ts`'s `EVENT_FRESH`),
- * never by their age, and a names read's key is the set of addresses it names, so a page that
- * comes to hold another set reads again under a key of its own: only a change of words under the
- * same address needs a rule.
+ * event refreshes: those whose key, or a `cites` read's answer, holds an address it changes the
+ * words under, on an edit or a delete of a comment or an issue message (its body, which a delete
+ * empties, and the marks the read answers for the post, `edited_at`, `deleted_at` and
+ * `deleted_by`), an ask's edit (its question) and a document's new version (its blocks' words),
+ * and none on any other event. The issue page's names reads are kept fresh by events
+ * (`reference-target.ts`'s `EVENT_FRESH`), never by their age, and a names read's key is the set
+ * of addresses it names, so a page that comes to hold another set reads again under a key of its
+ * own: only a change of words under the same address needs a rule.
  * An issue's write that changes its title (`issue.updated` naming `title` among its changes, or
  * naming none, as an older server sends it) renames the issue's own address, since a names read
  * names an issue by its title, so it refreshes the reads naming that address, and only those
@@ -2113,18 +2121,22 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * Of the names reads the app holds, each event refreshes those whose key holds an address it can
  * change: one of the issue or the project document it is on (`eventAddresses`), and, for a
  * post's correction, one that names the post by its id under any owner
- * (`correctedPostAddresses`). The test reads the query's key, not the page's issue, since a
- * page's words can cite another issue's target. Every address the issue page names a read by is
- * written `dispatch://` and its owner (`treeReferences`): a node's own, a chip's, each one its
- * words cite, a bare key asked as its issue's own address, and an item id or a block id written
- * short still under its owner. So the key alone ties each address to what owns it, but for a
- * comment's or a message's whole id: the server names a post by that id whatever owner the
- * address is written under, so a page on CORE-2 whose words cite a CORE-1 comment as
- * `dispatch://CORE-2/comment/<id>` holds that comment's words under a CORE-2 address. A comment
- * or ask event on neither an issue nor a project document never reaches this rule:
- * `documentTargets` refuses it first, and the feed then refreshes every read the app holds. A
- * message correction always carries its issue, since the server refuses to correct any other
- * message (`message_corrections.go`).
+ * (`correctedPostAddresses`). A `cites` read is tested on the members of its answer too: the
+ * server answers in it a member for each address the words of a block it names cite, under an
+ * address its key does not hold, so a plan task that cites `dispatch://CORE-7` holds CORE-7's
+ * title in that read alone, and CORE-7's retitle reaches the read there. The test reads the
+ * query's key and a `cites` read's answer, not the page's issue, since a page's words can cite
+ * another issue's target. Every address the issue page names a read by is written `dispatch://`
+ * and its owner (`treeReferences`): a node's own, a chip's, each one its words cite, a bare key
+ * asked as its issue's own address, and an item id or a block id written short still under its
+ * owner; the server writes each address a `cites` answer adds the same way (`citedTargets`). So
+ * the address alone ties it to what owns it, but for a comment's or a message's whole id: the
+ * server names a post by that id whatever owner the address is written under, so a page on
+ * CORE-2 whose words cite a CORE-1 comment as `dispatch://CORE-2/comment/<id>` holds that
+ * comment's words under a CORE-2 address. A comment or ask event on neither an issue nor a
+ * project document never reaches this rule: `documentTargets` refuses it first, and the feed
+ * then refreshes every read the app holds. A message correction always carries its issue, since
+ * the server refuses to correct any other message (`message_corrections.go`).
  *
  * A person's edit of a document (`artifact.human_edited`) is none of them: it is the notice sent
  * once the document has been quiet after those edits, each of which wrote a version that sent
@@ -2142,11 +2154,12 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * The feed is the workspace's (`api/event-feed.ts`): these events arrive for every issue and
  * project document of the workspace, a document's new version above all, and one that can
  * change no address a names read the app holds names costs nothing. One that can change an
- * address a read's key holds - an event of the open issue itself, whose tree holds its
- * addresses, or of an issue or a project document its words cite - costs one read per such
- * query the app holds and renders (one request per batch of its addresses, which no ordinary
- * issue passes), at most two for an open issue page - the tree's own and the one naming what a
- * typed block's words cite (`useIssueTree`) - and marks stale one the app holds and renders not.
+ * address a read's key or a `cites` read's answer holds - an event of the open issue itself,
+ * whose tree holds its addresses, or of an issue or a project document its words cite - costs
+ * one read per such query the app holds and renders (one request per batch of its addresses,
+ * which no ordinary issue passes), at most two for an open issue page - the tree's own and the
+ * one more naming what a typed block's words cite that the tree's own did not answer
+ * (`useIssueTree`) - and marks stale one the app holds and renders not.
  * A project document's event that names the document by its id alone (`projectDocumentSlug`)
  * reaches a read naming any document of its project, since it does not carry the slug its
  * addresses are written with (`eventAddresses`). It refreshes through the same `refreshQueries`
