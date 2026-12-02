@@ -379,7 +379,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	if target.roleToken != "" {
 		project, _ := legionagents.RoleTokenParts(target.roleToken)
-		readCtx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionagents.ReadTimeout)
+		readCtx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		answers, err := legionProjectAnswers(readCtx, agents, project)
 		cancel()
 		if err != nil || !answers {
@@ -388,7 +388,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		if target.confirmMiss != nil && !target.confirmMiss() {
 			return nil, nil
 		}
-		readCtx, cancel = clock.WithShownTimeout(h.clk(), ctx, legionagents.ReadTimeout)
+		readCtx, cancel = clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		defer cancel()
 		held, err := agents.ByRoleToken(readCtx, target.roleToken)
 		if err != nil || len(held) == 0 {
@@ -403,7 +403,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		}
 		return &held[0].LegionAgentEntry, nil
 	}
-	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionagents.ReadTimeout)
+	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
 	agent, err := agents.Get(ctx, target.session)
 	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
@@ -418,13 +418,31 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	return &agent.LegionAgentEntry, nil
 }
 
+// legionRegistryReadBound bounds each read of the Legion agent registry a hand-off makes
+// (answeringAgent): legionagents.ReadTimeout, or storeRequestWait in a test build that set
+// storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives the registry's own reads.
+func legionRegistryReadBound() time.Duration {
+	return storeRequestWaitOr(legionagents.ReadTimeout)
+}
+
 // legionHandoffGiveUpWindow is the bound main.go gives one hand-off the agent-subject delivery's
-// decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow): its registry reads and its
-// publish, retries of an id still in process included. A publish takes milliseconds and each send
-// is bounded by the bus's own publish bound, so a window well inside the consumer's ack wait
-// (consumerAckWait) leaves the NAK room to ask for the redelivery before the server would send the
-// message again by itself.
+// decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow, legionHandoffWindow): its
+// registry reads and its publish, retries of an id still in process included. A publish takes
+// milliseconds and each send is bounded by the bus's own publish bound, so a window well inside the
+// consumer's ack wait (consumerAckWait) leaves the NAK room to ask for the redelivery before the
+// server would send the message again by itself.
 const legionHandoffGiveUpWindow = 10 * time.Second
+
+// legionHandoffWindow is the hand-off's window this binary runs with: legionHandoffGiveUpWindow,
+// or at least publishAckWait in a test build that set publishAckWaitBuild, whose stored publishes
+// wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
+// set an hour (aloneProcessWindow), past every guard that runs their rows, envoy-go-race's
+// 30-minute -timeout for cmd/listener, and inside their durable's two-hour ack wait
+// (consumerAckWaitBuild), as the window must stay inside the ack wait
+// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2).
+func legionHandoffWindow() time.Duration {
+	return max(legionHandoffGiveUpWindow, publishAckWait())
+}
 
 // legionHandedOffDeliveryStatus is the delivery_status of a message handed to a stopped Legion
 // agent's daemon instead of delivered: the label the agent subject's hand-off counts under

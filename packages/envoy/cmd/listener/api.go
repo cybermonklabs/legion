@@ -822,25 +822,33 @@ func deliveryModeVerdictFor(sessionID, title string, capabilities []string, adve
 // comes from the client's attempt, so a change of that attempt moves it too.
 const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 
-// sendRequestBudgetBuild is a test build's route budget, as time.ParseDuration reads it, which a
-// test that runs the listener's binary sets with -ldflags "-X main.sendRequestBudgetBuild=350ms"
+// sendRequestBudgetBuild is a test build's route budget, as time.ParseDuration reads it. A test
+// that runs the listener's binary sets it with -ldflags "-X main.sendRequestBudgetBuild=350ms"
 // (shortBudgetListenerBinary), so a row whose request must run out of its budget in an outage is
 // answered within that budget rather than 3.5 s; no verdict reads the shortened value, and each
-// row decides on the child's named 503 and the order of its lines. It is empty in every other
-// build, and a build that set it to no positive duration stops at the start.
+// row decides on the child's named 503 and the order of its lines. The alone rigs set it to 2 h
+// (agent_subject_wake_test.go's aloneListenerBinary, which new_durable_replay_test.go's rig builds
+// too), so no route budget, and no bound sendRequestBound scales with it, ends a call those rows
+// need answered on a loaded machine: 2 h is past every guard that runs the rows, envoy-go-race's
+// 30-minute -timeout for cmd/listener (.github/workflows/ci-job-envoy-go-race.yaml) and envoy-go's
+// 20-minute one (.github/workflows/ci-job-envoy-go.yaml), and a guard raised past it moves it
+// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). It is empty in
+// every other build, and a build that set it to no positive duration stops at the start.
 var sendRequestBudgetBuild string
 
 // listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or
 // sendRequestBudgetBuild in a test build that set it.
 var listenerSendRequestBudget = listenerBuildDuration("sendRequestBudgetBuild", sendRequestBudgetBuild, sendRequestBudget)
 
-// sendRequestBound returns bound, a bound that a route runs inside its budget, scaled by the same
-// factor as a test build's shorter budget: of two bounds it wraps, the one that ends a call first
-// at 3.5 s ends it first there too, and the route reaches its 503 by the same path. A bound that a
-// route does not wrap keeps its production value in such a build. With the production budget it
-// returns bound exactly.
+// sendRequestBound returns bound, a bound that a route runs inside its budget, scaled by the
+// factor of a test build's budget over sendRequestBudget: of two bounds it wraps, the one that ends
+// a call first at 3.5 s ends it first there too, and the route reaches its 503 by the same path. A
+// shorter budget scales each bound down (350 ms: by a tenth), and a longer one scales each up (2 h:
+// by about 2,057, so each bound of a second or more is past 30 minutes there). A bound that a route
+// does not wrap keeps its production value in such a build. With the production budget it returns
+// bound exactly.
 func sendRequestBound(bound time.Duration) time.Duration {
-	if listenerSendRequestBudget >= sendRequestBudget {
+	if listenerSendRequestBudget == sendRequestBudget {
 		return bound
 	}
 	return max(time.Nanosecond, time.Duration(float64(bound)*float64(listenerSendRequestBudget)/float64(sendRequestBudget)))
@@ -4060,6 +4068,17 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 // subscribe's read.
 const knownRecordWriteTimeout = 1 * time.Second
 
+// knownRecordWriteBound is knownRecordWriteTimeout, scaled up with the route budget in a test build
+// whose budget is longer than production's (sendRequestBound), and kept at 1 s in every other
+// build, the 350 ms one included: the write's bound is its own on purpose, so the build that
+// shortens the budget does not shorten it. In the alone rigs' 2 h build it is about 34 minutes,
+// past envoy-go-race's 30-minute -timeout for cmd/listener by only 4 minutes, so a guard raised
+// past it moves the build's budget (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88,
+// item 2).
+func knownRecordWriteBound() time.Duration {
+	return max(knownRecordWriteTimeout, sendRequestBound(knownRecordWriteTimeout))
+}
+
 // answerRegistration is the one place subscribeHandler answers a registration it accepted: it
 // writes record, the session's known-session record with the topics the registration stored and
 // the principal it presented, and answers answer.
@@ -4132,7 +4151,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // any refusal added later - must not, so a refused registration writes no record of a session it
 // did not register.
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
-	ctx, cancel := d.clk().WithTimeout(r.Context(), knownRecordWriteTimeout)
+	ctx, cancel := d.clk().WithTimeout(r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
 	switch {

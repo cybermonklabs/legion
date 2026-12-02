@@ -68,14 +68,15 @@ func newNATSStart(wait time.Duration) *natsStart {
 // tries ten times, a second apart, whatever the error, as every connect did before the wait. A
 // dial that fails for another reason than a refusal gets those ten tries whatever is left of the
 // bound. Each connect takes storeRequestWait too, before the extra options, as its connection's
-// JetStream request wait (bus.WithRequestWait) and as the start's hang guard of each bucket opened
-// on its connection, its stream's ensure and its keeper's steps (bus.WithStartHangGuard): a test
-// build's wait (storeRequestWaitBuild), and 0 in every deployed build, which keeps the bus's 10 s
-// and 36 s.
+// JetStream request wait (bus.WithRequestWait), as the start's hang guard of each bucket opened
+// on its connection, its stream's ensure and its keeper's steps (bus.WithStartHangGuard), and as
+// the bound of each bucket read the bus bounds itself on it (bus.WithBucketReadTimeout): a test
+// build's wait (storeRequestWaitBuild), and 0 in every deployed build, which keeps the bus's 10 s,
+// 36 s and 10 s.
 func (s *natsStart) options() []bus.ConnectOption {
 	s.once.Do(func() { s.began = s.clock.Now() })
 	wait := storeRequestWait()
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait)}, s.extra...)
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
 }
 
 // refused records err as the last refusal of the credential.

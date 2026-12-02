@@ -71,6 +71,9 @@ type connectOpts struct {
 	keeperStepGuard time.Duration
 	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard.
 	startGuard time.Duration
+	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
+	// zero or less for RequestTimeout.
+	bucketReadTimeout time.Duration
 	// credentialWait, credentialRefused and credentialAdmitted are WithCredentialWait's bound and
 	// reports, startClock the clock that start reads and waits on (WithStartClock; clock.Real by
 	// default), and startCheck WithStartCheck's check.
@@ -759,6 +762,10 @@ type Client struct {
 	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard, read
 	// through ownStartGuard. It is set before the client connects and never changed.
 	startGuard time.Duration
+	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
+	// zero or less for RequestTimeout, read through ownBucketReadTimeout. It is set before the
+	// client connects and never changed.
+	bucketReadTimeout time.Duration
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
@@ -1018,6 +1025,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
+		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -1431,6 +1439,16 @@ func (c *Client) ownStartGuard() time.Duration {
 		return startHangGuard
 	}
 	return c.startGuard
+}
+
+// ownBucketReadTimeout is the bound of a bucket read the bus bounds itself on the client's
+// connection (WithBucketReadTimeout): RequestTimeout for a client that set none or one of zero or
+// less, a zero-value Client, and a nil one (clientOwning's for a connection no client owns).
+func (c *Client) ownBucketReadTimeout() time.Duration {
+	if c == nil || c.bucketReadTimeout <= 0 {
+		return RequestTimeout
+	}
+	return c.bucketReadTimeout
 }
 
 // Connection is the client's connection now, read under its lock. A KV handle opened outside this
