@@ -13,12 +13,15 @@ Nor does the release before decode the notice kinds `workspace-kept` and `worksp
 An update round of that later release can also have kept a pod for its disk (R7 of #5285): it records the keep as an idle release's decline (`idle_release_declines`), which the block below drops, so the release before holds no pod for it, and its next update round over the pod replaces the pod whatever its disk holds; first list the kept pods with `select issue, pod_uid, reason, commits, changed from idle_release_declines`, and have a role of each such issue push its work, or tell the issue's architect through Dispatch that the rollback will take it.
 A later migration, `20261125023041_idle_release_declines_told_pod.up.sql`, adds `idle_release_declines.told_pod`, the pod the issue's architect was told of by its `workspace-kept` notice; the release before it reads no such column and writes its rows without it, so a rollback to the release that keeps no saved workspace but whose launcher makes no read (contract 217) takes those two steps for the launcher's check rows, the rows that name `podUid` and the `workspace-kept` notices, and neither block.
 A later one again, `20261125023100_pod_replacements.up.sql`, adds `pod_replacements`, where the daemon records each replacement of an issue pod that may take a disk, from before the act until the architect's `workspace-taken` notice of it is queued; no earlier release reads it, and a row it still holds at the rollback is a notice the architect is not sent, so read them first with `select issue, pod_uid, record from pod_replacements` and tell each issue's architect, through Dispatch, what the row's read found.
-A rollback past all three runs the three migrations' way backs in one transaction, the newest first.
+A later one again, `20261129151407_pod_replacement_pause_hold.up.sql`, adds `pod_replacements.pause_hold_id`, the pause hold that stood on the issue's pod when the daemon wrote the row; no earlier release reads it.
+A rollback past all four runs the four migrations' way backs in one transaction, the newest first.
 The block below is the last paragraph of each migration's header, newest first, and they say the same statements:
 
 ```sh
 PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
+alter table public.pod_replacements drop column if exists pause_hold_id;
+delete from public.schema_version where version = 20261129151407;
 drop table if exists public.pod_replacements;
 delete from public.schema_version where version = 20261125023100;
 alter table public.idle_release_declines drop column if exists told_pod;
@@ -31,8 +34,8 @@ commit;
 SQL
 ```
 
-It drops `pod_replacements` and `idle_release_declines.told_pod` and deletes those two migrations' version rows, makes `workspace_bundles` again, empty and in the shape the release before reads, drops `idle_release_declines` and `issue_releases.turn_start`, which the release before never reads, and deletes the version row of `20261123050533`, so the next start of this release runs all three migrations again.
-A rollback to a release that has `20261125023041` and not `20261125023100` runs the first two statements alone.
+It drops `pod_replacements.pause_hold_id`, `pod_replacements` and `idle_release_declines.told_pod` and deletes those three migrations' version rows, makes `workspace_bundles` again, empty and in the shape the release before reads, drops `idle_release_declines` and `issue_releases.turn_start`, which the release before never reads, and deletes the version row of `20261123050533`, so the next start of this release runs all four migrations again.
+A rollback to a release that has `20261125023100` and not `20261129151407` needs none of the block, since that release names each column of `pod_replacements` it writes and reads no `pause_hold_id`; one to a release that has `20261125023041` and not `20261125023100` runs the first four statements alone.
 Every daemon that shares the database moves together, on the way up and on the way back, since these tables hold every project's rows.
 A bundle the earlier daemon saves after the rollback is dropped by that roll forward, so copy it out first as above.
 A pod this release started still runs a launcher with no restore: the earlier daemon's `launcher_bundle` slices close that launcher's connection, its start fails once, and the retry starts the role with the workspace the pod has, since the earlier daemon spent the bundle's one attempt on the first send.

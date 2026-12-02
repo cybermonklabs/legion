@@ -16,7 +16,7 @@ A later roll forward would then read that open pause, and hold every launch, tas
 A project that is not paused answers `PROJECT_NOT_PAUSED`, and this step is done.
 
 **Resume one role of each pod that a pause still holds.**
-A pod's hold stands after the resume until a role of the pod runs again ([Pausing a project](../../kubernetes.md#pausing-a-project)), and an earlier release reads no hold.
+A pod's hold stands after the resume until one of its roles becomes ready, or until something takes the pod ([Pausing a project](../../kubernetes.md#pausing-a-project)), and an earlier release reads no hold.
 To that release, a held pod in which no role is live is a pod no claim owns, and it deletes such a pod after the idle period, with the disk and the unpushed work on it, and saves nothing ([Idle release](../../kubernetes.md#idle-release)).
 List the pods that are still held, with the project's Dispatch key in place of `<KEY>`:
 
