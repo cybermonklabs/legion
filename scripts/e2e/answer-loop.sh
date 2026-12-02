@@ -6310,6 +6310,7 @@ control_result() {
 # the first component of the architect's existing legion-<project>-<issue>-<role> token.
 a13_disable_base_answers() {
   local probe_store=$1 role project_token rollback dir
+  local guide=docs/rollbacks/20261202073000_answer_tool_calls.md
   role=${agent[$probe_store:architect.token]}
   project_token=${role#legion-}
   project_token=${project_token%%-*}
@@ -6321,8 +6322,8 @@ a13_disable_base_answers() {
     inside { sub(/^   /, ""); print }
     { before = $0 }
     END { if (!closed) exit 1 }
-  ' "$root/docs/kubernetes.md") && [ -n "$rollback" ] ||
-    fail "could not read the answering rollback command in docs/kubernetes.md"
+  ' "$root/$guide") && [ -n "$rollback" ] ||
+    fail "could not read the answering rollback command in $guide"
   LISTENER_URL=$(listener_url '') LISTENER_BEARER=$(<"$work/envoy-token") \
     LEGION_PROJECT=$project_token LEGION_ROLE_TOKEN=$role \
     bash -c "$rollback" >"$dir/project-answering.log" 2>&1 ||

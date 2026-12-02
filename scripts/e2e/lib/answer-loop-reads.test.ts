@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   expectNoMissingHelpers,
@@ -4168,16 +4168,15 @@ describe("the daemon's own record and state", () => {
 describe("A13: the branch's answer against the base commit's", () => {
   test("run_a13 executes the guide's rollback block for each base project before probing it", () => {
     const workspace = join(dir, "a13-guide");
-    const guide = readFileSync(join(e2e, "..", "..", "docs", "kubernetes.md"), "utf8");
+    const guidePath = join("docs", "rollbacks", "20261202073000_answer_tool_calls.md");
+    const guide = readFileSync(join(e2e, "..", "..", guidePath), "utf8");
+    const workspaceGuide = join(workspace, guidePath);
     const block = "   ```bash\n   # Disable this project's answer hand-offs before rollback.\n";
     expect(guide).toContain(block);
-    mkdirSync(join(workspace, "docs"), { recursive: true });
+    mkdirSync(dirname(workspaceGuide), { recursive: true });
     // Changing the guide alone changes what the rig runs. A private copy of curl in the rig
     // would omit this line even if it sent exactly the same requests.
-    writeFileSync(
-      join(workspace, "docs", "kubernetes.md"),
-      guide.replace(block, `${block}   printf 'from the rollback guide\\n'\n`)
-    );
+    writeFileSync(workspaceGuide, guide.replace(block, `${block}   printf 'from the rollback guide\\n'\n`));
     const a13 = join(dir, "a13-guide-evidence");
     mkdirSync(a13);
     const result = run(`${rig("a13_disable_base_answers")}

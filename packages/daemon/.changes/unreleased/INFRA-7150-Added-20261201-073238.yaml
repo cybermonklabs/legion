@@ -6,7 +6,7 @@ body: |-
   Boot logs the same answer lines as `legion config check`: the configured tools, where Oh My Pi runs, and its release or the reason it cannot run.
   Under tmux, `runtime.tmux.session_store: postgres` passes the session database connection file to the panes.
   `legion state` lists questions passed to the controller in the last seven days, up to 100. Daemon API entry `20261201073238` (`questions-for-controller`) adds `questionsForController` to the JSON state.
-  Before rollback, follow the procedure in `docs/kubernetes.md`, "Rolling back below the release that answers for a stopped agent".
+  Before rollback, follow the procedure in `docs/rollbacks/20261202073000_answer_tool_calls.md`, "Rolling back below the release that answers for a stopped agent".
 time: 2026-12-01T07:32:38Z
 custom:
     Issue: INFRA-7150

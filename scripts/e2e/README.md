@@ -1776,7 +1776,7 @@ A26 checks each request's tool names and checks that an extra tool prevents a mo
 Before reading calls for a reply, the rig waits up to 30 seconds for the proxy to finish recording that label.
 If the wait expires, the row still reads the records and reports that the proxy had not finished recording.
 The control rows repeat the answering rows' reads after the rig removes the `answers` block.
-A13 runs the [documented answering rollback command](../../docs/kubernetes.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent) for each base probe's project so the listener does not use an earlier daemon's `answering: true`.
+A13 runs the [documented answering rollback command](../../docs/rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent) for each base probe's project so the listener does not use an earlier daemon's `answering: true`.
 It keeps the command output under `a13/base/<store>/project-answering.log`.
 After both base probes, the rig restores the unmodified NATS snapshot and probes both stores on the branch before any control runs.
 It logs each probe's age since the architect last registered and fails A13 if the ages are missing or differ by more than 10 minutes for either store.
