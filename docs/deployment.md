@@ -1596,11 +1596,18 @@ where it carried nothing does the pane user search, of its own directories alone
 of a pane's ever reads a directory of the daemon's and no unreadable directory fails a launch.
 For a claim that records a session id and no file, the daemon looks for `<timestamp>_<id>.jsonl`
 in its own panes' sessions directories and carries what it finds there, before the same search.
-It carries one kind of file and no other: a regular file, owned by the daemon's user and reached
-through no symlink at any step of its path, standing one folder below a sessions directory this
-daemon's own panes kept their sessions in — `$HOME/.omp/agent/sessions` of the daemon's account,
-or the directory its panes used before this release, under `<state_dir>/home/.local/share` —
-and named for the session id the claim recorded (`<timestamp>_<session id>.jsonl`).
+It carries one kind of file and no other: a regular file with one link, owned by the daemon's
+user and reached through no symlink at any step of its path, standing one folder below a
+sessions directory this daemon's own panes kept their sessions in — `$HOME/.omp/agent/sessions`
+of the daemon's account, or the directory its panes used before this release, under
+`<state_dir>/home/.local/share` — and named for the session id the claim recorded
+(`<timestamp>_<session id>.jsonl`).
+Both directories are read from the daemon's own environment, never from `pane_env`, and one that
+stands under the pane user's `HOME` or under the `XDG_DATA_HOME` the pane is given is not one of
+them: the pane user writes there, and its own search reads it instead.
+A file with a second link is refused: on a host whose `fs.protected_hardlinks` is 0 a user can
+link a file it cannot read, such as the daemon's `legion.yaml`, into a directory it writes, and
+the daemon would carry that file under a session's name.
 The daemon opens nothing else a claim records, whatever the path: the recorded path is the one
 the claim's agent registered, and under a pane user that agent is the pane user, so a claim
 recorded before the key was set can name any file the daemon reads.

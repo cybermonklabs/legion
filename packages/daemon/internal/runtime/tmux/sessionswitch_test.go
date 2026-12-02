@@ -104,11 +104,21 @@ type paneUserRuntime struct {
 
 func newPaneUserRuntime(t *testing.T, host *paneUserSessions, log *slog.Logger) *paneUserRuntime {
 	t.Helper()
+	return newPaneUserRuntimeWith(t, host, log, nil)
+}
+
+// newPaneUserRuntimeWith is newPaneUserRuntime over the options change makes, when not nil, which
+// it is given the pane user's account to make.
+func newPaneUserRuntimeWith(t *testing.T, host *paneUserSessions, log *slog.Logger, change func(o *Options, account paneuser.Account)) *paneUserRuntime {
+	t.Helper()
 	account := thisAccount(t)
 	account.Home = t.TempDir()
 	f := newFakeServerRuntimeWith(t, staticCredential, log, func(o *Options) {
 		o.Environ = append(slices.Clone(o.Environ), "HOME="+filepath.Join(o.StateDir, "daemon-home"))
 		o.PaneUser = paneUserOf(t, account, host, "")
+		if change != nil {
+			change(o, account)
+		}
 	})
 	return &paneUserRuntime{fakeServerRuntime: f, account: account, host: host}
 }
@@ -158,6 +168,25 @@ func (p *paneUserRuntime) searchesItsOwnDirectories(t *testing.T) {
 				t.Fatalf("%s reads at mode 000, so this row would prove nothing (is the test running as root?)", daemons)
 			}
 		}
+		return FindSession(wanted)
+	}
+}
+
+// shutToTheDaemon has dir, a sessions directory of the pane user's own, read by that user's
+// search alone: it stands at mode 000, which is what a directory the pane user made 0700 is to
+// the daemon on a host with two users, except while the row's pane user searches (FindSession).
+func (p *paneUserRuntime) shutToTheDaemon(t *testing.T, dir string) {
+	t.Helper()
+	unreadable(t, dir)
+	p.host.find = func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Error(err)
+			}
+		}()
 		return FindSession(wanted)
 	}
 }
@@ -306,6 +335,14 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 // file at no point, sends no carry, and answers as it does for a session found nowhere, which
 // starts a fresh agent: the pane user's search of its own directories, which follows the carry
 // that carried nothing, finds none of this daemon's files.
+//
+// The directories this daemon's own panes kept their sessions in are made from the daemon's own
+// environment, never from the operator's pane variables, and none of them is a directory the
+// pane keeps its own data in. A sessions directory of the pane user's own is that user's to
+// search: the daemon carries nothing from it, and a pane that made it unreadable to the daemon
+// fails no launch of a claim that records only an id. A file with a second link is no session
+// of this daemon's own panes, whatever directory holds it. And a session those panes kept under
+// this daemon's own user's sessions directory is carried whatever the pane variables name.
 func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 	const warning = "tmux runtime: the session stands where the pane user cannot read it; carried into the pane's own sessions directory and resumed there"
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
@@ -320,13 +357,13 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 			return paneuser.ActLine{Kind: paneuser.LineDone, Path: path}
 		}
 	}
-	// carriedAndResumed fails the row unless the launch carried the session at mine into the
-	// folder of the pane user's own sessions directory it stood in, resumed the copy, and
-	// warned once, naming both paths. The carry is the launch's one op: the daemon carries
-	// before the pane user searches, and a session carried needs no search.
-	carriedAndResumed := func(t *testing.T, p *paneUserRuntime, logs *strings.Builder, mine string) {
+	// carriedInto fails the row unless the launch carried the session at mine into the folder
+	// of sessions, the pane's own sessions directory, it stood in, resumed the copy, and warned
+	// once, naming both paths. The carry is the launch's one op: the daemon carries before the
+	// pane user searches, and a session carried needs no search.
+	carriedInto := func(t *testing.T, p *paneUserRuntime, logs *strings.Builder, mine, sessions string) {
 		t.Helper()
-		copied := filepath.Join(p.paneSessions(), filepath.Base(filepath.Dir(mine)), filepath.Base(mine))
+		copied := filepath.Join(sessions, filepath.Base(filepath.Dir(mine)), filepath.Base(mine))
 		if !slices.Equal(p.host.ops, []string{paneuser.OpCarrySession}) {
 			t.Fatalf("the launch sent the ops %q, want the carry alone", p.host.ops)
 		}
@@ -337,6 +374,12 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 		if len(lines) != 1 || !strings.Contains(lines[0], mine) || !strings.Contains(lines[0], copied) {
 			t.Errorf("the launch warned %q, want one line naming %s and %s; log: %s", lines, mine, copied, logs.String())
 		}
+	}
+	// carriedAndResumed is carriedInto the sessions directory under the pane user's home, which
+	// is the pane's own where no pane variable moves it.
+	carriedAndResumed := func(t *testing.T, p *paneUserRuntime, logs *strings.Builder, mine string) {
+		t.Helper()
+		carriedInto(t, p, logs, mine, p.paneSessions())
 	}
 	// refusedWithNoCarry fails the row unless the launch left the recorded file alone: no carry
 	// sent, no pane opened, and the session answered as one found nowhere, which starts a fresh
@@ -470,6 +513,9 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 		{what: "a symlink where the folder above the session file stands", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
 			return symlinkedFolder(t, p, name), resumeSessionID
 		}},
+		{what: "a second link to a file of the daemon's own, named for the session", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			return linkedKey(t, p, name), resumeSessionID
+		}},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			host := &paneUserSessions{carry: writesTheCopy(t)}
@@ -489,6 +535,15 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 		p := newPaneUserRuntime(t, host, nil)
 		p.searchesItsOwnDirectories(t)
 		symlinkedFolder(t, p, name)
+
+		refusedWithNoCarry(t, p, p.resume(t, "", resumeSessionID))
+	})
+
+	t.Run("a second link to a file of the daemon's own that the search by the id finds", func(t *testing.T) {
+		host := &paneUserSessions{carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, nil)
+		p.searchesItsOwnDirectories(t)
+		linkedKey(t, p, name)
 
 		refusedWithNoCarry(t, p, p.resume(t, "", resumeSessionID))
 	})
@@ -525,6 +580,148 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 
 		refusedWithNoCarry(t, p, p.resumeRecorded(t, recorded, resumeSessionID))
 	})
+
+	// paneDataWay is one way the directories this daemon reads as its own panes' could name a
+	// directory of the pane user's own: options, over the runtime's options, and built, on the
+	// runtime once built, put the pane's own Oh My Pi sessions directory (sessions) where a
+	// daemon that read its pane variables, or kept a directory the pane writes, would read it
+	// as one of its own. data is a data directory of the pane user's own.
+	type paneDataWay struct {
+		what     string
+		options  func(o *Options, account paneuser.Account, data string)
+		built    func(p *paneUserRuntime)
+		sessions func(p *paneUserRuntime, data string) string
+	}
+	xdgInPaneEnv := paneDataWay{
+		what: "pane_env names XDG_DATA_HOME, the pane user's own data directory",
+		options: func(o *Options, _ paneuser.Account, data string) {
+			o.PaneEnv = map[string]string{"XDG_DATA_HOME": data}
+		},
+		sessions: func(_ *paneUserRuntime, data string) string { return filepath.Join(data, "omp", "sessions") },
+	}
+	homeInPaneEnv := paneDataWay{
+		// The boot refuses HOME as a pane variable under a pane user (theRuntimeSets), so the row
+		// sets it on the built runtime: the daemon's own directories read no pane variable at
+		// all, whichever the boot lets through.
+		what:     "pane_env names HOME, the pane user's home",
+		built:    func(p *paneUserRuntime) { p.operatorEnv = map[string]string{"HOME": p.account.Home} },
+		sessions: func(p *paneUserRuntime, _ string) string { return p.paneSessions() },
+	}
+	ways := []paneDataWay{xdgInPaneEnv, homeInPaneEnv, {
+		what: "the daemon's own HOME is the pane user's home",
+		options: func(o *Options, account paneuser.Account, _ string) {
+			o.Environ = append(slices.DeleteFunc(slices.Clone(o.Environ), func(entry string) bool { return strings.HasPrefix(entry, "HOME=") }), "HOME="+account.Home)
+		},
+		sessions: func(p *paneUserRuntime, _ string) string { return p.paneSessions() },
+	}, {
+		what: "the daemon's own XDG_DATA_HOME is the one pane_env gives the pane",
+		options: func(o *Options, _ paneuser.Account, data string) {
+			o.Environ = append(o.Environ, "XDG_DATA_HOME="+data)
+			o.PaneEnv = map[string]string{"XDG_DATA_HOME": data}
+		},
+		sessions: func(_ *paneUserRuntime, data string) string { return filepath.Join(data, "omp", "sessions") },
+	}}
+	// paneDataRuntime is a pane-user runtime configured the way way says, over data.
+	paneDataRuntime := func(t *testing.T, way paneDataWay, host *paneUserSessions, log *slog.Logger, data string) *paneUserRuntime {
+		t.Helper()
+		p := newPaneUserRuntimeWith(t, host, log, func(o *Options, account paneuser.Account) {
+			if way.options != nil {
+				way.options(o, account, data)
+			}
+		})
+		if way.built != nil {
+			way.built(p)
+		}
+		return p
+	}
+
+	t.Run("a sessions directory of the pane user's own", func(t *testing.T) {
+		for _, way := range ways {
+			for _, tc := range []struct {
+				what string
+				// held is whether the pane's sessions directory holds the session, and shut
+				// whether the pane made it unreadable to the daemon.
+				held, shut bool
+			}{
+				{what: "holding the session", held: true},
+				{what: "holding the session, unreadable to the daemon", held: true, shut: true},
+				{what: "holding no file of the session, unreadable to the daemon", shut: true},
+			} {
+				t.Run(way.what+", "+tc.what, func(t *testing.T) {
+					host := &paneUserSessions{carry: writesTheCopy(t)}
+					data := t.TempDir()
+					p := paneDataRuntime(t, way, host, nil, data)
+					sessions := way.sessions(p, data)
+					theirs := filepath.Join(sessions, resumeFolder, name)
+					if tc.held {
+						writeSession(t, theirs, written)
+					} else if err := os.MkdirAll(sessions, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if tc.shut {
+						p.shutToTheDaemon(t, sessions)
+					}
+
+					err := p.resume(t, "", resumeSessionID)
+
+					if !slices.Equal(host.ops, []string{paneuser.OpFindSession}) {
+						t.Errorf("the launch sent the ops %q and carried %+v, want the pane user's search alone: %s is that user's own", host.ops, host.carries, sessions)
+					}
+					if !tc.held {
+						if !errors.Is(err, runtime.ErrSessionFileMissing) {
+							t.Errorf("Resume of session %s, which no directory holds = %v, want runtime.ErrSessionFileMissing", resumeSessionID, err)
+						}
+						if opened(p.argvs) {
+							t.Error("a resume of a session found nowhere opened a pane")
+						}
+						return
+					}
+					if err != nil {
+						t.Fatalf("Resume of session %s, which the pane's own %s holds = %v; want it resumed from %s", resumeSessionID, sessions, err, theirs)
+					}
+					if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+theirs) {
+						t.Errorf("the pane's command = %q, want it to resume %s", command, theirs)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("this daemon's own user's sessions directory, whatever pane_env names", func(t *testing.T) {
+		for _, way := range []paneDataWay{xdgInPaneEnv, homeInPaneEnv} {
+			for _, by := range []string{"file", "id"} {
+				t.Run(way.what+", recorded by its "+by, func(t *testing.T) {
+					var logs strings.Builder
+					host := &paneUserSessions{carry: writesTheCopy(t)}
+					data := t.TempDir()
+					p := paneDataRuntime(t, way, host, warningLog(&logs), data)
+					// The older data root holds a profile, as it does where this daemon's panes
+					// kept their sessions there before this release, and so does the pane's data
+					// home: each sessions directory is its own, and none stands in for another.
+					for _, root := range []string{filepath.Join(p.stateDir, "home", ".local", "share", "omp"), filepath.Join(data, "omp")} {
+						if err := os.MkdirAll(root, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					p.searchesItsOwnDirectories(t)
+					mine := filepath.Join(p.daemonSessions(), resumeFolder, name)
+					writeSession(t, mine, written)
+
+					var err error
+					if by == "file" {
+						err = p.resumeRecorded(t, mine, resumeSessionID)
+					} else {
+						err = p.resume(t, "", resumeSessionID)
+					}
+
+					if err != nil {
+						t.Fatalf("Resume of the session %s, which this daemon's own panes kept = %v; want it carried and resumed", mine, err)
+					}
+					carriedInto(t, p, &logs, mine, way.sessions(p, data))
+				})
+			}
+		}
+	})
 }
 
 // symlinkedFolder writes the session file name in a directory of its own and puts a symlink to
@@ -543,4 +740,23 @@ func symlinkedFolder(t *testing.T, p *paneUserRuntime, name string) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(p.daemonSessions(), resumeFolder, name)
+}
+
+// linkedKey writes a file of the daemon's own, its legion.yaml under its home, gives it a second
+// name in this daemon's own sessions directory, where the file of the claim's session would
+// stand, and answers that name. Every check of a carry but its count of links passes that name:
+// it is a regular file the daemon owns, reached through no symlink, one folder below a directory
+// of the daemon's own panes and named for the session.
+func linkedKey(t *testing.T, p *paneUserRuntime, name string) string {
+	t.Helper()
+	key := filepath.Join(p.stateDir, "daemon-home", ".config", "legion", "legion.yaml")
+	writeSession(t, key, time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC))
+	linked := filepath.Join(p.daemonSessions(), resumeFolder, name)
+	if err := os.MkdirAll(filepath.Dir(linked), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(key, linked); err != nil {
+		t.Fatal(err)
+	}
+	return linked
 }

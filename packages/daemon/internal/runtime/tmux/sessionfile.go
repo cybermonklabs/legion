@@ -36,10 +36,10 @@ const (
 // sessionFileOf is the file a resume continues the claim's recorded session from, and the
 // sessions directories it searched for it: the recorded path itself when it is there, and otherwise
 // the same session found by its file name in a working directory's folder, first of the recorded
-// path's own sessions directory, then of each the launch searches (launchSessions: the pane's own,
-// where the pane's harness keeps its sessions, and the one this daemon's panes used before this
-// release, legacySessionsDir), resolved only when the recorded path is not there; nil is none. A
-// directory of the launch that is the recorded path's own is searched once. Oh My Pi keeps a
+// path's own sessions directory, then of each of launch, the directories the launch searches
+// (resumeDirs.searched: the pane's own, where the pane's harness keeps its sessions, and the one
+// this daemon's panes used before this release, legacySessionsDir); nil is none. A directory of
+// launch that is the recorded path's own is searched once. Oh My Pi keeps a
 // session as `<sessions>/<folder named for the working directory>/<timestamp>_<session id>.jsonl`
 // (Claude Code as `<projects>/<folder>/<session id>.jsonl`), so a session carried onto this host
 // from where it was recorded — a pod, whose path names the image's home and profile — sits in a
@@ -53,19 +53,17 @@ const (
 // why, in the order met (newestOneFolderDown): the search runs as the user Oh My Pi runs as, so
 // what that user cannot read holds no session Oh My Pi could resume, and is skipped as holding
 // none. err is a failure to look, never the session's absence: a recorded path that cannot be
-// checked for any other reason, a sessions directory of the launch that cannot be resolved, or a
-// searched sessions directory itself that cannot be read; skipped then holds what the directories
-// searched before it skipped.
+// checked for any other reason, or a searched sessions directory itself that cannot be read;
+// skipped then holds what the directories searched before it skipped.
 //
-// With dirsOnly the launch's directories are the whole search
-// (paneuser.FindSessionRequest.DirsOnly): neither the recorded path nor its own sessions
-// directory is read. The daemon sets it for a recorded path standing under none of the
-// directories the pane keeps its own data in, which it recorded before the deployment named a
-// pane user: that path's own sessions directory is then one of this daemon's, which the pane
-// user may not read, and the daemon has already judged the file itself — carried where its rule
-// allows it and refused where it does not (theDaemonsOwnPaneSession), which no search of this
-// user's then resumes by another road (D16).
-func sessionFileOf(recorded string, dirsOnly bool, launchSessions func() ([]paneuser.SearchedDir, error)) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
+// With dirsOnly launch is the whole search (paneuser.FindSessionRequest.DirsOnly): neither the
+// recorded path nor its own sessions directory is read. The daemon sets it for a recorded path
+// standing under none of the directories the pane keeps its own data in, which it recorded
+// before the deployment named a pane user: that path's own sessions directory is then one of
+// this daemon's, which the pane user may not read, and the daemon has already judged the file
+// itself — carried where its rule allows it and refused where it does not
+// (theDaemonsOwnPaneSession), which no search of this user's then resumes by another road.
+func sessionFileOf(recorded string, dirsOnly bool, launch []paneuser.SearchedDir) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
 	own := ""
 	if !dirsOnly {
 		switch _, err := os.Stat(recorded); {
@@ -83,15 +81,9 @@ func sessionFileOf(recorded string, dirsOnly bool, launchSessions func() ([]pane
 		own = filepath.Dir(filepath.Dir(recorded))
 		searched = []paneuser.SearchedDir{{Dir: own}}
 	}
-	if launchSessions != nil {
-		launch, err := launchSessions()
-		if err != nil {
-			return "", nil, nil, err
-		}
-		for _, sessions := range launch {
-			if sessions.Dir != "" && sessions.Dir != own {
-				searched = append(searched, sessions)
-			}
+	for _, sessions := range launch {
+		if sessions.Dir != "" && sessions.Dir != own {
+			searched = append(searched, sessions)
 		}
 	}
 	name := filepath.Base(recorded)
@@ -108,11 +100,12 @@ func sessionFileOf(recorded string, dirsOnly bool, launchSessions func() ([]pane
 
 // legacySessionsDir is where this daemon's panes kept their Oh My Pi sessions before the release
 // that stopped moving a pane's XDG base directories under the daemon's own home: ompdirs.SessionsDir
-// over env, the pane environment of this launch, with XDG_DATA_HOME back at
-// `<state_dir>/home/.local/share`, where the runtime used to set it. It is the pane's own sessions
-// directory wherever that older data root holds no profile — nothing moved for such a deployment —
-// and a launch searches it after the pane's own (launch). Delete it, and the search that reads it,
-// once no claim recorded before this release is left.
+// over env — the pane environment of this launch, or under a pane user the daemon's own
+// (sessionsOfTheDaemonsOwnPanes) — with XDG_DATA_HOME back at `<state_dir>/home/.local/share`,
+// where the runtime used to set it. It is the pane's own sessions directory wherever that older
+// data root holds no profile — nothing moved for such a deployment — and a launch searches it
+// after the pane's own (resumeDirsOf). Delete it, and the search that reads it, once no claim
+// recorded before this release is left.
 func legacySessionsDir(env map[string]string, stateDir, workDir string) (string, error) {
 	legacy := maps.Clone(env)
 	legacy["XDG_DATA_HOME"] = filepath.Join(stateDir, "home", ".local", "share")
@@ -279,20 +272,221 @@ func searchedIn(searched []paneuser.SearchedDir) string {
 	return claim.NamedDirs(named)
 }
 
-// findSession is the search a launch makes for the session it resumes: of the path the claim
-// recorded (sessionFileOf, held to the launch's own directories where dirsOnly says that path's
-// own is none of this user's) or, for a claim that recorded no path of it, of its id alone
-// (sessionFileByID), over the sessions directories the launch searches, which launchSessions
-// resolves only where a search needs them. Exactly one of recorded and id names a session.
-func findSession(recorded string, dirsOnly bool, id string, launchSessions func() ([]paneuser.SearchedDir, error)) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
-	if recorded != "" {
-		return sessionFileOf(recorded, dirsOnly, launchSessions)
+// resumeDirs are the sessions directories a resume reads, resolved together before any of them
+// is read (resumeDirsOf) and handed to each step that reads them, so the search, the carry and
+// the warnings of one resume read one list.
+type resumeDirs struct {
+	// searched is where the search for the session looks, in the order it looks (sessionFileOf,
+	// sessionFileByID): pane, then older where that is not "".
+	searched []paneuser.SearchedDir
+	// pane is the pane's own sessions directory (Launcher.SessionsDir over the environment the
+	// pane is given), where its harness keeps its sessions and a carried session lands.
+	pane string
+	// older is the directory this daemon's panes used before this release (legacySessionsDir)
+	// where the search reads it: "" where it is the pane's own, for a harness other than Oh My
+	// Pi, whose sessions stand under the state directory, which did not move, and under a pane
+	// user, whose search reads no directory of this daemon's.
+	older string
+	// daemons is where this daemon's own panes kept their Oh My Pi sessions while they ran as
+	// its own user (sessionsOfTheDaemonsOwnPanes), which the daemon reads itself, before the
+	// search: empty without a pane user, where the one user there is searches every directory
+	// itself, and for a harness other than Oh My Pi.
+	daemons []paneuser.SearchedDir
+}
+
+// resumeDirsOf resolves the sessions directories a resume of spec reads (resumeDirs), for its
+// pane working in workDir and running launcher's harness. Every one of them is resolved before
+// anything is read, whether or not the resume then reads it, so no step of the resume depends on
+// another having resolved them first. A directory it cannot resolve is the resume's error, which
+// wraps no runtime.ErrSessionFileMissing: what that directory holds is not known, so the claim
+// keeps its session and the launch is tried again.
+func (r *Runtime) resumeDirsOf(spec runtime.SpawnSpec, launcher Launcher, workDir string) (resumeDirs, error) {
+	backend := runtime.Of(spec.Backend)
+	harness := runtime.Backends[backend].Name
+	env := r.paneEnvironment()
+	pane, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, workDir)
+	if err != nil {
+		return resumeDirs{}, fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
 	}
-	if searched, err = launchSessions(); err != nil {
-		return "", nil, nil, err
+	dirs := resumeDirs{searched: []paneuser.SearchedDir{{Dir: pane, What: thePanesOwnSessions}}, pane: pane}
+	if backend != runtime.BackendOmp {
+		return dirs, nil
 	}
-	found, skipped, err = sessionFileByID(searched, id)
-	return found, searched, skipped, err
+	if r.pane != nil {
+		daemons, err := r.sessionsOfTheDaemonsOwnPanes(spec.Claim, workDir)
+		if err != nil {
+			return resumeDirs{}, err
+		}
+		dirs.daemons = daemons
+		return dirs, nil
+	}
+	older, err := legacySessionsDir(env, r.stateDir, workDir)
+	if err != nil {
+		return resumeDirs{}, fmt.Errorf("the %s sessions directory this daemon's panes used before this release: %w", harness, err)
+	}
+	if older != pane {
+		dirs.older = older
+		dirs.searched = append(dirs.searched, paneuser.SearchedDir{Dir: older, What: theOlderSessions})
+	}
+	return dirs, nil
+}
+
+// resumedSession is the file a resume of spec continues, its pane working in workDir and running
+// launcher's harness (launch): the sessions directories the resume reads are resolved first
+// (resumeDirsOf), then the session is found by the file the claim recorded
+// (resumeByRecordedFile) or, for a claim that recorded no file of it, by its id alone
+// (resumeByID). A session found in no folder searched wraps runtime.ErrSessionFileMissing,
+// naming what was searched for and where: the caller starts a fresh agent in its place, charged
+// nothing and reported (supervise's start). A search that fails — a sessions directory that
+// cannot be resolved, a recorded path that cannot be checked, or a searched sessions directory
+// itself that cannot be read — wraps none: what it could not read may hold the session, so the
+// caller keeps the session, charges the launch failure and tries again. A folder of a sessions
+// directory that cannot be read, or a matching file in one that cannot be checked, is no
+// failure: the search runs as the user Oh My Pi runs as, so what that user cannot read holds no
+// session Oh My Pi could resume, and the search skips it as holding none (newestOneFolderDown)
+// and names it in one warning (warnSkipped).
+//
+// Under a pane user every search runs as that user, in a helper of its own (searchForSession),
+// and reads only the directories the pane keeps its own data in. This daemon's own panes'
+// sessions directories (sessionsOfTheDaemonsOwnPanes) are none of that user's, so the daemon
+// reads them itself, before that search, and carries a session its own panes left there into
+// the pane's own sessions directory (carrySession); only where it carried nothing does the pane
+// user search.
+func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, launcher Launcher, workDir string) (string, error) {
+	dirs, err := r.resumeDirsOf(spec, launcher, workDir)
+	if err != nil {
+		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	if spec.ResumeSessionFile != "" {
+		return r.resumeByRecordedFile(ctx, spec, dirs)
+	}
+	return r.resumeByID(ctx, spec, dirs)
+}
+
+// resumeByRecordedFile is the file a resume of the session file spec records
+// (ResumeSessionFile) continues: that file where it is, or the same session found by its name in
+// another folder of the recorded path's own sessions directory or of one of dirs
+// (sessionFileOf), which the pane resumes where it is and the launch warns of, naming the
+// directory where that is the older one (warnOlder). A recorded file standing under none of the
+// directories the pane keeps its own data in was recorded before the deployment named a pane
+// user — a registration under one names only the pane's own data (recordedBeforeThePaneUser,
+// supervise's checkSessionNames) — so its own sessions directory is one of this daemon's: the
+// daemon carries it over itself, before any search (carrySession), and the pane user's search
+// that follows a carry that carried nothing is held to the pane's own directories (DirsOnly),
+// where a copy an earlier launch carried stands. The daemon searches none of its own directories
+// by the claim's id for it: a file it does not carry is a session found nowhere, and the claim
+// starts a fresh agent.
+func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs) (string, error) {
+	backend := runtime.Of(spec.Backend)
+	harness := runtime.Backends[backend].Name
+	recorded := spec.ResumeSessionFile
+	older := r.recordedBeforeThePaneUser(spec.Claim, backend, recorded)
+	found := ""
+	if older {
+		carried, err := r.carrySession(ctx, spec, recorded, spec.ResumeSessionID, dirs)
+		if err != nil {
+			return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		found = carried
+	}
+	if found == "" {
+		var (
+			searched []paneuser.SearchedDir
+			skipped  []string
+			err      error
+		)
+		found, searched, skipped, err = r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: recorded, Dirs: dirs.searched, DirsOnly: older})
+		r.warnSkipped(spec, skipped)
+		switch {
+		case err != nil:
+			return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		case found == "":
+			return "", fmt.Errorf("resume %s: %w: no %s session at %s, and no other folder %s holds that session",
+				spec.Claim, runtime.ErrSessionFileMissing, harness, recorded, searchedIn(searched))
+		case found != recorded && !r.warnOlder(spec, dirs, found):
+			r.log.Warn("tmux runtime: the recorded session is in another folder; resuming it there",
+				"claim", spec.Claim, "backend", backend, "recorded", recorded, "session", found)
+		}
+	}
+	r.log.Info("tmux runtime: resuming a recorded "+harness+" session", "claim", spec.Claim, "backend", backend, "session", found)
+	return found, nil
+}
+
+// resumeByID is the file a resume of the session spec names by its id alone (ResumeSession)
+// continues: the newest file of that id one folder below one of dirs (sessionFileByID), which
+// the pane resumes where it is and the launch warns of where that is the older directory
+// (warnOlder). A claim that records an id and no file recorded it before the deployment named a
+// pane user, which refuses a registration naming no file: so under a pane user the daemon first
+// looks for the file of that id, as itself, in its own panes' sessions directories, and carries
+// what it finds there (carrySession), so a deployment that names a pane user in the same upgrade
+// still resumes such a claim; only where it carried nothing does the pane user search its own.
+// Without a pane user there are no such directories: the one user there is searches every
+// directory itself.
+func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs) (string, error) {
+	backend := runtime.Of(spec.Backend)
+	harness := runtime.Backends[backend].Name
+	id := spec.ResumeSession
+	left, skipped, err := sessionFileByID(dirs.daemons, id)
+	found := ""
+	if err == nil && left != "" {
+		found, err = r.carrySession(ctx, spec, left, id, dirs)
+	}
+	var searched []paneuser.SearchedDir
+	if err == nil && found == "" {
+		var passed []string
+		found, searched, passed, err = r.searchForSession(ctx, paneuser.FindSessionRequest{ID: id, Dirs: dirs.searched})
+		skipped = append(skipped, passed...)
+	}
+	r.warnSkipped(spec, skipped)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	case found == "":
+		return "", fmt.Errorf("resume %s: %w: no folder %s holds a file of the %s session %s",
+			spec.Claim, runtime.ErrSessionFileMissing, searchedIn(searched), harness, id)
+	}
+	r.warnOlder(spec, dirs, found)
+	r.log.Info("tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the file found by its id",
+		"claim", spec.Claim, "backend", backend, "session", id, "sessionFile", found)
+	return found, nil
+}
+
+// warnSkipped warns once, naming spec's claim, of every folder and file the search for its
+// session skipped as unreadable, each with why (newestOneFolderDown), and says nothing where it
+// skipped none.
+func (r *Runtime) warnSkipped(spec runtime.SpawnSpec, skipped []string) {
+	if len(skipped) != 0 {
+		r.log.Warn("tmux runtime: the session search skipped what it could not read",
+			"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "skipped", skipped)
+	}
+}
+
+// warnOlder warns of found, the file a resume of spec found, where it sits in dirs.older, the
+// directory this daemon's panes used before this release, and says whether it did: every file a
+// search answers is one folder below the directory it was found in (newestOneFolderDown). The
+// pane resumes the session where it is, so the warning is how an operator learns which claims
+// still hold a session there, and which directory to empty before legacySessionsDir goes. A
+// carried copy stands in the pane's own directory, so it is never warned of here.
+func (r *Runtime) warnOlder(spec runtime.SpawnSpec, dirs resumeDirs, found string) bool {
+	if dirs.older == "" || filepath.Dir(filepath.Dir(found)) != dirs.older {
+		return false
+	}
+	r.log.Warn("tmux runtime: the session is in the sessions directory this daemon's panes used before this release; resuming it there",
+		"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "directory", dirs.older, "session", found)
+	return true
+}
+
+// findSession is the search a launch makes for the session wanted names, over the sessions
+// directories it names (Dirs): of the path the claim recorded (sessionFileOf, held to those
+// directories where DirsOnly says that path's own is none of this user's) or, for a claim that
+// recorded no path of it, of its id alone (sessionFileByID). Exactly one of Recorded and ID
+// names a session.
+func findSession(wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
+	if wanted.Recorded != "" {
+		return sessionFileOf(wanted.Recorded, wanted.DirsOnly, wanted.Dirs)
+	}
+	found, skipped, err = sessionFileByID(wanted.Dirs, wanted.ID)
+	return found, wanted.Dirs, skipped, err
 }
 
 // FindSession is the find-session op: the search of the request's directories for the session a
@@ -303,9 +497,7 @@ func findSession(recorded string, dirsOnly bool, id string, launchSessions func(
 // directories the answer names are the request's and, for a recorded path the request did not
 // hold to them (FindSessionRequest.DirsOnly), that path's own, which the search adds itself.
 func FindSession(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
-	found, searched, skipped, err := findSession(wanted.Recorded, wanted.DirsOnly, wanted.ID, func() ([]paneuser.SearchedDir, error) {
-		return wanted.Dirs, nil
-	})
+	found, searched, skipped, err := findSession(wanted)
 	answer := paneuser.FindSessionAnswer{Found: found, Searched: searched, Skipped: skipped}
 	if err != nil {
 		answer.Error = err.Error()
@@ -355,22 +547,15 @@ func CarrySession(wanted paneuser.CarrySessionRequest, from io.Reader) (string, 
 	return path, nil
 }
 
-// searchForSession is one search of a launch's, made as the user whose harness keeps the
-// sessions: in this process where the deployment names no pane user, and, where it names one, as
-// that user in `legion worker-shim host find-session` (D15 of the plan of
-// dispatch://INFRA-3930), whose answer the launch reads as it reads its own search's. What that
-// user cannot read holds no session its Oh My Pi could resume, which is why the search is that
-// user's to make and not this daemon's.
-//
-// Under a pane user the launch's sessions directories are resolved before the helper runs, since
-// they travel in its request; without one they are resolved only where the search needs them,
-// which is a recorded path that is not there (sessionFileOf).
-func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSessionRequest, launchSessions func() ([]paneuser.SearchedDir, error)) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
+// searchForSession is one search of a launch's for the session wanted names, over the sessions
+// directories it names (Dirs), made as the user whose harness keeps the sessions: in this process
+// where the deployment names no pane user, and, where it names one, as that user in
+// `legion worker-shim host find-session`, whose answer the launch reads as it reads its own
+// search's. What that user cannot read holds no session its Oh My Pi could resume, which is why
+// the search is that user's to make and not this daemon's.
+func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
 	if r.pane == nil {
-		return findSession(wanted.Recorded, wanted.DirsOnly, wanted.ID, launchSessions)
-	}
-	if wanted.Dirs, err = launchSessions(); err != nil {
-		return "", nil, nil, err
+		return findSession(wanted)
 	}
 	var answer paneuser.FindSessionAnswer
 	answered := false
@@ -401,50 +586,50 @@ func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSess
 const carriedPart = 1 << 18
 
 // carrySession carries the session at source — a file of this daemon's own panes, which the
-// pane user cannot read — into the folder of the pane user's own sessions directory it was
-// recorded in, as that user (D16), and answers the copy's path. source is the path the claim
-// recorded, or the file a search by the recorded id found (sessionFileByID), id the session id
-// the claim recorded beside it, and mine the sessions directories this daemon's own panes kept
-// their sessions in (sessionsOfTheDaemonsOwnPanes); sessions is the pane user's own sessions
-// directory, where the copy lands.
+// pane user cannot read — into the folder of the pane's own sessions directory (dirs.pane) it
+// was recorded in, as the pane user, warns once naming both paths, and answers the copy's path.
+// source is the path spec's claim recorded, or the file a search by the recorded id found in
+// dirs.daemons (resumeByID), and id the session id the claim recorded beside it.
 //
-// The launch carries before that user searches, and searches only where it carried nothing
-// (launch): these directories are this daemon's, and a search of them as the pane user is a
+// The launch carries before that user searches, and searches only where it carried nothing: the
+// directories it carries from are this daemon's, and a search of them as the pane user is a
 // failure to look, which would fail every launch of the claim rather than find the session.
 //
-// It is "" and no error where there is nothing to carry: a file that is not one of this
-// daemon's own panes' sessions (theDaemonsOwnPaneSession) is never opened and never handed to
-// the pane user, and the launch reports the session found nowhere, which starts a fresh agent.
-// A carry that was begun and failed is the launch's error: the session is there, so a launch
-// that reported it missing would have its claim forget a session this host still holds.
+// It is "" and no error where there is nothing to carry: a file that is not one of this daemon's
+// own panes' sessions (theDaemonsOwnPaneSession) is never opened and never handed to the pane
+// user. A carry that was begun and failed is the launch's error: the session is there, so a
+// launch that reported it missing would have its claim forget a session this host still holds.
 //
 // The daemon reads the file and the helper writes it: the bytes travel on the helper's own
 // input, which is the one pipe between them, part by part as the helper asks for them.
-func (r *Runtime) carrySession(ctx context.Context, source, id string, mine []paneuser.SearchedDir, sessions string) (string, error) {
-	file, info := theDaemonsOwnPaneSession(source, id, mine)
+func (r *Runtime) carrySession(ctx context.Context, spec runtime.SpawnSpec, source, id string, dirs resumeDirs) (string, error) {
+	file, info := theDaemonsOwnPaneSession(source, id, dirs.daemons)
 	if file == nil {
 		return "", nil
 	}
 	defer func() { _ = file.Close() }()
-	if sessions == "" {
-		return "", errors.New("the pane's own sessions directory is not among the directories the search named, so there is nowhere to carry the session to")
-	}
-	return SendSession(ctx, r.pane.Switch(), paneuser.CarrySessionRequest{
-		Dir:      filepath.Join(sessions, filepath.Base(filepath.Dir(source))),
+	carried, err := SendSession(ctx, r.pane.Switch(), paneuser.CarrySessionRequest{
+		Dir:      filepath.Join(dirs.pane, filepath.Base(filepath.Dir(source))),
 		Name:     filepath.Base(source),
 		Modified: info.ModTime(),
 	}, file)
+	if err != nil {
+		return "", err
+	}
+	r.log.Warn("tmux runtime: the session stands where the pane user cannot read it; carried into the pane's own sessions directory and resumed there",
+		"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "recorded", source, "session", carried)
+	return carried, nil
 }
 
 // theDaemonsOwnPaneSession opens the one file a carry may read, the session of id this daemon's
 // own panes left behind at source, and answers it with what the open descriptor says of it; it
-// is nil for every other path, which is then no session to carry and is never opened (D16, the
-// defect the tester found at af60ed85 on dispatch://INFRA-3930 R4). The session a claim records
-// is the path its agent registered, and under a pane user that agent is the pane user, so a path
-// a carry opens on the claim's word alone is any file of the daemon's that a pane named — its
-// legion.yaml, its ~/.pgpass, its NATS seed — handed to the pane user. Each of the following
-// holds of the file this daemon opens, checked before the open or read off the descriptor the
-// open answered, so no name a pane can swap stands between a check and the read:
+// is nil for every other path, which is then no session to carry and is never opened. The
+// session a claim records is the path its agent registered, and under a pane user that agent is
+// the pane user, so a path a carry opens on the claim's word alone is any file of the daemon's
+// that a pane named — its legion.yaml, its ~/.pgpass, its NATS seed — handed to the pane user.
+// Each of the following holds of the file this daemon opens, checked before the open or read off
+// the descriptor the open answered, so no name a pane can swap stands between a check and the
+// read:
 //
 //   - the claim recorded a session id (spec.ResumeSessionID, else the id a resume by the id
 //     alone names) and source is a file of that session, named as Oh My Pi names one,
@@ -453,7 +638,11 @@ func (r *Runtime) carrySession(ctx context.Context, source, id string, mine []pa
 //     this daemon's own panes while they ran as the daemon's user (sessionsOfTheDaemonsOwnPanes),
 //     which the pane user cannot write;
 //   - no element of the path is a symlink (paneuser.OpenRegularNoFollow), and the file the open
-//     answered is a regular file owned by this daemon's own user.
+//     answered is a regular file owned by this daemon's own user;
+//   - that file has one link, so source is its one name: a second name of a file of the
+//     daemon's, which a host with fs.protected_hardlinks=0 lets any user make in a directory it
+//     writes, is a regular file the daemon owns as well, and only its count of links tells it
+//     from a session.
 //
 // A file of a claim that recorded a session the pane user's own harness kept is none of this
 // and needs no carry: it already stands in that user's own sessions directory, where that
@@ -476,7 +665,7 @@ func theDaemonsOwnPaneSession(source, id string, mine []paneuser.SearchedDir) (*
 		_ = file.Close()
 		return nil, nil
 	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Getuid()) {
+	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Getuid()) || stat.Nlink != 1 {
 		_ = file.Close()
 		return nil, nil
 	}
@@ -532,33 +721,29 @@ func SendSession(ctx context.Context, host paneuser.Switch, wanted paneuser.Carr
 }
 
 // sessionsOfTheDaemonsOwnPanes is where this daemon's own panes kept their Oh My Pi sessions
-// while the deployment named no pane user: the sessions directory its panes used before this
-// release (legacySessionsDir) and its own user's Oh My Pi sessions directory, which is where a
-// pane of this release kept its sessions while it ran as the daemon's user (D16).
+// while the deployment named no pane user, for token's launch in workDir: the sessions directory
+// its panes used before this release (legacySessionsDir) and its own user's Oh My Pi sessions
+// directory, which is where a pane of this release kept its sessions while it ran as the
+// daemon's user. A launch under a pane user reads them itself, before that user searches
+// anything (resumeDirsOf): it searches them for the file of a session a claim records only the
+// id of (resumeByID), and it carries a file from them and from nowhere else
+// (theDaemonsOwnPaneSession). Neither is among the directories the pane user's own search is
+// given: that user may not read them.
 //
-// A launch under a pane user reads them before the pane user searches anything, and reads one
-// list for the two that read it, so that the two can never disagree: it searches them, as
-// itself, for the file of a session a claim records only the id of (sessionFileByID, launch) —
-// so a deployment that names a pane user in the same upgrade still resumes such a claim — and
-// it carries a file from these directories and from nowhere else
-// (theDaemonsOwnPaneSession). The pane user writes neither of them, which is what makes a file
-// standing in one a session of this daemon's own panes and not a path a pane named; it may not
-// read them either, which is why the daemon reads them itself and why neither is among the
-// directories the pane user's own search is given (launchSessions).
-//
-// It is empty without a pane user, where the launch's own search reads these directories as the
-// one user there is, and for a harness other than Oh My Pi, whose sessions stand under
-// the state directory and move with neither user's home: a launch of either carries nothing and
-// searches nothing here.
-func (r *Runtime) sessionsOfTheDaemonsOwnPanes(backend runtime.Backend, workDir string) ([]paneuser.SearchedDir, error) {
-	if r.pane == nil || backend != runtime.BackendOmp {
-		return nil, nil
-	}
-	// The environment a pane of this deployment was given while it ran as this daemon's own
-	// user, which PaneEnvironment makes a map of its own: its HOME and XDG base directories are
-	// this daemon's, where such a pane's Oh My Pi kept its sessions.
+// What makes a file standing in one a session of this daemon's own panes, and not a path a pane
+// named, is that the pane user writes neither, so both are made from the daemon's own
+// environment alone (Options.Environ), never from the operator's pane variables
+// (Options.PaneEnv), which are the pane user's — an XDG_DATA_HOME set there names that user's
+// own data — and either that stands under a directory the pane keeps its own data in
+// (PaneDataDirs, runtime.UnderPaneData) is dropped, whatever environment named it. A directory of
+// the pane user's own is one a pane may put any name in, a hard link to a file of the daemon's
+// among them, and may make unreadable to the daemon, which would fail every launch whose search
+// read it; the pane user's own search reads it instead.
+func (r *Runtime) sessionsOfTheDaemonsOwnPanes(token claim.Token, workDir string) ([]paneuser.SearchedDir, error) {
+	// The daemon's own environment less the names Legion owns, in a map of its own: its HOME
+	// and XDG base directories are the ones a pane of this deployment had while it ran as this
+	// daemon's own user.
 	daemons := PaneEnvironment(r.ownEnviron, r.stateDir)
-	maps.Copy(daemons, r.operatorEnv)
 	older, err := legacySessionsDir(daemons, r.stateDir, workDir)
 	if err != nil {
 		return nil, fmt.Errorf("the Oh My Pi sessions directory this daemon's panes used before this release: %w", err)
@@ -567,8 +752,12 @@ func (r *Runtime) sessionsOfTheDaemonsOwnPanes(backend runtime.Backend, workDir 
 	if err != nil {
 		return nil, fmt.Errorf("this daemon's own user's Oh My Pi sessions directory: %w", err)
 	}
-	mine := []paneuser.SearchedDir{{Dir: older, What: theOlderSessions}}
-	if own != older {
+	panes := r.PaneDataDirs(token, runtime.BackendOmp)
+	var mine []paneuser.SearchedDir
+	if !runtime.UnderPaneData(older, panes) {
+		mine = append(mine, paneuser.SearchedDir{Dir: older, What: theOlderSessions})
+	}
+	if own != older && !runtime.UnderPaneData(own, panes) {
 		mine = append(mine, paneuser.SearchedDir{Dir: own, What: "this daemon's own user's sessions directory"})
 	}
 	return mine, nil
