@@ -37,7 +37,7 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 	dir := t.TempDir()
 	roleKey := testKey(t)
 	writeRoleKey(t, dir, roleKey)
-	pod := map[string]string{IdentityVar: IdentityKubernetes, KeyDirVar: dir}
+	pod := map[string]string{IdentityVar: "kubernetes", KeyDirVar: dir}
 
 	t.Run("a pod role trades with its own agent-secrets key", func(t *testing.T) {
 		key, err := MachineKey(getenvOf(pod))
@@ -65,7 +65,7 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 			{"a key.pem that holds no PEM block", notPEM,
 				"this role's agent-secrets key in the directory AGENT_SECRETS_KEY_DIR names holds no PEM block"},
 		} {
-			key, err := MachineKey(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, KeyDirVar: row.dir}))
+			key, err := MachineKey(getenvOf(map[string]string{IdentityVar: "kubernetes", KeyDirVar: row.dir}))
 			if err == nil || err.Error() != row.want {
 				t.Fatalf("%s: MachineKey = %v, want exactly %q", row.name, err, row.want)
 			}
@@ -82,8 +82,8 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 
 	// Every other case is as it was: a key of this process's own, never the one in the directory.
 	for name, env := range map[string]map[string]string{
-		"a kubernetes identity with no key directory": {IdentityVar: IdentityKubernetes},
-		"another identity beside a key directory":     {IdentityVar: IdentityMetadata, KeyDirVar: dir},
+		"a kubernetes identity with no key directory": {IdentityVar: "kubernetes"},
+		"another identity beside a key directory":     {IdentityVar: "metadata", KeyDirVar: dir},
 		"no identity beside a key directory":          {KeyDirVar: dir},
 	} {
 		key, err := MachineKey(getenvOf(env))

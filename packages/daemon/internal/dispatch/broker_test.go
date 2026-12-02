@@ -93,7 +93,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte(rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	environment := map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: tokenFile}
+	environment := map[string]string{cipherclient.IdentityVar: "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": tokenFile}
 	getenv := func(name string) string { return environment[name] }
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {

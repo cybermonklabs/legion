@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/identity/providers"
 )
 
@@ -158,18 +157,27 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 	if err := os.WriteFile(external, []byte("external\n"), 0o600); err != nil {
 		t.Fatalf("write the external credential: %v", err)
 	}
+	source, err := MachineIdentity(getenvOf(map[string]string{
+		IdentityVar:                  "pool",
+		identity.MachineTokenFileVar: external,
+		identity.MachineAudienceVar:  "example-client",
+		google.PoolAudienceVar:       "//iam.googleapis.com/example",
+		google.PoolAccountVar:        "example-fleet@example-project.iam.gserviceaccount.com",
+	}))
+	if err != nil {
+		t.Fatalf("build the pool identity: %v", err)
+	}
+	pool := source.(*google.PoolIdentity)
+	pool.SecurityTokenServiceURL = securityTokenService + "/v1/token"
+	pool.IAMCredentialsURL = "http://127.0.0.1:1"
+	pool.HTTP = ownHTTPClient(t)
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": "never", "token_type": "DPoP", "expires_in": 60}
 	})
 	client, err := New(Config{
 		BrokerURL: broker.Address(), Key: testKey(t),
-		Subject: &google.PoolIdentity{
-			Subject: kubernetes.NewProjectedToken(external), Audience: "//iam.googleapis.com/example",
-			ServiceAccount: "example-fleet@example-project.iam.gserviceaccount.com", TokenAudience: "example-client",
-			SecurityTokenServiceURL: securityTokenService + "/v1/token", IAMCredentialsURL: "http://127.0.0.1:1",
-			HTTP: &http.Client{Transport: ownTransport(t)},
-		},
-		HTTP: &http.Client{Transport: ownTransport(t)},
+		Subject: pool,
+		HTTP:    &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

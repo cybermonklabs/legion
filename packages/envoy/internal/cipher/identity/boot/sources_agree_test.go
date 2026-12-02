@@ -69,6 +69,12 @@ func TestClientSourcesAgree(t *testing.T) {
 	if len(kinds) == 0 {
 		t.Fatal("the broker's registry holds no provider, so this check compared nothing")
 	}
+	goKinds := providers.Kinds()
+	slices.Sort(goKinds)
+	slices.Sort(kinds)
+	if !slices.Equal(goKinds, kinds) {
+		t.Errorf("the Go client registers providers %v; the broker registers %v", goKinds, kinds)
+	}
 
 	clientByName := map[string]clientSource{}
 	var clientNames []string

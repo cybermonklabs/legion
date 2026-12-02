@@ -317,6 +317,12 @@ type SourceEntry struct {
 	// Launcher says the broker mints a launcher credential for this source's tokens, so a
 	// machine naming it can register a session of its own; false for a pod's projected token.
 	Launcher bool
+	// LauncherRefusalSubject names a source without a launcher credential in a refusal.
+	LauncherRefusalSubject string
+	// PodTokenFile is the token file setting of a source that uses the pod role's proof key.
+	PodTokenFile string
+	// ResultSubjectType is the wire type this source can present for a workflow result grant.
+	ResultSubjectType string
 	// Variables are the variables it reads, in the order it asks for them.
 	Variables []Variable
 	// FromEnv builds the source, asking need for each variable it cannot do without; need

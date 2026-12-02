@@ -75,7 +75,7 @@ func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := &fileSigner{key: fileKey, enrollmentID: roleEnrollment}
-	pod := map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.KeyDirVar: keyDir}
+	pod := map[string]string{cipherclient.IdentityVar: "kubernetes", cipherclient.KeyDirVar: keyDir}
 	machineKey, err := cipherclient.MachineKey(func(name string) string { return pod[name] })
 	if err != nil {
 		t.Fatalf("MachineKey over the role's directory: %v", err)

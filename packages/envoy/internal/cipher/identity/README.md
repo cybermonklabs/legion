@@ -18,6 +18,9 @@ Each provider is three things, and nothing else in the module names it:
   `AGENT_SECRETS_MACHINE_IDENTITY` takes), and where it has them, a detector that finds one with
   no setting and a token a service of the bus connects to the NATS auth service with. Its
   `contract_test.go` calls `identitytest.Contract`.
+  The Go source entry also declares whether it uses a pod's proof key or can request a
+  workflow result grant. The public Go client exposes the registered pod's settings through
+  `PodIdentitySettings`; it does not re-export individual providers' constants.
 - **One file in `internal/cipher/identity/boot`, `<kind>.go`**, behind
   `//go:build !cipher_no_<kind>`, which registers the broker's half.
 - **One file in `internal/cipher/identity/providers`, `<kind>.go`**, behind the same tag, which
@@ -63,13 +66,13 @@ account a setting names. A test that needs one provider's settings reads them wi
 
 ## What holds this
 
-- `boot`'s `TestEachProviderStaysInItsPackage` fails when a package other than the provider's own
-  and the registry imports a provider package, and when a provider imports a consumer of
-  identity (`config`, `api`, `enroll` and the others it lists).
+- `boot`'s `TestEachProviderStaysInItsPackage` fails when a package imports a provider outside
+  the provider's own package or the two registries, or when a provider imports a consumer
+  of identity (`config`, `api`, `enroll` and the others it lists).
 - `boot`'s `TestEachRegisteredProviderRunsTheContract` fails when a registered provider's tests
   call no `identitytest.Contract`.
-- `boot`'s `TestNoTokenTypeLiteralOutsideItsProvider` fails when a file outside the provider
-  packages spells out a provider's token type.
+- `boot`'s `TestNoTokenTypeLiteralOutsideItsProvider` checks Go string literals outside the
+  provider packages for duplicate token types.
 - `boot`'s `TestClientSourcesAgree` runs the TypeScript client's
   `scripts/print-identity-sources.ts` and fails when the two clients' sources differ, apart from
   the device login, or when either names a provider the broker does not hold.

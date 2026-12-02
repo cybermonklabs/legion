@@ -9,7 +9,6 @@
 package providers
 
 import (
-	"net/http"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -71,12 +70,27 @@ func Sources() []identity.SourceEntry {
 
 // Source is the identity named name, and false for a name no provider of this build declares.
 func Source(name string) (identity.SourceEntry, bool) {
-	for _, source := range Sources() {
-		if source.Name == name {
-			return source, true
+	for _, e := range entries {
+		for _, source := range e.sources {
+			if source.Name == name {
+				return source, true
+			}
 		}
 	}
 	return identity.SourceEntry{}, false
+}
+
+// PodIdentitySettings names the source and token file a pod configures, or two empty strings
+// if the build does not include a pod identity provider.
+func PodIdentitySettings() (sourceName, tokenFileVar string) {
+	for _, e := range entries {
+		for _, source := range e.sources {
+			if source.PodTokenFile != "" {
+				return source.Name, source.PodTokenFile
+			}
+		}
+	}
+	return "", ""
 }
 
 // Detectors are the detectors of this build, in rank order: the places a machine that names no
@@ -143,6 +157,3 @@ func SourceNames() []string {
 	}
 	return names
 }
-
-// NewHTTPClient is the client a source makes its own calls with when its caller names none.
-func NewHTTPClient() *http.Client { return &http.Client{} }

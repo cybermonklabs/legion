@@ -562,12 +562,12 @@ func (r *dispatchBrokerRig) otherProjectRole() *rigRole {
 func (r *dispatchBrokerRig) environment(role *rigRole, sharedTokenFile string) []string {
 	r.t.Helper()
 	values := map[string]string{
-		"DISPATCH_URL":                   r.url,
-		"DISPATCH_TOKEN_BROKER":          r.launch["DISPATCH_TOKEN_BROKER"],
-		cipherclient.BrokerURLVar:        r.broker.URL,
-		cipherclient.IdentityVar:         r.launch[cipherclient.IdentityVar],
-		cipherclient.MachineTokenFileVar: role.subject,
-		cipherclient.KeyDirVar:           role.keyDir,
+		"DISPATCH_URL":                     r.url,
+		"DISPATCH_TOKEN_BROKER":            r.launch["DISPATCH_TOKEN_BROKER"],
+		cipherclient.BrokerURLVar:          r.broker.URL,
+		cipherclient.IdentityVar:           r.launch[cipherclient.IdentityVar],
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE": role.subject,
+		cipherclient.KeyDirVar:             role.keyDir,
 	}
 	env := []string{
 		"DISPATCH_SESSION_ID=" + role.session, "DISPATCH_HOST=omp", "HOME=" + role.home, "PATH=" + os.Getenv("PATH"),
@@ -704,8 +704,8 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true}
 	transport, err := dispatchCredential(context.Background(), cfg, "", "", getenvOf(map[string]string{
-		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
-		cipherclient.MachineTokenFileVar: subject,
+		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: "kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE": subject,
 	}), quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
@@ -733,7 +733,7 @@ func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch
 func (r *dispatchBrokerRig) otherProjectDaemonClient() *dispatch.HTTPClient {
 	r.t.Helper()
 	subject := r.file("other-project-daemon-token", r.broker.MintSubjectToken(r.t, ciphertest.OtherProjectAccount, "rig-pod-other-daemon"))
-	getenv := getenvOf(map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: subject})
+	getenv := getenvOf(map[string]string{cipherclient.IdentityVar: "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": subject})
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
 		r.t.Fatal(err)

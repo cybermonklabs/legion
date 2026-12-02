@@ -1302,8 +1302,12 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker is set, so the daemon trades its own pod identity for its Dispatch credential: %w", err)
 	}
 	if identity == nil {
+		sourceName, tokenFileVar := cipherclient.PodIdentitySettings()
+		if sourceName == "" {
+			return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker is set, but %s names no identity and this build has no pod identity provider", cipherclient.IdentityVar)
+		}
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker is set, so the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and %s names none: a daemon pod sets it to %s, with %s naming its projected service-account token",
-			cipherclient.IdentityVar, cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar)
+			cipherclient.IdentityVar, sourceName, tokenFileVar)
 	}
 	broker := cipheraddr.New(strings.TrimSpace(getenv(cipherclient.BrokerURLVar)))
 	if broker.Empty() {

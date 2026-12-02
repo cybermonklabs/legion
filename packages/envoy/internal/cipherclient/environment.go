@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/providers"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -36,14 +35,6 @@ const (
 	// reads are the provider's own, named in identity (MachineTokenFileVar, MachineAudienceVar)
 	// where sources of two providers read them.
 	IdentityVar = "AGENT_SECRETS_MACHINE_IDENTITY"
-	// MachineTokenFileVar is the projected Kubernetes service-account token file, which
-	// Kubernetes reads, the workload identity pool federates, or a GitHub Actions job reads
-	// when it has no runner endpoint. MachineAudienceVar names the audience
-	// of this machine's identity token. Both are identity's own; they are named here as well for
-	// a caller that tells a deployment which variables to set, such as the Legion daemon's
-	// refusal through the cipherclient package.
-	MachineTokenFileVar = identity.MachineTokenFileVar
-	MachineAudienceVar  = identity.MachineAudienceVar
 	// SessionVar is the session a trade writes under for a caller that acts as no session of
 	// its own, which a daemon, a command and this helper are (TradeSession).
 	SessionVar = "AGENT_SECRETS_SESSION"
@@ -72,14 +63,6 @@ const (
 	// DefaultSignInIssuer is where every real person signs in.
 	DefaultSignInIssuer = "https://accounts.google.com"
 
-	// The names IdentityVar takes that a caller compares against: each is a name a provider
-	// registers (identity/providers), which MachineIdentity reads through the registry. A pod
-	// role's key (MachineKey), the Legion daemon's refusal and agent-secrets' own refusals name
-	// them.
-	IdentityKubernetes    = "kubernetes"
-	IdentityMetadata      = "metadata"
-	IdentityPool          = "pool"
-	IdentityGitHubActions = "github-actions"
 	// identityDeviceLogin is a value IdentityVar takes that this client refuses by name: a
 	// machine's device login (`dispatch login --device`), which only the TypeScript client
 	// (packages/cipher-client/src/device-login.ts) trades. A laptop sets it for its sessions, so a
@@ -193,8 +176,8 @@ func sourceNames() string {
 	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
 }
 
-// MachineKey is the key a machine trade proves. A role in a pod, where IdentityVar is
-// IdentityKubernetes and KeyDirVar names the role's own agent-secrets directory, proves the key
+// MachineKey is the key a machine trade proves. A registered pod identity whose KeyDirVar
+// names the role's own agent-secrets directory proves the key
 // in that directory's RoleKeyFile, because the broker refuses a pod session's exchange whose DPoP
 // key is not the one its registration names, which is that key. A file there that cannot be read,
 // or is no PKCS#8 P-256 key, is an error: a fresh key in its place would be refused at the broker
@@ -207,7 +190,8 @@ func sourceNames() string {
 // (packages/cipher-client/src/environment.ts, brokerTokenClient).
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	dir := strings.TrimSpace(getenv(KeyDirVar))
-	if strings.TrimSpace(getenv(IdentityVar)) != IdentityKubernetes || dir == "" {
+	source, _ := providers.Source(strings.TrimSpace(getenv(IdentityVar)))
+	if source.PodTokenFile == "" || dir == "" {
 		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, RoleKeyFile))

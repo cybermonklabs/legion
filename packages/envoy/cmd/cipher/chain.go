@@ -432,8 +432,8 @@ func machineChainSource() signerSource {
 
 // machineSource is the identity this machine proves at the broker's token exchange: the one
 // AGENT_SECRETS_MACHINE_IDENTITY names, from the environment or the settings file, whose error
-// stops the caller; else the one cipherclient.DetectMachineIdentity finds for the Google exchange
-// audience the broker answers in GET /v1/settings. It answers nil, with every place it looked and
+// stops the caller; otherwise, the one a registered detector finds for the audience the broker
+// publishes in GET /v1/settings. It answers nil, with every place it looked and
 // why each had nothing, where this machine has none: a broker that names no exchange audience
 // accepts no machine identity, and nothing is asked of the machine then. The use command, `agent-
 // secrets login` and a sign-in's renewal all take the machine from here.
@@ -456,8 +456,8 @@ func machineChainSource() signerSource {
 func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []cipherclient.Skipped, error) {
 	if kind := strings.TrimSpace(clientGetenv(cipherclient.IdentityVar)); kind != "" {
 		if source, held := providers.Source(kind); held && !source.Launcher {
-			return nil, nil, &settingError{fmt.Errorf("%s=%s is not one agent-secrets takes: the broker mints no launcher credential for a %s identity, so no session could be registered under it; set %s, or unset it to find this machine's identity from the broker's settings",
-				cipherclient.IdentityVar, kind, source.Provider, launcherSourceNames())}
+			return nil, nil, &settingError{fmt.Errorf("%s=%s is not one agent-secrets takes: the broker mints no launcher credential for %s, so no session could be registered under it; set %s, or unset it to find this machine's identity from the broker's settings",
+				cipherclient.IdentityVar, kind, source.LauncherRefusalSubject, launcherSourceNames())}
 		}
 		identity, err := cipherclient.MachineIdentity(clientGetenv)
 		return identity, nil, err
@@ -478,10 +478,8 @@ func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []ciphe
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the broker's exchange audience (GET /v1/settings) to find this machine's identity: %w", err)
 	}
-	// Each provider's detector reads its own field of the broker's settings answer: a field the
-	// broker names none for is a provider that accepts no machine identity, and is skipped in
-	// that provider's own words. The audience a detector does read is checked against the one
-	// this machine kept before anything is minted, and kept once an identity is found.
+	// Each detector reads the audience its provider publishes. Check a held audience before
+	// detection, and keep it only once a machine identity has been found.
 	var skipped []cipherclient.Skipped
 	for _, detector := range providers.Detectors() {
 		audience := settings.Fields[detector.SettingsField]
@@ -494,7 +492,7 @@ func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []ciphe
 		if err := checkAudience(base, detector, audience); err != nil {
 			return nil, nil, err
 		}
-		found, looked, err := cipherclient.DetectMachineIdentity(ctx, map[string]string{detector.SettingsField: audience})
+		found, looked, err := detector.Detect(ctx, audience, cipherclient.HTTPClient())
 		skipped = append(skipped, looked...)
 		if err != nil {
 			return nil, skipped, err

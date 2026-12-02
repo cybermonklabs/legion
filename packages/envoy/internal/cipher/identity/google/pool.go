@@ -55,8 +55,9 @@ const (
 // instance. An exchange entry that pins a project or an instance name refuses it, and one that
 // pins neither takes it, which is what the broker's own settings say.
 type PoolIdentity struct {
-	// Subject is the external credential the pool federates: the identity this machine already
-	// holds, such as a projected Kubernetes service-account token minted for Audience.
+	// Subject is the external credential the pool federates. Its token type must be one
+	// Google's security token service accepts. The registered pool source reads the
+	// local token file and presents it as a JWT.
 	Subject identity.Source
 	// Audience is the workload identity pool provider the external credential is presented to,
 	// the full resource name Google spells

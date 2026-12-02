@@ -61,7 +61,7 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 	})
 	env := map[string]string{
 		IdentityVar: "github-actions", github.ActionsIDTokenRequestURLVar: url,
-		github.ActionsIDTokenRequestTokenVar: runnerRequestToken, MachineAudienceVar: "example-audience",
+		github.ActionsIDTokenRequestTokenVar: runnerRequestToken, "AGENT_SECRETS_MACHINE_AUDIENCE": "example-audience",
 	}
 	getenv := func(name string) string { return env[name] }
 	source, err := MachineIdentity(getenv)
@@ -86,7 +86,7 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 		t.Errorf("Describe = %q, want it to name %s and not the bearer", describe, github.ActionsIDTokenRequestURLVar)
 	}
 
-	for _, missing := range []string{github.ActionsIDTokenRequestTokenVar, MachineAudienceVar} {
+	for _, missing := range []string{github.ActionsIDTokenRequestTokenVar, "AGENT_SECRETS_MACHINE_AUDIENCE"} {
 		without := func(name string) string {
 			if name == missing {
 				return ""
@@ -147,7 +147,7 @@ func TestMachineIdentityGitHubActionsFollowsNoRedirect(t *testing.T) {
 			source, err := MachineIdentity(func(name string) string {
 				return map[string]string{
 					IdentityVar: "github-actions", github.ActionsIDTokenRequestURLVar: url,
-					github.ActionsIDTokenRequestTokenVar: runnerRequestToken, MachineAudienceVar: "example-audience",
+					github.ActionsIDTokenRequestTokenVar: runnerRequestToken, "AGENT_SECRETS_MACHINE_AUDIENCE": "example-audience",
 				}[name]
 			})
 			if err != nil {
@@ -182,7 +182,7 @@ func TestMachineIdentityGitHubActionsReadsATokenFile(t *testing.T) {
 	}
 	write("first.run.token\n")
 	source, err := MachineIdentity(func(name string) string {
-		return map[string]string{IdentityVar: "github-actions", MachineTokenFileVar: path}[name]
+		return map[string]string{IdentityVar: "github-actions", "AGENT_SECRETS_MACHINE_TOKEN_FILE": path}[name]
 	})
 	if err != nil {
 		t.Fatalf("MachineIdentity: %v", err)

@@ -17,7 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/providers"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -66,14 +67,14 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets result-grant: AGENT_SECRETS_URL is required")
 		return exitUsageError
 	}
-	source, err := cipherclient.MachineIdentity(os.Getenv)
+	getenv := os.Getenv
+	source, err := cipherclient.MachineIdentity(getenv)
 	if err != nil || source == nil {
 		fmt.Fprintln(stderr, "agent-secrets result-grant: a GitHub workflow identity is required")
 		return exitUsageError
 	}
-	switch source.(type) {
-	case *github.GitHubActionsIdentity, *github.WorkflowRunTokenFile:
-	default:
+	entry, _ := providers.Source(strings.TrimSpace(getenv(cipherclient.IdentityVar)))
+	if entry.ResultSubjectType == "" {
 		fmt.Fprintln(stderr, "agent-secrets result-grant: only a GitHub workflow identity can request results")
 		return exitUsageError
 	}
@@ -82,7 +83,7 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets result-grant: could not make the key the trade is proved with")
 		return 1
 	}
-	subject := &runIdentity{Source: source}
+	subject := &runIdentity{Source: source, subjectType: entry.ResultSubjectType}
 	client, err := cipherclient.New(cipherclient.Config{BrokerURL: base, Key: key, Subject: subject, NoLauncherCredential: true})
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
@@ -121,16 +122,13 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		// every later line of the job's log.
 		fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Placeholder)
 	}
-	// The command gets the placeholder and no identity of the run's own: buildChildEnv drops
-	// every AGENT_SECRETS_* variable but sessionIdentityVars, AGENT_SECRETS_MACHINE_IDENTITY
-	// among them, which would let an `agent-secrets` the command runs trade the run's token again,
-	// and GitHub's OIDC token request is dropped here (oidcRequestVars), with which the command could
-	// ask GitHub for the run's token itself. It is released no value, so the trust decided and
-	// written is its inherited environment's, as the exec form decides it
-	// (prepareProxyTrustForCommand).
+	// The child gets the placeholder, not the run's platform identity. buildChildEnv removes
+	// the broker environment. Remove the runner's token request variables here.
 	environ := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
-		return slices.Contains(oidcRequestVars, name)
+		return slices.ContainsFunc(entry.Variables, func(v identity.Variable) bool {
+			return v.Platform && v.Name == name
+		})
 	})
 	files, err := prepareProxyTrustForCommand(environ, nil, release, grant.GrantID, &grant.ExpiresAt, stderr)
 	if err != nil {
@@ -149,14 +147,6 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// oidcRequestVars are GitHub's OIDC token request, the URL and the bearer with which a job that
-// holds `id-token: write` asks GitHub for the run's token. cmdResultGrant reads them to prove the
-// run (cipherclient.MachineIdentity) and its command gets neither: the command writes with the
-// placeholder alone, and with them it could ask GitHub for the run's token and trade it at the
-// broker for a grant of its own. The exec form's child keeps them, since a command run there, such
-// as a signer of the job's own, may ask GitHub for a token.
-var oidcRequestVars = []string{github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar}
-
 // errNotAWorkflowRun is runIdentity's refusal of a token the identity answered under another type
 // than a GitHub workflow run's.
 var errNotAWorkflowRun = errors.New("the identity is no GitHub workflow run")
@@ -165,7 +155,8 @@ var errNotAWorkflowRun = errors.New("the identity is no GitHub workflow run")
 // else, and each token it answered kept so that an error this command prints can be cut of it.
 type runIdentity struct {
 	cipherclient.Source
-	given []string
+	subjectType string
+	given       []string
 }
 
 func (r *runIdentity) Token(ctx context.Context) (string, string, error) {
@@ -173,7 +164,7 @@ func (r *runIdentity) Token(ctx context.Context) (string, string, error) {
 	if token != "" {
 		r.given = append(r.given, token)
 	}
-	if err == nil && kind != github.SubjectTokenType {
+	if err == nil && kind != r.subjectType {
 		return "", "", errNotAWorkflowRun
 	}
 	return token, kind, err

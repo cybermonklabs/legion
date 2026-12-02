@@ -129,9 +129,10 @@ func loopbackHost(host string) bool {
 // broker mints no launcher credential for a workflow run's token, so no detector looks for it.
 func Sources() []identity.SourceEntry {
 	return []identity.SourceEntry{{
-		Name:     "github-actions",
-		Provider: Kind,
-		Launcher: false,
+		Name:                   "github-actions",
+		Provider:               Kind,
+		LauncherRefusalSubject: "a GitHub Actions run",
+		ResultSubjectType:      SubjectTokenType,
 		Variables: []identity.Variable{
 			{Name: ActionsIDTokenRequestURLVar, Platform: true},
 			{Name: ActionsIDTokenRequestTokenVar, Platform: true},

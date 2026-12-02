@@ -216,7 +216,7 @@ packages/envoy:
       - internal/cipher/enroll                  # 77 s
       - internal/cipher/store                   # 62 s
       - internal/cipherclient                   # 49 s
-      - internal/cipherclient/repeatprobe
+      - internal/googleidentity/repeatprobe
       - internal/cipher/secretstore/gcp         # 35 s (locally, with a database)
       - internal/cipher/approval                # 33 s
       - internal/cipher/judge                   # 30 s
@@ -242,6 +242,7 @@ packages/envoy:
       - internal/cipher/identity/kubernetes
       - internal/cipher/identity/github
       - internal/cipher/identity
+      - internal/cipher/identity/providers
       - internal/cipher/secretstore
       - internal/cipher/secretstore/aws/awstest
       - internal/cipher/secretstore/gcp/gcptest

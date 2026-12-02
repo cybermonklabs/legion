@@ -84,6 +84,8 @@ func New(dir string) (Surface, error) {
 		{s.Workload, s.config(`"workload":` + s.workload()), 0o600},
 		{s.Proxy, s.config(`"pkcs11":` + pkcs11), 0o600},
 	} {
+		// Write the executable signer under the fork lock: Google's library can run it
+		// while another test writes its own fixture.
 		if err := testexec.WriteFile(file.path, []byte(file.content), file.mode); err != nil {
 			return s, err
 		}

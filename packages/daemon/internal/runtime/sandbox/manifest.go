@@ -253,7 +253,7 @@ const slackChannelsVariable = "LEGION_SLACK_CHANNELS"
 // machineIdentityVariable and machineTokenFileVariable are the two variables a pod's broker
 // clients read to decide which identity the machine proves and where its token is
 // (packages/cipher-client/src/environment.ts's IDENTITY_VAR and MACHINE_TOKEN_FILE_VAR, and
-// packages/envoy/internal/cipherclient's IdentityVar and MachineTokenFileVar), and
+// packages/envoy's client IdentityVar and registered pod token file setting), and
 // kubernetesIdentity the value naming a projected Kubernetes ServiceAccount token. A role is told
 // them where its pod trades (launch.trades), and they are Legion's only where the deployment names
 // an exchange audience (exchangeOwned).

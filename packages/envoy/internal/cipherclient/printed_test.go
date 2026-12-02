@@ -198,23 +198,23 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 		t.Fatal("MachineIdentity took an identity kind it does not know")
 	}
 	holdsNoSecret(t, "MachineIdentity's error", err.Error())
-	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "kubernetes", "metadata", "pool", "github-actions")
 
 	run := map[string]string{
 		github.ActionsIDTokenRequestURLVar:   "https://token.actions.example/idtoken?api-version=" + printedSecret,
 		github.ActionsIDTokenRequestTokenVar: printedSecret,
-		MachineAudienceVar:                   "https://cipher.example/" + printedSecret,
+		identity.MachineAudienceVar:          "https://cipher.example/" + printedSecret,
 	}
-	for _, missing := range []string{github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, MachineAudienceVar} {
-		t.Run(IdentityGitHubActions+" without "+missing, func(t *testing.T) {
-			env := map[string]string{IdentityVar: IdentityGitHubActions}
+	for _, missing := range []string{github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, identity.MachineAudienceVar} {
+		t.Run("github-actions without "+missing, func(t *testing.T) {
+			env := map[string]string{IdentityVar: "github-actions"}
 			for name, value := range run {
 				if name != missing {
 					env[name] = value
 				}
 			}
 			source, err := MachineIdentity(func(name string) string { return env[name] })
-			want := missing + " is required by " + IdentityVar + "=" + IdentityGitHubActions
+			want := missing + " is required by " + IdentityVar + "=github-actions"
 			if err == nil || err.Error() != want {
 				t.Fatalf("MachineIdentity = %v, %v; want %q", source, err, want)
 			}
@@ -255,7 +255,7 @@ func TestADeviceLoginIsRefusedByName(t *testing.T) {
 		t.Fatalf("MachineIdentity = %#v, %v; want device-login refused", source, err)
 	}
 	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "device-login", "TypeScript",
-		IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		"kubernetes", "metadata", "pool", "github-actions")
 }
 
 // TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken: GitHub gives a job its request
@@ -265,10 +265,10 @@ func TestADeviceLoginIsRefusedByName(t *testing.T) {
 func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{
-		IdentityVar:                          IdentityGitHubActions,
+		IdentityVar:                          "github-actions",
 		github.ActionsIDTokenRequestURLVar:   "https://tokuser9f3:" + printedSecret + "@token.actions.example/idtoken?api-version=2.0",
 		github.ActionsIDTokenRequestTokenVar: printedSecret,
-		MachineAudienceVar:                   "https://cipher.example",
+		identity.MachineAudienceVar:          "https://cipher.example",
 	}
 	getenv := func(name string) string { return env[name] }
 	source, err := MachineIdentity(getenv)
@@ -276,15 +276,15 @@ func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T
 		t.Fatalf("MachineIdentity: %v", err)
 	}
 	holdsNoSecret(t, "Describe", source.Describe())
-	namesAll(t, "Describe", source.Describe(), "GitHub Actions", github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, MachineAudienceVar, "https://cipher.example")
+	namesAll(t, "Describe", source.Describe(), "GitHub Actions", github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, identity.MachineAudienceVar, "https://cipher.example")
 
-	env[MachineAudienceVar] = "https://cipher.example/?token=" + printedSecret
+	env[identity.MachineAudienceVar] = "https://cipher.example/?token=" + printedSecret
 	source, err = MachineIdentity(getenv)
 	if err != nil {
 		t.Fatalf("MachineIdentity: %v", err)
 	}
 	holdsNoSecret(t, "Describe", source.Describe())
-	namesAll(t, "Describe", source.Describe(), github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, MachineAudienceVar)
+	namesAll(t, "Describe", source.Describe(), github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, identity.MachineAudienceVar)
 }
 
 // TestAnUnknownIdentityNamesEverySourceInOrderAndNotTheValue: a value

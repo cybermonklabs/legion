@@ -301,8 +301,8 @@ func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 func (r *releaseRig) trade() error {
 	r.t.Helper()
 	subject, err := cipherclient.MachineIdentity(getenvOf(map[string]string{
-		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
-		cipherclient.MachineTokenFileVar: writeSecret(r.t, "exchange-token", r.broker.MintSubjectToken(r.t, ciphertest.ExchangeRolesAccount, releasePod)),
+		cipherclient.IdentityVar:           "kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE": writeSecret(r.t, "exchange-token", r.broker.MintSubjectToken(r.t, ciphertest.ExchangeRolesAccount, releasePod)),
 	}))
 	if err != nil {
 		r.t.Fatal(err)

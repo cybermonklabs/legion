@@ -46,10 +46,11 @@ func (p *ProjectedToken) Describe() string {
 // one (Launcher is false) and no detector looks for it: a pod is told what it is.
 func Sources() []identity.SourceEntry {
 	return []identity.SourceEntry{{
-		Name:      "kubernetes",
-		Provider:  Kind,
-		Launcher:  false,
-		Variables: []identity.Variable{{Name: identity.MachineTokenFileVar, Path: true}},
+		Name:                   "kubernetes",
+		Provider:               Kind,
+		LauncherRefusalSubject: "a Kubernetes identity",
+		PodTokenFile:           identity.MachineTokenFileVar,
+		Variables:              []identity.Variable{{Name: identity.MachineTokenFileVar, Path: true}},
 		FromEnv: func(need func(string) (string, error), _ *http.Client) (identity.Source, error) {
 			path, err := need(identity.MachineTokenFileVar)
 			if err != nil {
