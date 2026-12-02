@@ -7,15 +7,14 @@ import { Transform } from "prosemirror-transform";
 import { initProseMirrorDoc, updateYFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 import * as Y from "yjs";
 
-export function createEngine(readOnly = false, blockId?: HeadlessProofOptions["blockId"]) {
+export function createEngine(
+  readOnly: boolean,
+  blockId: NonNullable<HeadlessProofOptions["blockId"]>
+) {
   const blockSchema = JSON.parse(
     readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
   );
-  const options: HeadlessProofOptions = { blockSchema, readOnly };
-  if (blockId !== undefined) {
-    options.blockId = blockId;
-  }
-  return createHeadlessProof(options);
+  return createHeadlessProof({ blockSchema, readOnly, blockId });
 }
 
 export async function createMarkdownReader(readOnly = false) {

@@ -5,7 +5,6 @@
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setBlockIdGenerator } from "@legion/proof-editor";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -51,8 +50,7 @@ for (const file of readdirSync(corpus)
   .filter((f) => f.endsWith(".md"))
   .sort()) {
   let blockNumber = 0;
-  setBlockIdGenerator(() => `b-${String(++blockNumber).padStart(6, "0")}`);
-  const engine = await createEngine();
+  const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
   const markdown = readFileSync(join(corpus, file), "utf8");
   const doc = engine.parseMarkdown(markdown);
   const ydoc = new Y.Doc();
@@ -69,8 +67,7 @@ for (const file of readdirSync(corpus)
 }
 
 let spliceBlockNumber = 0;
-setBlockIdGenerator(() => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
-const engine = await createEngine();
+const engine = await createEngine(false, () => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
 
 // These are browser-oracle replaceRange cases. A single paragraph replacement
 // is sliced open to model Splice's inline paragraph replacement contract.
@@ -618,5 +615,4 @@ if (check) {
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);
 }
-setBlockIdGenerator(null);
 await domWindow.happyDOM.close();
