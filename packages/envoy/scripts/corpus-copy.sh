@@ -55,7 +55,7 @@ aws s3 cp --only-show-errors "s3://${bucket}/dispatch/${newest}" "$dump"
 if ! docker container inspect "$container" >/dev/null 2>&1; then
   # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; the corpus lives on
   # the container's volume, outside that memory.
-  docker run -d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:ce2f2937d00277b02e66ca799f206be30fab8a34106a492eabb06c701c5a895b >/dev/null
+  docker run -d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:ce25a6dc3f9be7504d13e3e4c5ae1ddd709174de906dcb2845712fb0822f8e9f >/dev/null
 else
   docker start "$container" >/dev/null
 fi
