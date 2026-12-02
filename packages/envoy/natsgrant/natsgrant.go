@@ -926,6 +926,35 @@ func JSRead() Permissions {
 	}
 }
 
+const (
+	// ProofFrontierStatusExportDurable is the pre-provisioned status-export consumer.
+	ProofFrontierStatusExportDurable = "proof-frontier-status-export"
+	// ProofFrontierCheckerMainDurable is the pre-provisioned checker main branch consumer.
+	ProofFrontierCheckerMainDurable = "proof-frontier-checker-main"
+	// ProofFrontierInbox is the workload's reply prefix (nats.CustomInboxPrefix).
+	ProofFrontierInbox = "_INBOX_proof_frontier"
+)
+
+// ProofFrontier lets the proof-frontier service read consumer info, pull messages, and acknowledge
+// messages on two pre-provisioned consumers on ENVOY_NOTIFICATIONS. The grant names no other
+// publish subjects and subscribes only under ProofFrontierInbox. Enable this service only on
+// the patched clustered hub (NATS 2.15.3), never on the old rollback hub.
+func ProofFrontier() Permissions {
+	const statusExport = bus.Stream + "." + ProofFrontierStatusExportDurable
+	const checkerMain = bus.Stream + "." + ProofFrontierCheckerMainDurable
+	return Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.INFO." + statusExport,
+			jsAPI + "CONSUMER.MSG.NEXT." + statusExport,
+			jsAck + statusExport + ".>",
+			jsAPI + "CONSUMER.INFO." + checkerMain,
+			jsAPI + "CONSUMER.MSG.NEXT." + checkerMain,
+			jsAck + checkerMain + ".>",
+		},
+		Subscribe: []string{ProofFrontierInbox + ".>"},
+	}
+}
+
 // StepDownInbox is the leader step-down service's inbox prefix (nats.CustomInboxPrefix), the one
 // subscribe of its grant (StepDown), as the deployment repository's static user envoy-stepdown
 // names it. It is outside ReplyRoot: the client only sends requests, and a request's reply needs

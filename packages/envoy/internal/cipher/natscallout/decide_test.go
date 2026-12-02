@@ -155,6 +155,7 @@ const (
 	measureAccount         = "envoy-measure@example-project.iam.gserviceaccount.com"
 	edgeAccount            = "system:serviceaccount:example-ns:example-edge-listener"
 	jsreadAccount          = "system:serviceaccount:example-ns:example-jsread"
+	proofFrontierAccount   = "system:serviceaccount:example-ns:example-proof-frontier"
 	stepdownAccount        = "system:serviceaccount:example-ns:example-stepdown"
 )
 
@@ -249,6 +250,54 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
 			require.NoError(t, err)
 			require.Equal(t, want, decision)
+		})
+	}
+}
+
+func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
+	now := time.Now()
+	expiry := now.Add(30 * time.Minute)
+	services, err := config.ParseNATSServices("proof-frontier/-/*=" + proofFrontierAccount)
+	require.NoError(t, err)
+	deps := Deps{
+		Now: func() time.Time { return now },
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"listed":         {account: proofFrontierAccount, issued: now, expiry: expiry},
+			"other-pod":      {account: "system:serviceaccount:other-ns:example-proof-frontier", issued: now, expiry: expiry},
+			"google":         {account: measureAccount, google: true, issued: now, expiry: expiry},
+			"expired":        {account: proofFrontierAccount, issued: now.Add(-time.Hour), expiry: now},
+			"lives-too-long": {account: proofFrontierAccount, issued: now, expiry: now.Add(2 * time.Hour)},
+		}),
+	}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{
+		Name: "proof-frontier/" + proofFrontierAccount, Grant: natsgrant.ProofFrontier(), Expires: expiry,
+	}, decision)
+
+	// The parser refuses this entry, and a programmatically assembled list must not admit it either.
+	googleEntry := services[0]
+	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
+	for _, row := range []struct {
+		name     string
+		services []config.NATSService
+		req      Request
+		label    string
+	}{
+		{"not configured", nil, serviceRequest("listed"), labelServiceNotListed},
+		{"same name in another namespace", services, serviceRequest("other-pod"), labelServiceNotListed},
+		{"Google identity", []config.NATSService{googleEntry}, serviceRequest("google"), labelServiceNotListed},
+		{"stepdown user", services, stepDownRequest("listed"), labelServiceNotListed},
+		{"unverified credential", services, serviceRequest("unverified"), labelServiceToken},
+		{"expired token", services, serviceRequest("expired"), labelTokenNotLive},
+		{"overlong token", services, serviceRequest("lives-too-long"), labelTokenTooLong},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, row.services, row.req)
+			var refusal *Refusal
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, row.label, refusal.Label)
+			require.Equal(t, Decision{}, decision)
 		})
 	}
 }

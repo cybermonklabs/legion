@@ -270,6 +270,20 @@ func TestJSReadSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
+func TestProofFrontierGrantNamesOnlyTheTwoDurablesAndItsInbox(t *testing.T) {
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-status-export",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-status-export",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-status-export.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-checker-main",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-checker-main",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-checker-main.>",
+		},
+		Subscribe: []string{"_INBOX_proof_frontier.>"},
+	}, natsgrant.ProofFrontier())
+}
+
 // collisions is each publish entry of grant that collides with a subject of forbidden, by
 // nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
 // with it.
@@ -406,8 +420,8 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 // moved, and the inboxes it still subscribes outside the root while its client moves
 // (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
 // the edge listener's own machine's prefix, the measurement job's prefix before its move,
-// the JetStream reader's prefix (JSReadInbox) and the leader step-down service's prefix
-// (StepDownInbox). For each row, every reply inbox of the grant is under the root or one the row
+// and the JetStream reader's, proof frontier service's and leader step-down service's prefixes.
+// For each row, every reply inbox of the grant is under the root or one the row
 // names; each one the row names is one the grant subscribes and one the root's export does not
 // reach; and a prefix under the root is reached by the root's export and admitted by the grant. So
 // a kind that subscribes any other inbox outside the root fails, naming it. The control is the edge
@@ -439,6 +453,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// root. The reader only sends requests, and a request's reply comes back through the
 		// service import's response mapping, which needs no export (ReplyRoot).
 		{"jsread", natsgrant.JSRead(), "", []string{"_INBOX_legion_jsread.>"}},
+		{"proof-frontier", natsgrant.ProofFrontier(), "", []string{"_INBOX_proof_frontier.>"}},
 		// The leader step-down service's prefix is the one the deployment's static user names; it
 		// shares the root's characters but not its token, so the root's export does not reach it.
 		// The service only sends requests, and a request's reply comes back through the service
@@ -850,6 +865,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Daemon()":           natsgrant.Daemon(),
 		"Measure()":          natsgrant.Measure(),
 		"JSRead()":           natsgrant.JSRead(),
+		"ProofFrontier()":    natsgrant.ProofFrontier(),
 		"StepDown()":         natsgrant.StepDown(),
 		"HoldProbe()":        natsgrant.HoldProbe(),
 		"Operator(released)": natsgrant.Operator(natsgrant.OperatorPhaseReleased),

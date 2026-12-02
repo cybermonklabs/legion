@@ -209,7 +209,46 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*=" + account)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, operator or probe")
+}
+
+func TestParseNATSServicesReadsTheProofFrontierKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-proof-frontier"
+	const raw = "proof-frontier/-/*=" + account
+	services, err := ParseNATSServices(raw)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSProofFrontier, Account: inCluster(account), AllProjects: true, Text: raw},
+	}, services)
+	require.Equal(t, "proof-frontier/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+}
+
+func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-proof-frontier"
+	const first = "proof-frontier/-/*=" + account
+	for _, row := range []struct {
+		name, entry, why string
+	}{
+		{"machine id", "proof-frontier/host-a/*=" + account, "names a machine id"},
+		{"exchange scope", "proof-frontier/-/-=" + account, "must use * for the fixed proof-frontier grant"},
+		{"project list", "proof-frontier/-/ACME,OTHER=" + account, "must use * for the fixed proof-frontier grant"},
+		{"consumer selector", "proof-frontier/-/another-consumer=" + account, "must use * for the fixed proof-frontier grant"},
+		{"Google account", "proof-frontier/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+		{"namespace default account", "proof-frontier/-/*=system:serviceaccount:example-ns:default", "default service account"},
+		{"static credential shape", "proof-frontier/-/*=nkey:example", "account system:serviceaccount:"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := ParseNATSServices(row.entry)
+			require.ErrorContains(t, err, strconv.Quote(row.entry))
+			require.ErrorContains(t, err, row.why)
+		})
+	}
+	const second = "proof-frontier/-/*=system:serviceaccount:example-other-ns:example-proof-frontier"
+	_, err := ParseNATSServices(first + " " + second)
+	require.ErrorContains(t, err, "lists a second proof-frontier entry")
+	require.ErrorContains(t, err, strconv.Quote(first))
+	require.ErrorContains(t, err, strconv.Quote(second))
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id
