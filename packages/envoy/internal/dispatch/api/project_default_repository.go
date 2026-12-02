@@ -93,8 +93,9 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // DefaultRepositoryChannel is the Postgres notification channel a move of a project's default
 // repository announces itself on, the project's key its payload: writeProjectDefaultRepository
 // sends it in the transaction that moves the row, and Postgres delivers it at the commit. The eval
-// day-row refresher's flip yields to it, as it yields to a save of the delivery settings
-// (delivery.SettingsChannel), and no writer of the refresher sends either (evals.PersonWrites).
+// day-row refresher's page in flight, its rebuild's check runs and its flip yield to it, as they
+// yield to a save of the delivery settings (delivery.SettingsChannel), and no writer of the
+// refresher sends either (evals.PersonWrites).
 const DefaultRepositoryChannel = "dispatch_default_repository"
 
 // writeProjectDefaultRepository stores repo, nil for none, as the default repository of the

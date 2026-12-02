@@ -112,6 +112,10 @@ import (
 // refresher's fold of a first paint of one of its cuts, of another eval's rows, both write the
 // stored figures and then a mark of the cut, so neither holds a mark while it waits for the
 // figures lock the other holds.
+//
+// A transaction of a watched page or check run of the refresher takes the watch's lock in share
+// mode before any of these (joinWatch, flip_yield.go); only the wait for the end of one a person's
+// write rolled back takes it otherwise, holding no other lock, so it adds no edge to these steps.
 
 // defaultsMove is what a page publishes of the projects' default repositories (syncDefaults):
 // every project's default repository as it stands (live, by project), the projects whose published

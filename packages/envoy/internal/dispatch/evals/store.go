@@ -180,13 +180,17 @@ func (s *Store) drainChanges(ctx context.Context) {
 	delivery.DrainAfterCommit(ctx, s.database.Pool, "dispatch: an eval write could not move its changes into the delivery change log; the next drain moves them")
 }
 
-// inTx runs write in a transaction of its own, and commits it.
+// inTx runs write in a transaction of its own, and commits it. Under a watched work's context
+// (watchWrites) its first statement takes the watch's lock (joinWatch).
 func (s *Store) inTx(ctx context.Context, what string, write func(tx pgx.Tx) error) error {
 	tx, err := s.database.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin %s: %w", what, err)
 	}
 	defer tx.Rollback(ctx)
+	if err := joinWatch(ctx, tx); err != nil {
+		return err
+	}
 	if err := write(tx); err != nil {
 		return err
 	}

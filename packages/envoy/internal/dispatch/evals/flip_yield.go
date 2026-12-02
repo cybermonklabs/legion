@@ -4,44 +4,66 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
-// A rebuild's flip begins with one short transaction (flipRebuild, T0 below), which writes every
-// day row, member, serving record and mark the rebuild staged, and on a large database runs for
-// seconds. The loop runs one pass at a time, so the page that serves a person's write, a save of
-// the delivery settings or a move of a project's default repository, waits for the pass T0 runs
-// in. T0 therefore yields to such a write:
+// The loop runs one pass at a time, so the page that serves a person's write, a save of the
+// delivery settings or a move of a project's default repository, waits for what the pass is busy
+// with when the write commits. Three works of a pass, each up to seconds on a large database,
+// therefore yield to such a write, which so waits for a cancel alone: a page's work after its
+// settings rewrite (page), each check run of the rebuild before its flip (verifyQueued,
+// checkRun) and the flip's first transaction (flipRebuild, T0 below), which writes every day row,
+// member, serving record and mark the rebuild staged.
 //
 //   - A write that waits as a pass begins is one that pass's pages serve, since they read every
 //     change committed before them, so the pass takes it from its signal first
-//     (RefresherDeps.Writes). The pass that would begin T0 then takes a write that came since: it
-//     begins no T0, and ends with the rebuild pending and the walks' batch kept
+//     (RefresherDeps.Writes). Each page takes a write that waits just before it reads the delivery
+//     settings, which it then reads whatever page of the pass it is, and it reads the projects'
+//     default repositories after them (syncDefaults), so it serves that write too.
+//   - A check run, and the flip before it would begin T0, takes a write that waits first: it
+//     begins nothing, and the pass ends with the rebuild pending and the walks' batch kept
 //     (refreshed.yielded), so the next pass, which the write's own change wakes, serves the
-//     write's page first and begins T0 after it.
-//   - T0's statements run under a context of their own (watchWrites), which a person's write that
-//     arrives while they run cancels: pgx ends the statement in flight (it sends Postgres a
-//     CancelRequest and closes the connection, so the backend aborts the transaction), and T0
-//     rolls back whole. A write that arrives after T0's last statement and before its commit is
-//     sent rolls T0 back at its check before the commit (flipWatch.beforeCommit); once the commit
-//     is sent, nothing cancels it. The pass then ends as one that held T0 back does, and T0 runs
-//     again in a later pass, after the write's page. The write waits for the cancel alone.
+//     write's page first and begins the work again after it.
+//   - The work runs under a context of its own (watchWrites), which a write that arrives while it
+//     runs cancels: pgx ends the statement in flight (it sends Postgres a CancelRequest and closes
+//     the connection, so the backend aborts the transaction), and a loop of the work's Go code
+//     stops at its next check of the context. A write that arrives after the last statement of the
+//     work's last transaction and before its commit is sent rolls that transaction back at its
+//     check before the commit (writeWatch.beforeCommit); once the commit is sent, nothing cancels
+//     it, and the write waits on the signal for the next take. The pass then ends yielded, and the
+//     work runs again in a later pass, after the write's page.
+//
+// What a cancel loses is safe to do again. T0 and a check run are each one transaction, which rolls
+// back whole: a check run's removal of its days from the rebuild's queue (dropVerified) is among
+// its writes, so the queue and the staged rows stand as they stood before it. A page's watch
+// begins once its settings rewrite (syncSettings) has committed, the person's write's own work,
+// which it never cancels, and covers syncKept, syncDefaults, apply and commitPage: what apply
+// wrote before the cancel, in transactions of its own, the next pass writes again, since it reads
+// the same changes from the cursor the page left, which only the page's commit moves.
+//
+// A page never cancels for a write it serves: a write it took before its read of the settings
+// committed before that read. One that committed before the read though its notification reached
+// the process after the page's take does cancel it, and the next pass reads the page's changes
+// again: that window is the notification's own way from the commit to the process.
 //
 // The signal carries the notifications of those two writes alone: a save of the delivery settings
 // notifies delivery.SettingsChannel (the trigger delivery_settings_changed, on a change of any
 // column but its bookkeeping), and a move of a project's default repository notifies
 // api.DefaultRepositoryChannel (writeProjectDefaultRepository, in the transaction that moves it).
 // No writer of the refresher writes delivery_settings or projects.default_repo, or sends either
-// notification: its writes notify delivery.ChangesChannel, which the loop's wake reads and T0
-// never does. So no echo of the refresher's own writes cancels T0, and a T0 no person's write
-// interrupts runs to its commit. A notification the hub misses while it redials (pglisten.Hub)
-// reaches no T0: that write's page waits for T0's commit.
+// notification: its writes notify delivery.ChangesChannel, which the loop's wake reads and no
+// watch does. So no echo of the refresher's own writes cancels its work, and work no person's
+// write interrupts runs to its commit. A notification the hub misses while it redials
+// (pglisten.Hub) cancels nothing: that write's page waits for the work in flight.
 
-// PersonWrite is one notification of a person's write a flip's first transaction yields to: the
-// channel it came on, its payload (the project whose default repository moved; empty for the
-// delivery settings, which are the deployment's), and when the process received it, the moment
-// the write is known.
+// PersonWrite is one notification of a person's write the refresher's work yields to: the channel
+// it came on, its payload (the project whose default repository moved; empty for the delivery
+// settings, which are the deployment's), and when the process received it, the moment the write
+// is known.
 type PersonWrite struct {
 	Channel, Project string
 	At               time.Time
@@ -104,45 +126,49 @@ func (f *flipAttempts) begin(at time.Time) int {
 	return f.began
 }
 
-// flipYield is what rolled back a first transaction: the person's write, when the transaction was
-// told to end for it (its context cancelled, or its check before the commit taking the write), and
-// the statement it was sending then.
-type flipYield struct {
+// writeYield is what rolled back a watched work: the person's write, when the work was told to end
+// for it (its context cancelled, or its check before the commit taking the write), and the
+// statement or step it was sending then.
+type writeYield struct {
 	write     PersonWrite
 	cancelled time.Time
 	statement string
 }
 
-// errFlipYielded is the first transaction's answer, at its check before its commit, to a person's
-// write that arrived while it ran.
-var errFlipYielded = errors.New("a person's write arrived during the flip's first transaction")
+// errWriteYielded is a watched work's answer, at its check before its commit, to a person's write
+// that arrived while it ran.
+var errWriteYielded = errors.New("a person's write arrived while the refresher's work ran")
 
-// flipWatch is the watch of one first transaction (watchWrites). statement is what the
-// transaction sends now, which a yield names; yield is set once, by the watch's goroutine or by
-// the check before the commit, under mu.
-type flipWatch struct {
+// writeWatch is the watch of one work (watchWrites). statement is what the work sends now, which a
+// yield names; yield is set once, by the watch's goroutine or by the check before the commit,
+// under mu. done ends the goroutine, which closes exited as it returns.
+type writeWatch struct {
 	writes    <-chan PersonWrite
 	cancel    context.CancelFunc
 	done      chan struct{}
-	watched   chan struct{}
+	exited    chan struct{}
 	once      sync.Once
 	mu        sync.Mutex
 	statement string
-	yield     *flipYield
+	yield     *writeYield
 }
 
-// watchWrites answers the first transaction's own context, a child of ctx, and its watch: until
-// the watch is stopped, the first person's write that arrives on the pass's signal cancels that
-// context, and the watch records it.
-func (r *refresh) watchWrites(ctx context.Context) (context.Context, *flipWatch) {
-	t0, cancel := context.WithCancel(ctx)
-	w := &flipWatch{writes: r.writes, cancel: cancel, done: make(chan struct{}), watched: make(chan struct{})}
+// watchKey is the context key a watched work's context carries its watch under (watchOf).
+type watchKey struct{}
+
+// watchWrites answers the work's own context, a child of ctx that carries the watch (watchOf), and
+// its watch: until the watch ends, the first person's write that arrives on the pass's signal
+// cancels that context, and the watch records it.
+func (r *refresh) watchWrites(ctx context.Context) (context.Context, *writeWatch) {
+	watched, cancel := context.WithCancel(ctx)
+	w := &writeWatch{writes: r.writes, cancel: cancel, done: make(chan struct{}), exited: make(chan struct{})}
+	watched = context.WithValue(watched, watchKey{}, w)
 	if w.writes == nil {
-		close(w.watched)
-		return t0, w
+		close(w.exited)
+		return watched, w
 	}
 	go func() {
-		defer close(w.watched)
+		defer close(w.exited)
 		select {
 		case write := <-w.writes:
 			w.yielded(write)
@@ -150,50 +176,109 @@ func (r *refresh) watchWrites(ctx context.Context) (context.Context, *flipWatch)
 		case <-w.done:
 		}
 	}()
-	return t0, w
+	return watched, w
 }
 
-// sending records the statement the transaction sends next.
-func (w *flipWatch) sending(what string) {
+// watchOf is the watch of the work ctx is the context of (watchWrites), nil where it is none's.
+func watchOf(ctx context.Context) *writeWatch {
+	w, _ := ctx.Value(watchKey{}).(*writeWatch)
+	return w
+}
+
+// sending records the statement or step the work sends next; a nil watch records nothing.
+func (w *writeWatch) sending(what string) {
+	if w == nil {
+		return
+	}
 	w.mu.Lock()
 	w.statement = what
 	w.mu.Unlock()
 }
 
-// yielded records that write rolls the transaction back, as of now, at the statement it sends.
-func (w *flipWatch) yielded(write PersonWrite) {
+// yielded records that write rolls the work back, as of now, at the statement it sends.
+func (w *writeWatch) yielded(write PersonWrite) {
 	w.mu.Lock()
-	w.yield = &flipYield{write: write, cancelled: time.Now(), statement: w.statement}
+	w.yield = &writeYield{write: write, cancelled: time.Now(), statement: w.statement}
 	w.mu.Unlock()
 }
 
-// stop ends the watch, once, and answers the write that rolls the transaction back, nil where none
-// does: from its first answer on, no write cancels the transaction's context.
-func (w *flipWatch) stop() *flipYield {
+// end ends the watch, once, and answers the write that rolls the work back, nil where none does:
+// from its first answer on, no write cancels the work's context, which it leaves as it is, so a
+// commit sent under that context runs to its end.
+func (w *writeWatch) end() *writeYield {
 	w.once.Do(func() {
 		close(w.done)
-		<-w.watched
-		w.cancel()
+		<-w.exited
 	})
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.yield
 }
 
-// beforeCommit is the transaction's check before its commit: it stops the watch, and answers
-// errFlipYielded where a write cancelled the transaction or waits on the pass's signal, which it
-// then takes, so the transaction rolls back with its commit not sent.
-func (w *flipWatch) beforeCommit() error {
-	if w.stop() != nil {
-		return errFlipYielded
+// stop ends the watch (end), releases the work's context, and answers the write that rolls the
+// work back, nil where none does.
+func (w *writeWatch) stop() *writeYield {
+	yield := w.end()
+	w.cancel()
+	return yield
+}
+
+// beforeCommit is the check before the commit of the work's last transaction: it ends the watch,
+// and answers errWriteYielded where a write cancelled the work or waits on the pass's signal,
+// which it then takes, so the transaction rolls back with its commit not sent. A nil watch, a
+// context no watch runs, answers nil.
+func (w *writeWatch) beforeCommit() error {
+	if w == nil {
+		return nil
+	}
+	w.sending("its check before the commit")
+	if w.end() != nil {
+		return errWriteYielded
 	}
 	select {
 	case write := <-w.writes:
 		w.yielded(write)
-		return errFlipYielded
+		return errWriteYielded
 	default:
 		return nil
 	}
+}
+
+// watchLockNamespace is the first key of the watch's lock, the transaction advisory lock
+// (watchLockNamespace, 0) that every transaction of a watched page or check run takes in share
+// mode as its first statement (joinWatch) and holds to its end, so the line a cancel logs can say
+// when Postgres ended the transaction the cancel rolled back (watchEnded). No other transaction
+// takes it, so it is in no step of the eval tables' lock order (defaults.go): a watched
+// transaction waits for it only behind the wait of watchEnded, which holds no other lock, and runs
+// only once the pass's watched work has answered, when the pass has no watched transaction open.
+const watchLockNamespace int32 = 0x59454C44
+
+// joinWatch takes, in tx, the watch's lock in share mode (watchLockNamespace), where ctx is the
+// context of a work a watch with a signal runs (watchOf), and does nothing otherwise.
+func joinWatch(ctx context.Context, tx pgx.Tx) error {
+	if w := watchOf(ctx); w == nil || w.writes == nil {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1, 0)`, watchLockNamespace); err != nil {
+		return fmt.Errorf("take the lock of a watched transaction: %w", err)
+	}
+	return nil
+}
+
+// watchEnded waits until every transaction of a watched work has ended (joinWatch), and answers
+// when they had: a transaction of its own takes the watch's lock, which Postgres grants once each
+// of them has rolled back, which for a statement cancelled in flight is the end of a backend whose
+// connection is gone, and rolls back.
+func (s *Store) watchEnded(ctx context.Context) (time.Time, error) {
+	tx, err := s.database.Pool.Begin(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("begin the wait for the end of a watched work's transactions: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, watchLockNamespace); err != nil {
+		return time.Time{}, fmt.Errorf("wait for the end of a watched work's transactions: %w", err)
+	}
+	return time.Now(), nil
 }
 
 // flipEnded waits until the transaction that holds the row lock of the rebuild rb has ended, and
@@ -211,6 +296,27 @@ func (s *Store) flipEnded(ctx context.Context, rb int64) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("wait for the end of the flip's first transaction: %w", err)
 	}
 	return time.Now(), nil
+}
+
+// logRollback logs message, one line of a watched work begun at began that yield rolled back,
+// cause its answer, fields first: the pass is yielded, and the line states the write and how long
+// the rollback took from the moment the write was known (its notification reached the process): to
+// the moment the work was told to end (its context cancelled, or its check before the commit
+// taking the write), to its answer here (pgx's answer to the cancel, which sends Postgres a
+// CancelRequest and closes the connection, or the rollback's), and to the end of its rollback on
+// Postgres, which ended answers.
+func (r *refresh) logRollback(message string, began time.Time, yield *writeYield, cause error, ended func() (time.Time, error), fields ...any) {
+	returned := time.Now()
+	r.report.yielded = true
+	known := yield.write.At
+	fields = append(fields, "channel", yield.write.Channel, "project", yield.write.Project, "statement", yield.statement,
+		"ran_ms", msSince(began, returned), "known_to_cancel_ms", msSince(known, yield.cancelled), "known_to_return_ms", msSince(known, returned))
+	if at, err := ended(); err != nil {
+		fields = append(fields, "known_to_rollback_ms", "unknown", "rollback_wait_error", err.Error())
+	} else {
+		fields = append(fields, "known_to_rollback_ms", msSince(known, at))
+	}
+	slog.Info(message, append(fields, "error", cause.Error())...)
 }
 
 // msSince is the milliseconds from from to to, to the microsecond.

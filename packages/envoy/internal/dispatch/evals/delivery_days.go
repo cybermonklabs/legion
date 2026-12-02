@@ -1216,6 +1216,10 @@ func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.
 		return fmt.Errorf("begin the unowned-p0 rows of %s: %w", project, err)
 	}
 	defer tx.Rollback(ctx)
+	// A page's write of the row is a watched transaction (joinWatch, flip_yield.go).
+	if err := joinWatch(ctx, tx); err != nil {
+		return err
+	}
 	evalID, date := EvalID(project, SlugUnownedP0), measures.Midnight(day)
 	// newest is each repository's newest row at or before the day, the project's among them, read
 	// over the primary key's range of the eval's series.
