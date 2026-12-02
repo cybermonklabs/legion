@@ -27,11 +27,11 @@ import (
 // owns a kept volume, kept that Sandbox Suspended with its volume. A wake resumes one of those
 // claims, which relaunches its session in a fresh pod that provisions the workspace from the
 // issue's pushed branch (WorkspaceAfterRelease), or mounts the kept volume as the roles left it.
-// Five things wake a pod, and this file holds four of them: the CI settlement, the role message
-// and the agent message the Envoy listener reports, and the stored backstop. The fifth — a
-// delivery the daemon already had for a role of the pod — needs nothing here, because a delivery
-// to a suspended claim already resumes it (supervise's deliverResuming) and the delivery is its
-// own account of why the pod came back.
+// Six things wake a pod, and this file holds five of them: the CI settlement, the role message,
+// agent message and followed-topic message the Envoy listener reports, and the stored backstop.
+// The sixth — a delivery the daemon already had for a role of the pod — needs nothing here,
+// because a delivery to a suspended claim already resumes it (supervise's deliverResuming) and
+// the delivery is its own account of why the pod came back.
 //
 // Every wake acts only on a claim that is still `released`, of an issue still in the workflow
 // whose tree is live, and a role comes back once while its pod is on its way: the role's one open
@@ -60,8 +60,9 @@ type Pods interface {
 	// ReleasedClaimOfRole is the released claim of issue's role, and whether there is one.
 	ReleasedClaimOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (supervise.Claim, bool, error)
 	// ClaimByToken and ClaimBySession are the claim a listener's report names, by the role token a
-	// message was published to and by the session one was sent to, in whatever state it is. Every
-	// daemon reads the report and only the one holding a claim of that name acts.
+	// message was published to and by the session one was sent to, or that follows the topic one
+	// was published on, in whatever state it is. Every daemon reads the report and only the one
+	// holding a claim of that name acts.
 	ClaimByToken(ctx context.Context, tx pgx.Tx, token string) (supervise.Claim, bool, error)
 	ClaimBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, bool, error)
 	// ClaimInReleaseBySession and ClaimInReleaseByToken are the live claim a listener's report
@@ -131,6 +132,11 @@ type Pods interface {
 	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
 	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
 	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
+	// ArmPodBackstop arms the backstop of issue's role to come due at due, armed at armed, in tx:
+	// the fire of an owner's backstop that told nothing, because the owner was not silent yet,
+	// arms it again where that silence would begin (ownerBackstopFired). A role with an open
+	// backstop keeps the one it has.
+	ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, armed, due time.Time) error
 }
 
 // wakeRow is the outbox row a wake writes: a `start` of the woken role at the issue's current
@@ -286,6 +292,10 @@ func WakeTask(kind, detail string, stop WakeStop) string {
 			") " + away + ". A message that Envoy or Dispatch stored for your session reaches this " +
 			"session, for 72 hours after it was stored. A message that neither stored, such as a direct send " +
 			"that Envoy refused, does not reach you, and its sender must send it again."
+	case pods.WakeFollowedTopic:
+		return preamble + "The wake is a message published on a topic your session follows (" + codeSpan(detail) +
+			") " + away + ". Envoy kept your subscriptions: that message, and every other one published on the topics " +
+			"you follow while you were away, reaches this session from its own consumer, possibly before this task."
 	case pods.WakeBackstop:
 		return preamble + "The wake is " + backstop + " running out: " + detail +
 			". Nothing else asked for you, so take up your phase where you left it."
@@ -361,12 +371,13 @@ func PausedWakeTask(kind, detail, task string) string {
 }
 
 // ReleasedWakeTask is the task of a wake that a release's record retells (store.RecordPodRelease,
-// store.PodRelease.WakeTask): kind and detail are the wake's, as its start records them, and task
-// is the task its start carries. A wake of a role that a project's pause stopped, taken while a
-// release that recorded the role still stood, is told the pause's words (WakeTask,
-// StoppedByPause), which say that the pod was kept. The release's record is the moment that
-// release takes the pod: the role comes back in a new pod, with a workspace made again from what
-// was pushed (WorkspaceAfterRelease).
+// store.PodRelease.WakeTask), and that the finish of a replacement that took a pod a pause held
+// retells (store.Store.FinishPodReplacement): kind and detail are the wake's, as its start records
+// them, and task is the task its start carries. A wake of a role that a project's pause stopped,
+// taken while a release that recorded the role still stood, or before such a replacement ended the
+// pause's hold, is told the pause's words (WakeTask, StoppedByPause), which say that the pod was
+// kept. That record, or that finish, is the moment the pod goes: the role comes back in a new pod,
+// with a workspace made again from what was pushed (WorkspaceAfterRelease).
 // So the answer is the task WakeTask writes for a session an idle release stopped
 // (StoppedByRelease): the same wake and detail, under the release's words. The review round's
 // sentences that the queue appended stay. A task that does not begin with WakeTask of the wake for
@@ -417,9 +428,9 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 
 // listenerWake applies one wake report of the Envoy listener (intake.ListenerWake). A
 // `listener_ready` report is the positive liveness signal R7's gate reads and wakes nothing. A
-// role or agent report names a role token or a session, and this daemon acts only on one of its
-// own claims under that name: every daemon consumes the subject, because the listener does not
-// know which daemon owns a session and must not learn.
+// role report names a role token, and an agent or followed-topic report names a session. This
+// daemon acts only on one of its own claims under that name: every daemon consumes the subject,
+// because the listener does not know which daemon owns a session and must not learn.
 //
 // A live claim whose pod a release is still taking makes the report wait for the release to end
 // (listenerWakeInRelease). Any other claim of that name the report marks for the message it
@@ -443,22 +454,31 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if fact.Kind == intake.ListenerWakeReady {
 		return intake.Result{}, e.cfg.Pods.RecordListenerReady(ctx, tx, fact.At)
 	}
-	kind, detail := pods.WakeRoleMessage, fact.Role
+	kind, name, detail := pods.WakeRoleMessage, fact.Role, fact.Role
 	readInRelease, readNamed := e.cfg.Pods.ClaimInReleaseByToken, e.cfg.Pods.ClaimByToken
-	if fact.Kind == intake.ListenerWakeAgent {
-		kind, detail = pods.WakeAgentMessage, fact.Session
+	switch fact.Kind {
+	case intake.ListenerWakeAgent:
+		kind, name, detail = pods.WakeAgentMessage, fact.Session, fact.Session
 		readInRelease, readNamed = e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
+	case intake.ListenerWakeFollowed:
+		kind, name, detail = pods.WakeFollowedTopic, fact.Session, fact.Topic
+		readInRelease, readNamed = e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
+		if detail == "" {
+			detail = fact.Session
+		}
 	}
-	held, marked, found, err := readInRelease(ctx, tx, detail)
+	held, marked, found, err := readInRelease(ctx, tx, name)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if found {
 		return intake.Result{}, e.listenerWakeInRelease(ctx, tx, held, marked, kind, detail, fact)
 	}
-	named, found, err := readNamed(ctx, tx, detail)
+	named, found, err := readNamed(ctx, tx, name)
 	if err != nil || !found {
-		return intake.Result{}, err
+		// A followed-topic report can name a session this daemon never held. Leave no
+		// permanent processed mark for a report that did no work here.
+		return intake.Result{Unspent: err == nil && fact.Kind == intake.ListenerWakeFollowed}, err
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
@@ -589,15 +609,13 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || issue == nil {
 		return "", err
 	}
-	wakes, role, err := e.settlementWaker(ctx, tx, issue)
-	if err != nil || role == "" {
-		return "", err
+	role := settlementWakeRole(*issue)
+	if role == "" {
+		return "", nil
 	}
-	// A worker is woken only while it serves the issue's current run. An architect's claim serves
-	// no run that says whether it owns the acceptance: a child's own architect is launched with no
-	// task (childArchitectStart) and hears its catch-up and its notices as notices, so it confirms
-	// no task of a run, and the owner walk, which chose it, reads no generation either.
-	released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, wakes.Key, role)
+	// Workers must serve the current run. Acceptance belongs to the issue's own
+	// architect, whose claim need not serve the accepting task's generation.
+	released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, issue.Key, role)
 	if err != nil || !found || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
 		return "", err
 	}
@@ -616,48 +634,24 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if role == claim.RoleArchitect {
 		detail = acceptanceSettled(fact, pr.Number, issue.Key)
 	}
-	woken, err := e.wakeReleased(ctx, tx, wakes, released, pods.WakeChecks, detail)
+	woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
 	if err != nil || !woken {
 		return "", err
 	}
 	return role, nil
 }
 
-// settlementWaker is the claim a CI settlement of issue's pull request wakes where that claim is
-// released, as the issue whose claim it is and the claim's role, and no role where it wakes none.
-// It is the worker of issue's open phase (OpenPhaseRole). An issue in the workflow that stands in
-// accepting, a phase the architect holds, wakes the architect that owns its acceptance
-// (owningArchitect, the one tellChecks tells): issue's own architect while its claim holds its
-// role, a released claim among them (supervise.HoldsRole), else the nearest one above it whose
-// claim does, else the tree root's. The wake is that owner's, of its own issue at its own
-// generation (wakeReleased), since its pod is that issue's. Admitted, the architect's other phase,
-// has no pull request that settles, and every other phase has no role a settlement wakes.
-func (e *Engine) settlementWaker(ctx context.Context, tx pgx.Tx, issue *record.Issue) (*record.Issue, claim.Role, error) {
-	if role := OpenPhaseRole(issue.Phase); role != "" {
-		return issue, role, nil
+// settlementWakeRole names the issue's own role to wake on a CI settlement.
+// An accepting issue never falls back to an ancestor's architect.
+func settlementWakeRole(issue record.Issue) claim.Role {
+	if issue.Phase == phase.Accepting && record.InWorkflow(issue) {
+		return claim.RoleArchitect
 	}
-	if issue.Phase != phase.Accepting || !record.InWorkflow(*issue) {
-		return nil, "", nil
-	}
-	key, err := e.owningArchitect(ctx, tx, *issue)
-	if err != nil {
-		return nil, "", err
-	}
-	if key == issue.Key {
-		return issue, claim.RoleArchitect, nil
-	}
-	owner, err := e.store.Issue(ctx, tx, key)
-	if err != nil || owner == nil {
-		return nil, "", err
-	}
-	return owner, claim.RoleArchitect, nil
+	return OpenPhaseRole(issue.Phase)
 }
 
-// acceptanceHead opens the detail of an architect's settlement wake (acceptanceSettled), which
-// names the pull request first, since an architect can own the acceptance of an issue beneath its
-// own: WakeTask then says the settlement is on the head of that pull request (settledOn), never on
-// "your pull request". A worker's detail opens with the head (settlementDetail), which never
-// begins so.
+// acceptanceHead distinguishes an architect's wake detail, which names the
+// pull request, from a worker's detail, which begins with the head.
 const acceptanceHead = "the head of pull request #"
 
 // settledOn is what WakeTask says a CI settlement wake's detail is on: the detail itself where it
@@ -809,6 +803,10 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 // again, each idle period and backstop, for the whole wait. The slot's start brings the worker
 // back, with its task. An issue the daemon records as waiting on another issue owes no such start
 // while that mark stands, so its backstop is read by the bound above first.
+//
+// The backstop of an architect is an owner's: the release of its pod armed it while its
+// acceptance waits (internal/daemon's armBackstops), and its fire tells the owner its acceptance
+// and wakes it only where the owner is silent (ownerBackstopFired).
 func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
@@ -837,6 +835,9 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	issue, err := e.store.Issue(ctx, tx, released.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	if fact.Role == claim.RoleArchitect {
+		return intake.Result{}, e.ownerBackstopFired(ctx, tx, issue, released)
 	}
 	detail := fmt.Sprintf("the backstop armed for %s's %s came due", fact.Issue, fact.Role)
 	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail)

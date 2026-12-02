@@ -530,8 +530,8 @@ func readBackoffs(t *testing.T, log string) []string {
 // sets no wait limit (waitLimitEnv), so the client asks the cap it ships with. The release is
 // timed from that answer, not from the grant on the real clock, and cleared of the time either
 // process was held up (requireClientStep), so neither the fake's own wake nor a machine that
-// starved the client fails it. The loop before this change read at 2 s and 6 s, without a wait, so
-// it learnt of the grant from a read made after it, which fails the row whatever the timing.
+// starved the client fails it. A loop that reads at fixed times with no wait learns of the grant
+// from a read made after it, and that fails the row whatever the timing.
 func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep).
 	const grantAfter = 300 * time.Millisecond

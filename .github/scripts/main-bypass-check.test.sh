@@ -245,7 +245,7 @@ echo "case: the message shapes the skip-checks rule reads as a trailer, and thos
 # parsing agrees on every shape below but the mixed block, which `git interpret-trailers --parse`
 # reads as trailers only when one of them is git-generated; this rule reads it as none, which
 # costs one dispatched run and misses no untested commit.
-shape() { # shape <description> <message> <passed over|read>
+shape() {
   run_bypass "$bypassed" "$2" '[]' '[]'
   if [ "$3" = "passed over" ]; then
     check "$1: passed over" "$(is "$out" "")"

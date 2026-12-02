@@ -43,7 +43,7 @@ import (
 // to, cannot change the answer, and the state directory and the broker URL are the test's own, so
 // no sign-in, machine cache or broker of the machine running it can either.
 func TestBuildSignerSelectsMode(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:46).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:48).
 	isolateChain(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -133,7 +133,7 @@ func TestBuildSignerNamesTheEnrollmentErrorDiagnostic(t *testing.T) {
 // socket at $XDG_RUNTIME_DIR/agent-secrets/helper.sock, and falls back to neither when its file
 // is not there.
 func TestBuildSignerFallsBackToTheRuntimeDirDefaults(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:136).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:138).
 	isolateChain(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -375,7 +375,7 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 // key dir, never a helper), register is a usage error at once, naming the variable and the path,
 // rather than waiting out the connect patience for a helper that is not there.
 func TestRegisterRefusesWithNoHelperSocket(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:378); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:380); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	runtimeDir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -485,7 +485,7 @@ func TestWhoamiAlwaysPrintsJSON(t *testing.T) {
 // TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity proves sign's default path signs a real,
 // verifiable proof for the box's own enrollment id, without making a broker call.
 func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:487).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:489).
 	keyDir := newKeyDir(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -527,7 +527,7 @@ func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 // key for a caller-supplied id instead of the box's own — the deliberate cross-enrollment
 // substitution the broker must refuse.
 func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:529).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:531).
 	keyDir := newKeyDir(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -643,7 +643,7 @@ func TestIdentity(t *testing.T) {
 // it (runIdentityCase), it answers the row's exit code while a broker that names an exchange
 // audience and a metadata server both stand by, and neither is asked anything: it reads neither
 // the sign-in, nor the machine cache, nor the network. A process holding only a machine session,
-// in the machine cache or in the key dir where a client before #4143 kept one, answers 1.
+// in the machine cache or in the key dir where an older client kept one, answers 1.
 func TestIdentityWithoutSourceAsksNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:664).
 	cases := append(identityCases(),
@@ -846,8 +846,9 @@ func staleSocketAt(t *testing.T, sock string) {
 // silentHelperAt accepts connections at sock and never answers one. Its goroutine reads each
 // connection's request line, reports the request on the channel it answers, which has room for
 // more requests than a row makes, and keeps the connection open. hangUp closes every connection it
-// holds, as a helper that dies does; its cleanup closes the listener, takes the end of its accept
-// loop and closes them too.
+// holds and each it accepts after, as a helper that dies does, and a report no one takes then
+// gives way; its cleanup closes the listener and hangs up before it takes the end of its accept
+// loop.
 func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, hangUp func()) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -859,12 +860,17 @@ func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, 
 	}
 	var mu sync.Mutex
 	var held []net.Conn
+	var hungUp bool
+	gone := make(chan struct{})
+	closeGone := sync.OnceFunc(func() { close(gone) })
 	hangUp = func() {
 		mu.Lock()
 		defer mu.Unlock()
+		hungUp = true
 		for _, c := range held {
 			c.Close()
 		}
+		closeGone()
 	}
 	reqs := make(chan helper.Request, 8)
 	done := make(chan struct{})
@@ -876,18 +882,26 @@ func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, 
 				return
 			}
 			mu.Lock()
-			held = append(held, conn)
+			if hungUp {
+				conn.Close()
+			} else {
+				held = append(held, conn)
+			}
 			mu.Unlock()
 			line, _ := bufio.NewReader(conn).ReadBytes('\n')
 			var req helper.Request
 			_ = json.Unmarshal(line, &req)
-			reqs <- req
+			select {
+			case reqs <- req:
+			case <-gone:
+				return
+			}
 		}
 	}()
 	t.Cleanup(func() {
 		ln.Close()
-		testwait.Receive(t, "the silent helper's accept loop to end", done)
 		hangUp()
+		testwait.Receive(t, "the silent helper's accept loop to end", done)
 	})
 	return reqs, hangUp
 }

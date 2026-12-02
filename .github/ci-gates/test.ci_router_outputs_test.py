@@ -3,6 +3,10 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms",
     (f"{SCRIPTS}/ci_router_outputs.py", "the script under test"),
     (f"{SCRIPTS}/lane-verdicts.py", "the harness runs it over the env ci.yaml's statement step evaluates to and holds its "
                                     "decisions to the outputs"),
+    (f"{SCRIPTS}/ci_ok_classes.py", "lane-verdicts.py reads each output's jobs through it, and the harness copies it "
+                                    "beside the script"),
+    (f"{SCRIPTS}/ci-ok-classes.sh", "the harness reads each gated job's output through it"),
+    (f"{SCRIPTS}/ci-ok-classes.jq", "ci_ok_classes.py and ci-ok-classes.sh run it"),
     (f"{SCRIPTS}/ci-filters-generate.sh", "the harness runs a copy of it to write the fallback file its fall-open "
                                           "cases evaluate the list over"),
     (".github/ci-gates/*.py", "the filter names the script reads (--filters) are the gates' names, which the changes "
@@ -18,6 +22,7 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms",
     (f"{SCRIPTS}/bun_test_record.py", "ci_job_reads.py imports the bun test wrapper's path and its upload action from it"),
     (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's legs from it"),
     (f"{SCRIPTS}/ci_workflow_rules.py", "the rules check-ci-filters.sh imports"),
+    (f"{SCRIPTS}/ci_report_rule.py", "the report rule check-ci-filters.sh imports"),
     (f"{SCRIPTS}/workflow_paths.py", "the path model the engine imports"),
     (f"{SCRIPTS}/go_build_tags.py", "the build-tag reader the engine imports"),
     (f"{SCRIPTS}/ci_ts_listing.py", "check-ci-filters.sh's generate mode imports it and starts the listings"),

@@ -63,13 +63,10 @@ type writerSettings struct {
 	answer                                func(string) string
 }
 
-// settingsOf is s as the writer reads it, each field by its SettingsFields JSON name.
 func settingsOf(s secretstore.Settings) writerSettings {
 	return writerSettings{SecretsPrefix: s.Prefix, GCPProject: s.Fields["gcp_project"], KMSKeyName: s.Fields["kms_key_name"], answer: s.Print}
 }
 
-// words is text, a field the broker's settings named, as a message prints it
-// (secretstore.Settings.Print).
 func (s writerSettings) words(text string) string { return s.answer(text) }
 
 // checkSettingsKMSKeyName refuses, before any GCP call, settings whose secrets_prefix is not a
@@ -147,14 +144,10 @@ func externalAccountCredentials(data []byte) (*google.Credentials, error) {
 	return oauth2adapt.Oauth2CredentialsFromAuthCredentials(creds), nil
 }
 
-// fileRefusal is why a credentials file must not be loaded, in words that print no path and no part
-// of it (cipherclient.CredentialsFileFailure).
 type fileRefusal string
 
 func (r fileRefusal) Error() string { return string(r) }
 
-// errUnloadableCredentials is a credentials file loadCredentialsFile read but could not load: not
-// JSON, or no credential Google's libraries make a token source of.
 var errUnloadableCredentials = errors.New("holds no Google Cloud credential this command can load")
 
 // credentialsFileRefusal is the refusal of the credentials file file names (a phrase, such as
@@ -286,10 +279,6 @@ func unreadPrincipal(account string) string {
 	return account + " (" + principalUnknown + ": gcloud's auth settings could not be read)"
 }
 
-// personAccount reports whether email, as Google's userinfo endpoint names an account, is a
-// person's: a plain email the broker accepts as a person owner (policy.ValidPersonOwner,
-// lowercased), and no service account's (one ending in .gserviceaccount.com, such as a machine's
-// own). --owner me takes only a person's (writer.PersonEmail).
 func personAccount(email string) bool {
 	lower := strings.ToLower(email)
 	return policy.ValidPersonOwner(lower) && !strings.HasSuffix(lower, ".gserviceaccount.com")
@@ -369,7 +358,6 @@ func (s redactedTokens) Token() (*oauth2.Token, error) {
 	return token, nil
 }
 
-// signIn sets b's credential from the first source present (newWriter).
 func (b *writer) signIn(ctx context.Context) error {
 	var absent []string
 	skip := func(source gcpSource, why string) { absent = append(absent, source.name()+": "+why) }
@@ -577,10 +565,8 @@ type writer struct {
 	tokens *storeTokens
 }
 
-// parent is the project the broker's settings name, as Secret Manager's resource names start.
 func (b *writer) parent() string { return "projects/" + b.settings.GCPProject }
 
-// displayName is the NAME a session asks for the secret named id (policy.DisplayName).
 func (b *writer) displayName(id string) string {
 	return policy.DisplayName(b.settings.SecretsPrefix, id)
 }
@@ -606,8 +592,6 @@ func (b *writer) PersonEmail(ctx context.Context) (string, error) {
 	return strings.ToLower(email), nil
 }
 
-// Identity names the credential this backend signs in with, as `<source>: <principal>`: the
-// source newWriter took it from, and who it acts as, or that the principal is unknown.
 func (b *writer) Identity() string { return b.sourcePhrase + ": " + b.principal }
 
 // ChooseAnother is how a refusal of the store's says to sign in with another credential, built
@@ -656,7 +640,6 @@ func (b *writer) RerunPrefix() string {
 	return prefix
 }
 
-// Set adds value as the secret's new latest version.
 func (b *writer) Set(ctx context.Context, id, value string) error {
 	return b.addVersion(ctx, id, value)
 }
@@ -669,8 +652,6 @@ func (b *writer) addVersion(ctx context.Context, parent, value string) error {
 	return err
 }
 
-// CurrentTags reads the secret's annotations with GetSecret, that read's etag, which a tag write
-// sends, and its resource name, the source Read takes.
 func (b *writer) CurrentTags(ctx context.Context, id string) (secretstore.HeldTags, error) {
 	secret, err := b.client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: id})
 	if err != nil {
@@ -767,15 +748,12 @@ func (b *writer) Restore(ctx context.Context, id string) error {
 	return err
 }
 
-// AccessDenied is Secret Manager's PERMISSION_DENIED.
 func (b *writer) AccessDenied(err error) bool {
 	return status.Code(err) == codes.PermissionDenied
 }
 
-// DefiniteRefusal is a code Secret Manager answers before it acts (gcpDefiniteRefusal).
 func (b *writer) DefiniteRefusal(err error) bool { return gcpDefiniteRefusal(err) }
 
-// Close releases the Secret Manager client's underlying gRPC connection.
 func (b *writer) Close() error { return b.client.Close() }
 
 var _ secretstore.Writer = (*writer)(nil)
