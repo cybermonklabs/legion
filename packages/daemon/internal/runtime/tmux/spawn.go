@@ -181,17 +181,15 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 // to make as that user, and this only reads it.
 //
 // `<state_dir>/workspaces` is one of the directories the pane user writes, so a pane may rename
-// its own working directory away and put a symlink of its own in its place. os.MkdirAll takes
-// such a symlink for the directory and makes nothing; the Apply that follows it refuses the path,
-// naming it, rather than give the directory the symlink names to the pane user's group
-// (paneuser.Modes.Apply), and the launch fails with that error, deleting nothing.
+// its own working directory away and put a symlink of its own in its place. The maker of the two
+// made here opens the directory above each following no symlink and makes it under that
+// descriptor (paneuser.Modes.MakeDir), so a symlink at either name is refused, naming the path,
+// rather than a directory made or a mode given where it leads, and the launch fails with that
+// error, deleting nothing.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", fmt.Errorf("the workspace: %w", err)
-		}
-		if err := r.paneModes.Apply(dir, r.paneModes.SharedDir()); err != nil {
+		if err := r.paneModes.MakeDir(dir, r.paneModes.SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
 		}
 		return dir, nil
@@ -201,10 +199,7 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 		return "", err
 	}
 	if spec.Repository.IsZero() {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", fmt.Errorf("the workspace: %w", err)
-		}
-		if err := r.paneModes.Apply(dir, r.paneModes.SharedDir()); err != nil {
+		if err := r.paneModes.MakeDir(dir, r.paneModes.SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
 		}
 		return dir, nil

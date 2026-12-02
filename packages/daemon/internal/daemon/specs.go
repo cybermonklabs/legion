@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -40,7 +41,12 @@ var _ supervise.Specs = specs{}
 // from them, and under any other the daemon makes sure the workspace is on its own host first.
 type specs struct {
 	stateDir string
-	project  string
+	// paneModes is the mode and the group every file and directory a pane reads is written with
+	// (plan.paneModes), which a reviewer's launch writes its git shim at (reviewerGit). The zero
+	// Modes, which a test's specs literal leaves it, is a deployment with no pane user and the
+	// modes Legion has always written.
+	paneModes paneuser.Modes
+	project   string
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
 	// configuration names none, and copies every copy of an instructions file, which SpawnSpec
 	// reads again before it builds a launch (instructionsCopies.refresh), so an edited file
@@ -373,7 +379,7 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
 		}
 	}
-	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
+	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir), s.paneModes)
 	if err != nil {
 		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
 	}

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -28,7 +27,7 @@ import (
 // its legion.yaml — to the pane user's group, writable (dispatch://INFRA-3930 R4, the defect the
 // tester found at af60ed85).
 //
-// The walk starts at the filesystem root and opens one element at a time (openDirNoFollow), so
+// The walk starts at the filesystem root and opens one element at a time (openParentNoFollow), so
 // every element is proved to be no symlink and not only the last: a pane user that swaps a
 // directory above the path reaches the same end as one that swaps the path itself. Under a pane
 // user, then, no element of a path the daemon gives a group and a mode may be a symlink, the
@@ -44,16 +43,25 @@ func applyNoFollow(path string, group int, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer closeWalked(parent)
+	defer rolefile.CloseWalked(parent)
 	return applyUnder(parent, name, path, group, mode)
 }
 
 // applyUnder is applyNoFollow's two changes, made through a descriptor of name opened under
 // parent, the directory the walk opened, path being name as the refusals print it. It is apart
-// from the walk for the boot's maker of a directory under a directory the pane user writes
-// (makeDirNoFollow), which has that descriptor open already and must not resolve the path a
-// second time: it makes the directory under the descriptor and gives it its group and mode here,
-// so nothing a pane put at the name in between is opened.
+// from the walk for the makers of a directory under a directory the pane user writes
+// (madeDirNoFollow, makeDirNoFollow), which have that descriptor open already and must not
+// resolve the path a second time: they make the directory under the descriptor and give it its
+// group and mode here, so nothing a pane put at the name in between is opened.
+//
+// Every path changed here is a directory of the state directory's layout, or the worker stream's
+// socket, which no open takes and which is changed by its name instead (applySocketNoFollow). So
+// the open's own descriptor is asked what it is (fstat) and anything else is refused, its group
+// and its mode untouched: a pane user that wins the race between a look at a name and this open
+// — between a maker's mkdir and its apply, on a host whose fs.protected_hardlinks is off — can
+// leave a hard link to a file the daemon owns at the name, which is that file under a second
+// name, and a chown and a chmod through this descriptor would give that file the directory's
+// group and a mode every pane writes.
 func applyUnder(parent int, name, path string, group int, mode fs.FileMode) error {
 	fd, err := rolefile.Openat(parent, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	switch {
@@ -68,6 +76,13 @@ func applyUnder(parent int, name, path string, group int, mode fs.FileMode) erro
 		return &fs.PathError{Op: "open", Path: path, Err: err}
 	}
 	defer func() { _ = unix.Close(fd) }()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return &fs.PathError{Op: "fstat", Path: path, Err: err}
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return fmt.Errorf("%s is a %s, where the daemon makes a directory of its own: it changes neither the group nor the mode of one", path, kindStanding(stat))
+	}
 	// The group first, because a chown can clear the setgid bit a chmod has just set, and the
 	// mode after it, which is also the order that never widens a path before it belongs to the
 	// group.
@@ -133,11 +148,11 @@ func OpenRegularNoFollow(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer closeWalked(parent)
+	defer rolefile.CloseWalked(parent)
 	return rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
 }
 
-// replaceNoFollow is Modes.ReplaceFile's write under a pane user: the directory above path
+// replaceNoFollow is Modes.WriteFile's write under a pane user: the directory above path
 // opened one element at a time from the filesystem root (openParentNoFollow), the temporary file
 // created under that descriptor, filled and given its group and mode by write through the open
 // file, and renamed over path's last name under the same descriptor. Nothing here resolves the
@@ -149,13 +164,13 @@ func OpenRegularNoFollow(path string) (*os.File, error) {
 // away a name the daemon made there and put a symlink of its own in its place between two
 // launches. The temporary file is made with O_CREAT|O_EXCL|O_NOFOLLOW, which makes a new name
 // and opens nothing a name already there leads to, and is unlinked by that name under the same
-// descriptor when any step fails, its own failure dropped as Modes.ReplaceFile drops it.
+// descriptor when any step fails, its own failure dropped as the replacement drops it.
 func replaceNoFollow(path string, write func(*os.File) error) error {
 	parent, name, err := openParentNoFollow(path)
 	if err != nil {
 		return err
 	}
-	defer closeWalked(parent)
+	defer rolefile.CloseWalked(parent)
 	temporary := temporaryName(name)
 	shown := filepath.Join(filepath.Dir(path), temporary)
 	fd, err := rolefile.Openat(parent, temporary, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
@@ -228,7 +243,7 @@ func makeDirNoFollow(path string, owner, group int, mode fs.FileMode) (aside, st
 	if err != nil {
 		return "", "", err
 	}
-	defer closeWalked(parent)
+	defer rolefile.CloseWalked(parent)
 	var stat unix.Stat_t
 	switch statErr := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); {
 	case statErr == nil && stat.Mode&unix.S_IFMT == unix.S_IFDIR && int(stat.Uid) == owner:
@@ -241,13 +256,52 @@ func makeDirNoFollow(path string, owner, group int, mode fs.FileMode) (aside, st
 	case !errors.Is(statErr, unix.ENOENT):
 		return "", "", &fs.PathError{Op: "stat", Path: path, Err: statErr}
 	}
-	if err := unix.Mkdirat(parent, name, 0o700); err != nil {
+	if err := unix.Mkdirat(parent, name, rawMode(mode)); err != nil {
 		return "", "", &fs.PathError{Op: "mkdir", Path: path, Err: err}
 	}
 	if err := applyUnder(parent, name, path, group, mode); err != nil {
 		return "", "", err
 	}
 	return aside, stood, nil
+}
+
+// madeDirNoFollow is Modes.MakeDir's and Modes.MadeDir's one act under a pane user: path made
+// under a descriptor of the directory above it, opened following no symlink at any step of the
+// path (openParentNoFollow), and given its group and mode through a descriptor of the directory
+// itself (applyUnder). It answers whether it made the directory, which a name already there
+// (EEXIST) says it did not.
+//
+// Nothing resolves the path a second time, and nothing above it is made: the mkdir and the two
+// changes act on a name under the descriptor the walk opened, so a directory the daemon makes
+// in one the pane user writes — the layout above a clone, a workspace or a reviewer's own clone,
+// the claim's own Claude Code directory — lands there and nowhere a symlink that user put at an
+// element leads. The mkdir is given the mode the directory keeps, which the process umask
+// narrows and the chmod that follows restores, so a directory a pane reads is owner-only for no
+// part of its making under the umask a daemon runs with.
+//
+// keepStanding leaves a directory already there exactly as it is, taking neither its group nor
+// its mode: the caller that may not take over what another user made (internal/daemon's layout
+// above a clone, which the workspace helper makes its own directories under as the pane user)
+// passes it. Without it a directory already there takes the group and the mode of one just made,
+// which is how a writer brings a directory an earlier run left at another mode to the one a pane
+// reads it by.
+func madeDirNoFollow(path string, group int, mode fs.FileMode, keepStanding bool) (bool, error) {
+	parent, name, err := openParentNoFollow(path)
+	if err != nil {
+		return false, err
+	}
+	defer rolefile.CloseWalked(parent)
+	made := true
+	if err := unix.Mkdirat(parent, name, rawMode(mode)); err != nil {
+		if !errors.Is(err, unix.EEXIST) {
+			return false, &fs.PathError{Op: "mkdir", Path: path, Err: err}
+		}
+		made = false
+	}
+	if !made && keepStanding {
+		return false, nil
+	}
+	return made, applyUnder(parent, name, path, group, mode)
 }
 
 // renameAsideNoFollow renames name, under the directory descriptor parent, to
@@ -330,90 +384,48 @@ func kindStanding(stat unix.Stat_t) string {
 }
 
 // openParentNoFollow opens the directory above path, one element at a time from the filesystem
-// root — or from where the process stands, for a relative path, which is then its caller's own
-// directory and none of a pane user's — and answers that descriptor with path's last element, the
-// name its caller acts on under it. Every element is opened as openDirNoFollow opens one, so a
-// symlink anywhere above the last element is refused, naming the element it stands at and not the
-// whole path. The answer for a path of one element is unix.AT_FDCWD, which is no descriptor and is
-// not closed (closeWalked).
+// root, and answers that descriptor with path's last element, the name its caller acts on under
+// it (rolefile.OpenParent, which every walk of this tree that follows no symlink shares). The
+// descriptor is closed with rolefile.CloseWalked, which leaves the unix.AT_FDCWD a path of one
+// element answers alone.
+//
+// Each directory above the last element is opened with ancestorOpenFlag, which asks no
+// permission on it where the platform has O_PATH, so the walk needs no more of the daemon than
+// os.Chown and os.Chmod needed: those resolved a path through every directory above it with
+// search permission (x) and read permission on none, and a deployment whose state directory
+// stands below a directory the daemon's user may pass through and not read — a 0711 /home of
+// another owner — boots. A walk that opened each of those for reading would refuse such a boot
+// under a pane user, which is a regression and not a defect closed
+// (TestApplyPassesThroughADirectoryItMayNotRead). The last element is opened for reading by the
+// caller instead, since fchown and fchmod answer EBADF on an O_PATH descriptor (applyUnder); the
+// daemon owns that one and made it.
+//
+// The refusals are this package's own words: a symlink at an element is one the daemon never
+// makes there (symlinkStands), and a socket is no directory of the state directory's layout.
 func openParentNoFollow(path string) (int, string, error) {
-	cleaned := filepath.Clean(path)
-	dir, name := filepath.Split(cleaned)
-	if name == "" {
-		return -1, "", fmt.Errorf("%s is the filesystem root, and no path the daemon acts on", path)
-	}
-	parent, walked := unix.AT_FDCWD, "."
-	if filepath.IsAbs(cleaned) {
-		fd, err := openDirNoFollow(unix.AT_FDCWD, "/", "/")
-		if err != nil {
-			return -1, "", err
-		}
-		parent, walked = fd, "/"
-	}
-	for _, element := range strings.Split(strings.Trim(dir, "/"), "/") {
-		if element == "" {
-			continue
-		}
-		walked = filepath.Join(walked, element)
-		fd, err := openDirNoFollow(parent, element, walked)
-		closeWalked(parent)
-		if err != nil {
-			return -1, "", err
-		}
-		parent = fd
+	parent, name, err := rolefile.OpenParent(path, ancestorOpenFlag)
+	if err != nil {
+		return -1, "", walkRefusal(err)
 	}
 	return parent, name, nil
 }
 
-// openDirNoFollow is a descriptor of the directory name under the directory dirfd (unix.AT_FDCWD
-// for a path), shown being name as the refusals print it, for a walk that opens the directories
-// above a path and acts on none of them: a symlink at name is refused in words rather than
-// followed, and anything else there that is no directory is refused by what its descriptor is,
-// without a wait on a fifo or a device (O_NONBLOCK, O_NOCTTY).
-//
-// It asks for no permission on the directory it opens (ancestorOpenFlag, O_PATH on Linux), and so
-// needs no more of the daemon than os.Chown and os.Chmod needed: those resolved a path through
-// every directory above it with search permission (x) and read permission on none, and a
-// deployment whose state directory stands below a directory the daemon's user may pass through
-// and not read — a 0711 /home of another owner — boots. A walk that opened each of those for
-// reading would refuse such a boot under a pane user, which is a regression and not a defect
-// closed (TestApplyPassesThroughADirectoryItMayNotRead). The last element of the path is opened
-// for reading instead, since fchown and fchmod answer EBADF on an O_PATH descriptor
-// (applyNoFollow); the daemon owns that one and made it.
-//
-// Measured here on 2026-12-01, under the gVisor this tree's pods run (4.19.0-gvisor): an O_PATH
-// open of a directory, of "/", and of one whose mode is 0100 all succeed, an O_PATH descriptor
-// serves as the dirfd of the next openat and answers fstat, and O_PATH with O_NOFOLLOW at a
-// symlink opens the symlink itself — fstat says S_IFLNK and an openat through it answers ENOTDIR
-// — rather than following it. So the kind is read off the descriptor (fstat) and a symlink
-// refused by that, which holds whether the open gave the link (O_PATH) or answered ELOOP
-// (O_NOFOLLOW without it, on a platform that has no O_PATH). O_DIRECTORY is asked for on neither,
-// for the measured reason rolefile.OpenDirectory gives: gVisor has releases that follow a link at
-// name when O_DIRECTORY and O_NOFOLLOW are both set.
-func openDirNoFollow(dirfd int, name, shown string) (int, error) {
-	fd, err := rolefile.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC|ancestorOpenFlag, 0)
+// walkRefusal is the walk's refusal in this package's words, which say what the daemon never
+// makes where it is about to act: a symlink at an element, which it never makes in its state
+// directory's layout (symlinkStands), and a socket, which no directory of that layout is. Every
+// other failure is the walk's own, naming the element it stands at.
+func walkRefusal(err error) error {
+	var at *fs.PathError
+	if !errors.As(err, &at) {
+		return err
+	}
 	switch {
-	case errors.Is(err, unix.ELOOP):
-		return -1, symlinkStands(shown)
-	case errors.Is(err, unix.ENXIO):
-		return -1, fmt.Errorf("%s is a socket, and no directory of the state directory's layout", shown)
-	case err != nil:
-		return -1, &fs.PathError{Op: "open", Path: shown, Err: err}
+	case errors.Is(at.Err, unix.ELOOP):
+		return symlinkStands(at.Path)
+	case errors.Is(at.Err, unix.ENXIO):
+		return fmt.Errorf("%s is a socket, and no directory of the state directory's layout", at.Path)
 	}
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil {
-		_ = unix.Close(fd)
-		return -1, &fs.PathError{Op: "fstat", Path: shown, Err: err}
-	}
-	if stat.Mode&unix.S_IFMT == unix.S_IFLNK {
-		_ = unix.Close(fd)
-		return -1, symlinkStands(shown)
-	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
-		_ = unix.Close(fd)
-		return -1, &fs.PathError{Op: "open", Path: shown, Err: unix.ENOTDIR}
-	}
-	return fd, nil
+	return err
 }
 
 // symlinkStands refuses a path a symlink stands at. The daemon makes no symlink anywhere in its
@@ -422,14 +434,6 @@ func openDirNoFollow(dirfd int, name, shown string) (int, error) {
 // pointing at whatever that user chose, and nothing of what it points at is changed or read.
 func symlinkStands(path string) error {
 	return fmt.Errorf("%s is a symlink, which the daemon never makes there: it changes and reads nothing through one", path)
-}
-
-// closeWalked closes a descriptor the walk opened, and leaves unix.AT_FDCWD, which is no
-// descriptor of its own, alone.
-func closeWalked(fd int) {
-	if fd != unix.AT_FDCWD {
-		_ = unix.Close(fd)
-	}
 }
 
 // rawMode is mode as fchmod takes it: the nine permission bits with the three above them, which

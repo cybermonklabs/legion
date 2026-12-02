@@ -257,13 +257,7 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 	if err := bundle.Validate(); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(root, 0o700); err != nil {
-		return nil, err
-	}
-	if err := modes.Apply(root, modes.Dir()); err != nil {
+	if err := modes.MakeDir(root, modes.Dir()); err != nil {
 		return nil, err
 	}
 	// Sorted, so the directories a log line names come in one order.
@@ -320,7 +314,8 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 	return changed, nil
 }
 
-// EmptyBundle makes root an empty 0700 directory, removing whatever an earlier run wrote there:
+// EmptyBundle makes root an empty directory at the mode a pane reads it by (0700 without a pane
+// user), removing whatever an earlier run wrote there:
 // the gh directory of a controller whose gh acts as nobody (a project with no GitHub owner to
 // mint for, or a daemon with no GitHub App), which GH_CONFIG_DIR still names so that no gh
 // configuration elsewhere is read in its place, emptied so that no token an earlier run wrote
@@ -330,13 +325,7 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 // (filepath.EvalSymlinks) first, so RemoveTree, which refuses a parent that is a link, takes the
 // directory that link names. Each error names the path it failed on.
 func EmptyBundle(root string, modes paneuser.Modes) error {
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(root, 0o700); err != nil {
-		return err
-	}
-	if err := modes.Apply(root, modes.Dir()); err != nil {
+	if err := modes.MakeDir(root, modes.Dir()); err != nil {
 		return err
 	}
 	resolved, err := filepath.EvalSymlinks(root)

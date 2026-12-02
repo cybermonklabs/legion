@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
@@ -13,59 +12,28 @@ type SecretFile struct {
 	Variable, Path, Value string
 }
 
-// WriteSecretFiles writes each secret to its 0600 file in the 0700 SecretsDir under stateDir,
-// re-applying the directory's mode on every write — a directory's mkdir mode is masked and ignored
-// when it exists (secrets.ts:83-98). Each file is replaced whole (ReplaceFile), so a live process
-// reading it while it is rewritten reads the old value or the new, never an empty or partial one. A
-// failed write names the file's variable. The caller owns the files' lifetimes.
+// WriteSecretFiles writes each secret to its own file in SecretsDir under stateDir, bringing the
+// directory to the mode and group a pane reads it by at every write — a directory's mkdir mode
+// is masked and ignored when it exists (secrets.ts:83-98). Each file is replaced whole, so a
+// live process reading it while it is rewritten reads the old value or the new, never an empty
+// or partial one. A failed write names the file's variable. The caller owns the files'
+// lifetimes.
 //
-// Under a pane user the directory and each file are then given that user's group and the modes
-// of the table of decision D14 — 02750 and 0640 — so a pane reads what its launch wrote for it;
-// modes is the zero Modes for a deployment that names no pane user, and the directory and the
-// files are then exactly the 0700 and 0600 above (paneuser.Modes.Apply).
+// Under a pane user the directory and each file take that user's group and the modes of the
+// table of decision D14 — 02750 and 0640 — so a pane reads what its launch wrote for it, and
+// neither passes through a mode that shuts the group out while the write runs; modes is the zero
+// Modes for a deployment that names no pane user, and the directory and the files are then the
+// 0700 and 0600 Legion has always written (paneuser.Modes.MakeDir, paneuser.Modes.WriteFile).
 func WriteSecretFiles(stateDir string, files []SecretFile, modes paneuser.Modes) error {
-	dir := SecretsDir(stateDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
-	}
-	if err := modes.Apply(dir, modes.Dir()); err != nil {
+	if err := modes.MakeDir(SecretsDir(stateDir), modes.Dir()); err != nil {
 		return err
 	}
 	for _, file := range files {
-		if err := ReplaceFile(file.Path, file.Value, modes); err != nil {
+		if err := modes.WriteFile(file.Path, modes.File(), file.Value); err != nil {
 			return fmt.Errorf("write the %s file: %w", file.Variable, err)
 		}
 	}
 	return nil
-}
-
-// ReplaceFile writes value as the file at path: a 0600 temporary file in path's directory
-// renamed over path, which swaps the whole file in one step, so there is no moment where path is
-// truncated and not yet written (paneuser.Modes.ReplaceFile). It is also what the tmux runtime
-// writes a pane's own files with, in a directory the pane can write (the Claude Code MCP
-// configuration): the rename replaces a file, a fifo or a link at path without opening it,
-// following it or waiting on it, and a directory at path, which no rename of a file replaces, is
-// answered as the rename's error. The temporary file is removed when any step fails.
-//
-// Under a pane user the temporary file takes the mode and the group a pane reads it by before
-// the rename, through the open file rather than its path, so that no reader ever opens the file
-// at 0600 and no user that can write the directory can put its own file where the change lands;
-// and the write follows no symlink at any step of path, so a pane user that put one where the
-// daemon writes has the write refused, naming that element, rather than made wherever the link
-// leads.
-func ReplaceFile(path, value string, modes paneuser.Modes) error {
-	return modes.ReplaceFile(path, func(tmp *os.File) error {
-		if _, err := tmp.WriteString(value); err != nil {
-			return err
-		}
-		if err := tmp.Chmod(0o600); err != nil {
-			return err
-		}
-		return modes.ApplyTo(tmp, modes.File())
-	})
 }
 
 // WriteSecretFile writes value as SecretFilePath(stateDir, name), a file a process is handed by

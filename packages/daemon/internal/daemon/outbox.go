@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -5122,11 +5121,13 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 // first issue is provisioned or first reviewed.
 //
 // Those roots are directories the pane user writes, so a pane may put a symlink of its own
-// where one of these stood. One that is already there, a symlink among them, is left
-// alone and takes neither group nor mode (madeDirectory), and the Apply of one this call did
-// make goes through a descriptor of the directory itself, opened following no symlink at any
-// step, which refuses a symlink swapped in meanwhile, naming the path
-// (paneuser.Modes.Apply): the provision fails with that error and deletes nothing.
+// where one of these stood. Under a pane user each is made with a mkdir under a descriptor of
+// the directory above it, opened following no symlink at any step (paneuser.Modes.MadeDir), so
+// a symlink at an element is refused, naming the path, and no directory of the daemon's own is
+// made where it leads: the provision fails with that error and deletes nothing. One that is
+// already there, a symlink among them, is left alone and takes neither group nor mode — an
+// operator may have widened it on purpose, and one the workspace helper made as the pane user
+// is not the daemon's to take over.
 //
 // Without a pane user they are made as every provision before this release made them, 0700 and
 // nobody else's, and neither mode nor group of one that stands is changed.
@@ -5138,37 +5139,17 @@ func ensureReviewLayout(review string, modes paneuser.Modes) error {
 	return madeLayout(modes, filepath.Dir(filepath.Dir(review)), filepath.Dir(review))
 }
 
-// madeLayout makes each of dirs, in the order given, and gives the ones it made the mode and
-// group a directory the pane user writes in takes.
+// madeLayout makes each of dirs, in the order given, giving the ones it made the mode and group
+// a directory the pane user writes in takes and leaving the ones that stand as they are
+// (paneuser.Modes.MadeDir). The order matters: a directory is made under the one above it, which
+// the row before it made.
 func madeLayout(modes paneuser.Modes, dirs ...string) error {
 	for _, dir := range dirs {
-		made, err := madeDirectory(dir)
-		if err != nil {
-			return err
-		}
-		if !made {
-			continue
-		}
-		if err := modes.Apply(dir, modes.SharedDir()); err != nil {
-			return err
+		if _, err := modes.MadeDir(dir, modes.SharedDir()); err != nil {
+			return fmt.Errorf("make the workspace layout directory %s: %w", dir, err)
 		}
 	}
 	return nil
-}
-
-// madeDirectory makes dir and the directories above it, and answers whether dir itself was not
-// there before: one that stands keeps the mode and the group it has, since an operator may have
-// widened it on purpose and a pane user's own directory is not the daemon's to take over.
-func madeDirectory(dir string) (bool, error) {
-	if _, err := os.Stat(dir); err == nil {
-		return false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("read the workspace layout directory %s: %w", dir, err)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, fmt.Errorf("create the workspace layout directory %s: %w", dir, err)
-	}
-	return true, nil
 }
 
 // seedGate reads the document a gate was registered on and applies what Dispatch shows there

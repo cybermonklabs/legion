@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
@@ -351,18 +352,24 @@ func openNoFollow(parent int, name string) (int, error) {
 // be a link an agent left pointing off the volume; each is therefore opened from the descriptor
 // of the one before it with O_NOFOLLOW and refused when it is a link.
 //
-// The flag set is O_RDONLY|O_NOFOLLOW rather than O_PATH, which is Linux's alone while legion is
-// released for darwin/amd64 and darwin/arm64. Measured on 2026-11-08 under gVisor 4.19.0, the
-// kernel every Legion pod runs: openat of a link to a directory with
-// O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC answers ELOOP, as it does under an ordinary Linux
-// kernel, while Go's rooted-directory API follows that link out of its root. O_NONBLOCK stops the
-// open of a named pipe from waiting for a writer: measured in this pod on 2026-11-08, a FIFO at
-// the leaf is refused in 0.47 s with the flag, and the same open blocks without end without it.
+// Every directory of the walk is opened as every walk of this tree that follows no symlink opens
+// one (rolefile.OpenAncestor), with the ancestor flag 0: a descriptor opened for reading, since
+// O_PATH is Linux's alone while legion is released for darwin/amd64 and darwin/arm64, and the
+// walk needs no more of these directories than a read. A component's kind comes from fstat of
+// the handle just opened rather than from a second reading of the name, so a rename between the
+// check and the open cannot change what was opened, and the refusals are worded here, from the
+// error each names the component with: a link, a component that is not on the volume, and one
+// that is no directory. Measured on 2026-11-08 under gVisor 4.19.0, the kernel every Legion pod
+// runs: openat of a link to a directory with O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC answers
+// ELOOP, as it does under an ordinary Linux kernel, while Go's rooted-directory API follows that
+// link out of its root. O_NONBLOCK stops the open of a named pipe from waiting for a writer:
+// measured in this pod on 2026-11-08, a FIFO at the leaf is refused in 0.47 s with the flag, and
+// the same open blocks without end without it.
 //
-// A component's kind comes from fstat of the handle just opened rather than from a second reading
-// of the name, so a rename between the check and the open cannot change what was opened. Every
-// open and every fstat runs through ignoringEINTR, keeping the behaviour of the loop Go's
-// rooted-directory API wraps each of its own opens in (src/os/root_unix.go).
+// The leaf is opened through openNoFollow, which is no directory open, and every open of the
+// walk and of the leaf runs through the retry of the EINTR an open may answer, keeping the
+// behaviour of the loop Go's rooted-directory API wraps each of its own opens in
+// (src/os/root_unix.go).
 func openSessionFileBeneath(volume, relative string) (*os.File, error) {
 	sessions := filepath.Join(volume, sandbox.SessionsSubPath)
 	if !filepath.IsLocal(relative) {
@@ -386,7 +393,7 @@ func openSessionFileBeneath(volume, relative string) (*os.File, error) {
 	walked := volume
 	for _, name := range components[:len(components)-1] {
 		walked = filepath.Join(walked, name)
-		directory, err := openNoFollow(parent, name)
+		directory, err := rolefile.OpenAncestor(parent, name, walked, 0)
 		unix.Close(parent)
 		if err != nil {
 			switch {
@@ -394,17 +401,10 @@ func openSessionFileBeneath(volume, relative string) (*os.File, error) {
 				return nil, fmt.Errorf("%s is a symbolic link", walked)
 			case errors.Is(err, unix.ENOENT):
 				return nil, fmt.Errorf("%s is not on the tree volume", walked)
+			case errors.Is(err, unix.ENOTDIR):
+				return nil, fmt.Errorf("%s is not a directory", walked)
 			}
 			return nil, fmt.Errorf("%s cannot be opened: %w", walked, err)
-		}
-		var st unix.Stat_t
-		if err := ignoringEINTR(func() error { return unix.Fstat(directory, &st) }); err != nil {
-			unix.Close(directory)
-			return nil, fmt.Errorf("%s cannot be opened: %w", walked, err)
-		}
-		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
-			unix.Close(directory)
-			return nil, fmt.Errorf("%s is not a directory", walked)
 		}
 		parent = directory
 	}

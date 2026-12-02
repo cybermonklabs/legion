@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // plantedPrograms are the programs a head can have git run, each named by the marker file it
@@ -469,7 +470,7 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 		env  func(t *testing.T) []string
 	}{
 		{"tmux pane: the shim first on PATH", func(t *testing.T) []string {
-			reviewGit, err := InstallReviewGit(ReviewGitDir(state))
+			reviewGit, err := InstallReviewGit(ReviewGitDir(state), paneuser.Modes{})
 			if err != nil {
 				t.Fatalf("InstallReviewGit: %v", err)
 			}

@@ -2,7 +2,6 @@ package tmux
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -45,23 +44,24 @@ func ClaudeConfigDir(stateDir string, token claim.Token) string {
 	return filepath.Join(stateDir, "claude", string(token))
 }
 
-// writeClaudeMCPConfig writes the pane's MCP configuration (claudelaunch.MCPConfig) into configDir,
-// 0600, and returns its path. The pane's Claude Code reads it off the daemon's own disk, which is
-// why the writing stays here; a pod's launcher writes the same document into its own directory.
-// configDir is the pane's own, which the pane can write, so the file is replaced by rename
-// (runtime.ReplaceFile) and never opened where it stands: a fifo the pane left at its path never
-// holds the spawn waiting for a reader, and a link there is never written through. Under a pane
-// user modes gives it that user's group and 0640, since the pane reads it as another user, and
-// the write opens configDir with no symlink followed at any step and makes and renames the file
-// under that one descriptor: a symlink the pane put at the file's name, or at a directory above
-// it, is refused by name and the launch fails, rather than the daemon writing where it leads.
+// writeClaudeMCPConfig writes the pane's MCP configuration (claudelaunch.MCPConfig) into
+// configDir and returns its path. The pane's Claude Code reads it off the daemon's own disk,
+// which is why the writing stays here; a pod's launcher writes the same document into its own
+// directory. configDir is the pane's own, which the pane can write, so the file is replaced by
+// rename (paneuser.Modes.WriteFile) and never opened where it stands: a fifo the pane left at
+// its path never holds the spawn waiting for a reader, and a link there is never written
+// through. Under a pane user modes gives it that user's group and 0640, since the pane reads it
+// as another user, and the write opens configDir with no symlink followed at any step and makes
+// and renames the file under that one descriptor: a symlink the pane put at the file's name, or
+// at a directory above it, is refused by name and the launch fails, rather than the daemon
+// writing where it leads. Without a pane user it is the 0600 every launch has written.
 func writeClaudeMCPConfig(configDir string, launch ClaudeLaunch, modes paneuser.Modes) (string, error) {
 	raw, err := claudelaunch.MCPConfig(launch.Bun, launch.PluginDir, configDir)
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(configDir, "mcp.json")
-	if err := runtime.ReplaceFile(path, string(raw), modes); err != nil {
+	if err := modes.WriteFile(path, modes.File(), string(raw)); err != nil {
 		return "", fmt.Errorf("write the Claude Code MCP configuration: %w", err)
 	}
 	return path, nil
@@ -102,21 +102,17 @@ func (claudeLauncher) SessionsDir(spec runtime.SpawnSpec, host Host, _ map[strin
 //
 // Under a pane user the claim's directory and the `claude` directory above it are the pane
 // user's to write — Claude Code keeps its transcripts and its phase-stall record there as that
-// user — so both are 02770 of that user's group (the table of decision D14). Without one
-// neither mode is touched, as no launch has ever touched them.
-//
-// Because the pane user writes `<state_dir>/claude`, a pane may put a symlink of its own where
-// an earlier launch made `claude/<claim>`. os.MkdirAll takes it for the directory and makes
-// nothing, and the Apply that follows refuses the path, naming it, rather than give what the
-// symlink names to that user's group (paneuser.Modes.Apply): the launch fails with that error
-// and deletes nothing.
+// user — so both are 02770 of that user's group (the table of decision D14), and each is made
+// under a descriptor of the directory above it opened following no symlink
+// (paneuser.Modes.MakeDir). Because the pane user writes `<state_dir>/claude`, a pane may put a
+// symlink of its own where an earlier launch made `claude/<claim>`: the maker refuses the path,
+// naming it, rather than make a directory or give what the symlink names to that user's group,
+// and the launch fails with that error, deleting nothing. Without a pane user both are the 0700
+// every launch has made them.
 func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (inner string, pairs []string, err error) {
 	configDir := ClaudeConfigDir(host.StateDir, spec.Claim)
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return "", nil, fmt.Errorf("spawn %s: the Claude Code directory: %w", spec.Claim, err)
-	}
 	for _, dir := range []string{filepath.Dir(configDir), configDir} {
-		if err := host.Modes.Apply(dir, host.Modes.SharedDir()); err != nil {
+		if err := host.Modes.MakeDir(dir, host.Modes.SharedDir()); err != nil {
 			return "", nil, fmt.Errorf("spawn %s: the Claude Code directory: %w", spec.Claim, err)
 		}
 	}

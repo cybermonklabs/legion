@@ -1,16 +1,13 @@
 package workspace
 
 import (
-	"crypto/rand"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/programfile"
-
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -185,20 +182,25 @@ type ReviewGit struct {
 // InstallReviewGit writes the reviewer's git shim at dir/bin/git and answers it. Every reviewer
 // launch of the daemon runs it, so a shim a reviewer edited is gone at the next launch. The shim
 // is written to a new temporary name and renamed over the old one, so a launch beside a running
-// reviewer never leaves that reviewer half a script, and it is written under the fork lock
-// (programfile.Write), so no child the daemon starts meanwhile holds it open when a pane runs it.
-func InstallReviewGit(dir string) (ReviewGit, error) {
+// reviewer never leaves that reviewer half a script, and it is written under the fork lock, so
+// no child the daemon starts meanwhile holds it open when a pane runs it
+// (paneuser.Modes.WriteFile).
+//
+// Under a pane user a reviewer pane runs as a user of its own, so modes gives dir, the directory
+// the shim stands in and the shim themselves that user's group and the modes of the table of
+// decision D14 — 02750 and the 0750 of a program a pane runs — and a reviewer whose group could
+// not enter the directory would find no shim on its PATH and run the real git, without the rule
+// this one holds it to. The boot makes both directories too (paneuser.PrepareStateDir); they are
+// made again here for the launch that runs before a boot made them, and for a deployment that
+// names no pane user, whose shim is the 0700 it has always been.
+func InstallReviewGit(dir string, modes paneuser.Modes) (ReviewGit, error) {
 	git := ReviewGit{Bin: filepath.Join(dir, "bin")}
-	if err := os.MkdirAll(git.Bin, 0o700); err != nil {
-		return ReviewGit{}, fmt.Errorf("make the reviewer's git directory: %w", err)
+	for _, made := range []string{dir, git.Bin} {
+		if err := modes.MakeDir(made, modes.Dir()); err != nil {
+			return ReviewGit{}, fmt.Errorf("make the reviewer's git directory: %w", err)
+		}
 	}
-	staged := filepath.Join(git.Bin, ".git-"+rand.Text())
-	defer func() { _ = os.Remove(staged) }()
-	err := programfile.Write(staged, os.O_EXCL, 0o700, strings.NewReader(reviewGitScript(git.Bin)))
-	if err == nil {
-		err = os.Rename(staged, filepath.Join(git.Bin, "git"))
-	}
-	if err != nil {
+	if err := modes.WriteFile(filepath.Join(git.Bin, "git"), modes.Program(), reviewGitScript(git.Bin)); err != nil {
 		return ReviewGit{}, fmt.Errorf("write the reviewer's git: %w", err)
 	}
 	return git, nil

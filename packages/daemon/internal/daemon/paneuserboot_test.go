@@ -41,6 +41,8 @@ func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
 		{"the state directory", cfg.StateDir, 0o710},
 		{"the secrets directory", runtime.SecretsDir(cfg.StateDir), 0o2750},
 		{"the launcher directory", workerbin.LauncherDir(cfg.StateDir), 0o2750},
+		{"the reviewer's git directory", workspace.ReviewGitDir(cfg.StateDir), 0o2750},
+		{"the directory the reviewer's git shim stands in", filepath.Join(workspace.ReviewGitDir(cfg.StateDir), "bin"), 0o2750},
 		{"the panes' own state directory", paneuser.PaneStateDir(cfg.StateDir), 0o2770},
 		{"the provisioning credentials' directory", paneuser.CredentialsDir(cfg.StateDir), 0o2770},
 		{"the workspace layout", filepath.Join(cfg.StateDir, "workspaces"), 0o2770},

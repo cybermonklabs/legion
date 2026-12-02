@@ -85,6 +85,12 @@ var paneUserEntries = []struct {
 	{"secrets/*", 0o640},
 	{"bin", fs.ModeSetgid | 0o750},
 	{"bin/*", 0o750},
+	// The reviewer's git, which the boot makes the two directories of and a reviewer launch
+	// writes the shim into (workspace.ReviewGitDir, workspace.InstallReviewGit): a reviewer pane
+	// runs that shim off its PATH before any other git.
+	{"review-git", fs.ModeSetgid | 0o750},
+	{"review-git/bin", fs.ModeSetgid | 0o750},
+	{"review-git/bin/git", 0o750},
 	{"worker-stream.sock", 0o660},
 	{"claude", fs.ModeSetgid | 0o770},
 	{"claude/*/mcp.json", 0o640},
@@ -276,6 +282,11 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		f.refreshGitHubCredentials(context.Background())
 		if _, err := config.MaterializeProviderKeys(keys, stateDir, nil, modes, slog.New(slog.DiscardHandler)); err != nil {
 			t.Fatalf("refresh the provider keys: %v", err)
+		}
+		// The reviewer's git shim, which a reviewer's launch writes at the directory the boot
+		// made for it (internal/daemon's reviewerGit): a reviewer pane runs it off its PATH.
+		if _, err := workspace.InstallReviewGit(workspace.ReviewGitDir(stateDir), modes); err != nil {
+			t.Fatalf("install the reviewer's git: %v", err)
 		}
 
 		walked := 0

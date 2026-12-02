@@ -159,12 +159,15 @@ func Render(token, app string, expiresAt time.Time) Rendered {
 	return Rendered{Hosts: Hosts(token), Config: Config, App: app, ExpiresAt: expiresAt}
 }
 
-// Write brings dir, one directory of a gh bundle, to rendered: the directory made 0700 if it is
-// gone, and config.yml and hosts.yml each replaced (replaceFile) only where its content differs, so
-// the gh reading them never sees a half-written file. It reports whether hosts.yml changed.
-// WriteBundle calls it for each directory of a bundle. Under a pane user modes gives the
-// directory and each file it writes that user's group and the modes of the table of decision
-// D14, 02750 and 0640, so the pane's gh reads them; the zero Modes leaves both as above.
+// Write brings dir, one directory of a gh bundle, to rendered: the directory made and brought to
+// the mode a pane reads it by, and config.yml and hosts.yml each replaced (replaceFile) only
+// where its content differs, so the gh reading them never sees a half-written file. It reports
+// whether hosts.yml changed. WriteBundle calls it for each directory of a bundle. Under a pane
+// user modes gives the directory and each file it writes that user's group and the modes of the
+// table of decision D14, 02750 and 0640, so the pane's gh reads them, and the directory holds
+// that mode through every write, so a pane's gh reading its token while the refresh runs is
+// never refused; the zero Modes makes the directory 0700 and each file 0600, as every refresh
+// has written them.
 //
 // A pane can put anything at those paths between two writes, a named pipe or a symbolic link
 // among them, and swap it in between any check and any open. replaceFile reads what is there only
@@ -172,13 +175,7 @@ func Render(token, app string, expiresAt time.Time) Rendered {
 // renaming a file of its own over the path, so no such swap stalls the refresh, and with it every
 // pane's, and none redirects a write.
 func Write(dir string, rendered Rendered, modes paneuser.Modes) (changed bool, err error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return false, err
-	}
-	if err := modes.Apply(dir, modes.Dir()); err != nil {
+	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
 		return false, err
 	}
 	if _, err := replaceFile(filepath.Join(dir, ConfigFile), rendered.Config, modes); err != nil {
@@ -266,7 +263,7 @@ func readRegular(path string, follow int) ([]byte, error) {
 // Under a pane user the temporary file takes that user's group and 0640 before the rename, and
 // through the open file rather than its path, since that user can put a file of its own where a
 // path leads; and the write itself opens path's directory with no symlink followed at any step
-// (paneuser.Modes.ReplaceFile), so a link that user put above the file is refused rather than
+// (paneuser.Modes.WriteFile), so a link that user put above the file is refused rather than
 // written through. A file whose content did not change keeps the mode and group its last write
 // gave it, which is this one.
 func replaceFile(path, content string, modes paneuser.Modes) (changed bool, err error) {
@@ -288,12 +285,7 @@ func replaceFile(path, content string, modes paneuser.Modes) (changed bool, err 
 	default:
 		return false, err
 	}
-	if err := modes.ReplaceFile(path, func(temporary *os.File) error {
-		if _, err := temporary.WriteString(content); err != nil {
-			return err
-		}
-		return modes.ApplyTo(temporary, modes.File())
-	}); err != nil {
+	if err := modes.WriteFile(path, modes.File(), content); err != nil {
 		return false, err
 	}
 	return true, nil

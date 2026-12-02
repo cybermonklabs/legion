@@ -78,13 +78,7 @@ func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []stri
 		values[key.Env] = value
 	}
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("provider_keys: create %s: %w", dir, err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", fmt.Errorf("provider_keys: %w", err)
-	}
-	if err := modes.Apply(dir, modes.Dir()); err != nil {
+	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
 		return "", fmt.Errorf("provider_keys: %w", err)
 	}
 	for i, key := range keys {
@@ -259,24 +253,13 @@ func pathValue(env []string) string {
 	return path
 }
 
-// writeAtomically replaces path with a 0600 file holding value: a temporary file beside it,
-// synced and renamed into place (paneuser.Modes.ReplaceFile), so a reader of path never sees
-// half of it — a shim reading a provider key's directory, or a launch composing its prompt from
-// an instructions copy. Under a pane user modes gives the temporary file that user's group and
-// 0640 before the rename, so the shim reads the key, and the write opens path's directory with
-// no symlink followed at any step; the instructions copies, which no pane reads, pass the zero
-// Modes.
+// writeAtomically replaces path with a file holding value, at the mode its reader needs: a
+// temporary file beside it, synced and renamed into place (paneuser.Modes.WriteFile), so a
+// reader of path never sees half of it — a shim reading a provider key's directory, or a launch
+// composing its prompt from an instructions copy. Under a pane user modes gives the temporary
+// file that user's group and 0640 before the rename, so the shim reads the key, and the write
+// opens path's directory with no symlink followed at any step; the instructions copies, which no
+// pane reads, pass the zero Modes and are the 0600 they have always been.
 func writeAtomically(path, value string, modes paneuser.Modes) error {
-	return modes.ReplaceFile(path, func(tmp *os.File) error {
-		if err := tmp.Chmod(0o600); err != nil {
-			return err
-		}
-		if err := modes.ApplyTo(tmp, modes.File()); err != nil {
-			return err
-		}
-		if _, err := tmp.WriteString(value); err != nil {
-			return err
-		}
-		return tmp.Sync()
-	})
+	return modes.WriteFile(path, modes.File(), value)
 }

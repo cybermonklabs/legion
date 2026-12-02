@@ -20,15 +20,12 @@
 package workerbin
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -149,31 +146,20 @@ func Path(path, root string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
-// installScript writes one 0700 script into a 0700 directory, replacing any earlier one atomically:
-// it writes the script under a new hidden name beside it and renames it over the old one. An agent
-// runs the script by name off its PATH as soon as the rename lands, so programfile.Write writes it.
-// Under a pane user the directory and the script take that user's group and the 02750 and 0750 of
-// the table of decision D14, the script before its rename, so a pane never finds one it cannot run.
+// installScript writes one script into the launcher directory, replacing any earlier one
+// atomically: it writes the script under a new hidden name beside it and renames it over the old
+// one (paneuser.Modes.WriteFile), which holds the fork lock from the open to the close, since an
+// agent runs the script by name off its PATH as soon as the rename lands. The directory is
+// brought to the mode a pane enters it by at every install, and the script to the mode a pane
+// runs it at before its rename, so a pane never finds one it cannot run: 02750 and 0750 of the
+// pane user's group under a pane user (the table of decision D14), and the 0700 Legion has
+// always written without one.
 func installScript(dir, name, contents string, modes paneuser.Modes) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("chmod %s: %w", dir, err)
-	}
-	if err := modes.Apply(dir, modes.Dir()); err != nil {
-		return err
-	}
-	temporaryPath := filepath.Join(dir, "."+name+"-"+rand.Text())
-	defer func() { _ = os.Remove(temporaryPath) }()
-	if err := programfile.Write(temporaryPath, os.O_EXCL, 0o700, strings.NewReader(contents)); err != nil {
+	if err := modes.WriteFile(filepath.Join(dir, name), modes.Program(), contents); err != nil {
 		return fmt.Errorf("write %s script: %w", name, err)
-	}
-	if err := modes.Apply(temporaryPath, modes.Program()); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, filepath.Join(dir, name)); err != nil {
-		return fmt.Errorf("install %s script: %w", name, err)
 	}
 	return nil
 }

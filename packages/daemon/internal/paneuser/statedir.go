@@ -90,6 +90,11 @@ func PrepareStateDir(stateDir string, modes Modes, log ...*slog.Logger) error {
 		// daemon writes both and a pane only reads them.
 		{filepath.Join(stateDir, "secrets"), modes.Dir()},
 		{filepath.Join(stateDir, "bin"), modes.Dir()},
+		// The reviewer's git, whose shim a reviewer pane runs off its PATH before any other git
+		// (internal/workspace's ReviewGitDir and InstallReviewGit): the daemon writes the shim
+		// at every reviewer launch and a pane only runs it.
+		{filepath.Join(stateDir, "review-git"), modes.Dir()},
+		{filepath.Join(stateDir, "review-git", "bin"), modes.Dir()},
 		// A Claude Code pane writes its own transcripts under its claim's directory
 		// (internal/runtime/tmux's ClaudeConfigDir), and a pane writes its own state directory
 		// and the directory its provisioning credential is made in, so the pane user writes
@@ -109,13 +114,8 @@ func PrepareStateDir(stateDir string, modes Modes, log ...*slog.Logger) error {
 			if err := makeDirUnderPaneWritable(dir.path, dir.mode, modes, boot); err != nil {
 				return err
 			}
-		} else {
-			if err := makeDir(dir.path, 0o700); err != nil {
-				return err
-			}
-			if err := modes.Apply(dir.path, dir.mode); err != nil {
-				return err
-			}
+		} else if err := modes.MakeDir(dir.path, dir.mode); err != nil {
+			return err
 		}
 		if dir.mode == modes.SharedDir() {
 			paneWrites[dir.path] = true
@@ -151,17 +151,18 @@ func bootLog(log []*slog.Logger) *slog.Logger {
 	return log[0]
 }
 
-// makeDir makes path and every directory above it at mode, which the process umask narrows, as
-// the mode of a directory a boot makes has always been narrowed. The mode each of these
-// directories keeps is the one Modes.Apply gives it next, which no umask touches.
+// makeDir makes the state directory and every directory above it at mode, which the process
+// umask narrows, as the mode of a directory a boot makes has always been narrowed; the mode it
+// keeps is the one Modes.Apply gives it next, which no umask touches.
 //
-// It makes the state directory and the directories directly in it, which the pane user cannot
-// write: `<state_dir>` is 0710 (Modes.Root), so a symlink at one of those names is an operator's
-// own. os.MkdirAll takes such a symlink for the directory and makes nothing, and the Apply that
-// follows refuses the path, naming it, rather than give the directory the symlink names to the
-// pane user's group (Modes.Apply); the boot then fails with that error and deletes nothing. A
-// directory below one the pane user writes is made another way, which renames a pane's own entry
-// aside rather than let it stop the boot (makeDirNoFollow).
+// The state directory's own path is the operator's: it stands where `state_dir` names, above
+// everything the pane user can reach, so the directories above it are made as every boot made
+// them and a symlink anywhere in it is the operator's own. os.MkdirAll takes such a symlink for
+// the directory and makes nothing, and the Apply that follows refuses the path, naming it,
+// rather than give the directory the symlink names to the pane user's group (Modes.Apply); the
+// boot then fails with that error and deletes nothing. Every directory below it is made by a
+// maker that follows no symlink (Modes.MakeDir), or, below one the pane user writes, by the one
+// that renames a pane's own entry aside rather than let it stop the boot (makeDirNoFollow).
 func makeDir(path string, mode fs.FileMode) error {
 	if err := os.MkdirAll(path, mode); err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
