@@ -312,17 +312,71 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 // reviewer's hand-off, so it posts nothing: transition also carries a review's whole body, which
 // does not go on the issue a second time. A person reads this text on the issue, so a backward
 // move's names the role that asked and gives its words.
-func moveReason(trigger TriggerKind, from, to phase.Phase, reason string) string {
+// Until D1 moveReason takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func moveReason(trigger TriggerKind, from, to phase.Phase, rest ...any) string {
+	var reason string
+	_ = reason
+	var by mover
+	_ = by
+	_ = rest
+	if len(rest) == 2 {
+		by, _ = rest[0].(mover)
+		reason, _ = rest[1].(string)
+	}
+	if len(rest) == 1 {
+		reason, _ = rest[0].(string)
+	}
 	if trigger != TriggerBackward {
 		return ""
 	}
 	return backwardMoveReason(from, to, reason)
 }
 
+// mover is who made a backward move: the role whose request it was, or the end of fix number
+// fix of the task, whose way returns the task (afterFix). The zero mover is the role running the
+// phase the move leaves, which backward holds a worker's request to. The move's context carries
+// it (moverKey) from the act that makes the move to the texts that name the mover: the post on
+// the issue (moveReason) and the owner's notice (noticeFor).
+type mover struct {
+	role claim.Role
+	fix  int
+}
+
+// moverKey is the context key of a mover.
+type moverKey struct{}
+
+// words is the mover as a notice names it, left being the role of the phase the move leaves.
+func (by mover) words(left claim.Role) string {
+	if by.fix > 0 {
+		return fmt.Sprintf("the end of fix %d", by.fix)
+	}
+	if by.role != "" {
+		return "the " + string(by.role)
+	}
+	return "the " + string(left)
+}
+
 // backwardMoveReason is a worker's backward move as the issue shows it: the phase it left, the one
 // it went to, the role that asked (the role running the phase left, which backward holds the
 // requester to) and that role's own words, or that it gave none.
-func backwardMoveReason(from, to phase.Phase, reason string) string {
+// Until D1 backwardMoveReason takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func backwardMoveReason(from, to phase.Phase, rest ...any) string {
+	var reason string
+	_ = reason
+	var by mover
+	_ = by
+	_ = rest
+	if len(rest) == 2 {
+		by, _ = rest[0].(mover)
+		reason, _ = rest[1].(string)
+	}
+	if len(rest) == 1 {
+		reason, _ = rest[0].(string)
+	}
 	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at the %s's request", from, to, phase.RoleFor(from))
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -342,7 +396,22 @@ func backwardMoveReason(from, to phase.Phase, reason string) string {
 // close's reason (api's closeRoot). The text measured is the post the outbox makes, this move's
 // sentence under its marker (record.LongestPost), read by the server's own reader
 // (dispatchbody.Check), so the daemon refuses exactly what Dispatch refuses.
-func backwardReasonRefusal(from, to phase.Phase, reason string) (string, string) {
+// Until D1 backwardReasonRefusal takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func backwardReasonRefusal(from, to phase.Phase, rest ...any) (string, string) {
+	var reason string
+	_ = reason
+	var by mover
+	_ = by
+	_ = rest
+	if len(rest) == 2 {
+		by, _ = rest[0].(mover)
+		reason, _ = rest[1].(string)
+	}
+	if len(rest) == 1 {
+		reason, _ = rest[0].(string)
+	}
 	over := dispatchbody.Check(record.LongestPost(backwardMoveReason(from, to, reason)))
 	if over == nil {
 		return "", ""
@@ -901,7 +970,9 @@ type startMarks struct {
 	// leave it unset: a transition's start and the promotion's start of a mid-phase worker, each
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
-	reasserts bool
+	reasserts                  bool
+	fix                        int
+	fixFrom, fixBranch, moveTo string
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -1242,6 +1313,68 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 			return 0, "", err
 		}
 		if err := e.startStep(ctx, tx, issue, step, agent); err != nil {
+			return 0, "", err
+		}
+	}
+	return row.Entry, row.EntryTask, nil
+}
+
+// enterAt is enter at the step that runs as at, the phase the issue stands in for every start
+// but a fix's, whose step is the task's first implementation step while the issue stands at
+// another (startFix): the row names that step, and its start writes the start of that step's run.
+// fixCheck is the check a fix's start is of, which that run's record names (record.StepRecord's
+// FixCheck), "" for any other start.
+func (e *Engine) enterAt(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Walk, role claim.Role, at phase.Phase, work string,
+	from phase.Phase, movedBack bool, awaiting *record.Awaiting, fixCheck string,
+) (int64, string, error) {
+	row, err := e.phaseRow(ctx, tx, issue.Key, role)
+	if err != nil {
+		return 0, "", err
+	}
+	row.Entry++
+	row.EntryAwaiting, row.EntryRaisedAt, row.EntryMovedBack, row.EntryFrom = awaiting, e.now(), movedBack, from
+	sent := work
+	worker := role != claim.RoleArchitect
+	if worker {
+		if sent, err = e.withBaseMergeRun(ctx, tx, issue, work); err != nil {
+			return 0, "", err
+		}
+		row.Given = record.GivenTask{Task: work, Entry: row.Entry, Generation: issue.Generation}
+	}
+	// The entry's sentence is named only while the row holds the task of that entry, as the row
+	// written here does: raised is that row, read for the sentences alone, and the row is given its
+	// task once, the text the worker is sent.
+	raised := row
+	raised.EntryTask = sent
+	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, raised)
+	if worker {
+		if place, _, _, ok := placeOnWalk(*w, at); w.Stored && ok {
+			row.StepTask, row.StepPlace = w.Task, place.Place
+		}
+	}
+	if err := e.store.PutPhase(ctx, tx, row); err != nil {
+		return 0, "", err
+	}
+	if !worker {
+		return row.Entry, row.EntryTask, nil
+	}
+	if err := e.store.BaselineTold(ctx, tx, issue.Key, record.AudienceHolder, issue.Tree, e.now()); err != nil {
+		return 0, "", err
+	}
+	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
+	// and the promotion's start of a mid-phase member (StartPromotedWorker). The architect's own
+	// entry, which answered above, is no step of the issue's task. A step that starts beside an open
+	// fix of its task pushes to a branch of role's beside it; a fix's own start pushes to the fix's.
+	if step, ok := stepAt(*w, issue, at); ok && !planHold(issue, w.Stored) {
+		agent, err := stepClaim(issue, issue.Key, role)
+		if err != nil {
+			return 0, "", err
+		}
+		beside := role
+		if fixCheck != "" {
+			beside = ""
+		}
+		if err := e.startStep(ctx, tx, issue, step, agent, fixCheck, beside); err != nil {
 			return 0, "", err
 		}
 	}

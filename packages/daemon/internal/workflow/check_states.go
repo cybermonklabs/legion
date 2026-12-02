@@ -196,11 +196,12 @@ const (
 // back to and of the architect's notice, and its notice carries the sentence and these values, so
 // the words and the fields are one value.
 type testingMove struct {
-	Head     string
-	WaitsFor string
-	Serial   int64
-	Waiting  []string
-	Failing  []record.FailingCheck
+	Head            string
+	WaitsFor        string
+	Serial          int64
+	Waiting         []string
+	Failing         []record.FailingCheck
+	PullRequestHead string
 }
 
 // sentence is the move in words, written from its fields alone.

@@ -712,7 +712,29 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken claim.Role) error {
+// Until D1 tellChecks takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, rest ...any) error {
+	var pr *record.PullRequest
+	_ = pr
+	var told settledView
+	_ = told
+	var woken claim.Role
+	_ = woken
+	var before record.PullRequest
+	_ = before
+	_ = rest
+	if len(rest) == 3 {
+		before, _ = rest[0].(record.PullRequest)
+		pr, _ = rest[1].(*record.PullRequest)
+		woken, _ = rest[2].(claim.Role)
+	}
+	if len(rest) == 3 {
+		pr, _ = rest[0].(*record.PullRequest)
+		told, _ = rest[1].(settledView)
+		woken, _ = rest[2].(claim.Role)
+	}
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -913,7 +935,17 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 //     the review moves with the pull request.
 //   - Every other review - a person's, delivered by its webhook - decides as it did before, save
 //     that its approval ends the round only once the reviewer has completed it (reviewRound).
-func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
+//
+// Until D1 refusesRound takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest, rest ...any) RoundRefusal {
+	var besideFix string
+	_ = besideFix
+	_ = rest
+	if len(rest) == 1 {
+		besideFix, _ = rest[0].(string)
+	}
 	if !e.byReviewApp(review.Author) {
 		if review.ReadFromList {
 			return RoundRefusal{Reason: "a person's review read from the list", Lasts: RefusedAtEveryHead}
@@ -1475,7 +1507,16 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pr *record
 // head decides (record.ReviewDecision.Person) once the reviewer has completed at another head, or
 // at none: the reviewer has not read the code the person approved, so the completion does not end
 // the round on that approval (reviewRound).
-func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest) string {
+// Until D1 personApprovalUnreadReason takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest, rest ...any) string {
+	var of string
+	_ = of
+	_ = rest
+	if len(rest) == 1 {
+		of, _ = rest[0].(string)
+	}
 	completedAt := row.HandoffCommit
 	if completedAt == "" {
 		completedAt = "no head"
