@@ -469,13 +469,16 @@ func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subject
 // EnsureAfterStop is Ensure for a registration whose stored interest row was stopped.
 // If no consumer exists and there is no pending start, caller's start or resume record for this
 // stream, it starts at the stream's first sequence so the session receives its kept topics (create).
+// In the fresh mode that is the first create of a session key with no selection record (freshFirst),
+// held to the cutover boundary as every such create is; a key whose record saved a start is
+// created at it, as Ensure creates it.
 func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
 	return s.ensure(ctx, sessionID, subjects, startSeq, true)
 }
 
 func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshEnsure(ctx, sessionID, subjects, startSeq)
+		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
