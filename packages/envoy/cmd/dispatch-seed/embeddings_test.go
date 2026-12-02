@@ -45,6 +45,11 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			run, err := seed(ctx, db, 0.001, &output)
 			seedRequire(t, err)
 			checkSeedMarks(t, db)
+			var notDue int
+			seedRequire(t, db.Pool.QueryRow(ctx, `select count(*) from embedding_queue where next_attempt_at > now()`).Scan(&notDue))
+			if notDue != 0 {
+				t.Fatalf("the seed left %d waiting embeddings not due yet", notDue)
+			}
 
 			source := seededSource(t, db, run.plan)
 			want := make(map[seededEmbeddingKey]seededEmbedding, len(source))

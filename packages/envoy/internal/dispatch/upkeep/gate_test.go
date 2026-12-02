@@ -116,6 +116,43 @@ func TestSearchUpkeepGate(t *testing.T) {
 		requireQueue(t, f, late.Key, currentText(t, f, late.Key))
 		requireAudits(t, f, before, audit{key: issue.Key, hash: hash(last), outcome: "repair"}, after)
 	})
+	t.Run("activation waits for a local snapshot without an xid but not a foreign writer", func(t *testing.T) {
+		f := openFixture(t, false)
+		f.api(t)
+		older := registerOlder(t, f)
+		issue := f.create(t, "Last title before activation", "")
+		olderGone(t, f, older)
+		w, _ := f.worker(t)
+
+		foreign, err := pgx.Connect(t.Context(), storetest.Empty(t))
+		must(t, err)
+		defer foreign.Close(context.Background())
+		foreignTx, err := foreign.Begin(t.Context())
+		must(t, err)
+		defer foreignTx.Rollback(context.Background())
+		exec(t, foreignTx, `select pg_current_xact_id()`)
+
+		local := begin(t, f, pgx.RepeatableRead)
+		var unmarked, noXid bool
+		must(t, local.QueryRow(t.Context(), `select not marking, pg_current_xact_id_if_assigned() is null
+			from search_upkeep_state where id`).Scan(&unmarked, &noXid))
+		if !unmarked || !noXid {
+			t.Fatal("the local writer did not take its snapshot with marking off and no xid")
+		}
+
+		activation := async(func() error { return w.Activate(t.Context()) })
+		testwait.Eventually(t, "activation to reach the transaction wait", func() bool {
+			return number(t, f, `select count(*) from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid()
+				  and query like '%virtualxid = any($1)%'`) == 1
+		})
+		const title = "Written with the pre-activation snapshot"
+		exec(t, local, `update issues set title = $1 where key = $2`, title, issue.Key)
+		must(t, local.Commit(t.Context()))
+		must(t, testwait.Receive(t, "activation to finish without waiting for the foreign transaction", activation))
+		gate(t, f, true, true)
+		requireQueue(t, f, issue.Key, title)
+	})
 	t.Run("an older process registers during activation", func(t *testing.T) {
 		for _, during := range []string{"step two", "before step three commits"} {
 			t.Run(during, func(t *testing.T) {

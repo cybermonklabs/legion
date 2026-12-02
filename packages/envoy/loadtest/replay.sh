@@ -522,6 +522,18 @@ cmd_replay_prepare() {
   stop_one listener
   sql postgres "drop database if exists $db" >/dev/null
   sql postgres "create database $db template $REPLAY_SEED_DB" >/dev/null
+  # The seed of 2026-10-26 created its project under the stack's shared bearer, which names no
+  # person, and a build at or after migration 20261111210103_projects_default_assignee_not_null
+  # refuses its LINUX project ("no issue of these project(s), and no person who created them,
+  # names somebody who has signed in"), so it cannot migrate the copy. A newer seed creates its
+  # project as seedPerson (replay_seed.go), so
+  # the copy names seedPerson as the creator of a project whose project.created event names no
+  # person, and records seedPerson as somebody who has signed in, the two facts that migration's
+  # fill reads. A copy that already names one is left as it is.
+  sql "$db" "insert into people (email) values ('person-seed') on conflict do nothing;
+    update events set actor = actor || jsonb_build_object('owner', 'person-seed')
+    where type = 'project.created' and coalesce(actor->>'kind', '') <> 'user'
+      and coalesce(actor->>'owner', '') = ''" >/dev/null
   stop_one nats
   start_nats
   start_listener

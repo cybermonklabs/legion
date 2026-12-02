@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -364,7 +367,9 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}
 	holdHeadUpkeepRecount(t, db)
 	seed := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../dispatch-seed"})
-	cmd := exec.CommandContext(t.Context(), seed, "--no-migrate", "--scale", "0.001", "--database-url", db.Pool.Config().ConnString())
+	// Four issues give us two stored vectors to edit, without testing the
+	// throughput of the embedder on the measurement corpus.
+	cmd := exec.CommandContext(t.Context(), seed, "--no-migrate", "--scale", "0.0002", "--database-url", db.Pool.Config().ConnString())
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("seed the cold start: %v\n%s", err, output)
 	}
@@ -376,11 +381,26 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}
 	requireNoUpkeepMarks(t, db)
 	unedited := seededUpkeepSnapshot(t, db, first, second)
+	// Comment and message windows include their issue's title. Hold the block
+	// index so its startup repair cannot rewrite those windows after our edits.
+	const loopLeaseNamespace int32 = 0x4C4F4F50 // duty's two-key "LOOP" namespace
+	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.BlockIndexLease)
 	// Hold the worker before step 1, then hold only step 3's write to the
 	// counts table. The API can keep committing while both holds stand.
 	gateHold := takeUpkeepLaneHold(t, db)
-	fillHold := coverageHold(t, db, "search_upkeep_counts")
+	// A transaction-held table lock here would itself be an open transaction
+	// that step 1 has to wait for. The statement trigger waits on a session lock.
+	upkeepExec(t, db, `create function test_hold_upkeep_fill() returns trigger language plpgsql as $$
+		begin perform pg_advisory_xact_lock(hashtext('test-upkeep-fill')); return null; end $$;
+		create trigger test_hold_upkeep_fill before delete on search_upkeep_counts
+		for each statement execute function test_hold_upkeep_fill()`)
+	fillPID, releaseFill := holdUpkeepSessionLock(t, db, "hashtext($1)", "test-upkeep-fill")
 	p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{"DISPATCH_TEST_EMBEDDER_OFF": "1"}})
+	defer func() {
+		if t.Failed() {
+			t.Logf("Dispatch output:\n%s", p.Output.String())
+		}
+	}()
 	p.waitHealthy(t)
 	if !dropped {
 		testwait.Eventually(t, "the first fill of the kept counts", func() bool { return filled(t, db) })
@@ -392,14 +412,19 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
 	upkeepRequire(t, gateHold.Release(t.Context()))
-	requireHeld(t, fillHold, "activation's first fill")
+	testwait.Until(t, "activation's first fill to wait on the session lock", func() (withOutput[int], bool) {
+		var waiters int
+		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select count(*) from pg_locks
+			where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID).Scan(&waiters))
+		return readWith(waiters, p.Output), waiters > 0
+	})
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
 	if dropped {
 		requireBothUpkeepRoutesNotFilled(t, p)
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
-	endHold(t, fillHold)
+	releaseFill()
 	waitForUpkeepGate(t, db, true)
 	waitForNoUpkeepMarks(t, db)
 	if !upkeepSQLBool(t, db, `select count(*)=2 from embedding_queue where kind='issue' and id=any($1) and text_snapshot like 'A cold edit%'`, []string{first, second}) ||
@@ -408,9 +433,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		!upkeepSQLBool(t, db, `select exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window) {
 		t.Fatal("activation did not preserve the seed's waiting window and enqueue each cold edit once")
 	}
-	if got := seededUpkeepSnapshot(t, db, first, second); got != unedited {
-		t.Fatal("first activation changed the embedding state of a seeded item that nobody edited")
-	}
+	requireSeededUpkeepSnapshot(t, unedited, seededUpkeepSnapshot(t, db, first, second))
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	stop(t, p)
 	env, _ := upkeepModel(t, "")
@@ -418,7 +441,11 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	p.waitHealthy(t)
 	upkeepWaitFor(t, db, "the first vector for the seeded window", `select exists(select from embeddings where kind=$1 and id=$2 and embedding is not null)
 		and not exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window)
-	upkeepWaitFor(t, db, "the model to finish the seed's other waiting items", `select not exists(select from embedding_queue where not dead)`)
+	testwait.Until(t, "the model to finish the seed's other waiting items", func() (withOutput[int], bool) {
+		var pending int
+		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select count(*) from embedding_queue where not dead`).Scan(&pending))
+		return readWith(pending, p.Output), pending == 0
+	})
 	waitForNoUpkeepMarks(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	requireNoUpkeepMarks(t, db)
@@ -638,19 +665,53 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 // Keep a recount from repairing the counts or age table under test.
 func holdHeadUpkeepRecount(t *testing.T, db *store.Store) {
 	t.Helper()
-	holdInTransaction(t, db, `select pg_advisory_xact_lock(hashtext('search-upkeep-recount'))`)
+	holdUpkeepSessionLock(t, db, "hashtext($1)", "search-upkeep-recount")
 }
 
-func seededUpkeepSnapshot(t *testing.T, db *store.Store, edited ...string) string {
+func holdUpkeepSessionLock(t *testing.T, db *store.Store, keys string, args ...any) (uint32, func()) {
+	t.Helper()
+	conn, err := db.Pool.Acquire(t.Context())
+	upkeepRequire(t, err)
+	if _, err := conn.Exec(t.Context(), `select pg_advisory_lock(`+keys+`)`, args...); err != nil {
+		conn.Release()
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+keys+`)`, args...); err != nil {
+			t.Errorf("release advisory lock %v: %v", args, err)
+		}
+	})
+	t.Cleanup(release)
+	return conn.Conn().PgConn().PID(), release
+}
+
+func seededUpkeepSnapshot(t *testing.T, db *store.Store, edited ...string) map[string]json.RawMessage {
 	t.Helper()
 	var result string
-	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(i) order by kind,id),'[]')::text
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select coalesce(jsonb_object_agg(kind || ':' || id, to_jsonb(i)), '{}')::text
 	from (
 		select coalesce(e.kind,q.kind) as kind, coalesce(e.id,q.id) as id,
 			coalesce(q.content_hash,e.content_hash) as hash, coalesce(q.project_key,e.project_key) as project,
+			q.id is not null as queued,
 			coalesce(e.embedding is not null and e.embedded_hash=coalesce(q.content_hash,e.content_hash),false) as stored
 		from embeddings e full join embedding_queue q using(kind,id)
 		where coalesce(e.kind,q.kind)<>'issue' or not (coalesce(e.id,q.id)=any($1))
 	) i`, edited).Scan(&result))
-	return result
+	var items map[string]json.RawMessage
+	upkeepRequire(t, json.Unmarshal([]byte(result), &items))
+	return items
+}
+
+func requireSeededUpkeepSnapshot(t *testing.T, before, after map[string]json.RawMessage) {
+	t.Helper()
+	for item, old := range before {
+		if got := after[item]; string(got) != string(old) {
+			t.Fatalf("first activation changed unedited item %s: seeded %s, now %s", item, old, got)
+		}
+	}
+	for item, got := range after {
+		if _, ok := before[item]; !ok {
+			t.Fatalf("first activation added unedited item %s: %s", item, got)
+		}
+	}
 }

@@ -125,8 +125,9 @@ jobs:
       # every leg: a test no group of .github/go-legs/packages/envoy/internal/dispatch/api.yaml names
       # runs in the group `.github/scripts/go_legs.py#placed` gives it, and a rebalance can move it. The runner
       # keeps its 16 too, and Debian's pg_wrapper at /usr/bin/pg_dump picks 16 for a remote server,
-      # so the step puts 18's own directory first on the job's PATH ($GITHUB_PATH), which every
-      # later step reads, and prints the versions found there.
+      # so the step links 18's pg_dump and pg_restore into /usr/local/bin, which the runner's PATH
+      # names before /usr/bin, and prints the versions the tests' `pg_dump` and `pg_restore` find.
+      # It sets no variable of the job ($GITHUB_PATH or $GITHUB_ENV), so the go step's pin stands.
       - name: Install the PostgreSQL 18 client (the API's dump and restore test)
         timeout-minutes: 5
         run: |
@@ -145,10 +146,10 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-18
-          bin=/usr/lib/postgresql/18/bin
-          "$bin/pg_dump" --version
-          "$bin/pg_restore" --version
-          echo "$bin" >> "$GITHUB_PATH"
+          sudo ln -sf /usr/lib/postgresql/18/bin/pg_dump /usr/lib/postgresql/18/bin/pg_restore /usr/local/bin/
+          pg_dump --version
+          pg_restore --version
+          pg_dump --version | grep -q 'PostgreSQL) 18\.' || { echo "::error::pg_dump on PATH is not PostgreSQL 18" >&2; exit 1; }
       # go test counts a skipped test as a pass and, without -v, prints nothing for it, so the
       # package runs through packages/envoy/scripts/database-skips.sh, which runs it with -json
       # and counts that run's skips: it fails on any skip but those its EXPECTED_SKIPS names for

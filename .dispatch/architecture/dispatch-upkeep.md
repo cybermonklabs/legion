@@ -32,7 +32,8 @@ The worker also checks for earlier processes already live when the migration ran
 The embedder stops taking new work and the coverage routes use the kept counts while the gate is off.
 
 Activation can start once no older process is live and `older_seen_at` is absent or at least 150 s old.
-The holder enables marking and waits out write transactions from before that change.
+The holder enables marking, then waits for the virtual transactions it finds open in the Dispatch database, including transactions that read at REPEATABLE READ without yet taking a write transaction ID.
+Other databases on the same PostgreSQL server do not delay activation.
 With the kept triggers installed it reconciles the queue against the old pending and dead rows without replacing issue text that has an outstanding text mark.
 It skips that reconciliation on the contract schema and keeps the existing queue rows.
 It fills the stored-window age index if needed, then sets the base counts and issue state from a single snapshot, removes numeric marks included in that snapshot and records `activated_at` in the same transaction.

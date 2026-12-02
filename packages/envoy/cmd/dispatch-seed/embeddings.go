@@ -64,6 +64,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	at := baseTime.Add(seedSpan)
 	// The write triggers cannot be the source of pending issue text: they may already
 	// have been dropped. Read the final version of each primary spec, not its write marks.
+	// Keep the synthetic text time, but make the job due now, like a seeded window.
 	issueKeys := make([]string, min(batchRows, len(r.plan.issues)))
 	if err := r.inBatches(ctx, "issue embedding inputs", len(r.plan.issues), batchRows,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -76,8 +77,8 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 					select key, project_key, issue_embedding_text(title, issue_embedding_spec(key)) as body
 					from issues where key = any($1)
 				)
-				insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since, next_attempt_at)
-				select 'issue', key, body, encode(sha256(convert_to(body, 'UTF8')), 'hex'), project_key, $2, $2
+				insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
+				select 'issue', key, body, encode(sha256(convert_to(body, 'UTF8')), 'hex'), project_key, $2
 				from input
 			`, keys, at)
 			return err

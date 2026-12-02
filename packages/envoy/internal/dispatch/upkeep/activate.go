@@ -59,16 +59,28 @@ func (r *runner) activate(ctx context.Context) error {
 }
 
 func (r *runner) awaitWriters(ctx context.Context) error {
-	var xmax string
-	if err := r.Leases.QueryRow(ctx, `select pg_snapshot_xmax(pg_current_snapshot())::text`).Scan(&xmax); err != nil {
-		return err
+	// The cluster's snapshot xmin includes transactions in other databases and
+	// can miss a local writer that took a repeatable-read snapshot without an xid.
+	// Capture virtual transactions after enabling marking; a backend's next
+	// transaction has a different virtual xid and does not extend this wait.
+	var writers []string
+	if err := r.Leases.QueryRow(ctx, `select coalesce(array_agg(l.virtualxid), '{}')
+		from pg_locks l join pg_stat_activity a on a.pid = l.pid
+		where a.datname = current_database() and l.pid <> pg_backend_pid()
+		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'`).Scan(&writers); err != nil {
+		return fmt.Errorf("read transactions open when marking began: %w", err)
 	}
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
+		// Check prepared transactions after the live locks: PREPARE lists the
+		// transaction before it releases the virtual lock.
 		var done, marking bool
-		err := r.Leases.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) >= $1::text::xid8,
-			coalesce(marking and holder = $2, false) from search_upkeep_state where id`, xmax, r.holder).
+		err := r.Leases.QueryRow(ctx, `select case
+			when exists (select from pg_locks where locktype = 'virtualxid' and granted
+				and mode = 'ExclusiveLock' and virtualxid = any($1)) then false
+			else not exists (select from pg_prepared_xacts where database = current_database()) end,
+			coalesce(marking and holder = $2, false) from search_upkeep_state where id`, writers, r.holder).
 			Scan(&done, &marking)
 		if err != nil {
 			return err
