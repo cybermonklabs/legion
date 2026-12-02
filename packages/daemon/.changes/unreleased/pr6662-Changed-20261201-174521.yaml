@@ -1,19 +1,18 @@
 kind: Changed
 body: |-
     The worker image carries Oh My Pi `18.18.6-sami.20261201-172458` of cybermonklabs/oh-my-pi,
-    which `.omp-pin` names, in place of `18.18.6-sami.20261130-161159`. GPT-6.2 and later OpenAI
+    which `.omp-pin` names, in place of `18.18.6-sami.20261201-121057`. GPT-6.2 and later OpenAI
     revisions below 10 bind their prompt prefix on the OpenAI Responses APIs. On such a model that
     sends the system role as `developer`, a session keeps every input item an earlier request sent
     until it compacts: its system prompt, tools and reasoning stay as its first request sent them,
     a later prompt change goes as one appended developer item, an added tool as an
     `additional_tools` item and an effort change as a `configuration_update` item, and no tool
-    result is blanked, also across a restart. A resumed Claude session keeps its stored system
-    prompt when only the appended prompt, a context file or the skill list changed; a run that a
-    message starts applies the hooks' system prompt; a tool-result prune keeps the live context;
-    a refused stop-hook continuation no longer rides the next prompt; a subagent launch that
-    reuses a live agent's id is refused. Its SQL session store makes and checks the same tables,
-    indexes and grants, and writes the same rows, as `18.18.6-sami.20261130-161159`, so a
-    deployment already on that pin needs no owner run before this one.
+    result is blanked, also across a restart. A tool-result prune keeps the live context, so the
+    next request still reads the cache; a subagent launch that reuses a live agent's id is refused
+    before it writes; only a request that a base-URL variable or Foundry mode redirects trusts
+    `NODE_EXTRA_CA_CERTS`. Its SQL session store makes and checks the same tables, indexes and
+    grants, and writes the same rows, as `18.18.6-sami.20261201-121057`, so a deployment already on
+    that pin needs no owner run before this one.
 time: 2026-12-01T17:45:21Z
 custom:
     Issue: pr6662
