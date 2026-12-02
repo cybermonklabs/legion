@@ -328,6 +328,49 @@ test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ 
   }
 });
 
+test("j releases a withdrawn Inbox row whose removal arrives after the step", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  const inboxHeld = Promise.withResolvers<void>();
+  const releaseInbox = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(inboxAt(seed.anchoredAskId));
+    const card = inboxPane(page).getByTestId(`ask-${seed.anchoredAskId}`);
+    await card.locator("[data-ask-answer]").fill("Keep the last lease.");
+    const row = inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.anchoredAskId);
+
+    await page.route("**/api/v1/inbox", async (route) => {
+      const response = await route.fetch();
+      const asks: { id: string }[] | null = response.ok() ? await response.json() : null;
+      if (Array.isArray(asks) && !asks.some((ask) => ask.id === seed.anchoredAskId)) {
+        inboxHeld.resolve();
+        await releaseInbox.promise;
+      }
+      await route.fulfill({ response });
+    });
+    await resolveAsk(
+      seed.anchoredAskId,
+      { kind: "retracted", reason: "No longer needed." },
+      session
+    );
+    await inboxHeld.promise;
+    await row.focus();
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
+
+    releaseInbox.resolve();
+    await expect(row).toHaveCount(0);
+  } finally {
+    releaseInbox.resolve();
+    await alice.close();
+  }
+});
+
 // @pr: An ask answered and refused: the server's No keeps the question in the column with a Retry, rather than losing the answer.
 test("an options-only answer the server refuses keeps its question in the column, with a Retry @pr", async ({
   browser,

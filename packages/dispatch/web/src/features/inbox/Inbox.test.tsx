@@ -3659,12 +3659,10 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
       ["inbox", "search", ["f"]],
     ]);
 
-    // The focus is on the first row and `j` moves the selection off it without moving the
-    // focus, so the row `l` is pressed on is not the row the column is showing.
-    shortRow("ask-a").focus();
+    // Enter the column from a different row than the one it displays.
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(shortRow("ask-a")).toHaveFocus();
+    shortRow("ask-a").focus();
 
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
     await user.keyboard("l");
@@ -3675,14 +3673,12 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
     expect(shortRow("ask-a")).toHaveFocus();
     expect(selectedIds()).toEqual(["ask-b"]);
 
-    // A step taken from inside the column leaves it first, so the focus lands on the selected
-    // row rather than on a node the step may unmount - and the record `l` made goes with it,
-    // leaving Escape the plain list key it is from a row.
+    // A step from inside the column focuses its destination and drops the return record.
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    expect(shortRow("ask-b")).toHaveFocus();
+    expect(shortRow("ask-a")).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(document.body).toHaveFocus();
   } finally {
@@ -3713,9 +3709,9 @@ test("the search box and a row each take the focus out of the column and drop th
 
     // The column is showing ask-b while the focus is on ask-a, so the row `l` records is not
     // the row the column is showing.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -3766,9 +3762,9 @@ test("a window or tab blur keeps the record: the reader has not left the column"
 
     // The column is showing ask-b while the focus is on ask-a, so the row `l` records is not
     // the row the column is showing and the two ways back are told apart.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -3808,9 +3804,9 @@ test("a focus that leaves the column for the body alone drops the record", async
 
     // The column is showing ask-b while the focus is on ask-a, so the row `l` records is not
     // the row the column is showing and the two ways back are told apart.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -3881,9 +3877,9 @@ test("an unmount inside the column keeps the record: the focus falls to the body
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is not the row
     // the column is showing.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -3968,9 +3964,9 @@ test("a focus landing outside the column drops the record an unmount inside it l
 
     // The same column and the same record as the row above, left standing by the same unmount
     // inside it, with the focus on the body.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     const assign = await within(screen.getByTestId("inbox-pane")).findByRole("button", {
       name: "Assign CORE-2 to me",
@@ -4056,9 +4052,9 @@ test("l back into a column an unmount dropped the focus out of leaves the record
 
     // The same column and the same record as the two rows above: ask-a is the row `l` is
     // pressed on, ask-b the question the column shows.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     const assign = await within(screen.getByTestId("inbox-pane")).findByRole("button", {
       name: "Assign CORE-2 to me",
@@ -4125,9 +4121,9 @@ test("a second l from inside the column leaves the record on the row the reader 
     await screen.findByTestId("inbox-pane");
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
 
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -4288,9 +4284,9 @@ test("an answer given from the column drops the record: Escape lands on the ques
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is neither the
     // question being answered nor a row the answer takes off the list.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -4342,9 +4338,9 @@ test("a snooze under h drops the record: Escape lands on the question the column
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is not the
     // question being deferred.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -4398,9 +4394,9 @@ test("a question the server withdraws drops the record: Escape lands on the one 
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is a row the
     // withdrawal leaves exactly where it was.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -4449,9 +4445,9 @@ test("the column going when the Inbox narrows drops the record, where nothing el
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is not the row
     // the column is showing.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     expect(address()).toBe("/?item=ask-b");
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
@@ -4504,9 +4500,9 @@ test("the focus moving inside the column keeps the record: Escape still returns 
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
 
     // The column shows ask-b while the focus is on ask-a, so the two ways back are told apart.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -4548,21 +4544,18 @@ test("a k taken from inside the column drops the record: Escape lands on the que
     await screen.findByTestId("inbox-pane");
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
 
-    // Two steps with the focus on ask-a put the column on ask-c, so the row `l` records is two
-    // rows away from the one the step below lands on.
-    shortRow("ask-a").focus();
+    // Enter from ask-a while the column shows ask-c, distinct from both ends of the next step.
     await user.keyboard("j");
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
-    // The ordinary step out of the column: it hands the focus to the selected row first and
-    // then steps the selection, so the reader stands on a row in the list with the column one
-    // question further up.
+    // A step out of the column puts focus on the same row as the new selection.
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(shortRow("ask-c")).toHaveFocus();
+    expect(shortRow("ask-b")).toHaveFocus();
 
     // Back in the column the way a click takes the reader, with no `l` to record a row: Escape
     // owes them the question the column is showing, the record the step ended naming a question
