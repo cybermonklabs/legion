@@ -86,9 +86,13 @@ beforeEach(() => {
 });
 
 /** Imported after the fakes are registered, never at the head of the file. */
-async function nextModel(model: HostModel, roleHint?: string) {
+async function nextModel(
+  model: HostModel,
+  roleHint?: string,
+  passOver: (candidate: HostModel) => boolean = () => false
+) {
   const { nextFallbackModel } = await import("./fallback-chain");
-  return nextFallbackModel(ctx, model, roleHint);
+  return nextFallbackModel(ctx, model, passOver, roleHint);
 }
 
 describe("the model below this one", () => {
@@ -113,9 +117,22 @@ describe("the model below this one", () => {
     expect(await nextModel({ provider: "google", id: "gemini-3-pro" })).toBeUndefined();
   });
 
-  test("a next model this session cannot use is no fallback", async () => {
+  test("a next model this session cannot use is passed over for the one after it", async () => {
     unresolvable.add("anthropic/claude-opus-4-8");
-    expect(await nextModel(MODEL)).toBeUndefined();
+    expect(await nextModel(MODEL)).toEqual({ provider: "openai", id: "gpt-5.5" });
+  });
+
+  // GPT-6.2 Astra's second review of #6849: the walk that passed over a cooling model took the
+  // first entry of that model's own list, so A's list [B, C] with B cooling went to B's list.
+  test("a model passed over hands the walk to the next entry of the same list", async () => {
+    const offered: string[] = [];
+    const next = await nextModel(MODEL, undefined, (candidate) => {
+      offered.push(`${candidate.provider}/${candidate.id}`);
+      return candidate.id === "claude-opus-4-8";
+    });
+    expect(next).toEqual({ provider: "openai", id: "gpt-5.5" });
+    expect(offered).toEqual(["anthropic/claude-opus-4-8", "openai/gpt-5.5"]);
+    expect(await nextModel(MODEL, undefined, () => true)).toBeUndefined();
   });
 });
 
@@ -145,12 +162,12 @@ describe("a host that fails", () => {
     });
   });
 
-  test("a next entry whose resolution throws is one warning, and the session stays", async () => {
+  test("a next entry whose resolution throws is one warning, and the walk passes over it", async () => {
     throwing.add("anthropic/claude-opus-4-8");
-    expect(await nextModel(MODEL)).toBeUndefined();
+    expect(await nextModel(MODEL)).toEqual({ provider: "openai", id: "gpt-5.5" });
     expect(warnings).toEqual([
       {
-        message: "legion: the model fallback chain entry did not resolve; staying on this model",
+        message: "legion: the model fallback chain entry did not resolve; passing over it",
         context: {
           model: "anthropic/claude-opus-5-5",
           entry: "anthropic/claude-opus-4-8",

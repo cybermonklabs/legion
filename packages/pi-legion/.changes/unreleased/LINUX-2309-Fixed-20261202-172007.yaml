@@ -7,10 +7,17 @@ body: |-
     ends a cooldown, a prompt of the daemon's included. Each model keeps its own cooldown and its
     own doubling: a fallback model that fails too starts a cooldown of its own and leaves the
     return due when the session's own model's cooldown ends, and the plugin's own step down the
-    chain passes over every model still in its cooldown, so a chain that leads back (Sol to
-    Opus 5.5 and Opus 5.5 to Sol) does not put the session back early. A fallback that kept the
-    model and changed its serving tier (Fireworks Fast) sets the tier again at the return. An
-    arming an older build recorded due at once is read as due a cooldown after its failure. Before,
+    chain goes down the refusing model's own list past every model still in its cooldown, never
+    to the list of the model it passed over, so a chain that leads back (Sol to Opus 5.5 and
+    Opus 5.5 to Sol) does not put the session back early. A Fireworks Fast degrade goes back to
+    the `-fast` model at the return. A clean reply puts the wait of the model that served it back
+    to the base, not that of the model the session is on when the turn ends. A relaunch that finds
+    a walk no record holds charges each step's model at that step's own time. A record an older
+    build wrote gets a deadline for the model it goes back to; one armed due at once is read as
+    due a cooldown after its failure. On an Oh My Pi build that keeps each model's cooldown itself
+    (`ctx.models.cooldownUntil`), that build owns the clock and the return: the plugin doubles no
+    wait and makes no return for a fallback the host applied, its own step waits the base wait,
+    and no return of its own is made while the host still cools the model. Before,
     a fallback Oh My Pi applied for a rate limit, an overload or any error that was no content
     filter was armed due at once and went back as soon as the host stopped suppressing the model
     (LINUX-2216 went back 32 times in one turn), and a Fireworks Fast degrade armed no return at

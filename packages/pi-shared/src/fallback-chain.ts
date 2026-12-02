@@ -46,33 +46,39 @@ export function modelSelector(model: HostModel): string {
 }
 
 /**
- * The model below `model` in the deployment's chain, or undefined when there is none: when the
- * deployment turned `retry.enabled` or `retry.modelFallback` off, when no chain key covers this
- * model, when its chain names nothing after it, or when the next entry resolves to no model this
- * session can use. `roleHint` is the model role the session runs under, which the host's own
- * resolution prefers over the selector when it keys the chain.
+ * The first model of `model`'s own list in the deployment's chain that `passOver` does not pass
+ * over, or undefined when there is none: when the deployment turned `retry.enabled` or
+ * `retry.modelFallback` off, when no chain key covers this model, when its chain names nothing
+ * after it, or when every entry after it is passed over or resolves to no model this session can
+ * use. The walk stays on that one list, as the host's own walk does: an entry passed over hands
+ * the walk to the next entry of the same list, never to the list of the model it passed over.
+ * `roleHint` is the model role the session runs under, which the host's own resolution prefers
+ * over the selector when it keys the chain.
  */
 export async function nextFallbackModel(
   ctx: FallbackChainContext,
   model: HostModel,
+  passOver: (candidate: HostModel) => boolean = () => false,
   roleHint?: string
 ): Promise<HostModel | undefined> {
-  const next = (await chainCandidates(ctx, model, roleHint))?.[0];
-  return next === undefined ? undefined : resolved(ctx, model, next, "staying on this model");
+  for (const selector of (await chainCandidates(ctx, model, roleHint)) ?? []) {
+    const candidate = resolved(ctx, model, selector);
+    if (candidate !== undefined && !passOver(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 /** What one chain entry resolves to for this session, or undefined when it resolves to nothing
- * or the host's resolution throws: warned, with `consequence`, what the caller does without it. */
+ * or the host's resolution throws, which is warned: the walk passes over it either way. */
 function resolved(
   ctx: FallbackChainContext,
   model: HostModel,
-  selector: string,
-  consequence: string
+  selector: string
 ): HostModel | undefined {
   try {
     return ctx.models.resolve(selector);
   } catch (error) {
-    ctx.log.warn(`legion: the model fallback chain entry did not resolve; ${consequence}`, {
+    ctx.log.warn("legion: the model fallback chain entry did not resolve; passing over it", {
       model: modelSelector(model),
       entry: selector,
       error: messageFor(error),

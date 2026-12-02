@@ -154,6 +154,16 @@ export interface SessionContext {
     readonly list: () => readonly HostModel[];
     readonly current: () => HostModel | undefined;
     readonly resolve: (spec: string) => HostModel | undefined;
+    /**
+     * Epoch ms: when the host's own cooldown of `model` ends (its model registry's cooldown of
+     * the model, or OpenAI's `cyber_policy` hold for an OpenAI model or one whose family it cannot
+     * tell), or undefined when the host holds none on it. A host that has it keeps every
+     * fallback's cooldown itself and makes the return to the session's own model once that
+     * model's cooldown is over (LINUX-2309's Oh My Pi member); the plugin's model fallback then
+     * starts no cooldown and doubles no wait of its own (`packages/pi-legion/src/model-fallback.ts`).
+     * Absent on the pinned host.
+     */
+    readonly cooldownUntil?: (model: HostModel) => number | undefined;
   };
   /**
    * The host's `ctx.compact()`: compacts the session's history. A compaction aborts the turn in
@@ -348,6 +358,11 @@ export interface ToolResultEvent {
 /** One of a run's messages, as far as an `agent_end` handler reads it. */
 export interface AgentEndMessage {
   readonly role?: string;
+  /** The provider and the model id the reply came from (`AssistantMessage.provider` and `.model`,
+   * `packages/ai/src/types.ts:1473-1475` at the pinned tag): the model that served this request,
+   * which can differ from the model the session is on once the reply has ended. */
+  readonly provider?: string;
+  readonly model?: string;
   /** How an assistant reply ended: `stop` settled normally, `aborted` was an interrupt, `error` a
    * provider failure, `length` a truncation. */
   readonly stopReason?: string;

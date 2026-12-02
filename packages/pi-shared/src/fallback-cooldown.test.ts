@@ -206,16 +206,17 @@ describe("when the session goes back", () => {
   });
 });
 
-// A worker relaunched onto a record an older build wrote for a fallback that was no content
-// filter's: that build armed it due at once (GPT-6.2 Astra's review of #6849, finding 4).
-describe("an arming an older build recorded due at once", () => {
+// A worker relaunched onto a record an older build wrote: that build kept no deadline per model,
+// and armed a fallback that was no content filter's due at once (GPT-6.2 Astra's reviews of #6849:
+// finding 4 of the first, the "legacy records" finding of the second).
+describe("a record an older build wrote", () => {
   const legacy: FallbackCooldownState = {
     arming: { restoreTo: OPUS, entryId: "e1", armedAt: 5_000, dueAt: 5_000, cause: "other" },
     levels: {},
   };
 
-  test("is due a cooldown after its failure, with the model's cooldown and level this build keeps", () => {
-    const upgraded = upgradeRecordedArming(legacy, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN);
+  test("due at once is due a cooldown after its failure, with the model's cooldown and level this build keeps", () => {
+    const upgraded = upgradeRecordedArming(legacy, OPUS, DEFAULT_FALLBACK_COOLDOWN);
     expect(upgraded).toEqual({
       arming: {
         restoreTo: OPUS,
@@ -230,25 +231,25 @@ describe("an arming an older build recorded due at once", () => {
     expect(restoreDue(upgraded, 5_000 + HOUR - 1)).toBeUndefined();
   });
 
-  test("with no moment it was armed counts from its model change's time, and stands without one", () => {
+  test("with no moment it was armed counts from its due time, the moment an older build armed it", () => {
     const older: FallbackCooldownState = {
       arming: { restoreTo: OPUS, entryId: "e1", dueAt: 5_000, cause: "other" },
       levels: {},
     };
-    // The older build armed it due at the moment of its model change.
-    expect(upgradeRecordedArming(older, OPUS, 5_000, DEFAULT_FALLBACK_COOLDOWN).arming?.dueAt).toBe(
+    expect(upgradeRecordedArming(older, OPUS, DEFAULT_FALLBACK_COOLDOWN).arming?.dueAt).toBe(
       5_000 + HOUR
     );
-    // A record due later than its model change waited already, and stands.
-    expect(upgradeRecordedArming(older, OPUS, 4_000, DEFAULT_FALLBACK_COOLDOWN)).toBe(older);
-    expect(upgradeRecordedArming(older, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(older);
   });
 
-  test("leaves every other record as it is", () => {
-    const refusal = refused(EMPTY, OPUS, 5_000);
-    expect(upgradeRecordedArming(refusal, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(
-      refusal
-    );
+  test("that waited out a cooldown gets its due time as the deadline of the model it goes back to", () => {
+    const refusal: FallbackCooldownState = {
+      arming: { restoreTo: OPUS, entryId: "e1", dueAt: 5_000 + HOUR, cause: "refusal" },
+      levels: { [OPUS]: 2 },
+    };
+    expect(upgradeRecordedArming(refusal, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toEqual({
+      ...refusal,
+      cooldowns: { [OPUS]: 5_000 + HOUR },
+    });
     const waited: FallbackCooldownState = {
       arming: {
         restoreTo: OPUS,
@@ -259,8 +260,92 @@ describe("an arming an older build recorded due at once", () => {
       },
       levels: { [OPUS]: 2 },
     };
-    expect(upgradeRecordedArming(waited, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(waited);
-    expect(upgradeRecordedArming(EMPTY, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(EMPTY);
+    const upgraded = upgradeRecordedArming(waited, OPUS, DEFAULT_FALLBACK_COOLDOWN);
+    expect(upgraded).toEqual({ ...waited, cooldowns: { [OPUS]: 5_000 + HOUR } });
+    expect(inCooldown(upgraded, OPUS, 5_000 + HOUR - 1)).toBe(true);
+    // A deadline already over is recorded all the same, and cools nothing.
+    const past = upgradeRecordedArming(
+      { arming: { restoreTo: OPUS, entryId: "e1", dueAt: 1_000, cause: "refusal" }, levels: {} },
+      OPUS,
+      DEFAULT_FALLBACK_COOLDOWN
+    );
+    expect(past.cooldowns).toEqual({ [OPUS]: 1_000 });
+    expect(inCooldown(past, OPUS, 1_000)).toBe(false);
+  });
+
+  test("a record this build wrote stands, and a fallback model's failure after the deadline charges no one", () => {
+    // The session fell back off Opus at 0, and its fallback failed after Opus's hour was over: the
+    // return is due at once, and Opus is charged nothing for Sonnet's failure.
+    const late = refused(refused(EMPTY, OPUS, 0), SONNET, 2 * HOUR, "e2", OPUS);
+    expect(late.arming?.dueAt).toBe(HOUR);
+    expect(late.levels).toEqual({ [OPUS]: 2, [SONNET]: 2 });
+    expect(upgradeRecordedArming(late, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(late);
+    expect(restoreDue(late, 2 * HOUR)).toEqual(late.arming);
+    const first = refused(EMPTY, OPUS, 5_000);
+    expect(upgradeRecordedArming(first, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(first);
+    expect(upgradeRecordedArming(EMPTY, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(EMPTY);
+  });
+});
+
+// A host that keeps each model's cooldown itself (LINUX-2309's Oh My Pi member) owns the clock.
+describe("an arming on a host that keeps each model's cooldown itself", () => {
+  const hostArmed = (state: FallbackCooldownState, dueAt: number, now: number) =>
+    stepFallbackCooldown(
+      state,
+      {
+        kind: "host-cooldown",
+        restoreTo: OPUS,
+        restoreModel: OPUS,
+        dueAt,
+        thinkingLevel: undefined,
+        fallbackLevel: undefined,
+        entryId: "e1",
+        cause: "other",
+        now,
+      },
+      DEFAULT_FALLBACK_COOLDOWN
+    );
+
+  test("is due when the host's cooldown ends, as the model's deadline, and doubles nothing", () => {
+    const state = hostArmed(EMPTY, 1_000 + 5 * 60_000, 1_000);
+    expect(state).toEqual({
+      arming: {
+        restoreTo: OPUS,
+        entryId: "e1",
+        armedAt: 1_000,
+        dueAt: 1_000 + 5 * 60_000,
+        cause: "other",
+        hostCooldown: true,
+      },
+      levels: {},
+      cooldowns: { [OPUS]: 1_000 + 5 * 60_000 },
+    });
+    expect(
+      restoreFallbackCooldown([
+        {
+          type: "custom",
+          customType: LEGION_FALLBACK_ENTRY,
+          data: recordedFallbackCooldown(state),
+        },
+      ])
+    ).toEqual(state);
+    expect(upgradeRecordedArming(state, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(state);
+  });
+
+  test("a hold moves the due time later, never sooner", () => {
+    const state = hostArmed(EMPTY, 2_000, 1_000);
+    const later = stepFallbackCooldown(
+      state,
+      { kind: "held", until: 9_000 },
+      DEFAULT_FALLBACK_COOLDOWN
+    );
+    expect(later.arming?.dueAt).toBe(9_000);
+    expect(
+      stepFallbackCooldown(later, { kind: "held", until: 3_000 }, DEFAULT_FALLBACK_COOLDOWN)
+    ).toBe(later);
+    expect(
+      stepFallbackCooldown(EMPTY, { kind: "held", until: 3_000 }, DEFAULT_FALLBACK_COOLDOWN)
+    ).toBe(EMPTY);
   });
 });
 

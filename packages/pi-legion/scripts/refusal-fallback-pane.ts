@@ -761,12 +761,16 @@ function verdictsFor(run: Run, pane: Pane): Verdict[] {
           ? ""
           : `${strongInWindow.length} request(s) went to ${STRONG_ID} inside the window, the first at ${minute(firstStrong.at)}`,
   });
+  // The transcript records the switch back itself (`restoredAt`), which a request on the strong
+  // model need not follow at once: a switch before the due time with no request between it and
+  // the due time would pass the request checks above (GPT-6.2 Astra's second review of #6849).
+  const restored = pane.restoredAt;
   verdicts.push({
     name: `${run.label}-comes-back-after-ten`,
     measured:
       back === undefined
         ? `the session never went back to ${STRONG_ID}`
-        : `back on ${STRONG_ID} at ${minute(back.at)}, with the return due at ${minute(armed.dueAt)}`,
+        : `back on ${STRONG_ID} at ${minute(back.at)}, model switch ${restored === undefined ? "missing" : `at ${minute(restored)}`}, with the return due at ${minute(armed.dueAt)}`,
     failure:
       back === undefined
         ? `the session never went back to ${STRONG_ID} after the cooldown`
@@ -774,7 +778,13 @@ function verdictsFor(run: Run, pane: Pane): Verdict[] {
           ? `it went back at ${minute(back.at)}, before the return was due at ${minute(armed.dueAt)}`
           : back.at - armed.dueAt > RETURN_SLACK_MS
             ? `it went back at ${minute(back.at)}, ${Math.round((back.at - armed.dueAt) / 1000)}s after the return was due`
-            : "",
+            : restored === undefined
+              ? "the transcript recorded no switch back to the strong model"
+              : restored < armed.dueAt
+                ? `the model switched back at ${minute(restored)}, before the return was due at ${minute(armed.dueAt)}`
+                : restored > back.at
+                  ? `the model switched back at ${minute(restored)}, after the request on ${STRONG_ID} at ${minute(back.at)}`
+                  : "",
   });
   return verdicts;
 }
