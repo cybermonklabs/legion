@@ -696,9 +696,32 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 	return target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
-			and not ` + heldByABlock("r") + `
+			and not ` + countHeldByABlock("r", target, toIDIs) + `
 			offset 0`
 	}, VisibleEnd(`r.from_kind`, `r.from_id`, false, backlinkSeen))
+}
+
+// countHeldByABlock is heldByABlock for heldMentionsArm, where the target (target.kind and toIDIs)
+// is fixed for every row of refs the arm reads. For a document's mention it reads block_refs once
+// for that target through block_refs_to_source's leading (to_kind, to_id) columns - both plain
+// text, leakproof under row security - in an uncorrelated IN subquery that Postgres hashes once
+// across every refs row, rather than calling documentBlockHolds' owner lookup and re-reading
+// block_refs_pkey once per held document mention. block_refs is read directly under row security,
+// so a viewer sees only the block links its policy admits. The three item-block arms keep
+// blockHolds' typed uuid probe.
+func countHeldByABlock(alias string, target backlinkTarget, toIDIs string) string {
+	docSubquery := `select b.to_id, b.artifact_id::text from block_refs b where b.to_kind = '` + target.kind + `' and b.to_id` + toIDIs
+	docHeld := `(` + alias + `.from_kind = 'artifact' and (` + alias + `.to_id, ` + alias + `.from_id) in (` + docSubquery + `))`
+	if target.one || target.blocks != "" {
+		docSubquery = `select b.artifact_id::text from block_refs b where b.to_kind = '` + target.kind + `' and b.to_id` + toIDIs
+		docHeld = `(` + alias + `.from_kind = 'artifact' and ` + alias + `.from_id in (` + docSubquery + `))`
+	}
+	holders := []string{docHeld}
+	for _, item := range itemKinds {
+		tables, _ := item.tables()
+		holders = append(holders, blockHolds(alias, string(item), tables.refs, tables.item))
+	}
+	return `(` + alias + `.kind = 'mentions' and (` + strings.Join(holders, " or ") + `))`
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
