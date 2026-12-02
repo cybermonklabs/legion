@@ -67,7 +67,7 @@ import {
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
-import { RecordRecents } from "./features/search/recents";
+import { useRecordRecents } from "./features/search/recents";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -604,6 +604,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // bar: this page's actions, the person's recent items, the projects a query names and the
   // hits, with a chip saying what it will act on.
   const [barOpen, setBarOpen] = useState(false);
+  // What the person opened, for the bar to list back while its box is empty. It is recorded in
+  // the shell rather than on each page, so every way into an item - a link, the bar itself, a
+  // reload - records it.
+  useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
     (stored) => stored === "hidden",
@@ -1277,10 +1281,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </LaterPart>
         ) : null}
         {laterParts ? <RefPreviewHost surface="reference-hover-card" /> : null}
-        {/* What the person opened, for the bar to list back while its box is empty. It is recorded
-            in the shell rather than on each page, so every way into an item - a link, the bar
-            itself, a reload - records it. It draws nothing, so it is one of the later parts. */}
-        {laterParts ? <RecordRecents /> : null}
       </div>
     </ShellProviders>
   );
