@@ -159,9 +159,13 @@ func rowDigests(ctx context.Context, q pgmigrate.Querier, varying runVaryingColu
 }
 
 // comparedRows is the select of table's rows as every comparison reads them: each column in the
-// table's order, each column of varying as (<column> is null), and the runner's version table
-// without applied_at, whose default is now(). The text of each row is then its composite text
-// (t.*::text, which no column named t can stand in for).
+// table's order, each column of varying as (<column> is null), and the runner's version table on
+// its version and recorded identity (name, checksum) alone, without applied_at, whose default is
+// now(), and without applied_checksum, the checksum of the text each database applied: a
+// prose-only edit with its replaces line gives the base's text and the head's two checksums under
+// one identity, so two databases can record two of them for one version, and the apply-order test
+// holds each database's to the text it applied instead (appliedChecksumMismatches). The text of
+// each row is then its composite text (t.*::text, which no column named t can stand in for).
 func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varying map[string]bool) (string, error) {
 	var schema, name string
 	var columns []string
@@ -181,8 +185,9 @@ func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varyin
 	for _, column := range columns {
 		quoted := pgx.Identifier{column}.Sanitize()
 		switch {
-		case table == versionTable && column == "applied_at":
-			// Left out: the time each migration was recorded differs between any two databases.
+		case table == versionTable && (column == "applied_at" || column == "applied_checksum"):
+			// Left out: the time each migration was recorded differs between any two databases,
+			// and the text each applied is held to that database's own files.
 			continue
 		case varying[column]:
 			selected = append(selected, "("+quoted+" is null) as "+quoted)

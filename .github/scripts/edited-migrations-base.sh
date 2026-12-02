@@ -7,7 +7,10 @@
 # ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
 # request (pull_request_review) and on a dispatch of a branch that selects by its diff, and hands
 # the base it prints to the filter generation as CI_FILTERS_BASE
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Legs 5 and 6 of envoy-go-race
+# run it too (.github/workflows/ci-job-envoy-go-race.yaml, the step "Fetch the base the
+# apply-order test compares with"), and hand the base to the Dispatch store's apply-order test as
+# DISPATCH_MIGRATION_BASE, which reads the base's migrations with git.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch: the first parent of the commit the run checked out. That

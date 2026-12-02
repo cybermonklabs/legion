@@ -2065,6 +2065,11 @@ ENV_ALLOWED = frozenset({
     "SUMMARY_FILE",
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
+    # The base commit the Dispatch store's apply-order test compares the run's migrations with, which
+    # envoy-go-race's legs 5 and 6 hand their race step from the step that fetches it. Go reads it
+    # nowhere but that test (TestTheAddedAndMergedMigrationsAgreeInBothOrders), at run time, so go
+    # compiles the same files and runs the same tests with it set as without.
+    "DISPATCH_MIGRATION_BASE",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
     # Read at run time by storetest's xid window rig (XidRequireGapsEnv): it turns a run that
     # cannot judge gaps from shape alone into a failure, and go compiles the same files and runs
@@ -2094,9 +2099,10 @@ ENV_ALLOWED = frozenset({
     "LEGION_E2E_DAEMON_LOG", "LEGION_E2E_STEP_MODELS_EVIDENCE",
     "LEGION_KEPT_PROPERTY_RUNS",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
-    # The commit envoy-go-build's edited-migrations step compares a bypass run's tree with:
-    # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
-    # it picks to the command as an argument, and go reads it nowhere.
+    # The commit envoy-go-build's edited-migrations step compares a bypass run's tree with, and
+    # envoy-go-race's step that fetches the apply-order test's base:
+    # .github/scripts/edited-migrations-base.sh, which both steps run, reads it and prints the base
+    # it picks, and go reads it nowhere.
     "MIGRATION_BASE",
     "PREVIOUS_COMMIT",
     "TESTCONTAINERS_RYUK_DISABLED",

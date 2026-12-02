@@ -24,6 +24,10 @@ COLD_MIGRATION_SCRIPT = "\n".join([
 # (dispatch://INFRA-7446): it runs no go command, and reads the worker image's Dockerfile for the
 # SHA-256 it holds apt.postgresql.org's signing key to.
 PG_CLIENT_STEP = "Install the PostgreSQL 18 client (the store's schema dumps)"
+# The step of legs 5 and 6 that fetches the base the store's apply-order test compares with
+# (dispatch://INFRA-7446, R2) and hands it to the race step as DISPATCH_MIGRATION_BASE: it runs
+# no go command, and runs EDITED_MIGRATIONS_BASE, which fetches through fetch-depth-if-shallow.sh.
+MIGRATION_BASE_STEP = "Fetch the base the apply-order test compares with"
 GATE = gate("envoy_go_race", "envoy-go-race",
      runs=[ceiling_run(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)]
      + [forced_order_run(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY, ENVOY_FORCED_ORDER_TEST_PKGS,
@@ -53,7 +57,12 @@ GATE = gate("envoy_go_race", "envoy-go-race",
                                       f"({at(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE)}, cmd/listener)"),
              (f"{DAEMON}/docker/worker.Dockerfile", f"{at(ENVOY_RACE_LEGS_JOB, PG_CLIENT_STEP, ENVOY_RACE_FILE)} "
                                                     "reads ARG PGDG_KEY_SHA256, the SHA-256 it holds apt.postgresql.org's "
-                                                    "signing key to before apt reads an index that key signs"))
+                                                    "signing key to before apt reads an index that key signs"),
+             (EDITED_MIGRATIONS_BASE, f"{at(ENVOY_RACE_LEGS_JOB, MIGRATION_BASE_STEP, ENVOY_RACE_FILE)} runs it for the "
+                                      "base the store's apply-order test compares with"),
+             (".github/scripts/fetch-depth-if-shallow.sh",
+              f"{at(ENVOY_RACE_LEGS_JOB, MIGRATION_BASE_STEP, ENVOY_RACE_FILE)}: edited-migrations-base.sh fetches the "
+              "base through it"))
      + forced_order_reads(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY_RACE_FILE)
      + ENVOY_FORCED_ORDER_READS
      + setup_go(ENVOY_RACE_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_RACE_FILE)

@@ -4,9 +4,10 @@ name: CI job envoy-go-race
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the ones
 # this file carries run the forced-order steps in the last leg alone (`matrix.leg == 6`), the
-# timed cold migration in leg 5 alone (`matrix.leg == 5`), the install of PostgreSQL 18's client in
-# the two legs that run the Dispatch store's tests (`matrix.leg == 5 || matrix.leg == 6`), and let
-# the job envoy-go-race report a failed leg (`!cancelled()`).
+# timed cold migration in leg 5 alone (`matrix.leg == 5`), the install of PostgreSQL 18's client and
+# the fetch of the apply-order test's base in the two legs that run the Dispatch store's tests
+# (`matrix.leg == 5 || matrix.leg == 6`), and let the job envoy-go-race report a failed leg
+# (`!cancelled()`).
 #
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
@@ -16,7 +17,8 @@ name: CI job envoy-go-race
 # text, and .github/scripts/go_legs.py fails the step when that file does not run each package of
 # the module exactly once. The last leg also runs the forced-order steps, and leg 5 first times a
 # cold migration of Dispatch's migration set; neither runs a leg's packages. Legs 5 and 6 first
-# install PostgreSQL 18's client, whose pg_dump the store's tests run. The job envoy-go-race
+# install PostgreSQL 18's client, whose pg_dump the store's tests run, and fetch the base the
+# store's apply-order test compares the run's migrations with. The job envoy-go-race
 # waits for the legs and passes only when every leg passed: it carries the check-run name
 # `envoy-go-race / envoy-go-race` that the one job had before the legs.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
@@ -34,6 +36,16 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push the run tests
+          (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the base the
+          store's apply-order test compares the run's tree with. A dispatch on main must name it;
+          a dispatch on another branch that names none compares with the branch's merge base
+          with main.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -72,9 +84,10 @@ jobs:
     # internal/dispatch/store/cmd/coldmigration, as for the leg's own race binaries, and a minute
     # for the one migration it times (assumed: its bound is 20 s, and the step stops no slower
     # one), so 36, 6 and the report's minute make 43 there, under the last leg's 102. Legs 5 and 6
-    # also install PostgreSQL 18's client, within 2 minutes, which makes 45 in leg 5 and 104 in the
-    # last leg, still under 105.
-    timeout-minutes: 105
+    # also install PostgreSQL 18's client, within 2 minutes, and fetch the base the store's
+    # apply-order test compares with, within 3 minutes as ci.yaml's changes job fetches the same
+    # base, which makes 48 in leg 5 and 107 in the last leg, under 108.
+    timeout-minutes: 108
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -96,7 +109,7 @@ jobs:
     # (internal/cipher/natscallout), which read the broker's hold row from Postgres and skip
     # without it; a unit leg of envoy-go runs the package again to count those skips.
     env:
-      JOB_TIMEOUT_MINUTES: 105 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 108 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -134,21 +147,23 @@ jobs:
       # .github/go-legs/packages/envoy/internal/dispatch/store.yaml), whose down-file and apply-order
       # tests (dispatch://INFRA-7446) dump each schema with the pg_dump on PATH
       # (`packages/envoy/internal/dispatch/store/migration_compare_test.go#schemaDump`), and fail on GitHub Actions where there is
-      # none. The service's own pg_dump is inside its container, not on the runner, and the arm
-      # runner image carries no PostgreSQL (actions/partner-runner-images lists it among the
-      # software that image omits), so this installs postgresql-client-18 alone from
-      # apt.postgresql.org: the service's major, and a pg_dump refuses a server newer than itself.
-      # Both legs install it, since a regeneration of the store's groups can move a test from one to
-      # the other. It holds apt.postgresql.org's signing key to the SHA-256 the worker image pins,
-      # read from `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index that key
+      # none. The service's own pg_dump is inside its container, not on the runner, and the runner
+      # image's own client is PostgreSQL 16's (job 143508689603 of run 46894326181 printed
+      # `pg_dump (PostgreSQL) 16.16 (Ubuntu 16.16-1.pgdg24.04+1)`), which refuses the service's 18,
+      # so this installs postgresql-client-18 alone from apt.postgresql.org: the service's major,
+      # and a pg_dump refuses a server newer than itself. Both legs install it, since a regeneration
+      # of the store's groups can move a test from one to the other. It holds apt.postgresql.org's
+      # signing key to the SHA-256 the worker image pins, read from
+      # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index that key
       # signs, as the daemon's install of PostgreSQL 18 does (.github/workflows/ci-job-daemon-go.yaml,
       # "Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)"). /usr/bin/pg_dump is
-      # Debian's pg_wrapper, which runs the major of a cluster it finds on the machine and the newest
-      # installed one where it finds none, so the step ends by calling `pg_dump --version` as the
-      # tests call pg_dump, with no host, port or cluster named and in the same environment, and
-      # fails unless that prints 18. It writes neither $GITHUB_ENV nor $GITHUB_PATH, which would
-      # move what the race step compiles. Its 2-minute bound holds the key's fetch, the update and
-      # the install: the daemon's step, which installs the server and pgvector as well, took 15 s.
+      # Debian's pg_wrapper, which runs the major of a cluster it finds configured on the machine,
+      # the runner image's 16, before the newest installed one, so the step links 18's own pg_dump
+      # into /usr/local/bin, which the runner's PATH holds ahead of /usr/bin, and ends by calling
+      # `pg_dump --version` as the tests call pg_dump, with no host, port or cluster named and in
+      # the same environment, and fails unless that prints 18. It writes neither $GITHUB_ENV nor
+      # $GITHUB_PATH, which would move what the race step compiles. Its 2-minute bound holds the
+      # key's fetch, the update and the install, which took 17 s in that job.
       - name: Install the PostgreSQL 18 client (the store's schema dumps)
         if: matrix.leg == 5 || matrix.leg == 6
         timeout-minutes: 2
@@ -169,12 +184,37 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt ${codename}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-18
+          sudo ln -sf /usr/lib/postgresql/18/bin/pg_dump /usr/local/bin/pg_dump
           version=$(pg_dump --version)
           echo "$version"
           if [[ $version != "pg_dump (PostgreSQL) 18."* ]]; then
             echo "::error::pg_dump on PATH ($(command -v pg_dump)) prints '$version', and the store's schema dumps need PostgreSQL 18's" >&2
             exit 1
           fi
+      # Legs 5 and 6 run the store's apply-order test (dispatch://INFRA-7446, R2,
+      # `packages/envoy/internal/dispatch/store/apply_order_test.go#TestTheAddedAndMergedMigrationsAgreeInBothOrders`),
+      # which applies the migrations this run's tree adds and the base's migrations above them in
+      # both orders a database can meet them. The base is the commit the run's tree lands onto, as
+      # envoy-go-build's edited-migrations step and ci.yaml's changes job take it:
+      # .github/scripts/edited-migrations-base.sh picks it (the first parent of the commit the run
+      # checked out, on a pull request, in the merge queue and on the daily run; the migration-base
+      # input on the bypass check's dispatch of main, which fails here without one; the merge base
+      # with main on a dispatch of another branch), fetches it into this checkout, which is one
+      # commit deep, and prints it. The test reads the base's migrations from that commit with git,
+      # so this runs before the race step, which hands the sha to the test as
+      # DISPATCH_MIGRATION_BASE: a step's output, not $GITHUB_ENV, which would move what the race
+      # step compiles. Both legs fetch it, since a regeneration of the store's groups can move the
+      # test from one to the other. The assignment is a line of its own, so under bash -e the
+      # script's exit, 2 included, is the step's.
+      - name: Fetch the base the apply-order test compares with
+        id: migration-base
+        if: matrix.leg == 5 || matrix.leg == 6
+        timeout-minutes: 3
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       # Leg 5 times one cold migration of Dispatch's whole migration set on an empty database,
       # Store.Migrate alone, against its bound of 20 s (R4 of dispatch://INFRA-7446), through
       # internal/dispatch/store/cmd/coldmigration. It runs here because the store's tests build their
@@ -211,8 +251,12 @@ jobs:
       # Dispatch store's: go_legs.py prints that group's anchored -run and the package, after it has
       # held the groups file (.github/go-legs/packages/envoy/cmd/listener.yaml,
       # .github/go-legs/packages/envoy/internal/dispatch/store.yaml) to `go test -list . -race`,
-      # which is why it is given -race, the step's own build.
+      # which is why it is given -race, the step's own build. DISPATCH_MIGRATION_BASE is the base the
+      # store's apply-order test compares with (the step "Fetch the base the apply-order test
+      # compares with"), empty in legs 1 to 4, which fetch none and run no store test.
       - name: Race-test delivery, the store, the bus, the listener, the registry store, the session cache, kvwatch, the NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers
+        env:
+          DISPATCH_MIGRATION_BASE: ${{ steps.migration-base.outputs.sha }}
         run: |
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/envoy-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m

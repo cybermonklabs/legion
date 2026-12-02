@@ -37,10 +37,13 @@ func Read(repository, commit, dir string) (fstest.MapFS, error) {
 }
 
 // git runs git with args in repository and answers its standard output, or an error carrying its
-// standard error.
+// standard error. The child stands in repository as well as naming it with -C, so no caller's
+// working directory, a test's among them, decides where it stands (docs/testing.md, "A test that
+// starts jj or git names a working directory").
 func git(repository string, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 	cmd := exec.Command("git", append([]string{"-C", repository}, args...)...)
+	cmd.Dir = repository
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
