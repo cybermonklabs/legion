@@ -152,8 +152,8 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 
 // A push the rules refuse shows, for each finding, the record, the class, the match and the line
 // it stands on, and the line is the line of the message or of the file: a commit message's third
-// line; added lines counted from hunk headers that start past the file's first line, two hunks of
-// one file; a line of a merge's own resolution counted from its combined hunk, past the lines of
+// line; two lines a commit of one parent adds past a file's first line, read from its blob, counted
+// in it; a line of a merge's own resolution counted from its combined hunk, past the lines of
 // the parents that the resolution does not hold; and the ref name, a line of its own. Each line is
 // the one git and the engine wrote for a real push, and the message's third line holds the engine
 // to counting a record's lines from 0.
@@ -352,11 +352,9 @@ func TestAPushReadsItsPathsAsPaths(t *testing.T) {
 	}
 }
 
-// git writes a tab after the name on a patch's "+++ b/<path>" line when the path holds a space,
-// and quotes the name before that tab when it also holds a character git quotes (measured with
-// git 2.47.3 in an INFRA issue pod on 2026-11-19: `+++ b/docs/a b.md\t`, `+++ "b/docs/two\nlines
-// x.md"\t`). The tab is no part of the path. So an added line of a file whose path holds a space
-// is named by that path in the report, with no tab after it, quoted name or not; and a rule file's
+// A commit of one parent's path comes from diff-tree's listing, which -z writes as it is, and its
+// line from the file's blob, counted in the file. So an added line of a file whose path holds a
+// space is named by that path in the report, quoted in a patch or not; and a rule file's
 // path-scoped allowlist anchored on such a path clears that file's added lines, as it clears the
 // added lines of a file whose path holds none.
 func TestAPushNamesAFileWhosePathHoldsASpaceByItsPath(t *testing.T) {
@@ -1158,6 +1156,24 @@ exec `+git+` "$@"
 	if err := guard.Push(bound(t), request("refs/heads/work", own)); err != nil {
 		t.Errorf("the push after the unshallow: %v", err)
 	}
+}
+
+// commitFiles writes files into repo's working tree, each path to its content, a directory a path
+// names made where it is not there, commits the working tree with message, and answers the commit.
+func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map[string]string, message string) string {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture.Run(repo, "git", "add", "-A")
+	fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
+	return fixture.Run(repo, "git", "rev-parse", "HEAD")
 }
 
 // ParseUpdates reads git's own pre-push lines, which is how a `legion leak-check` standing in for

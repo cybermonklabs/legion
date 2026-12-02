@@ -35,7 +35,7 @@ legion launcher	hidden	--connect string	--metadata-identity-provider string	--me
 legion launcher pack-refs	hidden	--clone string	--fixed-root string	--home string	--home-mounts string	--reviews-dir string	--roles-dir string	--status-fd int
 legion launcher role-init	hidden	--fixed-root string	--generation uint64	--home string	--home-mounts string	--role string	--roles-dir string	--status-fd int
 legion launcher volume-trim-delete	hidden	--fixed-root string	--home string	--home-mounts string	--roles-dir string
-legion launcher workspace-read	hidden	--budget-ms int64	--fixed-root string	--home string	--home-mounts string	--roles-dir string	--workspace string
+legion launcher workspace-read	hidden	--all-heads bool	--budget-ms int64	--fixed-root string	--home string	--home-mounts string	--roles-dir string	--workspace string
 legion leak-check	hidden
 legion leak-check pre-push	hidden
 legion leak-check text	hidden
