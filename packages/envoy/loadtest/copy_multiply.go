@@ -18,10 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 // The copy's progress (Part B of the plan: `loadgen copy` is resumable). Every step writes its row
@@ -232,6 +231,7 @@ func loadCopyTableMeta(ctx context.Context, pool *store.Pool) (map[string]*copyT
 // the replica keeps its source's row rather than the trigger's.
 var copyWrittenAfter = map[string][]string{
 	"document_block_versions": {"artifact_versions"},
+	"search_text_versions":    {"artifact_versions"},
 	"user_threads":            {"asks", "comments", "messages"},
 	"session_titles":          {"events"},
 }
@@ -427,10 +427,9 @@ func (s *copyStopper) step() error {
 	return nil
 }
 
-// multiplyCopy runs step 4 and the rebuild after it: the maps, the time shift, each replica of
-// each table, each replica's rooms, the projects' numbers, and the rebuild of the derived tables
-// (search_text_versions through textversions.FillToHorizon) once the omit, derived and cache
-// tables the copy's own writes filled are emptied again.
+// multiplyCopy runs step 4 and the cleanup after it: the maps, the time shift, each replica of
+// each table, each replica's rooms, the projects' numbers, and the cleanup of the omit, derived
+// and cache tables the copy's own writes filled.
 func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions, progress copyProgress, logger *log.Logger) error {
 	meta, err := loadCopyTableMeta(ctx, database.Pool)
 	if err != nil {
@@ -552,6 +551,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 			return fmt.Errorf("source rows of %s: %w", table, err)
 		}
 	}
+	if err := populateIssueRankMap(ctx, tx, mp.m); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, copyFunctionsSQL); err != nil {
 		return fmt.Errorf("copy functions: %w", err)
 	}
@@ -559,6 +561,79 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// populateIssueRankMap computes a distinct base-62 rank for every replica of every source issue,
+// ordered strictly between its source's rank and the next distinct source rank of its project
+// (after the last source rank for the project's last issue), using internal/dispatch/rank.Between.
+func populateIssueRankMap(ctx context.Context, tx pgx.Tx, multiple int) error {
+	if _, err := tx.Exec(ctx, `create table loadtest_copy.issue_rank_map (
+		old_key text not null,
+		r integer not null,
+		new_rank text collate "C" not null
+	)`); err != nil {
+		return fmt.Errorf("create issue_rank_map: %w", err)
+	}
+	if multiple > 1 {
+		type sourceIssueRank struct {
+			project string
+			key     string
+			rank    string
+		}
+		rows, err := tx.Query(ctx, `select project_key, key, rank from issues order by project_key, rank collate "C", key`)
+		if err != nil {
+			return fmt.Errorf("read source issue ranks: %w", err)
+		}
+		var byProject [][]sourceIssueRank
+		for rows.Next() {
+			var row sourceIssueRank
+			if err := rows.Scan(&row.project, &row.key, &row.rank); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan source issue rank: %w", err)
+			}
+			if len(byProject) == 0 || byProject[len(byProject)-1][0].project != row.project {
+				byProject = append(byProject, []sourceIssueRank{row})
+			} else {
+				last := len(byProject) - 1
+				byProject[last] = append(byProject[last], row)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterate source issue ranks: %w", err)
+		}
+		var rankRows [][]any
+		for _, list := range byProject {
+			for i := 0; i < len(list); {
+				j := i + 1
+				for j < len(list) && list[j].rank == list[i].rank {
+					j++
+				}
+				nextRank := ""
+				if j < len(list) {
+					nextRank = list[j].rank
+				}
+				prev := list[i].rank
+				for k := i; k < j; k++ {
+					for r := 1; r < multiple; r++ {
+						rk := rank.Between(prev, nextRank)
+						rankRows = append(rankRows, []any{list[k].key, r, rk})
+						prev = rk
+					}
+				}
+				i = j
+			}
+		}
+		if len(rankRows) > 0 {
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_copy", "issue_rank_map"}, []string{"old_key", "r", "new_rank"}, pgx.CopyFromRows(rankRows)); err != nil {
+				return fmt.Errorf("populate issue_rank_map: %w", err)
+			}
+		}
+	}
+	if _, err := tx.Exec(ctx, `alter table loadtest_copy.issue_rank_map add primary key (old_key, r)`); err != nil {
+		return fmt.Errorf("index issue_rank_map: %w", err)
+	}
+	return nil
 }
 
 // shiftTimes moves every time column of every row the copy keeps forward by the time from the
@@ -636,6 +711,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "", false
 	case table == "issues" && c.Name == "number":
 		return col + " + $1 * lp.n_p", true
+	case table == "issues" && c.Name == "rank":
+		return "rk.new_rank", true
 	case table == "artifacts" && c.Name == "slug":
 		return "case when t.issue_key is null and t.project_key is not null then t.slug || '-r' || $1 else t.slug end", true
 	case table == "events" && c.Name == "seq":
@@ -703,7 +780,7 @@ func (meta *copyTableMeta) replicaFrom() string {
 	}
 	from := fmt.Sprintf("from %s t join %s s on %s", table, src, strings.Join(on, " and "))
 	if meta.Name == "issues" {
-		from += " join loadtest_copy.projects lp on lp.key = t.project_key"
+		from += " join loadtest_copy.projects lp on lp.key = t.project_key join loadtest_copy.issue_rank_map rk on rk.old_key = t.key and rk.r = $1"
 	}
 	return from
 }
@@ -729,6 +806,16 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 			if rc.Name == c.Name {
 				expr = fmt.Sprintf("coalesce(rm.c%d, %s)", i, expr)
 			}
+		}
+		if meta.Name == "search_text_versions" && c.Name == "search" {
+			bodyExpr := `t."body"`
+			for i, rc := range remapped {
+				if rc.Name == "body" {
+					bodyExpr = fmt.Sprintf("coalesce(rm.c%d, %s)", i, bodyExpr)
+					break
+				}
+			}
+			expr = fmt.Sprintf(`case t.kind when 'issue' then issue_search_vector(loadtest_copy.ids(t.id, $1), %s, (select a.markdown from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)) else search_vector('', search_text(%s)) end`, bodyExpr, bodyExpr)
 		}
 		cols = append(cols, quoteIdent(c.Name))
 		exprs = append(exprs, expr)
@@ -1010,6 +1097,16 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		where lp.key = p.key`, mp.m); err != nil {
 		return fmt.Errorf("move project numbers: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `
+		update search_text_versions_fill
+		set event_id = coalesce((select max(id) from events), event_id),
+		    event_at = coalesce((select created_at from events where id = (select max(id) from events)), event_at),
+		    reach = case when reach is not null then greatest(reach, coalesce((select created_at from events where id = (select max(id) from events)), reach)) else null end,
+		    holder = null,
+		    updated_at = now()
+		where id = 1`); err != nil {
+		return fmt.Errorf("move search_text_versions_fill cursor: %w", err)
+	}
 	if err := mp.progress.mark(ctx, tx, copyStepNumbers, "", 0, nil); err != nil {
 		return err
 	}
@@ -1017,9 +1114,7 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 }
 
 // rebuild empties again every omit, derived and cache table that the copy's own writes filled
-// (owed re-reads of rows the copy already carries, queues), rebuilds the derived tables
-// (search_text_versions and its cursor, by the server's keyword fill from the copied event log),
-// and drops the copy's maps.
+// (owed re-reads of rows the copy already carries, queues), and drops the copy's maps.
 func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	done, err := mp.progress.done(ctx, copyStepRebuild, "", 0)
 	if err != nil || done {
@@ -1027,18 +1122,6 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	}
 	if err := truncateNonKeptTables(ctx, mp.db.Pool); err != nil {
 		return fmt.Errorf("empty omit, derived and cache tables after the multiply: %w", err)
-	}
-	// copyFillUnreadable is the words of textversions' error for an event whose payload its
-	// keyword rules cannot read (errUnreadablePayload, internal/dispatch/textversions/rules.go).
-	const copyFillUnreadable = "the keyword rules cannot read this event's payload"
-	if err := textversions.FillToHorizon(ctx, mp.db, events.NewHorizon(mp.db.Pool)); err != nil {
-		// The server's own fill stops at the first event whose payload its keyword rules cannot
-		// read, with the rows of every event before it written, and so does this rebuild: the
-		// copy then holds what a server serving the clone holds. Any other failure fails the copy.
-		if !strings.Contains(err.Error(), copyFillUnreadable) {
-			return fmt.Errorf("rebuild search_text_versions: %w", err)
-		}
-		mp.logger.Printf("the keyword fill stopped where the server's own fill stops: %v", err)
 	}
 	tx, err := mp.db.Pool.Begin(ctx)
 	if err != nil {

@@ -17,11 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 // copyTestMultiple is the multiple of the plan's Part B tests.
@@ -670,5 +672,196 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	}
 	if twice != 0 {
 		t.Errorf("%d steps of the copy are written twice", twice)
+	}
+}
+
+// TestEachReplicaTakesARankOfItsOwnInOrder copies two projects at m = 3 and verifies that every
+// issue in each project holds a distinct base-62 rank, every replica's rank sits strictly between
+// its source's rank and the next source's rank (and after the last source's rank for the project's
+// last issue), and a server built at the head moves a replica issue between two others with no error.
+func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "RNKA", 4)
+	writeSmallCopySource(t, database, "RNKB", 3)
+
+	type rankedIssue struct {
+		key  string
+		rank string
+	}
+	readProjectRanks := func(project string) []rankedIssue {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `select key, rank from issues where project_key = $1 order by rank collate "C", key`, project)
+		if err != nil {
+			t.Fatalf("read ranks for %s: %v", project, err)
+		}
+		defer rows.Close()
+		var out []rankedIssue
+		for rows.Next() {
+			var r rankedIssue
+			if err := rows.Scan(&r.key, &r.rank); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	srcByProject := map[string][]rankedIssue{
+		"RNKA": readProjectRanks("RNKA"),
+		"RNKB": readProjectRanks("RNKB"),
+	}
+	np := map[string]int{"RNKA": 4, "RNKB": 3}
+
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple:        copyTestMultiple,
+		PrivateProjects: []string{},
+		SkipMigrate:     true,
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+
+	for _, project := range []string{"RNKA", "RNKB"} {
+		after := readProjectRanks(project)
+		src := srcByProject[project]
+		if len(after) != len(src)*copyTestMultiple {
+			t.Fatalf("%s holds %d issues after copy, want %d", project, len(after), len(src)*copyTestMultiple)
+		}
+		// All ranks in the project must be strictly increasing (hence distinct) in C byte order.
+		byKey := map[string]string{}
+		for i, r := range after {
+			byKey[r.key] = r.rank
+			if i > 0 && after[i-1].rank >= r.rank {
+				t.Errorf("%s ranks not strictly increasing: %s (%q) >= %s (%q)", project, after[i-1].key, after[i-1].rank, r.key, r.rank)
+			}
+		}
+		// Every replica sits next to its source, strictly between its source and the next source.
+		for idx, s := range src {
+			prev := s.rank
+			next := ""
+			if idx+1 < len(src) {
+				next = src[idx+1].rank
+			}
+			if got := byKey[s.key]; got != s.rank {
+				t.Errorf("%s source rank changed from %q to %q", s.key, s.rank, got)
+			}
+			for r := 1; r < copyTestMultiple; r++ {
+				rkKey := replicaKey(t, s.key, np[project], r)
+				got, ok := byKey[rkKey]
+				if !ok {
+					t.Fatalf("missing replica %s", rkKey)
+				}
+				if got <= prev {
+					t.Errorf("%s rank %q is not strictly after %q", rkKey, got, prev)
+				}
+				if next != "" && got >= next {
+					t.Errorf("%s rank %q is not strictly before next source %s (%q)", rkKey, got, src[idx+1].key, next)
+				}
+				prev = got
+			}
+		}
+	}
+
+	// Start a server built at the head and move a replica issue between two others via PATCH /api/v1/issues/{key}.
+	handler := newCopyTestServer(t, database)
+	afterA := readProjectRanks("RNKA")
+	// Pick a replica issue (e.g. RNKA-5, replica 1 of RNKA-1) and place it between two other issues.
+	targetKey := replicaKey(t, "RNKA-1", np["RNKA"], 1)
+	afterKey := afterA[len(afterA)-2].key
+	beforeKey := afterA[len(afterA)-1].key
+	patchBody := fmt.Sprintf(`{"rank":{"after":%q,"before":%q}}`, afterKey, beforeKey)
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/issues/"+targetKey, strings.NewReader(patchBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Dispatch-User", "alice")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH rank on replica %s (%s): status=%d body=%s", targetKey, patchBody, rec.Code, rec.Body.String())
+	}
+
+	moved := readProjectRanks("RNKA")
+	movedByKey := map[string]string{}
+	for _, r := range moved {
+		movedByKey[r.key] = r.rank
+	}
+	if !(movedByKey[afterKey] < movedByKey[targetKey] && movedByKey[targetKey] < movedByKey[beforeKey]) {
+		t.Fatalf("moved replica %s rank %q is not strictly between %s (%q) and %s (%q)",
+			targetKey, movedByKey[targetKey], afterKey, movedByKey[afterKey], beforeKey, movedByKey[beforeKey])
+	}
+}
+
+// TestCopyReplicatesSearchTextVersions proves that search_text_versions is kept and replicated
+// (not emptied and rebuilt with FillToHorizon), holding m times the source's rows with each
+// replica's keys, ids and search vectors, even when the event log holds an event payload that
+// FillToHorizon cannot read.
+func TestCopyReplicatesSearchTextVersions(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "STV", 3)
+
+	// Populate search_text_versions from the real server writes.
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("FillToHorizon before copy: %v", err)
+	}
+	before := countTable(t, ctx, database.Pool, "search_text_versions")
+	if before == 0 {
+		t.Fatal("search_text_versions held 0 rows before copy")
+	}
+	// Make the first event's payload unreadable so FillToHorizon would stop at event 1 if the copy
+	// tried to empty and rebuild search_text_versions instead of replicating it.
+	if _, err := database.Pool.Exec(ctx, `
+		update events set payload = '{}'::jsonb where id = (select min(id) from events)
+	`); err != nil {
+		t.Fatalf("corrupt first event payload: %v", err)
+	}
+
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple:        copyTestMultiple,
+		PrivateProjects: []string{},
+		SkipMigrate:     true,
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+
+	after := countTable(t, ctx, database.Pool, "search_text_versions")
+	if after != before*copyTestMultiple {
+		t.Fatalf("search_text_versions holds %d rows after copy, want %d (%d * %d)", after, before*copyTestMultiple, before, copyTestMultiple)
+	}
+	// Every replica issue and comment must hold its own search_text_versions row with a matching search vector.
+	for r := range copyTestMultiple {
+		key := replicaKey(t, "STV-1", 3, r)
+		var n int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from search_text_versions
+			where kind = 'issue' and id = $1 and issue_key = $1 and project_key = 'STV'
+			  and search @@ plainto_tsquery('english', $1)
+		`, key).Scan(&n); err != nil {
+			t.Fatalf("check search_text_versions for %s: %v", key, err)
+		}
+		if n == 0 {
+			t.Errorf("search_text_versions holds no matching issue row for %s", key)
+		}
+		var commentRows int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from search_text_versions v
+			join comments c on c.id::text = v.id
+			where v.kind = 'comment' and v.issue_key = $1 and c.issue_key = $1
+		`, key).Scan(&commentRows); err != nil {
+			t.Fatalf("check comment search_text_versions for %s: %v", key, err)
+		}
+		if commentRows == 0 {
+			t.Errorf("search_text_versions holds no matching comment row for %s", key)
+		}
+	}
+	// The fill cursor must have advanced to the copy's newest event.
+	var cursorID, maxEventID int64
+	if err := database.Pool.QueryRow(ctx, `select (select event_id from search_text_versions_fill where id = 1), (select max(id) from events)`).Scan(&cursorID, &maxEventID); err != nil {
+		t.Fatal(err)
+	}
+	if cursorID != maxEventID {
+		t.Errorf("search_text_versions_fill.event_id = %d, want max(events.id) = %d", cursorID, maxEventID)
 	}
 }

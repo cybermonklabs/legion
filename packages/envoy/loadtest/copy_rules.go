@@ -181,12 +181,27 @@ var copyRules = map[string]copyTableRule{
 	// calls after it writes). Each one has a subtest of TestDerivedTablesRebuildAfterTheCopy.
 	// -------------------------------------------------------------------------
 	"search_text_versions": {
-		Table: copyRuleDerived,
-		Why:   "keyword rows of every text version, rebuilt from the copied event log by textversions.FillToHorizon, which the copy calls after it multiplies",
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		UUIDCols:      []string{"spec_artifact_id"},
+		IDCols:        []string{"id"},
+		EventIDCols:   []string{"event_id"},
+		TextCols:      []string{"body"},
+		MetaTextCols:  []string{"kind", "body_from", "search"},
+		PKCols:        []string{"kind", "id", "event_seq"},
+		PrivateScrubWhere: `(t.project_key = any($1::text[]) or exists (
+			select 1 from graph_nodes gn
+			where gn.visibility = 'author' and (
+				(t.kind in ('issue', 'comment', 'message', 'ask') and gn.kind = t.kind and gn.id = t.id)
+				or (t.issue_key is not null and gn.kind = 'issue' and gn.id = t.issue_key)
+			)
+		))`,
+		Why: "keyword rows of every text version; replicated with the replica's keys, ids and search vectors because FillToHorizon stops at the first unreadable event payload",
 	},
 	"search_text_versions_fill": {
-		Table: copyRuleDerived,
-		Why:   "the keyword fill's cursor; emptied with search_text_versions so FillToHorizon rebuilds every row from the first event",
+		Table: copyRuleGlobal,
+		Why:   "the keyword fill's single cursor row; kept and moved to the copy's newest event after multiplying search_text_versions so the server's fill resumes past the copied log",
 	},
 
 	// -------------------------------------------------------------------------
@@ -401,7 +416,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"pull_request_texts": {
 		Table:    copyRuleGlobal,
-		TextCols: []string{"title", "body", "commit_messages"},
+		TextCols: []string{"title", "body", "commit_messages", "head_ref", "base_ref"},
 		PKCols:   []string{"repo", "number"},
 		PrivateScrubWhere: `(
 			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
@@ -503,11 +518,22 @@ var copyRules = map[string]copyTableRule{
 		Why:   "one controller record per project, read by the Legion status routes",
 	},
 	"search_records": {
-		Table:             copyRuleGlobal,
-		TextCols:          []string{"words"},
-		PKCols:            []string{"id"},
-		PrivateScrubWhere: `(t.filters->>'project' = any($1::text[]))`,
-		Why:               "the record of each search the server answered, with no issue of its own; kept as the clone holds it, and a search of a private project has its words replaced",
+		Table:    copyRuleGlobal,
+		TextCols: []string{"words"},
+		PKCols:   []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from jsonb_array_elements_text(coalesce(t.filters->'projects', '[]'::jsonb)) p(key) where p.key = any($1::text[]))
+			or t.filters->>'number_project' = any($1::text[])
+			or exists (
+				select 1 from unnest(t.result_kinds, t.result_ids) as r(kind, id)
+				where (r.kind = 'issue' and exists (select 1 from issues i where i.key = r.id and i.project_key = any($1::text[])))
+				   or (r.kind in ('document', 'artifact') and exists (select 1 from artifacts a where a.id::text = r.id and a.project_key = any($1::text[])))
+				   or (r.kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = r.id and coalesce(i.project_key, a.project_key) = any($1::text[])))
+				   or (r.kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = r.id and coalesce(i.project_key, a.project_key) = any($1::text[])))
+				   or (r.kind = 'message' and exists (select 1 from messages m join issues i on i.key = m.issue_key where m.id::text = r.id and i.project_key = any($1::text[])))
+			)
+		)`,
+		Why: "the record of each search the server answered, with no issue of its own; kept as the clone holds it, and a search naming or hitting a private project has its words replaced",
 	},
 	"search_opened_hits": {
 		Table: copyRuleGlobal,
