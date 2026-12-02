@@ -31,8 +31,8 @@ const searchItemsWorkerInterval = time.Second
 // A batch that fails is logged and its queue rows stay for the next tick, since they go only with
 // the batch's commit; ctx ending is how the loop stops and is no failure.
 //
-// It is the server's own work, so it marks ctx as such (store.WithSystemWork), as
-// RunEmbeddingProjectKeyFill does.
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	ctx = store.WithSystemWork(ctx)
 	tick := time.NewTicker(searchItemsWorkerInterval)
@@ -89,8 +89,8 @@ const searchItemsFillRetry = 5 * time.Minute
 // stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
 // progressRowGone): waiting brings neither the row nor its table back.
 //
-// It is the server's own work, so it marks ctx as such (store.WithSystemWork), as
-// RunEmbeddingProjectKeyFill does.
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	ctx = store.WithSystemWork(ctx)
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)

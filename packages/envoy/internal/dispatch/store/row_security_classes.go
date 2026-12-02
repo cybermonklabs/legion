@@ -372,6 +372,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"parent_status_fix":               {RowSecurityNone, reasonMachinery},
 	"document_search_backfill":        {RowSecurityNone, reasonMachinery},
 	"search_text_versions_fill":       {RowSecurityNone, reasonMachinery},
+	"search_items_fill":               {RowSecurityNone, reasonMachinery},
+	"search_items_queue":              {RowSecurityNone, "machinery: the queue of (kind, item_id) pairs written by triggers on searchable item writes and drained into search_items on the system pool (store.DrainSearchItemsQueue), holding no content of a project"},
 	"session_titles_backfill":         {RowSecurityNone, reasonMachinery},
 	"embeddings_project_key_backfill": {RowSecurityNone, reasonMachinery},
 	"text_tree_rebuild":               {RowSecurityNone, reasonMachinery},
@@ -380,5 +382,6 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_coverage_counts":          {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_coverage_deltas":          {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_coverage_filled":          {RowSecurityNoPrivilege, reasonMainCoverage},
+	"search_items":                    {RowSecurityNoPrivilege, "holds searchable text of every project, written only on the system pool by the search items worker and fill (store.DrainSearchItemsQueue, store.FillSearchItems) and read by nothing in this release; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's text through it"},
 	"search_coverage_project_filled":  {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
 }
