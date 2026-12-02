@@ -439,8 +439,11 @@ type plantSnapshot struct {
 // blocks of those documents, each in the order of md5 of its ref_key or node id.
 type plantIssue struct {
 	key, project string
-	documents    []plantDocument
-	blocks       []plantBlock
+	// closed is whether the issue is closed (closed_at set), which the API refuses a new document
+	// of, so a closed issue owns planted documents only as copies (plant.density).
+	closed    bool
+	documents []plantDocument
+	blocks    []plantBlock
 }
 
 // plantDocument is an issue's document: its uuid, ref_key and slug.
@@ -475,9 +478,9 @@ func readPlantSnapshot(t *testing.T, database *store.Store) plantSnapshot {
 			t.Fatalf("read %s: %v", what, err)
 		}
 	}
-	scan("the issues", `select key, project_key from issues order by md5(key)`, func(rows pgx.Rows) error {
+	scan("the issues", `select key, project_key, closed_at is not null from issues order by md5(key)`, func(rows pgx.Rows) error {
 		var issue plantIssue
-		if err := rows.Scan(&issue.key, &issue.project); err != nil {
+		if err := rows.Scan(&issue.key, &issue.project, &issue.closed); err != nil {
 			return err
 		}
 		snapshot.index[issue.key] = len(snapshot.issues)
@@ -866,6 +869,10 @@ func (p *plant) density(t *testing.T, step, prefix string, first, documents int,
 	t.Helper()
 	started := time.Now()
 	var byIssue, byProject plantWriter
+	// waiting holds the documents of closed issues drawn before the issues' template exists: the
+	// API writes no document of a closed issue, so the template is the first document of an open
+	// one, and these are copies of it.
+	var waiting []plantPending
 	for number := first; number < first+documents; number++ {
 		owner, err := owners.draw()
 		if err != nil {
@@ -875,45 +882,71 @@ func (p *plant) density(t *testing.T, step, prefix string, first, documents int,
 		if err != nil {
 			t.Fatalf("%s: the targets of document %d, owned by %s: %v", step, number, owner.key, err)
 		}
-		texts := make([]string, plantLinks)
+		document := plantPending{owner: owner, targets: targets, texts: make([]string, plantLinks), name: prefix + strconv.Itoa(number) + ".md"}
 		for index, target := range targets {
-			texts[index] = "Block " + strconv.Itoa(index+1) + " cites " + target.ref + " here."
+			document.texts[index] = "Block " + strconv.Itoa(index+1) + " cites " + target.ref + " here."
 		}
-		name := prefix + strconv.Itoa(number) + ".md"
-		slug := model.ArtifactSlug(name)
+		document.slug = model.ArtifactSlug(document.name)
 		writer := &byIssue
 		if owner.issue < 0 {
 			writer = &byProject
 		}
 		p.documents++
 		p.links += plantLinks
-		if writer.template.ID == "" {
-			writer.template = p.writeTemplate(t, owner, name, texts)
-			if writer.template.Slug != slug || writer.template.RefKey != owner.key+"/"+slug {
+		switch {
+		case writer.template.ID == "" && owner.issue >= 0 && owners.issues[owner.issue].closed:
+			waiting = append(waiting, document)
+		case writer.template.ID == "":
+			writer.template = p.writeTemplate(t, owner, document.name, document.texts)
+			if writer.template.Slug != document.slug || writer.template.RefKey != owner.key+"/"+document.slug {
 				t.Fatalf("%s: the API wrote %s as slug %q, ref_key %q; its copies are written as slug %q, ref_key %q",
-					step, name, writer.template.Slug, writer.template.RefKey, slug, owner.key+"/"+slug)
+					step, document.name, writer.template.Slug, writer.template.RefKey, document.slug, owner.key+"/"+document.slug)
 			}
-			writer.blocks = templateBlockIDs(t, p.database, writer.template.ID, texts)
+			writer.blocks = templateBlockIDs(t, p.database, writer.template.ID, document.texts)
 			checkPlantTemplate(t, p.database, writer.template, writer.blocks, targets[:])
 			p.sample.document(writer.template.ID, targets[:])
-			continue
+			if writer == &byIssue {
+				for _, waited := range waiting {
+					p.copy(t, step, writer, waited, started)
+				}
+				waiting = nil
+			}
+		default:
+			p.copy(t, step, writer, document, started)
 		}
-		copied := seededDocument{
-			id: p.ids(), slug: slug, name: name, refKey: owner.key + "/" + slug, markdown: paragraphsMarkdown(texts),
-			issueKey: owner.issueKey(), projectKey: owner.project,
-			blocks: make([]seededBlock, plantLinks),
-		}
-		for index, target := range targets {
-			copied.blocks[index] = seededBlock{template: writer.blocks[index], id: p.ids(), text: texts[index], target: target.id}
-		}
-		p.sample.document(copied.id, targets[:])
-		writer.pending = append(writer.pending, copied)
-		if len(writer.pending) == plantBatch {
-			p.flush(t, step, writer, started)
-		}
+	}
+	if len(waiting) > 0 {
+		t.Fatalf("%s: every issue that owns one of %d planted documents is closed, so the API writes none of them to copy", step, len(waiting))
 	}
 	p.flush(t, step, &byIssue, started)
 	p.flush(t, step, &byProject, started)
+}
+
+// plantPending is a planted document before it is written: its owner, its targets, the text of
+// each of its blocks, and its name and slug.
+type plantPending struct {
+	owner      plantOwner
+	targets    [plantLinks]plantTarget
+	texts      []string
+	name, slug string
+}
+
+// copy adds document to writer's copies of its template, and copies them once a batch is full.
+func (p *plant) copy(t *testing.T, step string, writer *plantWriter, document plantPending, started time.Time) {
+	t.Helper()
+	copied := seededDocument{
+		id: p.ids(), slug: document.slug, name: document.name, refKey: document.owner.key + "/" + document.slug,
+		markdown: paragraphsMarkdown(document.texts), issueKey: document.owner.issueKey(), projectKey: document.owner.project,
+		blocks: make([]seededBlock, plantLinks),
+	}
+	for index, target := range document.targets {
+		copied.blocks[index] = seededBlock{template: writer.blocks[index], id: p.ids(), text: document.texts[index], target: target.id}
+	}
+	p.sample.document(copied.id, document.targets[:])
+	writer.pending = append(writer.pending, copied)
+	if len(writer.pending) == plantBatch {
+		p.flush(t, step, writer, started)
+	}
 }
 
 // writeTemplate writes the first planted document of owner's kind through the API.
