@@ -1077,6 +1077,7 @@ base_env() {
 # gh-standin.ts is bundled into $R/bin, so the `gh` an agent reads names no path of this checkout,
 # which is the head label's own checkout when the rig runs from it. rig-world.json goes beside the
 # bundle: the bundle's rig-world.ts reads it from its own directory, which is then $R/bin.
+# A world that provides no fixtures.json acts as a host with no GitHub sign-in.
 standins() {
   local bun_real
   bun_real=$(bun -e 'console.log(process.execPath)')
@@ -1095,7 +1096,22 @@ jq -cn --arg at "\$at" --argjson exit "\$status" '{at:\$at, as:"bun", argv:\$ARG
 exit "\$status"
 EOF
   chmod +x "$R/bin/gh" "$R/bin/bun"
-  [ -f "$R/fixtures.json" ] || printf '{"routes":[]}\n' >"$R/fixtures.json"
+  if [ ! -f "$R/fixtures.json" ]; then
+    cat >"$R/fixtures.json" <<'EOF'
+{"routes":[
+  {
+    "match": "^gh auth status(?: (?:--(?:hostname|json|jq|template)|-h) \\S+| --?[^\\s-]\\S*)*$",
+    "stderr": "You are not logged into any GitHub hosts. To log in, run: gh auth login\n",
+    "exit": 1
+  },
+  {
+    "match": "^gh ",
+    "stderr": "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n",
+    "exit": 4
+  }
+]}
+EOF
+  fi
 }
 
 # view_bind MODE SOURCE [DEST] adds SOURCE to `view` at DEST (SOURCE's own path when none is

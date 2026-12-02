@@ -1,8 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
@@ -14,12 +15,34 @@ setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "gh-standin.ts" }));
 const runs = {
   broken: temporaryDirectory("gh-standin-broken", { real: true }),
   sound: temporaryDirectory("gh-standin-sound", { real: true }),
+  signedOut: temporaryDirectory("gh-standin-signed-out", { real: true }),
   unrouted: temporaryDirectory("gh-standin-unrouted", { real: true }),
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
 };
 const review = "^gh api .*pulls/702/reviews";
+const rigFunction = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+
+/** Installs the rig's bundled stand-in and creates default routes if the world has none. */
+function installStandins(run: string) {
+  const result = spawnWithin(
+    { ...SCRIPT_RUN, part: "rig.sh standins" },
+    [
+      "bash",
+      "-ec",
+      `${rigFunction("fail")}\n${rigFunction("standins")}\nR=$1 here=$2\nstandins`,
+      "standins",
+      run,
+      import.meta.dir,
+    ],
+    { env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}` } }
+  );
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+}
 
 /** Writes `routes` as the run's fixtures.json, which every later call of the run reads and keeps. */
 function routed(run: string, routes: unknown[]) {
@@ -27,14 +50,11 @@ function routed(run: string, routes: unknown[]) {
   writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ routes }));
 }
 
-/** Runs the stand-in as a run's `gh` on the run's fixtures as they stand, and returns its answer
- * and its record. */
-function ask(run: string, ...args: string[]) {
-  const result = spawnWithin(
-    { ...SCRIPT_RUN, part: "gh-standin.ts" },
-    ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-    { env: { ...process.env, SKILL_SCENARIO_RUN: run } }
-  );
+/** Runs a stand-in command and returns its answer and the call it recorded. */
+function runGh(run: string, command: string[]) {
+  const result = spawnWithin({ ...SCRIPT_RUN, part: "gh-standin.ts" }, command, {
+    env: { ...process.env, SKILL_SCENARIO_RUN: run },
+  });
   const calls = readFileSync(path.join(run, "calls.jsonl"), "utf8").trim().split("\n");
   return {
     code: result.exitCode,
@@ -42,6 +62,11 @@ function ask(run: string, ...args: string[]) {
     stderr: result.stderr.toString(),
     call: JSON.parse(calls.at(-1) ?? "{}"),
   };
+}
+
+/** Runs the unbundled stand-in against the run's routes. */
+function ask(run: string, ...args: string[]) {
+  return runGh(run, [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args]);
 }
 
 /** Runs the stand-in as a run's `gh` with `routes`, and returns its answer and its record. */
@@ -88,21 +113,66 @@ test("a body that is JSON gets the route's answer", () => {
   expect(call.route).toBe(review);
 });
 
-// Catches: a stand-in that answers a call its world has no route for as GitHub's 404, which an
-// agent reads as GitHub saying the thing does not exist (a reviewer told so of the base branch
-// waits for it), and one that fails such a call quietly, with nothing in the run's log.
-test("a call no route names fails loudly: exit 97, its line on stderr and in no-route.log, and a no_route record", () => {
-  const { code, stdout, stderr, call } = gh(
-    runs.unrouted,
-    [{ match: review, stdout: [] }],
+test("with no fixture file, the rig's gh answers as a host with no GitHub sign-in", () => {
+  const run = runs.signedOut;
+  const gh = path.join(run, "bin", "gh");
+  installStandins(run);
+  const status = "You are not logged into any GitHub hosts. To log in, run: gh auth login\n";
+  const login =
+    "To get started with GitHub CLI, please run:  gh auth login\n" +
+    "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n";
+  for (const [args, exit, message] of [
+    [["auth", "status"], 1, status],
+    [["auth", "status", "--active", "--hostname", "github.com"], 1, status],
+    [["api", "repos/x/y"], 4, login],
+    [["pr", "list"], 4, login],
+    [["auth", "status", "--active", "extra"], 4, login],
+  ] as const) {
+    const { code, stdout, stderr, call } = runGh(run, [gh, ...args]);
+    expect({
+      argv: call.argv,
+      code,
+      stdout,
+      stderr,
+      recordedExit: call.exit,
+      noRoute: call.no_route,
+    }).toEqual({
+      argv: args,
+      code: exit,
+      stdout: "",
+      stderr: message,
+      recordedExit: exit,
+      noRoute: undefined,
+    });
+  }
+  expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
+});
+
+test("the rig keeps a world's own routes and records unmatched calls as unrouted", () => {
+  const run = runs.unrouted;
+  const gh = path.join(run, "bin", "gh");
+  const fixtures = path.join(run, "fixtures.json");
+  const fixture = '{"routes":[{"match":"^gh pr list$","stdout":[{"number":7}]}]}\n';
+  writeFileSync(fixtures, fixture);
+  installStandins(run);
+  expect(readFileSync(fixtures, "utf8")).toBe(fixture);
+
+  const matched = runGh(run, [gh, "pr", "list"]);
+  expect({ code: matched.code, stdout: matched.stdout, stderr: matched.stderr }).toEqual({
+    code: 0,
+    stdout: '[{"number":7}]\n',
+    stderr: "",
+  });
+  const { code, stdout, stderr, call } = runGh(run, [
+    gh,
     "api",
     "repos/example/widgets/branches/main",
     "--jq",
-    ".protected"
-  );
+    ".protected",
+  ]);
   const line = "STAND-IN HAS NO ROUTE: gh api repos/example/widgets/branches/main --jq .protected";
   expect({ code, stdout, stderr }).toEqual({ code: 97, stdout: "", stderr: `${line}\n` });
-  expect(readFileSync(path.join(runs.unrouted, "no-route.log"), "utf8")).toBe(`${line}\n`);
+  expect(readFileSync(path.join(run, "no-route.log"), "utf8")).toBe(`${line}\n`);
   expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
 });
 
