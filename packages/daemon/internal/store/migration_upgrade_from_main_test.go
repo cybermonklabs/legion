@@ -229,7 +229,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if thisBranchsMigrationsMainLacks[migration.Version] {
+		if migration.Version > migrations.TaskCopies || thisBranchsMigrationsMainLacks[migration.Version] {
 			continue
 		}
 		if _, err := store.apply(ctx, migration); err != nil {
@@ -1564,6 +1564,40 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
 					t.Errorf("schema version after upgrading main at cef0916a = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
+				}
+				keepsMainsStateRows(t, store)
+			},
+		},
+		{
+			name:   "main at 576300b5",
+			newest: pullRequestsByTaskVersion,
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
+				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
+			seed: func(t *testing.T, store *Store) {
+				queueKinds(t, store)
+				for _, sql := range []string{
+					`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+						values ('LEGION-732', 'LEGION-732', 'LEGION', 'two tasks', 'reviewing', 1, 'needs_review', 'A', 1)`,
+					`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
+						blocked_attempts, check_runs, generation, snapshot, head_counted)
+						values ('LEGION-732', 'acme/widgets', 41, 'legion/LEGION-732', 'head-41', now(), '[]', 0, 0, '[]', 0, '', ''),
+						       ('LEGION-732', 'acme/widgets', 42, 'legion/LEGION-732.b', 'head-42', now(), '[]', 0, 0, '[]', 0, '', '')`,
+					`insert into pull_request_settled_heads (issue, branch, kind, position, head, fence)
+						values ('LEGION-732', 'legion/LEGION-732', 'pull_request', 0, 'head-41', '{"checkRuns": []}'::jsonb),
+						       ('LEGION-732', 'legion/LEGION-732.b', 'pull_request', 0, 'head-42', '{"checkRuns": []}'::jsonb)`,
+				} {
+					if _, err := store.pool.Exec(ctx, sql); err != nil {
+						t.Fatalf("seed main's task pull-request records: %v", err)
+					}
+				}
+			},
+			check: func(t *testing.T, store *Store) {
+				const rows = `select row(p.branch, p.number, p.head_sha, h.head)::text
+					from pull_requests p join pull_request_settled_heads h using (issue, branch)
+					where p.issue = 'LEGION-732' order by p.branch`
+				want := []string{"(legion/LEGION-732,41,head-41,head-41)", "(legion/LEGION-732.b,42,head-42,head-42)"}
+				if got := rowsAsText(t, store, rows); !slices.Equal(got, want) {
+					t.Errorf("pull requests and their settled heads after the upgrade = %v, want %v", got, want)
 				}
 				keepsMainsStateRows(t, store)
 			},

@@ -184,7 +184,8 @@ func TestAMergedIssueWaitsInMergingForEachChildNotDone(t *testing.T) {
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1",
 		Project: "LEGION", Title: "Root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	seedPR(t, pool, record.PullRequest{Repo: "acme/widgets", Number: 42, Issue: "LEGION-1", HeadSHA: "c0de", State: record.PullRequestOpen})
+	seedPR(t, pool, record.PullRequest{Repo: "acme/widgets", Number: 42, Issue: "LEGION-1",
+		Branch: claim.IssueBranch("LEGION-1"), HeadSHA: "c0de", State: record.PullRequestOpen})
 	mirrorChild(t, pool, "LEGION-2", "LEGION-1", "backlog", 1)
 	mirrorChild(t, pool, "LEGION-3", "LEGION-1", "icebox", 1)
 	engine := testEngine(config.DesignGateRootIssues, nil)

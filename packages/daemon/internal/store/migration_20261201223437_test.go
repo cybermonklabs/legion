@@ -477,13 +477,13 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	})
 }
 
-// Upgrading a database without the close, task copy and final kind-check migrations must
-// leave the same schema as installing the release on an empty database.
+// Upgrading a database without the close, merge read, task copy, task pull-request and
+// final kind-check migrations must leave the same schema as installing on an empty database.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
 	upgraded := emptyStore(t)
-	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, kindsAfterTheMergeHoldsVersion)
+	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, kindsAfterTheMergeHoldsVersion)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database main migrated: %v", err)
 	}

@@ -45,8 +45,9 @@ import {
 
 const assignment = scriptAssignments(script);
 const fn = scriptFunctions(script);
-const note = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"))("note");
-const fail = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"))("fail");
+const lib = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"));
+const note = lib("note");
+const fail = lib("fail");
 const helperGuard = nameMissingHelpers(script);
 const dir = temporaryDirectory("approved-version-news-verdicts-test");
 const scratch = temporaryDirectories("approved-version-news-verdicts-jj");
@@ -463,9 +464,9 @@ function fakeJJ(said: string) {
   return bin;
 }
 
-/** check_jj with PATH holding a jj that prints SAID for `jj --version`, or no jj at all for null,
- * and LEGION_JJ_PATH naming a jj that prints OVERRIDE where it is given: its exit status and what
- * it printed on stderr. */
+/** The lib's check_jj, which the script's arguments check calls, with PATH holding a jj that prints
+ * SAID for `jj --version`, or no jj at all for null, and LEGION_JJ_PATH naming a jj that prints
+ * OVERRIDE where it is given: its exit status and what it printed on stderr. */
 function checkJJ(said: string | null, override?: string) {
   const bin = said === null ? scratch() : fakeJJ(said);
   const env: Record<string, string> = { PATH: `${bin}:/usr/bin:/bin` };
@@ -480,7 +481,7 @@ function checkJJ(said: string | null, override?: string) {
 ${helperGuard}
 check=arguments
 ${fail}
-${fn("check_jj")}
+${lib("check_jj")}
 check_jj`,
     ],
     { env }
@@ -528,6 +529,72 @@ describe("the arguments check's jj", () => {
     const run = checkJJ(null);
     expect(run.code).toBe(1);
     expect(run.err).toContain("FAIL arguments: jj --version failed");
+  });
+});
+
+const keyScratch = temporaryDirectories("approved-version-news-verdicts-key");
+
+/** The lib's key_leaks, which the script's key-leak check calls, over a key file holding KEY, or
+ * no key file for null, and an evidence directory whose daemon.log holds EVIDENCE: its exit status
+ * and what it printed. */
+function keyLeaks(key: string | null, evidence: string) {
+  const run = keyScratch();
+  const keyFile = join(run, "key");
+  if (key !== null) writeFileSync(keyFile, `${key}\n`);
+  mkdirSync(join(run, "evidence"));
+  writeFileSync(join(run, "evidence", "daemon.log"), evidence);
+  const result = Bun.spawnSync([
+    Bun.which("bash") ?? "bash",
+    "-c",
+    `set -euo pipefail
+${helperGuard}
+${lib("key_leaks")}
+key_leaks "$1" "$2"`,
+    "key-leaks",
+    keyFile,
+    join(run, "evidence"),
+  ]);
+  const out = result.stdout.toString();
+  expectNoMissingHelpers(out, result.stderr.toString());
+  return { code: result.exitCode, out: out.trim() };
+}
+
+// The key-leak check counts a key file's key in the evidence directory: a key that is no JWT by
+// its first 8 characters, and a JWT by its header, since every JWT whose header names its
+// algorithm first opens with the same 8 characters, which would count any token the evidence
+// holds. A key file it cannot read, or one that holds nothing, fails it with no count.
+describe("the key-leak check's count", () => {
+  const jwt = (kid: string) =>
+    [{ alg: "RS256", kid, typ: "JWT" }, { aud: "model-gateway.example.com" }]
+      .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+      .concat("fixtureSignature")
+      .join(".");
+  const key = jwt("model-gateway-signing-key");
+  const other = jwt("another-signing-key");
+
+  test("counts a key that is no JWT by its first 8 characters", () => {
+    expect(
+      keyLeaks("Kq81mvXz-a-model-key", "Kq81mvXz once\nand Kq81mvXz-a-model-key again\n")
+    ).toEqual({
+      code: 0,
+      out: "2",
+    });
+  });
+
+  test("counts a key that is a JWT by its header, not by the 8 characters every such JWT opens with", () => {
+    expect(other.slice(0, 8)).toBe(key.slice(0, 8));
+    expect(keyLeaks(key, `a token of another key: ${other}\n`)).toEqual({ code: 0, out: "0" });
+    expect(keyLeaks(key, `its header: ${key.split(".")[0]}\nthe key: ${key}\n`)).toEqual({
+      code: 0,
+      out: "2",
+    });
+  });
+
+  test.each([
+    ["cannot be read", null],
+    ["holds nothing", ""],
+  ])("fails with no count where the key file %s", (_, held) => {
+    expect(keyLeaks(held, `${key}\n`)).toEqual({ code: 1, out: "" });
   });
 });
 

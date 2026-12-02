@@ -53,7 +53,8 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 
 // The final outbox check admits every kind of a lane, including project_controller_publish
 // and task_branch, and the kinds in verifyingOutboxKinds, and refuses merge_holds_changed.
-// Check this both on fresh databases and when upgrading databases with existing outbox rows.
+// Check this on fresh databases and when upgrading databases with existing outbox rows.
+// The intervening pull requests by task migration does not change the outbox check.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

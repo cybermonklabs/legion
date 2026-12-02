@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const (
@@ -20,13 +19,13 @@ const (
 	// controllerPublicationRevisionVersion is main's controller publication revision migration
 	// (20261201022640, #6622), the newest migration main at 5da5c22c embeds.
 	controllerPublicationRevisionVersion = 20261201022640
-	// kindsAfterTheMergeHoldsVersion is newer than main's task copies, so the first boot's
-	// schema version is distinct and the final outbox check includes retention_end.
+	// kindsAfterTheMergeHoldsVersion is newer than main's pull requests by task migration.
+	// It distinguishes the first boot's schema version and adds retention_end to the final check.
 	kindsAfterTheMergeHoldsVersion = 20261202111609
 )
 
-// The final migration advances the schema version past main's task copies. Before it,
-// the check admits every kind main uses, including task_branch, but not retention_end.
+// The final migration advances the schema version past main's pull requests by task migration.
+// Before it, main's task copies check admits every kind main uses, including task_branch, but not retention_end.
 // Every pending row survives it, and afterward the check adds retention_end and still
 // refuses merge_holds_changed and unknown kinds.
 func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotice(t *testing.T) {
@@ -34,8 +33,8 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion-1)
-	if version, err := store.SchemaVersion(ctx); err != nil || version != migrations.TaskCopies {
-		t.Fatalf("the schema version before the migration = %d, %v; want main's task copies %d", version, err, migrations.TaskCopies)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != pullRequestsByTaskVersion {
+		t.Fatalf("the schema version before the migration = %d, %v; want main's pull requests by task %d", version, err, pullRequestsByTaskVersion)
 	}
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
@@ -71,7 +70,7 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	}
 	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion)
 	if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
-		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's task copies", version, err, kindsAfterTheMergeHoldsVersion)
+		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's pull requests by task", version, err, kindsAfterTheMergeHoldsVersion)
 	}
 	for _, kind := range mains {
 		var pending int

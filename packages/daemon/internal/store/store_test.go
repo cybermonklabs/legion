@@ -1090,7 +1090,9 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261117000528, the plan record's 20261117023932, dispatch://INFRA-4374's 20261119003157
 // (conflict_confirm and merge_forward), dispatch://INFRA-175's 20261119203047 (design_changes),
 // and the basis seeds' 20261122154643. This list also holds every later kind rewrite,
-// through main's task copies (20261202072600) and this branch's final list (20261202111609).
+// through main's task copies (20261202072600), followed by this branch's final list
+// (20261202111609). The pull requests by task migration depends on both the settled-head
+// table and task copies, so it too runs during this synthetic upgrade.
 // Otherwise the "a database main migrated" case can seed a kind an earlier unrecorded
 // rewrite refuses. It also holds migrations that use columns or tables of the versions it
 // omits: for example, task copies needs plan_tasks, and run retros needs step_starts
@@ -1116,7 +1118,7 @@ var thisRelease = map[int]bool{
 	20261130141611: true,
 	20261201022639: true, 20261201022640: true,
 	20261201223437: true, 20261201223438: true,
-	migrations.TaskCopies: true, kindsAfterTheMergeHoldsVersion: true,
+	migrations.TaskCopies: true, pullRequestsByTaskVersion: true, kindsAfterTheMergeHoldsVersion: true,
 }
 
 const idleRelease = 20261101222956

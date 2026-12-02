@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -114,7 +113,7 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 	}
 	if status != record.DoneStatus {
-		if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, "", time.Time{}); err != nil {
+		if err := e.store.ClearStackedCheckWaits(ctx, tx, issue.Key); err != nil {
 			return err
 		}
 	}
@@ -231,12 +230,12 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // openCheckIfMerged opens the production check on the merge that reached the default branch.
-// If that merge is still owed, it records the branch the check waits for instead.
+// If that merge is still owed, it records the wait on the merged pull request's branch row.
 func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, path stackedCheckPath, wake bool) error {
 	if path.waitFor != "" && e.checkRole() != "" {
 		e.logOnCommit(ctx, "workflow: production check waits for the pull request's base to merge into the default branch",
 			"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
-		return e.store.SetStackedCheckWait(ctx, tx, issue.Key, path.waitFor, path.after)
+		return e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, path.waitFor, path.after)
 	}
 	if path.carrier == nil {
 		if pr != nil && pr.State == record.PullRequestMerged && e.checkRole() != "" {
