@@ -12,7 +12,7 @@ import (
 // A restore's start is sorted by the error's type, as jsm.go answers it: an api.ApiError with
 // 10130 is retried after the leftover's delete, one with 10049, or nats.ErrNoResponders, is
 // retried, and anything else ends the run, an error whose text merely holds 10130 or 10049
-// included. The control is the sort by text as it stood, which retried those.
+// included. The control is a sort by the error's text, which retries those.
 func TestARestoresStartIsSortedByTheErrorsType(t *testing.T) {
 	for _, row := range []struct {
 		name               string

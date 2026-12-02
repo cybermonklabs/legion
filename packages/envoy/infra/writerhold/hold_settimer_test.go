@@ -12,13 +12,13 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Step 2 waits one authorization timeout from the moment the row is held (§3a step 2, "No new
-// connection"), so a decision the auth service started before the row turned held has ended before
-// the probe's refusal and the writer census are read. With the preflight's last read, the serving
-// broker's, slower than that timeout, the set still waits after its row move: the wait it asks for
-// ends at least the declared servers' auth_timeout after the held row was signed. The control is
-// the wait timed from step 1's discovery, before the claims, the stream reads, the broker read, the
-// admission and the move, which the slow read used up, so the set waited nothing.
+// Step 2 waits one authorization timeout from the moment the row is held, so no new connection is
+// decided under the old row: a decision the auth service started before the row turned held has
+// ended before the probe's refusal and the writer census are read. With the preflight's last read,
+// the serving broker's, slower than that timeout, the set still waits after its row move: the wait
+// it asks for ends at least the declared servers' auth_timeout after the held row was signed. The
+// control is the wait timed from step 1's discovery, before the claims, the stream reads, the
+// broker read, the admission and the move, which the slow read uses up, so the set waits nothing.
 func TestHoldSetWaitsAnAuthTimeoutAfterTheRowIsHeld(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

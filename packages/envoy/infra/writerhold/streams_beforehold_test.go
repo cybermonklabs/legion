@@ -17,8 +17,8 @@ import (
 // filter between, before or after its commas is a usage error (2) naming the flag, before anything
 // opens: as a filter of the declared shape it would make the daemon's real consumer, whose filters
 // hold no empty one, read as undeclared, and the census would delete it (CONSUMER.DELETE). The
-// control is daemonShapes as it stood, which split the filters keeping each empty part, and the
-// census went on to open the broker's routes.
+// control is a daemonShapes that splits the filters keeping each empty part, under which the
+// census goes on to open the broker's routes.
 func TestAnEmptyDaemonConsumerFilterIsAUsageError(t *testing.T) {
 	opened := false
 	deps := Deps{Records: func(context.Context, HubFlags, bool) (*holdrecord.Client, error) {
@@ -43,8 +43,8 @@ func TestAnEmptyDaemonConsumerFilterIsAUsageError(t *testing.T) {
 // the daemon stores' stream-id writer, none of which cmd/envoy-infra passes yet), and that its
 // --family values, when it is given any, are the cutover rows' families. Either failing is UNKNOWN
 // (2) with the row as it was: no hold prepared or set, no intent, no barrier key, and no stop that
-// only `hold abort` could end. The control is the census as it stood, which set its own hold, wrote
-// its intent and put its barrier key before both checks, and left the row held.
+// only `hold abort` could end. The control is a census that sets its own hold, writes its intent
+// and puts its barrier key before both checks, and leaves the row held.
 func TestHoldACensusThatCannotRunSetsNoHold(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

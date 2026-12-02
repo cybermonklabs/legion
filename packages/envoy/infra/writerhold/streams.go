@@ -59,7 +59,7 @@ type StreamReading struct {
 	Messages uint64    `json:"messages"`
 }
 
-// ReadProtectedStreams is the preflight's stream reads (§3a step 1), on nc, the operator's
+// ReadProtectedStreams is the preflight's stream reads (step 1), on nc, the operator's
 // connection under the prepare grant: the STREAM.INFO of each of ProtectedStreams, by name.
 // expectedAbsent names the protected streams the hold's workflow expects absent (the selection
 // bucket for the cutover's first create-bucket, a buckets-create target, and so on); for those

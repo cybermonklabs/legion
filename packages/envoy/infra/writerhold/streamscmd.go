@@ -33,8 +33,7 @@ const (
 
 // RecordedSessionConsumers reads the session consumers the hold records (KV_envoy_session_consumers),
 // on nc, after the bucket barrier: the census keeps each as a declared consumer. Its reader is
-// envoy-infra consumer-names' (t-7, cybermonklabs/legion#4945), which this build does not carry
-// (CensusReaders).
+// envoy-infra consumer-names', which this build does not carry (CensusReaders).
 type RecordedSessionConsumers func(ctx context.Context, nc *nats.Conn) ([]streams.ConsumerShape, error)
 
 // ErrNoRecordReader is a census run with no reader of the recorded session consumers: it cannot
@@ -97,8 +96,8 @@ type streamsOptions struct {
 // family of families, in exactly one list (StreamIDResult.Covers). A malformed daemonDatabases
 // entry, a listing of the Deployments it cannot read, and a stream with no identity are its error,
 // and it then writes nothing; a result answered with an error carries no promise, and no caller
-// reads it. The one such writer is envoy-infra consumer-names' (t-7, cybermonklabs/legion#4945),
-// which this build does not carry (CensusReaders).
+// reads it. The one such writer is envoy-infra consumer-names', which this build does not carry
+// (CensusReaders).
 type StreamIDWriter func(ctx context.Context, conn *nats.Conn, deployments DaemonDeployments, families, daemonDatabases []string) (StreamIDResult, error)
 
 // StreamIDResult is what a StreamIDWriter did to the daemon stores, each list in the order of the
@@ -277,8 +276,8 @@ var ErrNoStoreWriter = errors.New("this build passes the census no writer of the
 // address its one source names, as StreamIDWriter reads it). A store it cannot read is its error,
 // and so is a daemon store it cannot match with its source; a daemon store whose database is
 // gone holds no names, and the reader names that daemon's consumers instead (FreshNamesRead.Gone).
-// The one such reader is envoy-infra consumer-names' (t-7, cybermonklabs/legion#4945), which this
-// build does not carry (CensusReaders).
+// The one such reader is envoy-infra consumer-names', which this build does not carry
+// (CensusReaders).
 type FreshNames func(ctx context.Context, conn *nats.Conn, deployments DaemonDeployments, families []string, dispatchDatabaseFile string, daemonDatabases []string) (FreshNamesRead, error)
 
 // FreshNamesRead is what a FreshNames reader read, as the census takes it.

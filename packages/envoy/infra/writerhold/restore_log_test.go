@@ -35,8 +35,8 @@ func (h *heldStack) requireAbortEndsTheReleasedHold(id string) {
 // the hold's id, since the log's latest entry is the prepare row, and clients are admitted. `hold
 // abort` then ends the hold: on a released row whose journal shows prepare the table admits it
 // (holdrecord's Request.RowReleased), it deletes the cohort record, and its done entry ends the
-// journal. The control is the restore by the journal (9a28b89c60): a hold set entry sent held, so
-// the row came back held, and hold set's rerun could not move it from prepare.
+// journal. The control is a restore by the journal: a hold set entry sends held, so the row comes
+// back held, and hold set's rerun cannot move it from prepare.
 func TestHoldARowLostAfterSetsIntentInPrepareIsRestoredReleased(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
@@ -59,9 +59,9 @@ func TestHoldARowLostAfterSetsIntentInPrepareIsRestoredReleased(t *testing.T) {
 
 // A hold that `hold abort` ended from prepare, after `hold set`'s intent, leaves no abort entry in
 // its journal, and its row released with its hold id. Its row lost then comes back released, which
-// the route stores after the abort's released entry, and clients are admitted. The control is the
-// restore by the journal (9a28b89c60): the set entry sent held, which the route refuses after a
-// released entry (bad_transition), so no row came back and every client stayed refused.
+// the route stores after the abort's released entry, and clients are admitted. The control is a
+// restore by the journal: the set entry sends held, which the route refuses after a released entry
+// (bad_transition), so no row comes back and every client stays refused.
 func TestHoldAHoldAbortedFromPrepareIsRestoredReleased(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
@@ -82,12 +82,11 @@ func TestHoldAHoldAbortedFromPrepareIsRestoredReleased(t *testing.T) {
 // A row lost in prepare before the hold's journal was written (startHold moved the row and the
 // cohort was written, and the journal insert did not land) leaves the hold's cohort and no journal.
 // `hold restore --hold` reads no journal for it, so the hold has not ended, and restores the row
-// released with the hold's id, which the route stores after the prepare entry of that id (#4679
-// round 5: another id or none is 409 hold_mismatch). `hold abort` on that row, with no journal to
+// released with the hold's id, which the route stores after the prepare entry of that id (another
+// id or none is 409 hold_mismatch). `hold abort` on that row, with no journal to
 // admit it, deletes the cohort alone and writes no entry (holdrecord's ReleasedNoJournalAbort), and
-// the row stays released. The control is the commands as they stood at cb50702463: the restore
-// read the journal and failed, so no row came back, and the abort read the journal and failed, so
-// the cohort stayed for good.
+// the row stays released. The control is a restore and an abort that each read the journal first:
+// the restore fails, so no row comes back, and the abort fails, so the cohort stays for good.
 func TestHoldARowLostInPrepareBeforeItsJournalIsRestoredAndAborted(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()

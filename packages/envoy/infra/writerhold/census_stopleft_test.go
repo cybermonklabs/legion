@@ -22,9 +22,9 @@ import (
 // `hold abort` ends the hold. The census here removes an undeclared consumer, which it then reports
 // as a failure, so it stops (exit 1). An exit after an UNKNOWN records `unknown: read …; unread …;
 // <what the run changed>`, never `unchanged`: TestHoldReleaseAfterAStreamsCensus (no reader) and
-// TestHoldTheCensusReportsGoneAndUnreconciledStores (a store unreconciled) show it. The control is
-// the stop at aa66766bef, which named the removal alone, without the barrier key; at 599c9838f2
-// those two UNKNOWN stops recorded `unchanged`.
+// TestHoldTheCensusReportsGoneAndUnreconciledStores (a store unreconciled) show it. The controls:
+// a stop that names the removal alone, without the barrier key, fails here; and with stops that
+// record no unknown reading, those two UNKNOWN stops record `unchanged`.
 func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

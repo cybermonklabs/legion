@@ -41,7 +41,7 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
   prepare  --workflow W --reason R --minters-job J   (and the writer's options below)
-  set      (--hold ID | --workflow W --reason R) --minters-job J (and the serving broker below)
+  set      (--hold ID | --workflow W) --reason R --minters-job J (and the serving broker below)
            [--restored T=D]... [--snapshot T=S]...
   abort    --hold ID --reason R --nats URL...
   release  --hold ID --reason R
@@ -466,7 +466,7 @@ func restoreUnknown(err error) error {
 	return fmt.Errorf("%w%s", err, brokerSays(err))
 }
 
-// brokerSays is the message of err's route refusal (RouteError.Message, #4679), which
+// brokerSays is the message of err's route refusal (RouteError.Message), which
 // names what the broker refused: a hold and whether a held restore is admitted, the rows a database
 // admin repairs by hand, a key id, the times compared. It is printed beside the code, quoted as
 // data, since part of it (a record's hold id) is a database writer's choice. "" for none.

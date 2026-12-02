@@ -1,4 +1,4 @@
-// Copied verbatim from the deployment repository's cluster-grants/mintersauditor.go at f8b3b79c06fc5f8c20128659ed414688200202c6, lines 272-497 (its pull request #7449): the minter auditor's pinned form, not compiled here.
+// Copied verbatim from the deployment repository's cluster-grants/mintersauditor.go at the commit mintersform.go's mintersAuditorFormCommit names, lines 272-497: the minter auditor's pinned form, not compiled here.
 // mintersAuditorPinnedPodFields is each pod-spec field the pinned form constrains, to its CEL over
 // s, the spec's path. A clause that the API server's defaults or Autopilot's mutation could make
 // false for the declared pod is written as "absent, or the harmless value". bound is true for a

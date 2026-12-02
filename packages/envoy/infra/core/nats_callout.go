@@ -228,7 +228,7 @@ func (a Authorization) validateCallout() error {
 // streams and makes none (bus.StreamsOperatorMadeEnvVar): so no hub sets it beside its callout
 // before its static listener and Dispatch users start with ENVOY_STREAMS_OPERATOR_MADE=1, their
 // streams made, or are removed. Without a callout, or with StreamsOperatorMade false, every user
-// renders exactly the rules it holds (R9): a hub whose input is unset renders the users it rendered
+// renders exactly the rules it holds: a hub whose input is unset renders the users it rendered
 // before the narrowing existed, so a release that carries it changes no hub's grants.
 func (a Authorization) renderedPublish(u User) *Rules {
 	if a.Callout == nil || !a.StreamsOperatorMade || u.Name == a.Callout.ServiceUser {

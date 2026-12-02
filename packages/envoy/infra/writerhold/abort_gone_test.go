@@ -13,10 +13,10 @@ import (
 // Hub-restore's abort records each daemon store it found gone, with the server's 3D000 answer and
 // the store's address (its database and instance), in the journal: in its stop entry when another
 // store is left unreconciled, and in its done entry when it releases (gone.daemon/<P>, as the
-// census's done entry names it), beside each store it rewrote (stream_id.daemon/<P>). Plan §3a,
-// hub-restore: a store confirmed gone "is recorded in that stop with the database's answer". The
-// control is the abort as it stood: it printed the gone store on stdout alone, its stop held only
-// the unreconciled store's text, and its done entry no output.
+// census's done entry names it), beside each store it rewrote (stream_id.daemon/<P>): a store
+// confirmed gone is recorded in that stop with the database's answer. The control is an abort that
+// prints the gone store on stdout alone, whose stop holds only the unreconciled store's text and
+// whose done entry has no output.
 func TestHoldAbortRecordsTheStoresItFoundGone(t *testing.T) {
 	h := newHeldStack(t)
 	id := h.provenHubRestore()

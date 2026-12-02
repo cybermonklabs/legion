@@ -15,8 +15,8 @@ import (
 // naming the log's next gen, writes no row, and a writer stays refused, since the row cannot be
 // read; so is `hold restore` with no hold id, whose released row the route refuses after held's
 // entry. `hold restore --hold` of the hold's own id is the way back: the row returns held, and the
-// writer is refused under it. The control is the bootstrap as it stood at 36e8cf250e (RestoreRow at
-// gen 1 released, following the 409's restore_gen), which wrote "gen 4, phase released".
+// writer is refused under it. The control is a bootstrap that follows the 409's restore_gen
+// (RestoreRow at gen 1 released), which writes "gen 4, phase released".
 func TestHoldABootstrapAfterALossMidHoldIsRefused(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
@@ -55,9 +55,8 @@ func TestHoldABootstrapAfterALossMidHoldIsRefused(t *testing.T) {
 // completed hold, `hold restore --hold` of that ended hold reads its journal and sends released at
 // the log's next gen; (b) where the log has entries and no hold was ever set, `hold restore` with
 // no hold id does the same. `--bootstrap`, for an empty log only, is refused on both. The control is
-// `hold restore --hold` as it stood (f0017ccb76 to b57d84c147), which sent held for the ended hold
-// and was refused (RestoreRow's ErrAlreadyDone), leaving no row, so every client but the operator
-// was refused hold_unknown.
+// a `hold restore --hold` that sends held for the ended hold: it is refused (RestoreRow's
+// ErrAlreadyDone), leaving no row, so every client but the operator is refused hold_unknown.
 func TestHoldRestoreARowLostOutsideAHold(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
@@ -97,9 +96,9 @@ func TestHoldRestoreARowLostOutsideAHold(t *testing.T) {
 // A hold row lost in prepare, before `hold set`'s intent, is restored released with the hold's id,
 // since the route stores no prepare row and its log's latest entry is the prepare row; the output
 // names the cohort record that stays and the next step, `hold abort` or a new `hold prepare`. `hold
-// abort` then ends the hold (requireAbortEndsTheReleasedHold). The control is the restore and the
-// abort as they stood at 5fd43c72eb: the row came back with no hold id, so the abort was refused
-// ("released under hold , not <id>") and the journal never ended.
+// abort` then ends the hold (requireAbortEndsTheReleasedHold). The control is a restore that brings
+// the row back with no hold id: the abort is then refused ("released under hold , not <id>") and
+// the journal never ends.
 func TestHoldARowLostInPrepareIsRestoredReleased(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()

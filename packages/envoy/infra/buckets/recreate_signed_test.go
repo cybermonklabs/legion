@@ -45,7 +45,7 @@ func (h *heldBuckets) state(bucket string) (time.Time, uint64) {
 //   - the manifest was edited to name the bucket, which the backup never took: its signed done entry
 //     names envoy_roles alone.
 //
-// The control is the check as it stood: it read the manifest file alone, so each recreate deleted
+// The control is a check that reads the manifest file alone, under which each recreate deletes
 // envoy_interests and its 4 messages (exit 0).
 func TestHoldRecreateTakesItsCoverageFromTheSignedBackup(t *testing.T) {
 	for _, row := range []struct {

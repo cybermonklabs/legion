@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// check is the precondition on the render (§3a, "The precondition", and step 1's "No static
-// envoy-move user" and "The render"): for each server's parse, the render is $G alone, with
+// check is the precondition on the render (step 1's: no static envoy-move user, and the render
+// itself): for each server's parse, the render is $G alone, with
 // auth_callout and the auth service's own user, so the hold's callout is the one door. It refuses,
 // naming each finding: an accounts block or an account source outside $G (an operator or a
 // resolver), a subject mapping, an import or an export, a gateway block, a leafnodes block, a

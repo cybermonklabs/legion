@@ -10,19 +10,22 @@ body: |-
   with `ENVOY_STREAMS_OPERATOR_MADE=1` reads its streams
   and buckets and makes, raises or reconciles none. It runs no keeper and leaves the session bucket's
   age as it is. A missing stream is named, with `envoy-infra streams update`: a listener's start
-  stops there, and Dispatch, which connects in the background, fails its reconnect hook, which its
-  client runs again. `0` or unset keeps today's behaviour, and any other value refuses startup. The
-  new `envoy-infra streams check` reads every declared stream and writes nothing. Its package also
-  holds `Update`, which makes and raises the protected streams and `ENVOY_MEASURE` by a start's own
-  rules, and `Census`, which removes every undeclared stream and consumer, takes every listing it
-  relies on inside the hold's meta barrier, and updates `ENVOY_MEASURE` back to the build's
-  configuration when the server writes it with no client; it updates no protected stream, which
-  `hold set` refuses before any held command runs. The writer hold runs
-  these two as its held commands `streams update` and `streams census`. In this release every
+  stops there; Dispatch, which connects in the background, fails its client's reconnect hook on a
+  missing `ENVOY_NOTIFICATIONS`, which its client runs again, and each webhook sweep's open on a
+  missing redelivery bucket, which the next sweep tries again. `0` or unset keeps today's
+  behaviour, and any other value refuses startup. The new `envoy-infra streams check` reads every
+  declared stream and writes nothing. Its package also holds `Update`, which makes each missing
+  protected stream but a copied bucket, and a missing `ENVOY_MEASURE`, and raises each one there by
+  a start's own rules; a missing copied bucket it reports, naming `envoy-infra buckets create`,
+  which alone makes one. It also holds `Census`, which removes every undeclared stream and
+  consumer, takes every listing it relies on inside the hold's meta barrier, and updates
+  `ENVOY_MEASURE` back to the build's configuration when the server writes it with no client; it
+  updates no protected stream, which `hold set` refuses before any held command runs. The writer
+  hold runs these two as its held commands `streams update` and `streams census`. In this release every
   `streams census` ends UNKNOWN (exit 2), before it sets a hold, and a hub-restore `hold abort` with
   daemon stores to reconcile ends UNKNOWN too: the census's readers of the recorded session
   consumers and fresh names, and the daemon stores' stream-id writer, are
-  `envoy-infra consumer-names`', which this release does not carry (cybermonklabs/legion#4945).
+  `envoy-infra consumer-names`', which this release does not carry.
   `gcp:ClusteredNatsHub` and `gcp:Dispatch` take `streamsOperatorMade`, default `false`, which
   renders the variable on their listener and Dispatch containers, and on the clustered hub beside
   `authCallout` narrows its static users. The dev stack's `--callout` mode makes its streams as

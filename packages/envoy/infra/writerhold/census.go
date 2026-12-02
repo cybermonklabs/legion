@@ -23,7 +23,7 @@ type Census struct {
 	Consumers map[string][]*nats.ConsumerInfo
 }
 
-// TakeCensus is the writer census (§3a step 2), on nc, the operator's connection under the held
+// TakeCensus is the writer census (step 2), on nc, the operator's connection under the held
 // grant: no writer inside the server targets what the hold protects. A user with STREAM.UPDATE or
 // CONSUMER.CREATE can set up, before the hold, a write the server then makes on its own during it,
 // so the census reads every stream of the account with its configuration (STREAM.LIST, paged),

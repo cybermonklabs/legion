@@ -127,7 +127,7 @@ type natsSpec struct {
 	updateRevision string
 }
 
-// Precondition is step 1's reading of the render (§3a, "The precondition"): it reads the clustered
+// Precondition is step 1's reading of the render, the hold's precondition: it reads the clustered
 // hub's ConfigMap and StatefulSet through hub.Client, the two gets by name the deployment grants
 // the operator, and returns the render the hub's pods run once check finds nothing in it that
 // admits a writer past the hold. A read that fails or a render that does not parse is UNKNOWN; a

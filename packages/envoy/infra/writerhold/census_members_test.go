@@ -23,9 +23,8 @@ import (
 // STREAM.LIST answers missing only when no reply within the request's window finds the stream: a
 // member that holds it (42 messages, a source) answering 100 ms after one that does not makes the
 // census UNKNOWN, whichever answers first. A dead restore's leftover has no stream on any member,
-// so every member answers 10059, and the census passes. The reviewer's case (round 6, Minor 1);
-// control: 17f5b356b0's census, which took the first reply and passed with the holding member
-// second.
+// so every member answers 10059, and the census passes. Control: a census that takes the first
+// reply, which passes with the holding member second.
 func TestTheCensusAcceptsAMissingNameOnlyWhenNoMemberFindsIt(t *testing.T) {
 	leftover := kvStreamPrefix + bus.SessionConsumersBucket
 	sessions := kvStreamPrefix + bus.SessionBucket

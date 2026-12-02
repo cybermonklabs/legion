@@ -23,10 +23,10 @@ func (h *heldStack) deleteRow() {
 // and the hold has not ended, since the journal cannot tell whether the move happened and held
 // fails closed. Writers stay refused, and the hold's way out works again: after a set that stopped
 // at its probe, `hold abort`; after one that stopped past its restart limit, `hold release`; after
-// one that crashed after its move, set's rerun and then release. The control is the restore as it
-// stood: it restored held only after a done `hold set`, so it sent released, which the route
-// refuses after a held log entry (400 bad_transition), and it exited 1 naming `hold restore --hold`,
-// the command just run, with no row written.
+// one that crashed after its move, set's rerun and then release. The control is a restore that
+// restores held only after a done `hold set`: it sends released, which the route refuses after a
+// held log entry (400 bad_transition), and exits 1 naming `hold restore --hold`, the command just
+// run, with no row written.
 func TestHoldARowLostAfterSetsMoveIsRestoredHeld(t *testing.T) {
 	restoredHeld := func(t *testing.T, h *heldStack, id string) {
 		t.Helper()

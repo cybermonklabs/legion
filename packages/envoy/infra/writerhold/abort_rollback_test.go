@@ -11,16 +11,16 @@ import (
 )
 
 // A hold row rolled back to prepare under a set hold is not aborted from prepare, and writers stay
-// held (#4679's review round 3, P2-1): with `hold set` done and the row held, a listener is refused
+// held: with `hold set` done and the row held, a listener is refused
 // held, so the auth service's view has read held's gen; then a database writer puts the saved
 // signed prepare row back (its gen below held's) and deletes held's log row, so the row reads
 // prepare. Writers stay held: the view's floor refuses the older row (hold_unknown), and a listener
 // is refused. The abort is refused and writes nothing, twice: through the routes that served held,
 // whose row floor refuses the older row, and through routes restarted with no floor, where the
 // abort reads the hold's journal before its prepare path, finds hold set's done entry and refuses,
-// naming the step. The control is the abort as it stood, whose prepare path deleted the cohort and
-// moved the row to released, admitting every client while the journal said the hold was set (red at
-// 36e8cf250e: exit 0).
+// naming the step. The control is an abort whose prepare path runs on the row alone: it deletes the
+// cohort and moves the row to released (exit 0), admitting every client while the journal says the
+// hold is set.
 func TestHoldAbortRefusesARowRolledBackToPrepare(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()

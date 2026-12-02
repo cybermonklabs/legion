@@ -261,10 +261,11 @@ func fixtureSecret(tag string) string {
 // command reaches nats.go with any URL, since a break-glass create sets bus.AllowRemoteEnvVar and
 // the held path's operator connects through nats.go itself (writerhold.ConnectOperator). Both
 // paths, the held one's with every hold flag given and --break-glass's, print the same text for
-// each, and the held one reaches neither the broker's hold routes nor the hub (noHold). In #4296's
-// command, at ff9c03a4a0 the two URLs that parse printed `lookup <the credential's head>: no such
-// host`, and at 1b40766dfc a URL with white space at either end was tried ten times, a second apart,
-// and then refused with the first's text, which does not name the white space.
+// each, and the held one reaches neither the broker's hold routes nor the hub (noHold). The
+// controls: a command that passes the URL to nats.go unchecked prints `lookup <the credential's
+// head>: no such host` for the two URLs that parse, and one that checks no white space tries a URL
+// with white space at either end ten times, a second apart, and then refuses it with the first's
+// text, which does not name the white space.
 func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 	at := string(rune(64))
 	user, head, tail := fixtureSecret("user"), fixtureSecret("head"), fixtureSecret("tail")
@@ -374,8 +375,8 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 // Every flag a word does not read is refused, as a usage error (2) naming it, before anything
 // opens: --workflow is backup's alone, --replicas is create's and recreate's, the copies they make
 // a bucket with, and a --break-glass create takes no --workflow, as it takes no other flag of the
-// hold. The control is the parse as it stood, which ignored --workflow outside backup and
-// --replicas on restore and backup, and went on to run the word.
+// hold. The control is a parse that ignores --workflow outside backup and --replicas on restore
+// and backup, and goes on to run the word.
 func TestAFlagItsWordDoesNotReadIsRefused(t *testing.T) {
 	const nowhere = "nats://127.0.0.1:1"
 	dir := t.TempDir()

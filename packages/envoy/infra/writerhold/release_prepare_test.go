@@ -12,8 +12,8 @@ import (
 
 // `hold release` on a row restored released from prepare, under the hold's id with a journal that
 // has not ended, is refused naming `hold abort --hold <id>`, the command that ends that hold: no
-// release entry is written and the row stays released. `hold abort` then ends it. The control is
-// release at 702c7749de: it printed "already released" and exited 0, and the journal never ended.
+// release entry is written and the row stays released. `hold abort` then ends it. The control is a
+// release that prints "already released" and exits 0, under which the journal never ends.
 func TestHoldReleaseOfARowRestoredFromPrepareNamesAbort(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()

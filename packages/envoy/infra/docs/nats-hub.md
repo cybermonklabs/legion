@@ -1162,9 +1162,11 @@ A move from the VM hub to the clustered hub carries no key-value bucket in this 
 bucket can be backed up there; and `envoy-infra buckets restore --from <dir>` takes only a
 directory whose `manifest.json` a `buckets backup` wrote (the module README's
 [`envoy-infra buckets`](../README.md#envoy-infra-buckets)). So the clustered hub's buckets are
-made new and empty: inside its writer hold with `envoy-infra buckets create --reason <why>`, or,
-before the hold runs there, with `create --break-glass` as
-[the module README](../README.md#until-the-cutover-create---break-glass) gives. Never restore a
+made new and empty, with three copies: inside its writer hold with
+`envoy-infra buckets create --reason <why> --replicas 3`, or, before the hold runs there, with
+`create --break-glass --replicas 3` as
+[the module README](../README.md#until-the-cutover-create---break-glass) gives. With no
+`--replicas`, a bucket gets `ENVOY_NATS_REPLICAS` copies, or 1 where that is unset. Never restore a
 bucket with `nats stream restore`, which nothing holds.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which

@@ -100,7 +100,7 @@ func readErr(ctx context.Context, cm *corev1.ConfigMap) error {
 //   - an entry that does not read is UNKNOWN naming its place in the list;
 //   - a field other than the two optional ones is still refused, naming the entry.
 //
-// The control, red first: the reader as it stood, which decoded each entry into four fields with
+// The control, red first: a reader that decodes each entry into four fields with
 // no unknown field and matched principal and right alone, refuses the rendered list
 // (`json: unknown field "reason"`), so every subtest fails there.
 func TestHoldReadsTheRenderedAcceptedList(t *testing.T) {

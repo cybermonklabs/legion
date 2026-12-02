@@ -1,13 +1,11 @@
 package writerhold
 
 // The minter check against the deployment's rendered accepted list and the script's own report,
-// first written as a red test of that list's reading, with three adaptations for this public
-// repository and CI: the two fixtures are read from testdata (first read from variables CI does not
-// set), and in both the private project names are example-root and example-infra and the accepted
-// list's answers example.invalid links (testdata/minters-accepted-cm.json is the rendered list at
-// 9b2dfb0d23, as kind served it; testdata/minters-script-report-row-m.json is
-// operator-token-minters.sh's row-m report at #4679's e171cc291a, as the script wrote it, for a
-// project-level roles/container.admin holder).
+// both read from testdata, with the private project names replaced by example-root and
+// example-infra and the accepted list's answers by example.invalid links:
+// testdata/minters-accepted-cm.json is the rendered list as kind served it, and
+// testdata/minters-script-report-row-m.json is operator-token-minters.sh's row-m report, as the
+// script wrote it, for a project-level roles/container.admin holder.
 
 import (
 	"context"

@@ -407,8 +407,8 @@ func onExpectedDisks(ctx context.Context, op *Operator, d holdrecord.Done) error
 // set is `hold set`: with --workflow, a hold with no prepare step, it first prepares one
 // (prepareHold) and runs the preflight at once; with --hold, it sets the prepared hold (settable).
 // Either reads what would refuse the run anyway before the minter auditor's Job: the row, released
-// for --workflow, and with --hold the row and the hold's journal. Its steps, each a
-// reading of the hub itself (§3a): the preflight under the prepare grant, with the probe's first
+// for --workflow, and with --hold the row and the hold's journal. Its steps, each a reading of the
+// hub itself: the preflight under the prepare grant, with the probe's first
 // run, which must be admitted, and, last before its intent, the serving broker's read
 // (servingBroker, of o's selection), its intent with the row still prepare, the row moved to held,
 // then, under the held grant, the probe's refusal, the writer census, the restart of every declared

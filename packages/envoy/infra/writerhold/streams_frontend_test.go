@@ -18,9 +18,9 @@ import (
 // `envoy-infra streams update|census` parse their flags as `envoy-infra hold` and `buckets` do
 // (flagerr.Parse): a flag value that holds an nkey seed is refused naming the flag, never the
 // value (infra/AGENTS.md: a seed is refused where it enters), and every line the words write names
-// the command that wrote it, `envoy-infra streams <word>`. The control is the words as they stood:
-// a seed in --reason passed the parse and reached the hold's records, and a failure printed
-// `envoy-infra hold streams <word>`, the name of no command.
+// the command that wrote it, `envoy-infra streams <word>`. The control is words that parse with
+// the flag package alone: a seed in --reason passes the parse and reaches the hold's records, and a
+// failure prints `envoy-infra hold streams <word>`, the name of no command.
 func TestTheStreamsWordsRefuseASeedAndNameThemselves(t *testing.T) {
 	seed, _ := testnats.User(t)
 	unreachable := Deps{
@@ -53,7 +53,7 @@ func TestTheStreamsWordsRefuseASeedAndNameThemselves(t *testing.T) {
 // Every command that takes the hold's flags refuses a --nats URL it cannot read before it opens
 // anything, with a fixed line under its own name that prints no part of the URL (RefusedNATSURL):
 // a hold word and a streams word, each on two of the rows of buckets'
-// TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt (#4296's lines), exit 1, and neither opens the
+// TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt, exit 1, and neither opens the
 // broker's hold routes or the hub. It fails when a word reaches its hold, or prints the URL's user,
 // password or host, before refusing such a URL.
 func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *testing.T) {

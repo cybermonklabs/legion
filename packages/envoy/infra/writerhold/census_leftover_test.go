@@ -18,8 +18,8 @@ import (
 
 // A `create-bucket --after-loss` that dies during its snapshot restore leaves the restore's stream
 // assignment: STREAM.NAMES names KV_envoy_session_consumers, STREAM.LIST counts it in its total
-// and answers it `missing` (no stream answers its info), and STREAM.INFO answers it absent (t-7's
-// deep review round 3, H-1). The writer census accepts such a `missing` entry only when its caller
+// and answers it `missing` (no stream answers its info), and STREAM.INFO answers it absent. The
+// writer census accepts such a `missing` entry only when its caller
 // declares the stream absent (MissingAccepted: the selection-recovery workflow's selection
 // bucket) and STREAM.INFO answers it absent; any other `missing` entry stays UNKNOWN. So, with
 // that leftover:
@@ -29,8 +29,8 @@ import (
 //   - a missing entry of another stream, which STREAM.INFO answers absent too, is UNKNOWN with the
 //     set.
 //
-// Control: 31a8f84577's census, which took any `missing` entry as a list that is not whole, so the
-// first case was UNKNOWN too.
+// Control: a census that takes any `missing` entry as a list that is not whole, under which the
+// first case is UNKNOWN too.
 func TestTheCensusAcceptsADeclaredAbsentStreamThatStreamListAnswersMissing(t *testing.T) {
 	ctx := t.Context()
 	_, url := testnats.StartConfig(t, "", nil, true)

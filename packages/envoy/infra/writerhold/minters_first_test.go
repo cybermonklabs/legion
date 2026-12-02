@@ -13,7 +13,7 @@ import (
 // refuse one that is not released (startHold's check); set with --hold reads the row and the hold's
 // journal first and refuses a row that is not prepare or held under that hold (Set's check), or a
 // hold whose set is done. Each refusal creates no Job: the fake API server records no create. The
-// control is prepare and set as they stood, which ran the Job first and refused after it.
+// control is a prepare and a set that run the Job first and refuse after it.
 func TestHoldARefusedPrepareOrSetRunsNoMinterAuditor(t *testing.T) {
 	h := newHeldStack(t)
 	jobs := func() int {

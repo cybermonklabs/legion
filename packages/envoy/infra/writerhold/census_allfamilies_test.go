@@ -21,8 +21,8 @@ import (
 // each daemon/<P>, and reads the fresh names of each. --family values are optional; given, they must
 // be exactly the rows' families, or the census is UNKNOWN, naming each missing or extra family,
 // before it reads or removes anything. So it never removes a consumer of a family whose fresh names
-// it did not read. The reader here models t-7's (cybermonklabs/legion#4945), which this build does
-// not carry: it reads Dispatch's store only when the families name dispatch, and then only from
+// it did not read. The reader here models envoy-infra consumer-names' reader, which this build
+// does not carry: it reads Dispatch's store only when the families name dispatch, and then only from
 // --dispatch-database-file, refusing without one. With the session and dispatch rows done:
 //   - --family session, dispatch left out: UNKNOWN, naming dispatch; Dispatch's fresh consumer kept;
 //   - no --family and no --dispatch-database-file: the reader is asked for dispatch and refuses, so
@@ -30,8 +30,9 @@ import (
 //   - no --family, with --dispatch-database-file: the reader reads Dispatch's names, the consumer is
 //     kept as recorded, and the census is done.
 //
-// The control is the census at 599c9838f2: with --family session it read no dispatch names, removed
-// Dispatch's fresh consumer as an orphan (exit 1, CHANGED ... removed), and its rerun was done.
+// The control is a census that reads only the --family values: with --family session it reads no
+// dispatch names, removes Dispatch's fresh consumer as an orphan (exit 1, CHANGED ... removed), and
+// its rerun is done.
 func TestHoldTheCensusTakesEveryFamilyFromTheCutoverRows(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -39,7 +40,7 @@ func TestHoldTheCensusTakesEveryFamilyFromTheCutoverRows(t *testing.T) {
 	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
 
 	// Dispatch's live consumer in its fresh form, as Dispatch's own create leaves it: bus's shape,
-	// with the deliver subject Dispatch's intake names itself (#4687 eff3354745).
+	// with the deliver subject Dispatch's intake names itself.
 	fresh := bus.DispatchDeliveryDurable + "~" + nuid.Next()
 	listener, err := nats.Connect(h.s.Cluster.URL(), h.s.ListenerCredential(holdtest.ListenerMachines[0]), nats.NoReconnect(), nats.Timeout(10*time.Second))
 	require.NoError(t, err)

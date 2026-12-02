@@ -27,12 +27,12 @@ func (h *heldStack) stoppedInHeld(w holdrecord.Workflow) string {
 	return id
 }
 
-// `hold set`'s rerun after its own stop, with the row held, is the way on the plan names ("hold
-// set's refusal in held needs its rerun"). The rerun goes through holdrecord.Admit: it takes the
+// `hold set`'s rerun after its own stop, with the row held, is the way on: hold set's refusal in
+// held needs its rerun. The rerun goes through holdrecord.Admit: it takes the
 // one-command lock and writes a new intent before it restarts anything, and its done entry follows
 // that intent. A held command given --hold of such a hold reruns hold set the same way, then runs.
-// The control is the rerun as it stood: it ran steps 2 to 6 unadmitted, restarting every server
-// with no intent, and failed at its done entry ("hold set's latest entry is \"stop\"").
+// The control is a rerun that runs steps 2 to 6 unadmitted: it restarts every server with no
+// intent, and fails at its done entry ("hold set's latest entry is \"stop\"").
 func TestHoldSetsRerunAfterItsStopIsAdmitted(t *testing.T) {
 	t.Run("hold set --hold", func(t *testing.T) {
 		h := newHeldStack(t)

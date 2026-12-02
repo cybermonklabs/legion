@@ -62,14 +62,14 @@ func (b *refusingBroker) sent() []string {
 	return append([]string(nil), b.phases...)
 }
 
-// #4679's round 6 refuses a restore whose signed_at is outside the clock-skew allowance 409
+// The broker refuses a restore whose signed_at is outside the clock-skew allowance 409
 // clock_skew, and one judged against a log or journal that does not verify 409 below_floor; each
 // stores nothing. `hold restore` (and `--bootstrap`) reads each as UNKNOWN (exit 2) naming the code
-// and the broker's message beside it (RouteError.Message, #4679 round 8), and neither is a reason to
-// send `held`: one restore is sent, released. The control for clock_skew is restore at e7790f6d22,
-// which returned the route's error as a refusal (exit 1); for below_floor it already read UNKNOWN
-// there, through holdrecord's own refusal mapping, which this row pins. The control for the message
-// is restore at 449251ffc3, which printed the code alone.
+// and the broker's message beside it (RouteError.Message), and neither is a reason to
+// send `held`: one restore is sent, released. The control for clock_skew is a restore that returns
+// the route's error as a refusal (exit 1); below_floor reads UNKNOWN there too, through
+// holdrecord's own refusal mapping, which this row pins. The control for the message is a restore
+// that prints the code alone.
 func TestHoldARestoreRefusedForTheClockOrTheFloorIsUnknown(t *testing.T) {
 	for _, code := range []string{"clock_skew", "below_floor"} {
 		for _, args := range [][]string{{"--reason", "the row is gone"}, {"--bootstrap", "--reason", "the first row"}} {

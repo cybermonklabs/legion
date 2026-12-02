@@ -48,7 +48,7 @@ type sourceAttack struct {
 	inbox, src, reply string
 }
 
-// requireNoGrantSourcesTheNotificationStream is the measurement of 2026-11-17 made a row: a user
+// requireNoGrantSourcesTheNotificationStream is the measurement made a row: a user
 // holding a stream create or update can make a stream that sources ENVOY_NOTIFICATIONS and
 // republishes every message to its own inbox, and so reads every stored message of the account,
 // because nats-server checks a republish destination only against the stream's own subjects. On

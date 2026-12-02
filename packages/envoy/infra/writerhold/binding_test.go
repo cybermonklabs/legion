@@ -135,11 +135,11 @@ func readVarz(t *testing.T, server *testnats.Server) Varz {
 	return v
 }
 
-// TestHoldTheConfigurationBinding shows §3a step 4's "It runs the checked binary and configuration"
-// for a cluster-hub pod (red team R5, plan v62 line 899), with BuildT10's decision of 2026-11-21
-// on line 546. A restarted pod whose image digest, revision hash or /varz version differs from the
-// checked one stops the hold, as do a ConfigMap changed since step 1, a StatefulSet whose update
-// revision moved, and a claim on another volume or another disk; the pod that matches them all
+// TestHoldTheConfigurationBinding shows step 4's "It runs the checked binary and configuration"
+// for a cluster-hub pod. A restarted pod whose image digest, revision hash or /varz version
+// differs from the checked one stops the hold, as do a ConfigMap changed since step 1, a
+// StatefulSet whose update revision moved, and a claim on another volume or another disk; the pod
+// that matches them all
 // passes. The measured part, on a real nats-server: for a render whose every variable resolves from
 // the pod spec, the reader's digest of the render as envoy-nats-0 reads it equals that server's
 // /varz config_digest, and the control, a render changed by one line, gives another digest, which
@@ -149,7 +149,7 @@ func readVarz(t *testing.T, server *testnats.Server) Varz {
 // server_id and passes. The image reference rows: a matching tag and /varz version pass, a /varz
 // version other than the tag's stops the hold (the control), and a malformed or digest-less
 // reference is UNKNOWN. Dropped: the VM's data disk (clustered hub only), and git_commit (the
-// binary's identity is the pod's imageID, slices-context decision 3). Production change that would
+// binary's identity is the pod's imageID). Production change that would
 // fail it: a binding that skips any of these comparisons, a digest computed without the pod's env,
 // or a reference parse that takes a tag or a digest it should not.
 func TestHoldTheConfigurationBinding(t *testing.T) {

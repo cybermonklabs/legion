@@ -60,12 +60,11 @@ func (h *heldStack) stoppedSetWith(inputs map[string]string) string {
 // before it writes anything: the journal holds that record (a), the token the probe presents hashes
 // to the recorded sha256 (b), and the recorded expiry is after now plus the probe's timeout (c).
 // Otherwise the rerun is UNKNOWN, naming which, and changes nothing; with the recorded token it runs
-// on. The reviewers' cases are (b): a credential the hub refuses for its own reason (round 3), and
-// a token with the recorded account and audience that the hub refuses (round 4), each of which
-// under a replica that does not enforce held (decide.go's held refusal removed) let a listener in
-// under the held row. Controls: the rerun at 599c9838f2, which ran no such check (every rerun below
-// exited 0), and at 870ce0c500, whose check read the token's account and audience alone (the
-// round-4 token's rerun exited 0).
+// on. The cases of (b) are a credential the hub refuses for its own reason, and a token with the
+// recorded account and audience that the hub refuses, each of which under a replica that does not
+// enforce held (decide.go's held refusal removed) lets a listener in under the held row. Controls:
+// a rerun that runs no such check (every rerun below exits 0), and one whose check reads the
+// token's account and audience alone (the rerun with the second token exits 0).
 func TestHoldSetsRerunInHeldCountsTheProbeOnlyOnItsRecordedCredential(t *testing.T) {
 	refused := holdtest.PlatformToken("system:serviceaccount:envoy-operator:another-probe", []string{"envoy-nats"}, time.Now().Add(time.Hour))
 	stopped := func(h *heldStack) string { return h.stoppedInHeld(holdrecord.WorkflowBucketsCreate) }
@@ -107,8 +106,8 @@ func TestHoldSetsRerunInHeldCountsTheProbeOnlyOnItsRecordedCredential(t *testing
 }
 
 // (a): a held hold whose journal holds no admitted-probe record (a set whose intent was written by a
-// process that recorded none) is UNKNOWN on its rerun. The control is 599c9838f2's rerun, which
-// exited 0.
+// process that recorded none) is UNKNOWN on its rerun. The control is a rerun that runs no such
+// check, which exits 0.
 func TestHoldSetsRerunInHeldWithNoAdmittedProbeRecordIsUnknown(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

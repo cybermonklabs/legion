@@ -72,8 +72,8 @@ func (c MintersAuditorCall) String() string {
 }
 
 // MintersAuditorGranted are the calls the deployment's Role minters-auditor-job-read grants the
-// writer hold in the namespace (its cluster-grants/mintersauditor.go, mintersAuditorJobReadRules,
-// pull request #7449): list on pods, get on pods/log, get on cronjobs, create and get on jobs.
+// writer hold in the namespace (its cluster-grants/mintersauditor.go, mintersAuditorJobReadRules):
+// list on pods, get on pods/log, get on cronjobs, create and get on jobs.
 var MintersAuditorGranted = []string{"list /pods", "get /pods/log", "get batch/cronjobs", "create batch/jobs", "get batch/jobs"}
 
 // MintersAuditor is a fake API server of the minter auditor's namespace: it holds the CronJob
@@ -216,7 +216,7 @@ func scriptExit(report []byte) int {
 }
 
 // entrypointLog is the run pod's log as the auditor's entrypoint writes it for report
-// (cybermonklabs/legion#5667, operator-token-minters/entrypoint.sh): the check's own lines, a PASS,
+// (operator-token-minters/entrypoint.sh): the check's own lines, a PASS,
 // a FINDING for each finding and an UNKNOWN for each unknown step, then the report as jq prints it,
 // indented by two spaces; a report that is no JSON follows the lines as it is.
 func entrypointLog(report []byte) []byte {

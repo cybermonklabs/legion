@@ -11,7 +11,7 @@ import (
 // The report's reading counts only while the caller's own connection is the one it read before:
 // a caller that moved is UNKNOWN naming both of its places, and a caller that cannot be read after
 // the reading, its connection closed, is UNKNOWN naming that error alone, never a move to server ""
-// cid 0. The control is the check as it stood, which read both as a move, "… to server  cid 0".
+// cid 0. The control is a check that reads both as a move, "… to server  cid 0".
 func TestHoldReportACallerItCannotReadAfterTheReadingClaimsNoMove(t *testing.T) {
 	_, url := testnats.StartConfig(t, "", nil, true)
 	nc, err := testnats.ConnectSeed(t, url, "")

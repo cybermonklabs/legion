@@ -176,17 +176,17 @@ func auditorPreflight(t *testing.T, run auditorRun) ([]holdtest.MintersAuditorCa
 	return auditor.Calls(), waits, err
 }
 
-// TestHoldRunsTheMinterAuditor shows the preflight's run of the minter auditor (§3a, "How the
-// preflight reads it"): `hold set --minters-job <name>`, on a fake API server holding the CronJob
+// TestHoldRunsTheMinterAuditor shows the preflight's run of the minter auditor:
+// `hold set --minters-job <name>`, on a fake API server holding the CronJob
 // envoy-minters-audit/minters-auditor, the run's pods and their logs (holdtest.MintersAuditor), as
 // the ServiceAccount envoy-operator/envoy-operator creates the Job from the CronJob as `kubectl
 // create job --from=cronjob/minters-auditor <name>` does, reads the Job until it is complete,
 // lists its pods and reads the one run pod's log as the report; and the fake answers and records
 // only the calls the deployment's Role minters-auditor-job-read grants (its
-// cluster-grants/mintersauditor.go, mintersAuditorJobReadRules, pull request #7449): get on the
+// cluster-grants/mintersauditor.go, mintersAuditorJobReadRules): get on the
 // CronJob, create and get on jobs, list on pods, get on pods/log, with no get on a pod and no create
 // of one. The pod is judged by the producer's pinned form, copied into
-// testdata/mintersauditor-partitions.go.txt at f8b3b79c06fc and held in Go (mintersAuditorForm,
+// testdata/mintersauditor-partitions.go.txt at mintersAuditorFormCommit and held in Go (mintersAuditorForm,
 // mintersAuditorInert), whose names the first two subtests hold to the copy's, both ways.
 //
 // Controls, each red first:
@@ -201,8 +201,8 @@ func auditorPreflight(t *testing.T, run auditorRun) ([]holdtest.MintersAuditorCa
 //   - a second pod with the Job's label and no ownerReference, and a pod whose ownerReference names
 //     another Job's UID, are each refused and named;
 //   - a run whose findings are all accepted, whose check exits 1 and so fails its Job
-//     (BackoffLimitExceeded), passes, as a Job that completes after exit 0 does (the control,
-//     red first, is the rule that took a failed Job as UNKNOWN); a check that exits 2, a container
+//     (BackoffLimitExceeded), passes, as a Job that completes after exit 0 does (the control is a
+//     rule that takes a failed Job as UNKNOWN); a check that exits 2, a container
 //     that has not terminated, an exit 0 with a finding and an exit 1 with none are each UNKNOWN,
 //     naming the code or the state; a Job that does not finish within the bound is UNKNOWN naming
 //     it and its state, and one that finishes after two reads passes after two waits;

@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// TestHoldWritersInsideTheServer shows the writer census (§3a step 2, plan E's reviewer, gate 2,
-// red team F5), under exactly natsgrant.Operator(OperatorPhaseHeld): a republish rule onto
+// TestHoldWritersInsideTheServer shows the writer census (step 2), under exactly
+// natsgrant.Operator(OperatorPhaseHeld): a republish rule onto
 // $KV.envoy_session_consumers.K, set on another stream before the hold, stops the hold at the
 // census naming that stream; so do a republish onto a subject of ENVOY_NOTIFICATIONS as its listed
 // configuration holds them, a push consumer whose deliver_subject is
@@ -103,7 +103,7 @@ func TestHoldWritersInsideTheServer(t *testing.T) {
 	t.Logf("with the check: %v", err)
 }
 
-// TestHoldASubstitutionIsNotLiteral shows the literal-destination check (§3a step 2, red team F5),
+// TestHoldASubstitutionIsNotLiteral shows the literal-destination check (step 2),
 // under exactly natsgrant.Operator(OperatorPhaseHeld): a republish from in.*.*.* to $1.$2.$3, and
 // the same with {{wildcard(n)}}, stops the hold as not literal, since its output is built from the
 // source subject's tokens. Control: the destination as it is spelled overlaps no protected subject
@@ -230,7 +230,7 @@ func (r *listResponder) set(edit func(subject string, offset int, page map[strin
 	r.asked = nil
 }
 
-// TestHoldIncompleteLists shows the census's complete-answer rule (§3a step 2, t-e-58, A22): a
+// TestHoldIncompleteLists shows the census's complete-answer rule (step 2): a
 // CONSUMER.LIST answer with a non-empty `missing`, and a page that adds no entry before
 // offset+len reaches total, each stop the hold as UNKNOWN, as do a STREAM.LIST with `missing` or
 // `offline`, a STREAM.LIST page that adds no entry, a total that changes between pages and a

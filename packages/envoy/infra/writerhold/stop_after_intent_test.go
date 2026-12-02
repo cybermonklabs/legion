@@ -21,10 +21,9 @@ var anotherProbeToken = holdtest.PlatformToken("system:serviceaccount:envoy-oper
 // `hold set` killed after its intent and its row move leaves its intent pending on a held row. Its
 // rerun checks the probe's credential against the hold's admitted-probe record before anything
 // else, and a credential the record does not take stops it UNKNOWN (exit 2). That exit writes set's
-// stop, which ends the pending intent, so `hold abort` is admitted and releases the row. The
-// reviewer's case (round 4, H-1 shape A): the rerun exited 2 with no stop, and abort and release
-// were refused for good, "another command's intent is pending: hold set". Control: 9ac771ce3d,
-// where the rerun returned before its stop.
+// stop, which ends the pending intent, so `hold abort` is admitted and releases the row. Control: a
+// rerun that returns before its stop, which exits 2 with no stop, so abort and release are refused
+// for good, "another command's intent is pending: hold set".
 func TestHoldSetsRerunRefusedByTheProbeCheckWritesItsStop(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -50,9 +49,8 @@ func TestHoldSetsRerunRefusedByTheProbeCheckWritesItsStop(t *testing.T) {
 // `hold prove` killed after its intent leaves that intent pending. Its rerun's exits before its own
 // admission, the probe check among them, write prove's stop, which ends the pending intent, so
 // `hold abort` is admitted (the stop lifts abort's exclusion of prove) and releases the row: no
-// target was restored, so every claim is on its step-1 disk. The reviewer's case (round 4, H-1,
-// prove's shape A, by code read): the check returned before its admission with no stop, so abort
-// was refused busy for good. Control: 9ac771ce3d, where prove's check returned before any stop.
+// target was restored, so every claim is on its step-1 disk. Control: a prove whose check returns
+// before its admission with no stop, under which abort is refused busy for good.
 func TestHoldAProveRefusedByTheProbeCheckWritesItsStop(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

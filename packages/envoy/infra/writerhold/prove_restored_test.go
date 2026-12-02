@@ -15,7 +15,7 @@ import (
 
 // prove names each --restored target that is no claim of the hub in one order, the targets'
 // sorted, so its refusal, and the stop entry that records it, read the same on every run. The
-// control is the loop over the --restored map as it stood, whose order Go varies from run to run.
+// control is a loop over the --restored map, whose order Go varies from run to run.
 func TestHoldProveNamesItsUnknownTargetsInOrder(t *testing.T) {
 	read := map[string]string{holdtest.Claim(0): "7000000000000000000"}
 	restored := map[string]string{holdtest.Claim(0): holdtest.Name(0)}

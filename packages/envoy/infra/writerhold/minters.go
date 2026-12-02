@@ -15,11 +15,11 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// The accepted list (§3a, "Who can mint the operator's token"): the ConfigMap
+// The accepted list of who may mint the operator's token or write the hold's tables: the ConfigMap
 // envoy-operator-accepted-minters in namespace envoy-operator, which the deployment's
 // cluster-grants/ renders, under one data key, AcceptedMintersKey, whose value is a JSON array of
-// AcceptedMinter, each entry accepted by an answer to plan F's item 8(d) or 8(f)
-// (AcceptedMinter.Answer). An empty array accepts no finding.
+// AcceptedMinter, each entry accepted by the answer it links (AcceptedMinter.Answer). An empty
+// array accepts no finding.
 const (
 	AcceptedMintersNamespace = "envoy-operator"
 	AcceptedMintersConfigMap = "envoy-operator-accepted-minters"
@@ -27,14 +27,14 @@ const (
 )
 
 // minterReportAge bounds the report's age: it says who could mint the operator's token or write the
-// hold's tables when it ran, so the preflight takes one run less than an hour before (§3a).
+// hold's tables when it ran, so the preflight takes one run less than an hour before.
 const minterReportAge = time.Hour
 
-// MinterFinding is one holder the minter script reports (#4679), as it writes it: a principal,
+// MinterFinding is one holder the minter script reports, as it writes it: a principal,
 // Right, the script's sentence naming the permissions and where they come from, Role, the role it
 // holds on Resource, that role's Permissions that mint the operator's token or write the hold's
 // tables, and GrantedAt, the resource the binding is made on (a project, a cluster, a namespace).
-// A person never appears in the report (#4679), so no finding names one, and no accepted entry
+// A person never appears in the report, so no finding names one, and no accepted entry
 // does either.
 type MinterFinding struct {
 	Principal   string   `json:"principal"`
@@ -51,8 +51,7 @@ type MinterUnknown struct {
 	Reason string `json:"reason"`
 }
 
-// minterReport is the report operator-token-minters.sh --report writes (plan E line 2148,
-// its findings structured by #4679, its credits and residuals by #5297; its own test harness
+// minterReport is the report operator-token-minters.sh --report writes (its own test harness
 // writes scripts/testdata/operator-token-minters-report.json): {"run_at": "<RFC 3339>",
 // "findings": [{"principal", "right", "role", "resource", "permissions", "granted_at"}],
 // "credited": [{"principal", "right", "resource", "granted_at", "policy", "declared", "live"}],
@@ -82,7 +81,7 @@ type MinterAllowance struct {
 // String is the allowance as the run was given it: "<flag> <value>".
 func (a MinterAllowance) String() string { return a.Flag + " " + a.Value }
 
-// MinterCredit is one grant the minter script credits rather than reports (#5297, its CREDIT
+// MinterCredit is one grant the minter script credits rather than reports (its CREDIT
 // line): a grant whose use on the broker's pods the broker's pod fence refuses, its Principal and
 // Right as that line prints them, Resource and GrantedAt as a finding's, the fence's Policy that
 // refuses the use, and the fence's digests, Declared in the renders and Live in the cluster. The
@@ -98,7 +97,7 @@ type MinterCredit struct {
 	Live      string `json:"live"`
 }
 
-// MinterResidual is one credited grant's use the broker's pod fence does not refuse (#5297, its
+// MinterResidual is one credited grant's use the broker's pod fence does not refuse (its
 // ALLOWANCE line): the grant, as a credit names it, the Residual's text and the issue it is
 // TrackedBy. The script's own text for one reads that "the hold's preflight reads the hold's
 // writers apart from this check", and its run exits 0 with one, so the hold prints each and
@@ -113,7 +112,7 @@ type MinterResidual struct {
 }
 
 // MinterRender is one render object the auditor's entrypoint fetched and gave the check
-// (cybermonklabs/legion#5667, operator-token-minters/entrypoint.sh): the Object's name in the
+// (operator-token-minters/entrypoint.sh): the Object's name in the
 // renders' bucket, the Commit and the RunID of the CI run that wrote it, and the object's
 // Generation it read. It says which code the run read, so the hold prints and records each, and
 // decides nothing on it.
@@ -141,14 +140,14 @@ type MinterReading struct {
 }
 
 // AcceptedMinter is one entry of the accepted list, as the deployment's cluster-grants/ renders it:
-// a principal, its Right (the role a finding names for it), the clause of plan F's go-live items
-// it falls under (8(d) for a minter, 8(f) for a hold writer), and the link to the answer that
-// accepts it, each required; and two optional fields. Cluster, when set, names the one cluster the
-// entry accepts its principal on, as the minter report names a cluster in a finding's resource
-// after "cluster:" (the operator's cluster by its bare name, every other as
-// <project>/<location>/<name>); only such an entry may take Right "*", every right there. Reason is
-// text for its reader alone, which changes no match. No entry names a person, because the report
-// never does.
+// a principal, its Right (the role a finding names for it), the go-live clause it falls under, as
+// the deployment's go-live list numbers it (8(d) for a minter, 8(f) for a hold writer), and the
+// link to the answer that accepts it, each required; and two optional fields. Cluster, when set,
+// names the one cluster the entry accepts its principal on, as the minter report names a cluster
+// in a finding's resource after "cluster:" (the operator's cluster by its bare name, every other
+// as <project>/<location>/<name>); only such an entry may take Right "*", every right there.
+// Reason is text for its reader alone, which changes no match. No entry names a person, because
+// the report never does.
 type AcceptedMinter struct {
 	Principal string  `json:"principal"`
 	Right     string  `json:"right"`
@@ -171,7 +170,7 @@ func (a AcceptedMinter) accepts(f MinterFinding) bool {
 	return a.Cluster == nil || f.Resource == "cluster:"+*a.Cluster
 }
 
-// PreflightMinters is the preflight's minter check (§3a, "How the preflight reads it"): it runs the
+// PreflightMinters is the preflight's minter check: it runs the
 // minter auditor as the Job job, the --minters-job of `hold prepare` or `hold set`, on op.Auditor
 // (runMinterAuditor), and checks the report its run pod's log ends with, beside the check's exit
 // code, against the accepted list, read through op.Hub.Client (checkMinterReport). No job is a

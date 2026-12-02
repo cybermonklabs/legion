@@ -23,9 +23,9 @@ import (
 // given and the two sets differ, the census is UNKNOWN (exit 2) before it reads or removes
 // anything, naming each family a row holds that the flags leave out and each flag no row holds.
 // So it never removes a consumer of a daemon family whose fresh names it did not read and whose
-// store it did not reconcile. The control is the census as it stood: it read and reconciled only
-// the --family values, so with daemon/B left out it removed daemon B's fresh consumer as an orphan,
-// left B's store on the old stream id, and was done (CLEAN, exit 0).
+// store it did not reconcile. The control is a census that reads and reconciles only the --family
+// values: with daemon/B left out it removes daemon B's fresh consumer as an orphan, leaves B's
+// store on the old stream id, and is done (CLEAN, exit 0).
 func TestHoldTheCensusReadsTheDaemonFamiliesFromTheCutoverRows(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

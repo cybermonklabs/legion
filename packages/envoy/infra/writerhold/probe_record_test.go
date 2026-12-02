@@ -28,10 +28,10 @@ var otherProbeToken = holdtest.PlatformToken(holdtest.ProbeAccount, []string{hol
 // writes anything: a probe token other than the one `hold set` admitted under prepare (one the hub
 // refuses for its own reason, or one with the recorded account and audience) stops the prove
 // UNKNOWN, naming (b), with nothing written and the row held. With the recorded token the prove is
-// done, as before. The reviewer's case: under an auth service whose held refusal is removed
-// (decide.go's overlay), the prove with a token the hub refuses was done and a listener was admitted
-// under the held row. Control: 870ce0c500, where `hold prove` ran no check and both refused tokens
-// gave exit 0 and a done entry.
+// done, as before. Under an auth service whose held refusal is removed (decide.go's overlay), a
+// prove with a token the hub refuses would be done and a listener admitted under the held row.
+// Control: a `hold prove` that runs no check, under which both refused tokens give exit 0 and a
+// done entry.
 func TestHoldAProveCountsTheProbesRefusalOnlyForTheRecordedToken(t *testing.T) {
 	for _, row := range []struct{ name, token, why string }{
 		{"the recorded token", "", ""},
@@ -61,13 +61,12 @@ func TestHoldAProveCountsTheProbesRefusalOnlyForTheRecordedToken(t *testing.T) {
 	}
 }
 
-// RestartProveAndBarrier, which t-7's `restore --finish` runs, reads the hold's admitted-probe
+// RestartProveAndBarrier, which a rollback's `restore --finish` runs, reads the hold's admitted-probe
 // record from the hold's signed journal and checks the probe's token against it before it restarts
 // anything: with no record (a) or another token (b) it is UNKNOWN; with the recorded token it
-// restarts and proves every server as before. The reviewer's case: a token the hub refuses, under
-// decide.go's held refusal removed, returned nil with a listener admitted under the held row.
-// Control: 870ce0c500, whose RestartProveAndBarrier took no journal and returned nil for that token
-// (r4m1-red.out, through a scratch row at its signature).
+// restarts and proves every server as before. Under decide.go's held refusal removed, a token the
+// hub refuses would otherwise return nil with a listener admitted under the held row. Control: a
+// RestartProveAndBarrier that takes no journal, which returns nil for that token.
 func TestHoldRestartProveAndBarrierCountsTheProbesRefusalOnlyForTheRecordedToken(t *testing.T) {
 	for _, row := range []struct {
 		name, token, why string

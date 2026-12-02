@@ -77,7 +77,7 @@ func (h *heldStack) updateHold() (string, nats.JetStreamContext) {
 // that attempt never runs while the member reloads: a STREAM.NAMES sent during the reload went
 // unanswered for its whole 10 s in 5 of 10 runs here, and the update then stopped UNKNOWN.
 //
-// Red before the update went through RetryPlacement: its one attempt failed with that code (exit 1).
+// Control: an update that does not go through RetryPlacement, whose one attempt fails with that code (exit 1).
 func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -139,8 +139,8 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 // a three-member cluster, is sent again until the restart's limit and then stops the update as
 // UNKNOWN (exit 2), naming the command, the code and the last refusal's text, so an operator can
 // tell it from a restarted peer still held offline. The update writes a stop, no done entry, and
-// makes nothing. Red before the update went through RetryPlacement: one attempt, a FAIL (exit 1)
-// that named no code.
+// makes nothing. Control: an update that does not go through RetryPlacement, which makes one
+// attempt, a FAIL (exit 1) that names no code.
 func TestHoldAnUpdateJetStreamCanNeverPlaceStopsUnknownNamingTheCode(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

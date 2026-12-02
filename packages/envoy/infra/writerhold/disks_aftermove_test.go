@@ -44,8 +44,8 @@ func (f *failingDisks) failAfter(n int) {
 // In hub-restore, a read of the disks after the row move that cannot be read is UNKNOWN about the
 // disks, not a change: `hold release` (and `hold abort`, through the same disksAfterMove) says it
 // could not read the disks again after its move, with the hold released and its done entry
-// written, and claims no change it did not see. The control is release at 599c9838f2, whose line
-// read "a disk changed after release's last check, outside any hold" over a read that failed.
+// written, and claims no change it did not see. The control is a release that reads a failed read
+// as a change: its line reads "a disk changed after release's last check, outside any hold".
 func TestHoldADiskReadThatFailsAfterTheMoveClaimsNoChange(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -104,9 +104,9 @@ func (p *plantingDisks) plantAfter(n int, plant func()) {
 // precondition, and a render finding there is no disk change: with the hold released and its done
 // entry written, abort exits 1 naming the render's finding, and never says a disk changed outside
 // any hold. The finding, a gateway block in the hub's nats.conf, lands between abort's check before
-// its move and its read after it. The control is disksAfterMove as it stood, which read every
-// refusal of that read as a disk change: "a disk changed after abort's last check, outside any
-// hold: preflight: the render …".
+// its move and its read after it. The control is a disksAfterMove that reads every refusal of
+// that read as a disk change: "a disk changed after abort's last check, outside any hold:
+// preflight: the render …".
 func TestHoldARenderFindingAfterTheMoveIsNoDiskChange(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

@@ -82,13 +82,12 @@ func cohortDelete(req *http.Request, _ []byte) bool {
 
 // Every exit of a held command after an intent writes the command's stop, its own intent or one a
 // killed run of it left pending, so no exit leaves an intent that refuses `hold abort` and `hold
-// release` busy (the rule of 2026-11-21 17:54Z; round 4's H-1 sweep). Each case fails one request
+// release` busy. Each case fails one request
 // of the broker after the intent (or, for a rerun, before its own admission), sees the command
 // exit with its stop written, and then ends or reruns the hold. The exits after a row move are the
 // exception, kept pending on purpose: `hold abort`'s and `hold release`'s own rerun is admitted on
 // that intent and writes the done entry the move left, and a stop there would leave a released row
-// whose journal no command ends. Control: 7c6b85127a, where each of these exits returned with the
-// intent pending.
+// whose journal no command ends. Control: a command whose exits return with the intent pending.
 func TestHoldEveryExitAfterAnIntentWritesItsStop(t *testing.T) {
 	type row struct {
 		name    string

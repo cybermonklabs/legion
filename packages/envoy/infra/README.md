@@ -4016,13 +4016,14 @@ other client can connect, and every declared server has restarted since the hold
 row and its journal live in the secrets broker's Postgres, signed by the operator's key, behind
 the broker's `/v1/nats-hold` routes (`internal/holdrecord`); the auth service reads the row at
 every decision and, while it holds `held`, refuses every client but the operator with the label
-`held`. [`writerhold/README.md`](writerhold/README.md) describes the hold, its workflows, its report
-and its refusals, and how to read a hold with `envoy-infra hold status`.
+`held`. [`writerhold/README.md`](writerhold/README.md) describes the hold, each command and its
+flags, `hold set`'s steps, the workflows and their commands, the report, abort, restore, and the
+refusals and exit codes, and how to read a hold with `envoy-infra hold status`.
 
 ```text
 envoy-infra hold status        [--hold ID]
 envoy-infra hold prepare       --workflow W --reason R --minters-job J
-envoy-infra hold set           (--hold ID | --workflow W --reason R) --minters-job J
+envoy-infra hold set           (--hold ID | --workflow W) --reason R --minters-job J
                                --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
                                [--restored T=D]... [--snapshot T=S]...
 envoy-infra hold abort         --hold ID --reason R --nats URL...
@@ -4032,53 +4033,6 @@ envoy-infra hold prove         --hold ID --restored T=D...
 envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
 envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
 ```
-
-Every command but `keygen` and `broker-check` takes `--broker-url`, `--token-file` (the operator's
-ServiceAccount token, read at each use) and `--verify-keys` (`BROKER_NATS_HOLD_SIGNING_KEYS`);
-every command that writes the hold takes `--signing-key-secret`; `set` and `prove` take `--nats`
-(repeatable) and `--probe-token-file`, and `abort` takes `--nats` too, since a hub-restore abort
-connects to the hub to reconcile the daemon stores; `set` and `broker-check` take the serving
-broker, `--broker-cluster`, `--broker-namespace`, `--broker-deployment` and `--broker-digest`, the
-digest its build was checked at: every running pod of that Deployment must run it in every
-container, read through the operator's in-cluster client alone, and only when the cluster is the
-one the operator's Job runs in (writerhold/README.md, "The serving broker's read").
-`broker-check` makes that read alone and writes nothing; `set` makes it last before its intent.
-The hub's Kubernetes objects are `--kube-namespace` (`envoy`), `--statefulset` (`envoy-nats`) and
-`--configmap` (`envoy-nats-config`), read with the in-cluster configuration or KUBECONFIG's.
-`prepare` and `set` take `--minters-job J`: they create the Job `J`
-from the CronJob `envoy-minters-audit/minters-auditor`, as `kubectl create job --from=cronjob` does,
-wait for it to finish, refuse its one pod unless the Job controls it and it is in the auditor's
-pinned form, take the check's exit code (0 or 1, else UNKNOWN) from that pod's status, and read the
-report its log ends with (writerhold/README.md, "The minter auditor's run"). `hold set` runs §3a's
-steps: the preflight (the render, the minter
-report against `envoy-operator/envoy-operator-accepted-minters`, each server's monitoring reads,
-each protected stream, and the probe's first run, which must be admitted while the row is still
-prepare, so its refusal in the hold cannot come from its own credential), the row moved to held,
-the probe refused, the writer census, the restart of
-every declared server by eviction with its proof, the next eviction only once each present
-protected stream's group is led with every copy current, the meta barrier and the report that only
-the operator and the auth service remain. Every held command that fails after its intent writes a
-stop entry recording what it left; `hold release` ends a hold whose stops all left nothing
-changed, and `hold abort` is every workflow's way out once a command has stopped and no intent is
-pending, printing what each stop left. In hub-restore, after a done `hold prove`, abort is
-admitted only after a stop, and checks each claim against the newest done prove's disk; a proven
-disk that is gone (a 404, or another id under its name) is named in its stop, and a restore onto
-another disk and a new prove follow. Before it releases, it reconciles each daemon store of the
-cutover rows' `daemon/<P>` families (`--daemon-database P=<file>`, repeat) and stops, naming each
-store, unless every one is changed, gone or already consistent. Once `hold release` or `hold abort` is done, no command is
-admitted in that hold. `hold restore` sends a lost row back released first, and held only when the
-broker refuses released with 400 `bad_transition`, so the broker's signed row log decides, not
-the journal: after a held row of a hold that has not ended, `hold restore --hold ID` puts the row
-back held; after any other entry the row comes back released, with the hold's id for a hold that
-has not ended (a row lost in prepare, which `hold abort` then ends; the output says whether its
-cohort record is still there), and with none for an ended hold or no `--hold`, which is refused
-mid-hold. An id with neither a journal nor a cohort record is refused, since no hold of it is left
-to end. `hold restore --bootstrap` writes the first row into an empty log only. The command bounds
-no restore gen of its own: after a row loss the broker's per-replica floor of the row and its
-signature check are the guards (writerhold/README.md, "Stated residuals"). A journal or row the
-broker answers below its floor (an older signed record put back into its database) is
-UNKNOWN. Exit codes: 0 done; 1 refused, naming what; 2 a usage error, or UNKNOWN, a reading that
-is not whole, which is never a pass.
 
 ## `envoy-infra buckets`
 
@@ -4117,7 +4071,7 @@ every bucket it names already there changes nothing and needs no hold: it prints
 
 `create` makes each missing bucket with its configuration (file storage, `--replicas` copies or
 else `ENVOY_NATS_REPLICAS`, each 1 to 5 and refused with exit 2 outside it, and the session
-bucket's 5 minutes, the known sessions' 30 days and the CI state's 7 days of age), and leaves a
+bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age), and leaves a
 bucket that exists as it is. `recreate` deletes each `--bucket` and creates it again.
 
 `backup` runs inside a hold, as the first command of a buckets-recreate or buckets-restore hold
@@ -4188,10 +4142,11 @@ stream of the account. With the setting `false`, its default, the service answer
 kind's grant whole, as it did before the narrowing existed. Every stream Envoy declares is
 therefore made at deploy time, by the operator, and every program beside the auth service starts
 with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missing stream is
-named, with `envoy-infra streams update`: a listener's start stops there, and Dispatch, which
-connects in the background, fails its reconnect hook, which its client runs again
-([the deploy README](../deploy/README.md)). A missing copied bucket is `envoy-infra buckets
-create`'s to make, and a listener waits for it.
+named, with `envoy-infra streams update`: a listener's start stops there; Dispatch, which connects
+in the background, fails its client's reconnect hook on a missing `ENVOY_NOTIFICATIONS`, which its
+client runs again, and each webhook sweep's open on a missing redelivery bucket, which the next
+sweep tries again ([the deploy README](../deploy/README.md)). A missing copied bucket is
+`envoy-infra buckets create`'s to make, and a listener waits for it.
 
 The declared set is built from the code's own names, never written as a list:
 `ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, `ENVOY_MEASURE` and the
@@ -4252,11 +4207,11 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   and each value no row holds, before it reads or removes anything.
 
 In this build no census runs to its end. Its three readers (the recorded session consumers, the
-recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`'
-(t-7, cybermonklabs/legion#4945), which this build does not carry, and `cmd/envoy-infra` passes
-none. So every `streams census` ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets
-or takes a hold; a hub-restore `hold abort` with daemon stores to reconcile ends `UNKNOWN` too, and
-writes its stop. Both stay so until t-7 passes its readers.
+recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`',
+which this build does not carry, and `cmd/envoy-infra` passes none. So every `streams census`
+ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets or takes a hold; a hub-restore
+`hold abort` with daemon stores to reconcile ends `UNKNOWN` too, and writes its stop. Both stay so
+until a build passes those readers.
 
 `check`'s token file holds the measurement job's platform token, presented as user `service`. Its
 settings are `--replicas`, `--stream-max-bytes` and `--session-max-age`, which default to

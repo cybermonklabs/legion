@@ -204,9 +204,9 @@ func TestHoldAnOlderJournalPutBackIsUnknown(t *testing.T) {
 // A `hold release` killed between its PUT and its done entry leaves the row released and its
 // intent pending, so the journal holds no end and the end rule cannot apply. Its rerun sends no
 // PUT, writes the done entry, says so in one line (never also that the hold was already released,
-// which the release printed as it stood), and from then the end rule refuses a command even with
-// the held row put back. It fails at a release that never writes its done entry, or whose rerun on
-// a released row writes nothing.
+// which a release that ignores its pending intent prints), and from then the end rule refuses a
+// command even with the held row put back. It fails at a release that never writes its done
+// entry, or whose rerun on a released row writes nothing.
 func TestHoldAReleaseKilledBeforeItsDoneEntry(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

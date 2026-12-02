@@ -83,8 +83,8 @@ func TestRetryPlacement(t *testing.T) {
 
 // RetryPlacement names the caller's context ending, inside its wait between two attempts, as that
 // context's error, never as the placement limit passing: the caller's cancel is no evidence that
-// JetStream could not place the stream for the restart's limit. Control: 870ce0c500, which answered
-// "JetStream refused to place it (code 10005) for 1m0s, the restart's limit".
+// JetStream could not place the stream for the restart's limit. Control: a RetryPlacement that
+// answers "JetStream refused to place it (code 10005) for 1m0s, the restart's limit".
 func TestRetryPlacementNamesACancelledCaller(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0

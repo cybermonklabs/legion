@@ -14,9 +14,8 @@ import (
 // then inserts the journal, and when the second write does not land its error names `hold abort
 // --hold <id>`. The abort finds no journal for the hold, which means no `hold set` entry, so it takes
 // the prepare path: it deletes any cohort record and moves the row back to released under the hold
-// id, and a new hold can be prepared. The control is the abort as it stood: it read the journal
-// first and exited 1 ("has no done record"), the row stayed prepare, and every later prepare was
-// refused.
+// id, and a new hold can be prepared. The control is an abort that reads the journal first: it
+// exits 1 ("has no done record"), the row stays prepare, and every later prepare is refused.
 func TestHoldAbortOfAPreparedHoldWithNoJournal(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()

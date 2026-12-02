@@ -16,10 +16,9 @@ import (
 // reading pass. The preflight reads them: `hold set` prints each one to the operator, on stderr,
 // and records each in its done entry (minters_allowance.<i>, "<flag> <value>"), and refuses on
 // none, since an allowance is the operator's deliberate choice. The report's credits and residuals
-// (#5297) are printed beside them and recorded nowhere, refusing nothing either. The control is the
-// reader as it stood at 3ed1552d15: it decoded the report strictly with no `allowances` field, so
-// the report was UNKNOWN ("unknown field \"allowances\"") and the set refused, printing and
-// recording nothing.
+// are printed beside them and recorded nowhere, refusing nothing either. The control is a reader
+// that decodes the report strictly with no `allowances` field, under which the report is UNKNOWN
+// ("unknown field \"allowances\"") and the set refuses, printing and recording nothing.
 func TestHoldTheMinterReportsAllowancesArePrintedAndRecorded(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -57,8 +56,8 @@ func TestHoldTheMinterReportsAllowancesArePrintedAndRecorded(t *testing.T) {
 
 // `hold prepare` prints the hold id alone on stdout, so a runbook's `id=$(envoy-infra hold prepare
 // …)` takes the id: the minter reading, each allowance, credit, residual and render the report
-// names, goes to stderr. The id is the hold the row holds prepared. The control is prepare as it
-// stood at ed16cb8a5c, which printed the minter reading on stdout before the id.
+// names, goes to stderr. The id is the hold the row holds prepared. The control is a prepare that
+// prints the minter reading on stdout before the id.
 func TestHoldPreparePrintsTheHoldIdAloneOnStdout(t *testing.T) {
 	h := newHeldStack(t)
 	const worker = "system:serviceaccount:legion:worker"
@@ -87,8 +86,8 @@ func TestHoldPreparePrintsTheHoldIdAloneOnStdout(t *testing.T) {
 
 // A held command given --hold of a hold `hold prepare` made sets that hold itself (RunHeld), and
 // that set checks the minter report as `hold set` does, so its done entry records each allowance
-// too: every way a hold is set records them. The control is RunHeld at 75031d8b8a, which ran no
-// preflight for a prepared hold and so recorded no minters_allowance.<i>.
+// too: every way a hold is set records them. The control is a RunHeld that runs no preflight for a
+// prepared hold, and so records no minters_allowance.<i>.
 func TestHoldAHeldCommandSettingAPreparedHoldRecordsTheAllowances(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

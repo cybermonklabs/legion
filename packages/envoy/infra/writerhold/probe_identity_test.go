@@ -16,15 +16,15 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The hub-restore case of round 4's H-1 (shape B): a target restored onto another disk, and then
+// A hub-restore case: a target restored onto another disk, and then
 // the probe's credential file rewritten with a token for the same identity, as the kubelet rewrites
 // a projected token at 80% of its life and as the auth service's one-hour cap on a service token
 // forces; the stack's auth service admits it as a real one admits a rewritten token. `hold prove`
 // counts each restarted server's refusal of the rewritten token, since its signature verifies
 // against the recorded issuer's keys for the recorded subject and audience, and completes; the
-// census, its cutover row written, completes; and `hold release` ends the hold. Control:
-// 9793f8e294, whose check took the whole token's hash alone, as 449251ffc3's did: the prove exited
-// 2, "(b)", and no command ended the hold (abort refused the restored target, release the record).
+// census, its cutover row written, completes; and `hold release` ends the hold. Control: a check
+// that takes the whole token's hash alone, under which the prove exits 2, "(b)", and no command
+// ends the hold (abort refuses the restored target, release the record).
 func TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -63,8 +63,8 @@ func TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes(t *testing.T) {
 // signature that key did not make, is UNKNOWN naming (b) and the failed check, and one that lapses
 // within the timeout is UNKNOWN naming (c). With the issuer's discovery document or key set
 // unreachable a rewrite is UNKNOWN (b), never a pass. Each writes nothing and the row stays held.
-// The stack's own token and a rewrite of the same identity count. Control: 9793f8e294's whole-token
-// hash (449251ffc3's check), which refused the rewrite and named none of the identity's checks.
+// The stack's own token and a rewrite of the same identity count. Control: a check of the whole
+// token's hash alone, which refuses the rewrite and names none of the identity's checks.
 func TestHoldAProveCountsARewrittenTokenOnlyForTheRecordedIdentity(t *testing.T) {
 	type token func(h *heldStack) string
 	identity := func(subject, audience string, life time.Duration) token {

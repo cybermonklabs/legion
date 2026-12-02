@@ -19,8 +19,8 @@ import (
 // command's context has no deadline (signal.NotifyContext), so an issuer that accepts the
 // connection and never answers would otherwise hold the check, and the bus, for good. Past the
 // bound the check is UNKNOWN (b), naming the issuer's address. The controls, a closed port and a
-// 503, answer UNKNOWN at once. The reviewer's case (round 5, M-1); control: db91740cb6, where the
-// check had not answered after 90 s.
+// 503, answer UNKNOWN at once. Control: a read bound by the command's context alone, under which
+// the check has not answered after 90 s.
 func TestTheProbeCheckIsUnknownWithinTheBoundWhenTheIssuerNeverAnswers(t *testing.T) {
 	signer := oidctest.New(t)
 	key := oidctest.NewKey(t, "k")

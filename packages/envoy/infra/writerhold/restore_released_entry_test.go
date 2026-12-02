@@ -11,12 +11,12 @@ import (
 )
 
 // A hold whose `hold release` was killed between its row move and its done entry has a verified
-// `released` entry naming it in the row's log, which ends it for the restore route (#4679 round 7),
+// `released` entry naming it in the row's log, which ends it for the restore route,
 // though its journal holds no end. A later hold prepared after it, whose row is lost in `prepare`,
 // is restored `released` with its own id by `hold restore --hold`, and `hold abort` then ends it.
-// Control: the route before round 7 (this branch at 0328052c46) took only the log's latest entry as
-// a released one, refused `released` over the killed release's open journal, and the command sent
-// `held` in its place, so the prepared hold came back held though its set never ran.
+// Control: a route that takes only the log's latest entry as a released one refuses `released`
+// over the killed release's open journal, and the command sends `held` in its place, so the
+// prepared hold comes back held though its set never ran.
 func TestHoldARowLostInPrepareAfterAKilledReleaseIsRestoredReleased(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

@@ -451,7 +451,7 @@ type streamState struct {
 
 // restoreRequest bounds each request a restore sends and waits on: each of jsm.go's (restoreRun)
 // and each delete of the stream it replaces or of a cut run's leftover (deleteNow), in place of
-// nats.go's 5 s default, which a loaded hub's answer to a delete outlasted (CI run 45074967422).
+// nats.go's 5 s default, which a loaded hub's answer to a delete can outlast.
 var restoreRequest = 30 * time.Second
 
 // leftoverWait is how long deleteLeftover watches for a cut restore's stream to appear: on a

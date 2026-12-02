@@ -23,9 +23,9 @@ import (
 // grantHub is a JetStream server whose one account, $G, holds the admin, its no_auth_user, which
 // sets each fixture up and plays every other client, and one static nkey user per operator phase,
 // each holding exactly natsgrant.Operator(phase)'s lists, so a step run as that user runs under
-// exactly that phase's grant. It holds one more user, oldReleased: released's grant as it stood
-// before #4679 moved every snapshot to held, the snapshot of KV_envoy_sessions and its chunks'
-// acknowledgements added, the control of the residual the move closed.
+// exactly that phase's grant. It holds one more user, oldReleased: released's grant with the
+// snapshot of KV_envoy_sessions and its chunks' acknowledgements added, the control of the
+// residual a reads-only released grant closes.
 type grantHub struct {
 	server      *testnats.Server
 	url         string
@@ -34,8 +34,8 @@ type grantHub struct {
 }
 
 // oldReleasedGrant is natsgrant.Operator(OperatorPhaseReleased) with the snapshot of
-// KV_envoy_sessions released held before #4679's reads-only grant (nats-server jetstream_api.go's
-// STREAM.SNAPSHOT and its $JS.SNAPSHOT.ACK chunk acknowledgements).
+// KV_envoy_sessions added (nats-server jetstream_api.go's STREAM.SNAPSHOT and its
+// $JS.SNAPSHOT.ACK chunk acknowledgements), which a reads-only released grant does not hold.
 func oldReleasedGrant() natsgrant.Permissions {
 	grant := natsgrant.Operator(natsgrant.OperatorPhaseReleased)
 	sessions := kvStreamPrefix + bus.SessionBucket
@@ -186,8 +186,8 @@ func requireUnknown(t *testing.T, err error, step string, names ...string) *Unkn
 	return unknown
 }
 
-// holdBarrier is a held command's write of its barrier record into bucket (hold.barrier.<hold id>,
-// §3a step 6), under the held grant, which waits for the bucket's acknowledgement.
+// holdBarrier is a held command's write of its barrier record into bucket (hold.barrier.<hold id>),
+// under the held grant, which waits for the bucket's acknowledgement.
 func holdBarrier(t *testing.T, held *nats.Conn, bucket string) {
 	t.Helper()
 	holdID := strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
@@ -210,8 +210,8 @@ func updateStream(t *testing.T, js jetstream.JetStream, stream string, change fu
 	require.NoError(t, err, "update %s", stream)
 }
 
-// TestHoldPreflightAnAbsentBucket shows the preflight's stream reads aware of the workflow (§3a
-// step 1, red team G5), under exactly natsgrant.Operator(OperatorPhasePrepare): `stream not found`
+// TestHoldPreflightAnAbsentBucket shows the preflight's stream reads aware of the workflow (step
+// 1), under exactly natsgrant.Operator(OperatorPhasePrepare): `stream not found`
 // is expected absence only for a target the hold's workflow declares absent. In a cutover hold the
 // selection bucket's absence is recorded and passes, while an absent copied bucket stops the hold
 // naming it; the same selection bucket absent in a buckets-create hold for another bucket stops
@@ -348,7 +348,7 @@ func (r *infoResponder) answer(stream, body string) {
 	r.bodies[stream] = body
 }
 
-// TestHoldSources shows the sources check at both ends of a held command (§3a step 1 and the
+// TestHoldSources shows the sources check at both ends of a held command (step 1 and the
 // postcheck): a source added to a copied bucket before the hold stops the hold at step 1, under
 // exactly the prepare grant, naming the bucket; and a last_seq that moved beyond the command's own
 // writes stops the command after its mutation, under exactly the held grant, naming the stream,
@@ -422,7 +422,7 @@ const (
 	schedulerHeader       = "Nats-Scheduler"
 )
 
-// TestHoldMessageSchedules shows the message-schedule check (§3a step 2, gate 2), on nats-server
+// TestHoldMessageSchedules shows the message-schedule check (step 2), on nats-server
 // 2.15.1, the linked server: a protected copied bucket with allow_msg_schedules and a schedule
 // persisted in it, repeating every second so it fires after the restart and after the census,
 // stops the hold at the preflight, under exactly the prepare grant, and at the census, under

@@ -178,7 +178,7 @@ func ended(t *testing.T, done <-chan error, what string) error {
 // listing agree with it. A hold released after the restart cannot be built: Shutdown waits for the
 // parked goroutine (nats-server 2.15.1 server.go:2759), so the stop would hang. Control, run first:
 // the same create held and released only after the barrier and the listing, with no restart, lands
-// after the final listing (red team H1). It fails when the barrier does not order the listing after
+// after the final listing. It fails when the barrier does not order the listing after
 // every create the meta log holds, or when a stop leaves a create parked to land later.
 func TestForcedOrderHoldACreateAcrossTheRestart(t *testing.T) {
 	f := newForcedHub(t)
@@ -231,9 +231,8 @@ func TestForcedOrderHoldACreateAcrossTheRestart(t *testing.T) {
 // TestForcedOrderHoldAKVWriteAcrossTheRestart shows a KV write held at client.publish on its
 // writer's server, released by that server's own Shutdown, does not land in the bucket recreated
 // after the restart: the bucket barrier and the read find no trace of it. Control, run first: the
-// same write held and released after the recreate, with no restart, lands in the recreated bucket
-// (red team H1). It fails when the restart does not end the writer's parked publish before the
-// recreate.
+// same write held and released after the recreate, with no restart, lands in the recreated
+// bucket. It fails when the restart does not end the writer's parked publish before the recreate.
 func TestForcedOrderHoldAKVWriteAcrossTheRestart(t *testing.T) {
 	f := newForcedHub(t)
 	ctx := rowContext(t)
@@ -472,7 +471,7 @@ func TestForcedOrderHoldBucketBarrierWithinOneTerm(t *testing.T) {
 // STREAM.MSG.GET with no barrier (the control) gets no answer and never a stale one, and once the
 // old leader is back it leads (the row waits for the stream's leader, the restart's election being
 // its setup) and the read behind the barrier returns the write, the followers'
-// applies still held. The plan's 2.10.29 miss needs a new leader that stored the write without
+// applies still held. A 2.10.29 miss needs a new leader that stored the write without
 // learning its commit; the hooks cannot keep that across the old leader's stop (its Shutdown
 // releases every hold on it, and a routed append has no hold point), so the miss is forced on
 // neither version. It fails when a follower with an unapplied committed write leads, or the read

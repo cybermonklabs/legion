@@ -64,13 +64,13 @@ func (h *heldStack) signedBy(key ed25519.PrivateKey, id string, upTo uint64) {
 }
 
 // A released restore judged against a hold's journal signed by a key the broker no longer lists
-// (#4679 round 8: 409 below_floor naming the hold and the key's id) is UNKNOWN (exit 2) in `hold
+// (409 below_floor naming the hold and the key's id) is UNKNOWN (exit 2) in `hold
 // restore`, which prints the code and the broker's message, so the operator reads the key id and
 // the repair: the retired key goes back in BROKER_NATS_HOLD_SIGNING_KEYS, verify-only. Hold A ran
 // under the retired key and hold B after it under the listed one, so the log's latest entry
 // verifies and the route judges A's journal. Nothing is written, and no held restore is sent. With
 // the key listed again, the same restore stores the released row. The message never holds the key
-// itself. Control: restore at 449251ffc3, which printed the code alone, so neither the hold nor the
+// itself. Control: a restore that prints the code alone, so neither the hold nor the
 // key id.
 func TestHoldARestoreOverAJournalOfARetiredKeyIsUnknownNamingTheKey(t *testing.T) {
 	h := newHeldStack(t)
@@ -100,11 +100,11 @@ func TestHoldARestoreOverAJournalOfARetiredKeyIsUnknownNamingTheKey(t *testing.T
 }
 
 // A done record a database writer added unsigned, under a hold id no command used, refuses every
-// released restore (#4679 round 8: 409 below_floor naming that record and the hand repair, since
+// released restore (409 below_floor naming that record and the hand repair, since
 // no route can tell it from a live hold's broken record). `hold restore` reads it as UNKNOWN (exit
 // 2) and prints the code and the broker's message, which names the record's hold and the repair:
 // a database admin deletes the rows it names. After that delete the restore stores the released
-// row. Control: restore at 449251ffc3, which printed the code alone.
+// row. Control: a restore that prints the code alone.
 func TestHoldARestoreOverAnUnsignedDoneRecordIsUnknownNamingTheRepair(t *testing.T) {
 	h := newHeldStack(t)
 	h.endedHold()

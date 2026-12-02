@@ -17,8 +17,8 @@ import (
 // The admitted-probe record keeps the probe's audiences as a JSON array, so an audience that holds
 // a space comes back from the journal as it went in: a rewrite of the recorded identity, for the
 // audience "envoy nats" beside "other", counts as the hold's refusal, and a token for "envoy" alone
-// still does not. Round 5's Minor 3; control: db91740cb6's record, which joined the audiences with
-// spaces and split them on read, so the rewrite was refused (b), its audience read back as three.
+// still does not. Control: a record that joins the audiences with spaces and splits them on read,
+// under which the rewrite is refused (b), its audience read back as three.
 func TestTheProbeRecordKeepsAnAudienceThatHoldsASpace(t *testing.T) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)

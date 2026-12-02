@@ -155,14 +155,14 @@ func checkReportReloads(restarted []Restarted, reading *ReportReading) error {
 	return nil
 }
 
-// RestartProveAndBarrier runs §3a's steps 3 to 5 on the hub inside hold holdID: every declared
+// RestartProveAndBarrier runs the hold's steps 3 to 5 on the hub inside hold holdID: every declared
 // server restarted, one eviction at a time, and proved (a new server id, the probe refused on it,
 // its routes, image, revision and claim on the disk it is bound to now), then the meta barrier. It
 // returns the restarted servers, each with its new /varz. A command that must leave nothing a
-// server accepted before its own step (t-7's `restore --finish`) runs it first. It reads the hold's
-// admitted-probe record from the hold's signed journal on records and checks the probe's token
-// against it before it restarts anything, as Probe does at each dial: without that record, or with
-// another token, it is UNKNOWN and restarts nothing.
+// server accepted before its own step (a rollback's `restore --finish`) runs it first. It reads
+// the hold's admitted-probe record from the hold's signed journal on records and checks the
+// probe's token against it before it restarts anything, as Probe does at each dial: without that
+// record, or with another token, it is UNKNOWN and restarts nothing.
 func RestartProveAndBarrier(ctx context.Context, records *holdrecord.Client, op *Operator, holdID string) (Declared, error) {
 	d, _, err := records.Journal(ctx, holdID)
 	if err != nil {

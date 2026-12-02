@@ -118,16 +118,16 @@ func createStream(t *testing.T, nc *nats.Conn, config jetstream.StreamConfig) {
 	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamCreateT, config.Name), config, nil), "create %s", config.Name)
 }
 
-// TestHoldThePostcheck shows the postcheck per stream incarnation and per operation (§3a, red
-// team R6, F7), its commands run under exactly natsgrant.Operator(OperatorPhaseHeld): a CAS write
+// TestHoldThePostcheck shows the postcheck per stream incarnation and per operation, its commands
+// run under exactly natsgrant.Operator(OperatorPhaseHeld): a CAS write
 // to the selection bucket whose answer is dropped, then read back from its record and so counted,
 // passes on a kept stream; a recreated copied bucket passes with a new created and its own one
 // write; and a restored one passes on the archive's last_seq and message count plus its one write
-// after the restore, its created not compared. The plan says a restore keeps the archive's created
-// (stream.go:9622-9623, the V1 restore); on nats-server 2.15.1 the snapshot is the V2 archive,
-// whose restore sets a new created, and the row measures that. Control: a restore check that
-// compares created stops the correct restore: on 2.15.1 the one that demands step 1's created,
-// while the plan's, which demands a new one, passes it here. Control: one write by another raw
+// after the restore, its created not compared. A V1 restore keeps the archive's created
+// (stream.go:9622-9623); on nats-server 2.15.1 the snapshot is the V2 archive, whose restore sets a
+// new created, and the row measures that. Control: a restore check that compares created stops the
+// correct restore: on 2.15.1 the one that demands step 1's created, while one that demands a new
+// created passes it here. Control: one write by another raw
 // client, in each case, stops the command naming the stream. The row fails if the postcheck
 // compares a restored stream's created, or stops comparing last_seq and the message count with
 // what the command states.
@@ -244,12 +244,12 @@ func TestHoldThePostcheck(t *testing.T) {
 	}
 }
 
-// TestHoldTheResidualByRawClients holds that the residual the coordinator once accepted is gone
-// (#4679's reads-only released grant): under exactly natsgrant.Operator(OperatorPhaseReleased),
-// outside any hold, the grant refuses a raw client's direct publish onto $KV.envoy_sessions.redirect,
+// TestHoldTheResidualByRawClients holds that the released grant reads only, so a raw client
+// outside any hold writes nothing into a bucket: under exactly natsgrant.Operator(OperatorPhaseReleased),
+// the grant refuses a raw client's direct publish onto $KV.envoy_sessions.redirect,
 // and refuses its snapshot of KV_envoy_sessions with that deliver_subject too, so nothing lands in
-// the bucket. The control is released's grant as it stood before (the snapshot of KV_envoy_sessions
-// added, oldReleasedGrant): there the same snapshot succeeds, since nats-server checks a snapshot's
+// the bucket. The control is a released grant with the snapshot of KV_envoy_sessions added
+// (oldReleasedGrant): there the same snapshot succeeds, since nats-server checks a snapshot's
 // deliver subject against nothing but its own form, and its chunks land in the bucket as the record
 // of key redirect. It fails when the released grant holds a snapshot again.
 func TestHoldTheResidualByRawClients(t *testing.T) {

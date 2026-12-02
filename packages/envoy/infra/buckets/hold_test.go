@@ -370,8 +370,8 @@ func (h *heldBuckets) recreateHeld(buckets ...string) (int, string, string) {
 // (backupCovers). A backup of envoy_roles alone, then a recreate of envoy_roles and
 // envoy_interests: refused naming envoy_interests, and neither bucket is deleted (each keeps its
 // created time). A manifest that is gone refuses every bucket. The control is the recreate of the
-// bucket the backup covered, which is done. At 36e8cf250e the recreate deleted envoy_interests,
-// which no backup held.
+// bucket the backup covered, which is done; a recreate that does not check its backup deletes
+// envoy_interests, which no backup held.
 func TestHoldRecreateDeletesOnlyWhatItsBackupCovered(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
@@ -744,7 +744,7 @@ func TestHoldTheRestoresOneRerun(t *testing.T) {
 	h.release()
 }
 
-// An interrupted bucket restore (review H6): `buckets restore` killed after it removed its target,
+// An interrupted bucket restore: `buckets restore` killed after it removed its target,
 // then run again under the same hold. Its reading records the target's absence as expected, the
 // restore completes, and release succeeds. The control is the same absence in a buckets-create hold
 // for another bucket, which stops the hold naming the absent stream.

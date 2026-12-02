@@ -11,8 +11,8 @@ import (
 // The minter auditor's pinned form: the clauses by which the deployment's cluster-grants/ fence
 // (minters-auditor-pinned-form) admits the auditor's run pod, as the preflight judges the pod it
 // reads. testdata/mintersauditor-partitions.go.txt is the producer's four partitions, copied from
-// its cluster-grants/mintersauditor.go at f8b3b79c06fc5f8c20128659ed414688200202c6 (its pull
-// request #7449), lines 272-497: for each of the four types, each field the form pins, to its CEL
+// its cluster-grants/mintersauditor.go at the commit mintersAuditorFormCommit names, lines
+// 272-497: for each of the four types, each field the form pins, to its CEL
 // clause, and each field it leaves open, to why. mintersAuditorForm is each pinned clause as Go and
 // mintersAuditorInert each open field with its reason, keyed alike, by type and field name;
 // TestHoldRunsTheMinterAuditor holds both to the copy, name for name.

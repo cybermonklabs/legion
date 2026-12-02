@@ -120,13 +120,13 @@ func precondition(t *testing.T, natsConf, authConf string) (*Render, error) {
 	return Precondition(t.Context(), hub)
 }
 
-// TestHoldTheRender shows the render check (review H8, §3a step 1 "The render", plan v62 line
-// 893): the clustered hub's render, the ConfigMap envoy-nats-config the chart renders and the
+// TestHoldTheRender shows the render check (step 1's "The render"):
+// the clustered hub's render, the ConfigMap envoy-nats-config the chart renders and the
 // StatefulSet that starts each pod with it, read through the Kubernetes API and parsed with
 // nats-server's own conf package, stops the hold naming each account block, subject mapping,
 // import and export, and the gateway, leafnodes, unauthorized cluster block and missing callout
 // the precondition names. Precondition takes no workflow, so the same render stops every
-// workflow's preflight. Positive control: the $G-only render, chart 2.15.1's nats.conf with t-13's
+// workflow's preflight. Positive control: the $G-only render, chart 2.15.1's nats.conf with the
 // route authorization and core's auth.conf holding the callout and the auth service's own user,
 // passes, and names the two route variables it cannot resolve from the pod spec. Production change
 // that would fail it: a check that misses a block, that matches keys with their case, or that does
@@ -218,8 +218,8 @@ func TestHoldTheRender(t *testing.T) {
 	})
 }
 
-// TestHoldStaticUsers shows the static-user check (§3a "The only static user", plan v62 line
-// 913): the auth service's own user, the one user auth_callout's auth_users lists, does not stop
+// TestHoldStaticUsers shows the static-user check (the only static user is the auth service's):
+// the auth service's own user, the one user auth_callout's auth_users lists, does not stop
 // the hold, and any other static user or credential does, named by the name core's render writes
 // beside its key, as does an auth service user granted more than subscribe $SYS.REQ.USER.AUTH and
 // publish under $SYS._INBOX. (core's serviceGrantRefusal rule). Control: the render whose only
@@ -349,15 +349,15 @@ func TestHoldStaticUsers(t *testing.T) {
 	}
 }
 
-// hubMovePublish is the deployment's envoy-move grant (envoy-cluster/hub.go:285-296, read at
-// 32d9f0fa6a), which reaches every protected stream through STREAM.UPDATE.* and STREAM.DELETE.*.
+// hubMovePublish is the deployment's envoy-move grant (envoy-cluster/hub.go:285-296), which
+// reaches every protected stream through STREAM.UPDATE.* and STREAM.DELETE.*.
 var hubMovePublish = []string{
 	"$JS.API.INFO", "$JS.API.STREAM.NAMES", "$JS.API.STREAM.LIST", "$JS.API.STREAM.INFO.*", "$JS.API.STREAM.UPDATE.*",
 	"$JS.API.STREAM.RESTORE.*", "$JS.SNAPSHOT.RESTORE.>", "$JS.API.STREAM.DELETE.*", "$JS.API.CONSUMER.NAMES.*",
 	"$JS.API.CONSUMER.LIST.*", "$JS.API.CONSUMER.INFO.*.*",
 }
 
-// TestHoldPreflightNoEnvoyMove shows step 1's "No static envoy-move user" (plan v62 line 883): a
+// TestHoldPreflightNoEnvoyMove shows step 1's "No static envoy-move user": a
 // render that still holds the deployment's static move user, as core renders it with its grant,
 // stops the preflight naming envoy-move. Control: the same render without it passes. Production
 // change that would fail it: a check that names users by key alone, or that reads the move user's
@@ -379,8 +379,8 @@ func TestHoldPreflightNoEnvoyMove(t *testing.T) {
 	require.NoError(t, err, "the control: the same render without envoy-move")
 }
 
-// operatorRight is one read the hold's Role and ClusterRole grant the operator (plan v62 line
-// 937): get on resource by name in namespace, or on every name when name is "".
+// operatorRight is one read the hold's Role and ClusterRole grant the operator: get on resource by
+// name in namespace, or on every name when name is "".
 type operatorRight struct {
 	resource, namespace, name string
 }
@@ -420,18 +420,18 @@ func grantOnly(client *fake.Clientset, rights []operatorRight) *[]string {
 			}
 		}
 		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: resource.Group, Resource: resource.Resource}, name,
-			errors.New("t-11's Role grants the operator no such request"))
+			errors.New("the operator's Role grants no such request"))
 	})
 	return asked
 }
 
-// TestHoldThePreconditionReads shows that the precondition's reads need exactly t-11's read
-// rights (plan v62 line 900): under a fake API server that grants the operator only t-11's gets by
+// TestHoldThePreconditionReads shows that the precondition's reads need exactly the operator's
+// Role's read rights: under a fake API server that grants the operator only that Role's gets by
 // name, the render's ConfigMap and StatefulSet and step 1's claims and volumes are read, and each
 // request the reader made is one of those gets. Control: each right removed in turn, its read is
 // refused Forbidden and the hold stops as UNKNOWN naming that read. The VM instance's read is
 // dropped with the VM hub (clustered hub only). Production change that would fail it: a reader that
-// lists, watches or reads anything t-11 does not grant, or that reads a refused read as empty.
+// lists, watches or reads anything that Role does not grant, or that reads a refused read as empty.
 func TestHoldThePreconditionReads(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	objects := append([]runtime.Object{
@@ -451,7 +451,7 @@ func TestHoldThePreconditionReads(t *testing.T) {
 	}
 
 	asked, err := run(operatorPreconditionRights())
-	require.NoError(t, err, "the reads under exactly t-11's rights")
+	require.NoError(t, err, "the reads under exactly the operator's Role's rights")
 	require.Equal(t, []string{
 		"get configmaps envoy/envoy-nats-config",
 		"get statefulsets envoy/envoy-nats",
@@ -484,9 +484,9 @@ func TestHoldThePreconditionReads(t *testing.T) {
 // container does not declare is UNKNOWN naming it when this process's own environment holds it, so
 // no value of the operator's stands in for the pod's (parsePod). The render references $HOME, which
 // the chart's container does not declare and the test's environment sets. A variable the render
-// defines itself, and this process does not hold, still resolves. The control is the parse as it
-// stood, which unset only the names the container declares, so nats-server's conf parser read
-// $HOME from this process and the render passed.
+// defines itself, and this process does not hold, still resolves. The control is a parse that
+// unsets only the names the container declares, so nats-server's conf parser reads $HOME from
+// this process and the render passes.
 func TestHoldARenderVariableTheContainerDoesNotDeclareIsUnknown(t *testing.T) {
 	t.Setenv("HOME", "/home/operator")
 	keys := testnats.NewCalloutKeys(t)

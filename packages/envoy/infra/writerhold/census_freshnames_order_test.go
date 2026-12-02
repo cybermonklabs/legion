@@ -16,8 +16,8 @@ import (
 // written before the barrier is read and its consumer is not removed as unrecorded. The reader here
 // reads the barrier's own record, $KV.envoy_session_consumers.hold.barrier.<hold id>, on the
 // census's connection when it is called: present, so the barrier came first. A census refused at
-// its convert check calls the reader not at all. The control is the census as it stood: it read the
-// fresh names before streams.Census ran, before the barrier, and the reader found no barrier record.
+// its convert check calls the reader not at all. The control is a census that reads the fresh
+// names before streams.Census runs, before the barrier: the reader then finds no barrier record.
 func TestHoldTheCensusReadsTheFreshNamesAfterItsBarrier(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

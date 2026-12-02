@@ -17,7 +17,7 @@ import (
 )
 
 // The minter auditor as the deployment's cluster-grants/ declares it (its
-// cluster-grants/mintersauditor.go, pull request #7449): the suspended CronJob minters-auditor in
+// cluster-grants/mintersauditor.go): the suspended CronJob minters-auditor in
 // namespace envoy-minters-audit, whose one pod runs operator-token-minters.sh, and from which a
 // hold creates one Job for each run.
 const (
@@ -35,7 +35,7 @@ const (
 	mintersAuditorBound = 30 * time.Minute
 )
 
-// runMinterAuditor runs the minter auditor for the preflight (§3a, "How the preflight reads it") and
+// runMinterAuditor runs the minter auditor for the preflight and
 // returns its report, read from the run pod's log (reportOfLog), with the name a finding gives it
 // and the check's exit code. On client, the operator's (the ServiceAccount
 // envoy-operator/envoy-operator), in namespace envoy-minters-audit, it makes exactly the calls the
@@ -105,7 +105,7 @@ func runMinterAuditor(ctx context.Context, client kubernetes.Interface, wait fun
 }
 
 // reportOfLog is the report in log, the run pod's log as the auditor's entrypoint writes it
-// (cybermonklabs/legion#5667, operator-token-minters/entrypoint.sh): the check's own lines (PASS,
+// (operator-token-minters/entrypoint.sh): the check's own lines (PASS,
 // FINDING, UNKNOWN and the rest), then the report as jq prints it, `cat "$MINTERS_AUDITOR_REPORT"`.
 // The report runs from the log's last line that is exactly "{" to its end; the lines before it are
 // never read as the report. ok is false for a log with no such line.

@@ -57,7 +57,7 @@ func TestASeedGivenAsNatsIsRefusedUnechoed(t *testing.T) {
 // connection (abortReconcile), which with no --nats nats.go would dial at its own default,
 // nats://127.0.0.1:4222, with the operator's token. So abort, as every word of the hold that can
 // dial, takes --nats: without it the run is a usage error, 2, naming --nats, before anything opens.
-// The control is abort as it stood, which took no --nats and opened the broker's routes.
+// The control is an abort that takes no --nats, which opens the broker's routes.
 func TestHoldAbortTakesNats(t *testing.T) {
 	opened := false
 	deps := Deps{Records: func(context.Context, HubFlags, bool) (*holdrecord.Client, error) {

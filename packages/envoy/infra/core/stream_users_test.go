@@ -218,7 +218,7 @@ func sinceRecord(t *testing.T, recorded []string, machineID string, dispatch boo
 // Without a callout every static user's grant set is the one the hub rendered before this
 // package's narrowing existed, its stream creates and updates included, element for element, and
 // the static goldens render byte for byte: a hub with no auth service keeps its programs making
-// their own streams (R9). The record is fixed, with only what main added to the sets since
+// their own streams. The record is fixed, with only what main added to the sets since
 // (sinceRecord), so a narrowing written into natsgrant's sets themselves fails here, which a
 // comparison with natsgrant's own functions could not see.
 //

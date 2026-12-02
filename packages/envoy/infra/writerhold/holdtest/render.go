@@ -16,11 +16,12 @@ import (
 
 // ChartNatsConf is nats.conf as the nats chart 2.15.1 renders it into ConfigMap envoy-nats-config
 // for the clustered hub (testdata/chart-nats.conf: helm template with gcp.clusteredHubChartValues'
-// values, the callout's cluster ping merge included), with t-13's route authorization: the route
+// values, the callout's cluster ping merge included), with the route authorization: the route
 // URLs and password as variables the pods take from a secretKeyRef on Secret envoy-nats-route. Its
 // server_name is $SERVER_NAME, which each pod resolves from its own name, and its route password a
 // secret the operator cannot read, so the reader skips the digest equality for every pod, as it
-// must after t-13. The stack installs it (InstallRender), and the writer hold's render rows read it.
+// must once the routes carry a password. The stack installs it (InstallRender), and the writer
+// hold's render rows read it.
 //
 //go:embed testdata/chart-nats.conf
 var ChartNatsConf string
@@ -61,10 +62,10 @@ func RenderConfigMap(natsConf, authConf string) *corev1.ConfigMap {
 }
 
 // ChartEnv is the nats container's env as the chart renders it for replicas pods (POD_NAME from the
-// pod's name, SERVER_NAME from it, the hub's GOMEMLIMIT), with t-13's route credentials from Secret
+// pod's name, SERVER_NAME from it, the hub's GOMEMLIMIT), with the route credentials from Secret
 // envoy-nats-route: the password from its key route-1, and the route URLs, which carry it, built
-// from it by Kubernetes' $(NAME) expansion. The URLs' shape is this fixture's own reading of t-13
-// (plan v62 line 1007), which names the two variables and their secretKeyRef source.
+// from it by Kubernetes' $(NAME) expansion. The two variables and their secretKeyRef source are the
+// route authorization's; the URLs' shape is this fixture's own.
 func ChartEnv(replicas int) []corev1.EnvVar {
 	urls := make([]string, replicas)
 	for i := range urls {

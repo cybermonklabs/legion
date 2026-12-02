@@ -37,8 +37,7 @@ type ArchiveState struct {
 // (Restored), which must be the archive's: the counts after the writes cannot tell a key the
 // restore lost and the command wrote again from one the command replaced. Replaced is never more
 // than Writes. A write whose answer was lost counts when the command read its own record or
-// revision back (§2, "Ambiguous results"): the command states it here, and the postcheck does not
-// guess.
+// revision back: the command states it here, and the postcheck does not guess.
 type Change struct {
 	Kind     ChangeKind
 	Writes   uint64
@@ -47,8 +46,8 @@ type Change struct {
 	Restored ArchiveState
 }
 
-// Postcheck is the postcheck of a held command (§3a, "The postcheck, per stream incarnation and per
-// operation"), on nc, the command's connection under the held grant, after its last mutation. It
+// Postcheck is the postcheck of a held command, per stream incarnation and per operation, on nc,
+// the command's connection under the held grant, after its last mutation. It
 // reads every protected stream by name again and compares it with step1, the preflight's
 // readings, through changes, the command's account of each stream it changed (a stream changes
 // does not name was kept with no write):

@@ -20,8 +20,8 @@ import (
 //   - a restore that lost a (purged) reads 1 message to seq 2 after it, and is refused naming the
 //     reading and the archive, though its final state, 3 messages to seq 4, is the whole one's.
 //
-// The reviewer's case (round 6, Minor 2); control: 17f5b356b0's compare, which counted from the
-// archive alone and passed the lost restore with Replaced 1.
+// Control: a compare that counts from the archive alone, which passes the lost restore with
+// Replaced 1.
 func TestThePostcheckCountsARestoredStreamFromItsReadingAfterTheRestore(t *testing.T) {
 	archive := ArchiveState{LastSeq: 2, Messages: 2}
 	for _, row := range []struct {
@@ -76,7 +76,7 @@ func TestThePostcheckCountsARestoredStreamFromItsReadingAfterTheRestore(t *testi
 
 // A restored stream's change must state its reading after the restore: one that states the
 // archive and no reading (a zero reading for an archive that holds messages) is refused, so a
-// caller that forgets it fails closed. Control: 17f5b356b0, which had no reading to check.
+// caller that forgets it fails closed. Control: a postcheck with no reading to check.
 func TestThePostcheckRefusesARestoreWithNoReadingAfterIt(t *testing.T) {
 	was := StreamReading{Name: "KV_roles", Created: time.Unix(1, 0), LastSeq: 2, Messages: 2}
 	now := StreamReading{Name: "KV_roles", Created: time.Unix(2, 0), LastSeq: 2, Messages: 2}

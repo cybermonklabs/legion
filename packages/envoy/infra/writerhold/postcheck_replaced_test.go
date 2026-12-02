@@ -11,11 +11,11 @@ import (
 // A restored stream that the command then writes to holds its reading right after the restore
 // (the archive's) plus its writes, less the writes that replaced a key the archive holds: a KV put
 // to a key already there raises last_seq by one and leaves the message count as it was, as
-// `buckets create`'s sentinel does when it replaces the archive's (t-7). So for a restored stream
+// `buckets create`'s sentinel does when it replaces the archive's. So for a restored stream
 // last_seq is that reading's plus Writes, and the message count that reading's plus Writes less
 // Replaced. A restore followed by one new key and one replaced key passes; the same with the
-// message count off by one is refused naming both counts. Control: 976298e263's rule, message
-// count = archive's plus Writes, which refuses the first case.
+// message count off by one is refused naming both counts. Control: a rule of message count =
+// archive's plus Writes, which refuses the first case.
 func TestThePostcheckAccountsARestoredStreamsReplacedKeys(t *testing.T) {
 	archive := ArchiveState{LastSeq: 10, Messages: 8}
 	was := StreamReading{Name: "KV_envoy_roles", Created: time.Unix(1, 0), LastSeq: 10, Messages: 8}
@@ -34,7 +34,7 @@ func TestThePostcheckAccountsARestoredStreamsReplacedKeys(t *testing.T) {
 }
 
 // A command that states more replaced keys than writes to a stream is refused before any stream is
-// read: a replaced key is one of the writes. Control: 976298e263, which had no Replaced to check.
+// read: a replaced key is one of the writes. Control: a postcheck with no Replaced to check.
 func TestThePostcheckRefusesMoreReplacedKeysThanWrites(t *testing.T) {
 	step1 := []StreamReading{{Name: "KV_envoy_roles", Created: time.Unix(1, 0), LastSeq: 10, Messages: 8}}
 	changes := map[string]Change{"KV_envoy_roles": {Kind: ChangeRestored, Writes: 1, Replaced: 2, Archive: ArchiveState{LastSeq: 10, Messages: 8}, Restored: ArchiveState{LastSeq: 10, Messages: 8}}}

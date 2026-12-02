@@ -14,8 +14,8 @@ import (
 // operator's --daemon-database file states: a store is gone only at the address its one source and
 // the operator's file both name, so a 3D000 from another server is no evidence that the live store
 // is gone. It is UNKNOWN naming the store and both instances, and the result records nothing. This
-// is a check beside the writer's own: t-7's writer (cybermonklabs/legion#4945), which this build
-// does not carry, refuses that store before it connects. The control is the same store gone at the
+// is a check beside the writer's own: envoy-infra consumer-names' writer, which this build does
+// not carry, refuses that store before it connects. The control is the same store gone at the
 // instance the file states, which is accepted and recorded as gone. A store the writer changed
 // before that refusal is what the run left (a *Left), so the stop does not record the run as
 // unchanged.
@@ -49,8 +49,8 @@ func TestHoldAGoneStoreAtAnotherInstanceIsRefused(t *testing.T) {
 
 // A writer that changed one store and marked another gone at an instance the operator's file does
 // not state: the change happened, so the refusal is a *Left naming it, beside the UNKNOWN that names
-// the refused store. Red before: a plain UNKNOWN, which RunHeld records as a run that left
-// everything as it was.
+// the refused store. Without the *Left, the refusal is a plain UNKNOWN, which RunHeld records as
+// a run that left everything as it was.
 func TestHoldAGoneStoreAtAnotherInstanceAfterAChangeLeavesTheChange(t *testing.T) {
 	writer := func(context.Context, *nats.Conn, DaemonDeployments, []string, []string) (StreamIDResult, error) {
 		return StreamIDResult{

@@ -14,7 +14,7 @@ import (
 // log entry, which the broker would take under any id, is refused before anything is written: no
 // hold of that id left anything to end, so its id on the row would be a typo's, and the operator
 // would be told to end a hold that is not there. `hold restore` with no --hold then restores the
-// row. The control is restore at 702c7749de: it wrote the bogus id into the row and printed "hold
+// row. The control is a restore that writes the bogus id into the row and prints "hold
 // <id> was lost in prepare: its cohort record is still in the broker's database".
 func TestHoldRestoreOfAnIdNoHoldLeftIsRefused(t *testing.T) {
 	h := newHeldStack(t)
@@ -39,7 +39,7 @@ func TestHoldRestoreOfAnIdNoHoldLeftIsRefused(t *testing.T) {
 // After an abort from prepare, which deleted the hold's cohort record and left its journal open, a
 // row lost and restored with --hold comes back released with the hold's id, and the output says
 // what is true: the cohort record is gone, and the journal is still open, which `hold abort` ends.
-// The control is restore at 702c7749de, which said the cohort record "is still in the broker's
+// The control is a restore that says the cohort record "is still in the broker's
 // database".
 func TestHoldRestoreAfterAnAbortFromPrepareSaysTheCohortIsGone(t *testing.T) {
 	h := newHeldStack(t)

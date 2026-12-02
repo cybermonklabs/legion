@@ -54,8 +54,8 @@ type ConsumerShape struct {
 }
 
 // ConsumerSet is what a deployment's declared consumers are built from, beyond the code's own
-// names: the machine id of each of its listeners, and each Legion daemon's consumers, which plan C
-// names legion-go-<project>-<kind>.
+// names: the machine id of each of its listeners, and each Legion daemon's consumers, named
+// legion-go-<project>-<kind>.
 type ConsumerSet struct {
 	ListenerMachineIDs []string
 	Daemons            []ConsumerShape

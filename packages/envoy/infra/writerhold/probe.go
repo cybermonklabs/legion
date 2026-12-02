@@ -24,7 +24,7 @@ import (
 // published keys of the issuer it names (probeKeys.credentialOf), dials the hub presenting that
 // token, and must be admitted, so the probe's refusal in the hold (step 2 and each restarted
 // server's proof) cannot come from its own credential, an expired token or a probe entry the auth
-// service does not list (plan §3a step 2). It answers the admitted-probe record of that token for
+// service does not list. It answers the admitted-probe record of that token for
 // `hold set`'s intent (probeRecordInputs). A credential it cannot read or verify is UNKNOWN; any
 // dial error refuses the hold, naming it.
 func probeAdmitted(ctx context.Context, op *Operator) (map[string]string, error) {
@@ -264,13 +264,14 @@ func (k *probeKeys) prove(ctx context.Context, p ProbeCredential, raw string) (P
 }
 
 // verify verifies raw as the NATS auth service verifies a service's platform token, with the
-// verifier both of its token readers wrap (natscallout.PlatformTokens hands a projected Kubernetes
-// token to enroll.K8sPodVerifier and a Google identity token to api.GoogleTokens, each a few lines
-// over it): internal/oidc's Verifier of issuer for audience, over issuer's published keys read from
-// its discovery document as the auth service reads them (oidc.NewKeys), which checks raw's issuer,
-// audience, signature and expiry. The wrappers are not called themselves: they live in the
-// broker's packages, which would link the broker's store and its embedded migrations into
-// envoy-infra. The discovery read is bounded as the auth service bounds it
+// verifier its NATS verifiers wrap (natscallout.PlatformTokens hands each token to the verifier of
+// its issuer among its Verifiers []identity.CallerVerifier, the identity registry's NATS verifiers:
+// the Kubernetes provider's for a projected Kubernetes token, the Google provider's for a Google
+// identity token): internal/oidc's Verifier of issuer for audience, over issuer's published keys
+// read from its discovery document as the auth service reads them (oidc.NewKeys), which checks
+// raw's issuer, audience, signature and expiry. The providers are not called themselves: they live
+// in the broker's packages (internal/cipher/identity/kubernetes and internal/cipher/identity/google),
+// which envoy-infra does not link. The discovery read is bounded as the auth service bounds it
 // (oidc.DiscoveryAttemptTimeout), and the key-set read by the key source's own fetch bound
 // (oidc.DefaultKeysFetchTimeout), so an issuer that accepts and never answers ends the check
 // within those bounds, an error naming the issuer's address, whatever the command's context

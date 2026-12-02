@@ -120,7 +120,7 @@ func lastReading(t *testing.T, r *holdtest.Replica) holdtest.Reading {
 	return readings[len(readings)-1]
 }
 
-// keepFor is t-e-55's view of 04:39:43Z, which the plan replaced: a read that fails answers the
+// keepFor is a view the auth service does not take: a read that fails answers the
 // last reading that succeeded, while that reading is younger than window. Its control rows show
 // what that view admits.
 func keepFor(window time.Duration) func(holdtest.HoldRead) holdtest.HoldRead {
@@ -147,7 +147,7 @@ func keepFor(window time.Duration) func(holdtest.HoldRead) holdtest.HoldRead {
 // failOpen is a view that maps every reading the auth service reads as unknown to released: a
 // failed read, no row, a row no key of keys verifies, and a row below the highest gen it has
 // answered each answer a fresh released one gen above every answer before, signed with key so the
-// replica's own checks pass it, its floor among them (#4679's signedrecord.Floor keeps each gen's
+// replica's own checks pass it, its floor among them (signedrecord.Floor keeps each gen's
 // row digest, so a different row at a gen already read is a fork). Its control rows show what the
 // unknown answer stops.
 func failOpen(keys []ed25519.PublicKey, key ed25519.PrivateKey) func(holdtest.HoldRead) holdtest.HoldRead {
@@ -235,18 +235,18 @@ func redTeamSchedule(t *testing.T, s *holdtest.Stack, holdID string, wrap func(h
 	return admitted, a
 }
 
-// TestHoldReadTheRedTeamsSchedule shows the hold-read contract on the red team's schedule (red
-// team F1), on two replicas A and B of the auth service over one test Postgres: A reads prepare,
+// TestHoldReadTheRedTeamsSchedule shows the hold-read contract on the red team's schedule, on two
+// replicas A and B of the auth service over one test Postgres: A reads prepare,
 // the operator writes held, A's reads then time out, and B reads held; after the census, a writer
 // that connects through A is refused, because A answers unknown (hold_unknown). Control, run
-// first: t-e-55's 04:39:43Z view, which keeps A's cached prepare for 60 s, admits the writer after
-// the census. The row fails if the auth service's view keeps any reading across a failed read.
+// first: a view that keeps A's cached prepare for 60 s (keepFor) admits the writer after the
+// census. The row fails if the auth service's view keeps any reading across a failed read.
 func TestHoldReadTheRedTeamsSchedule(t *testing.T) {
 	s := holdStack(t)
 
 	admitted, _ := redTeamSchedule(t, s, "h-red-team-control", keepFor(60*time.Second))
-	require.True(t, admitted, "control: t-e-55's view, which keeps A's prepare for 60 s, did not admit the writer after the census")
-	t.Logf("control: t-e-55's view admitted the writer through A after the census, under a held row")
+	require.True(t, admitted, "control: a view that keeps A's prepare for 60 s across failed reads did not admit the writer after the census")
+	t.Logf("control: a view that keeps A's prepare for 60 s across failed reads admitted the writer through A after the census, under a held row")
 
 	admitted, a := redTeamSchedule(t, s, "h-red-team", nil)
 	require.False(t, admitted, "A admitted the writer after the census while its reads timed out")
@@ -256,7 +256,7 @@ func TestHoldReadTheRedTeamsSchedule(t *testing.T) {
 		a.Decisions("service", "refused", "hold_unknown"), lastReading(t, a).Err)
 }
 
-// TestHoldReadAFailureAfterHeldIsUnknown shows that the auth service caches nothing (A21): a read
+// TestHoldReadAFailureAfterHeldIsUnknown shows that the auth service caches nothing: a read
 // that fails right after a read of held answers unknown at once, which still refuses a listener,
 // sets broker_nats_callout_hold_unknown and gives the operator released's grant, never held's; the next
 // read that succeeds answers held again. Control, run first: a view that keeps its last reading

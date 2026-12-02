@@ -112,7 +112,7 @@ func newHoldBodies(t *testing.T, sign func([]string) string, gen uint64, holdID,
 }
 
 // TestHoldCutoverRecordsOnlyUnderTheHold shows that the broker writes a family's cutover row only
-// under the hold (§3a): PUT /v1/nats-hold/cutover while the row is released or prepare, or with
+// under the hold: PUT /v1/nats-hold/cutover while the row is released or prepare, or with
 // another hold id while it is held, answers 409 hold_mismatch and writes nothing. Control, run
 // first: under held with the hold's own id, the same write stores the family's row with the row's
 // gen. The row fails if the route stores a cutover row under any other row.
@@ -158,7 +158,7 @@ func TestHoldCutoverRecordsOnlyUnderTheHold(t *testing.T) {
 	refused("under held, with an id no hold had", "h-never")
 }
 
-// TestHoldOnlyTheOperatorMovesTheHold shows that only the operator moves the hold (§3a): PUT
+// TestHoldOnlyTheOperatorMovesTheHold shows that only the operator moves the hold: PUT
 // /v1/nats-hold, PUT /v1/nats-hold/records and PUT /v1/nats-hold/cutover, each with a body the
 // operator's key signed, answer 403 not_operator to a listener's, Dispatch's and a session's
 // credential, and the row and the records are unchanged. The routes are the broker's own
@@ -278,7 +278,7 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 	}, send(operatorToken, bodies), "the operator's token with the refused bodies")
 }
 
-// TestHoldEveryRowIsSigned shows the signed rows (plan E lines 2224-2228). An unsigned PUT
+// TestHoldEveryRowIsSigned shows the signed rows. An unsigned PUT
 // /v1/nats-hold, records write, cutover write and POST /v1/nats-hold/restore, and each one signed
 // with another key, answer 400 bad_signature and store nothing; each control, run first, is the
 // same write signed with the operator's key, which the route takes (the restore, its signature
@@ -526,7 +526,7 @@ func TestHoldTheReadFlag(t *testing.T) {
 	s := holdStack(t)
 	pool := s.Broker.Pool
 	moveRow(t, s, natsgrant.OperatorPhasePrepare, "h-flag")
-	// The hold's journal, which RestoreRow reads before it restores a held row (#4679's round 3).
+	// The hold's journal, which RestoreRow reads before it restores a held row.
 	require.NoError(t, s.Records.StartJournal(ctx, "h-flag", holdrecord.WorkflowBucketsCreate, nil))
 	moveRow(t, s, natsgrant.OperatorPhaseHeld, "h-flag")
 	connectProbe := func() (*holdClient, error) { return connectToHold(s, s.ProbeCredential()) }
@@ -596,19 +596,19 @@ func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyRecord {
 	return answer.Message
 }
 
-// TestHoldNothingTrustedIsInNATS shows that nothing the hold trusts is in NATS (§3a, "Answers the
-// server writes for a client"): a client aims the server's own answers at a reply subject of its
+// TestHoldNothingTrustedIsInNATS shows that nothing the hold trusts is in NATS, where the server
+// writes answers for a client: a client aims the server's own answers at a reply subject of its
 // choosing, $KV.envoy_session_consumers.hold, a bucket its grant cannot publish to — a JetStream
 // API answer (STREAM.INFO), a direct get's copy of a record, a pull request's status reply and a
 // publish acknowledgement — once while the row is prepare and once after its release, and none of
 // them changes the hold row or any record, read through the operator's client and directly in
 // Postgres. Control: each attack writes the key hold of that bucket, where the retired design kept
-// the hold: had the hold been in NATS, each would have overwritten it. The plan's attacker is a
-// session user; here it is a listener: the stack admits no session (its auth service has no broker
-// to introspect a session's token), and the reply subject the attacks aim is checked against no
-// user's grant, a session's or a listener's, while a listener's grant holds every request the four
-// attacks send. The plan's B0-B6 are ChosenSubjectPublish's measurement, which this row has not
-// read: the four attacks are the four kinds the plan's §3a names.
+// the hold: had the hold been in NATS, each would have overwritten it. The attacker the hold guards
+// against is a session user; here it is a listener: the stack admits no session (its auth service
+// has no broker to introspect a session's token), and the reply subject the attacks aim is checked
+// against no user's grant, a session's or a listener's, while a listener's grant holds every
+// request the four attacks send. The four attacks are four kinds of answer the server writes for a
+// client; this row does not read ChosenSubjectPublish's measurement.
 func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 	ctx := t.Context()
 	s := holdtest.Start(t)

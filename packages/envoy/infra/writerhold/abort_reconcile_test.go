@@ -51,15 +51,15 @@ func (h *heldStack) provenHubRestore() string {
 	return id
 }
 
-// After a done prove, hub-restore's abort reconciles the daemon stores before it releases (V67r2-1,
-// round 4 (b)): its writer is given the cutover rows' daemon/<P> families and the operator's
+// After a done prove, hub-restore's abort reconciles the daemon stores before it releases: its
+// writer is given the cutover rows' daemon/<P> families and the operator's
 // --daemon-database entries, and the abort releases only when the writer's result places every
 // daemon family in exactly one list and leaves none unreconciled. With no writer it is UNKNOWN; a
 // store left unreconciled is refused naming it; a result that places daemon/P in no list is
 // UNKNOWN naming it. Each writes a stop and the row stays held; the abort is admitted again after
-// its own stop, and with the store reconciled it releases. The control is the abort as it stood,
-// which released after its disk check without reading the stores (run by hand: abortReconcile
-// skipped, the first abort exits 0).
+// its own stop, and with the store reconciled it releases. The control is an abort that releases
+// after its disk check without reading the stores (run by hand: abortReconcile skipped, the first
+// abort exits 0).
 func TestHoldAbortReconcilesTheDaemonStores(t *testing.T) {
 	h := newHeldStack(t)
 	id := h.provenHubRestore()
@@ -96,7 +96,7 @@ func TestHoldAbortReconcilesTheDaemonStores(t *testing.T) {
 	require.Equal(t, [2][]string{{"daemon/P"}, {"P=/run/daemon-p"}}, stores.calls[2], "the writer's families and daemon databases")
 }
 
-// A crashed abort's rerun repeats the whole abort (round 4, from #4679's model): an abort admitted
+// A crashed abort's rerun repeats the whole abort: an abort admitted
 // on its own pending intent, whose run crashed between the reconcile's writes and the release
 // (here its intent written and the writer run once, the row still held), checks the disks against
 // the newest done prove, reconciles every store again and releases. The control is the same rerun

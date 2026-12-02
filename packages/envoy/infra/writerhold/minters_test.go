@@ -25,7 +25,7 @@ import (
 var minterNow = time.Date(2026, 11, 21, 1, 30, 0, 0, time.UTC)
 
 // The principals of the minter rows. legionCI and applier hold project-level roles/container.admin
-// today (plan v62 t-11 part 4), on the projects rootProject and infraProject. None is a person: the
+// on the projects rootProject and infraProject. None is a person: the
 // minter script's report names no person.
 const (
 	legionCI     = "serviceAccount:legion-ci@example-root.iam.gserviceaccount.com"
@@ -60,8 +60,8 @@ func minterReportFile(t *testing.T, report any) string {
 	return file
 }
 
-// finding is one finding as the minter script's --report writes it (#4679,
-// scripts/testdata/operator-token-minters-report.json): its principal, the sentence right, role,
+// finding is one finding as the minter script's --report writes it
+// (scripts/testdata/operator-token-minters-report.json): its principal, the sentence right, role,
 // resource, permissions and granted_at (the resource the binding is made on), as JSON fields, so a
 // case can leave one out or empty it.
 func finding(principal, role, resource string, permissions ...string) map[string]any {
@@ -111,18 +111,19 @@ func preflightReport(ctx context.Context, client kubernetes.Interface, reportPat
 	return PreflightMinters(ctx, op, job, now)
 }
 
-// TestHoldPreflightTheMinterReport shows the preflight's minter check (§3a "Who can mint the
-// operator's token", plan v62 lines 427-431 and 879), on the report's structured findings
-// (principal, role, resource, permissions, granted_at; #4679). A report whose every finding matches
+// TestHoldPreflightTheMinterReport shows the preflight's minter check of who can mint the
+// operator's token, on the report's structured findings
+// (principal, role, resource, permissions, granted_at). A report whose every finding matches
 // an accepted entry, principal for principal and role for right, run 10 minutes before, passes.
 // Each of these stops the preflight, naming its cause: a principal not in
 // envoy-operator-accepted-minters (named with its role and resource), a hold writer not in it (one
-// stubbed holder of each of plan E's four rights), the same principal with another role, an UNKNOWN
+// stubbed holder of each of the four rights that write the hold), the same principal with another
+// role, an UNKNOWN
 // step, a report an hour old or more, one dated after now, a report that does not decode whole, a
 // report in the old shape (principal and right), a finding that leaves out or empties any of its
 // five fields (UNKNOWN, naming the finding's index and the fields), an accepted list that cannot be
 // read, an accepted entry that leaves out or empties any of its principal, right, clause and answer
-// (t-11's form), and no report. No principal of the rows is a person, because the
+// (the accepted list's form), and no report. No principal of the rows is a person, because the
 // report names none. Control: the report itself names legion-ci@ as a holder, the danger a
 // preflight that skips the report passes (shown red by a go test -overlay copy of minters.go that
 // reads no report).
@@ -331,14 +332,14 @@ func readReportFile(t *testing.T, path string) (time.Time, []MinterFinding, []Mi
 // script's output (a field it requires that the script never writes, or one it writes in another
 // form), so a format drift between the two is seen here.
 //
-// The script's credits and residuals (#5297) are read whole, in its shape, and decide nothing: its
+// The script's credits and residuals are read whole, in its shape, and decide nothing: its
 // header says "a CREDIT or ALLOWANCE line is neither" a finding nor an UNKNOWN, and its run exits 0
 // with them, and each residual's own text says the hold's preflight reads the hold's writers apart
 // from that check. So the passing report returns each credit and residual as the script wrote it,
 // for the hold to print, and a report with no credited list or no residuals, a credit or a residual
 // that lacks a field, or one with a field the script does not write, is UNKNOWN naming it. The
-// control, red first, is the reader as it stood at bf6852b1e6, which refused the script's report
-// whole (`json: unknown field "credited"`).
+// control, red first, is a reader that refuses the script's report whole
+// (`json: unknown field "credited"`).
 func TestHoldPreflightTheScriptsOwnMinterReport(t *testing.T) {
 	ctx := t.Context()
 	now := func() time.Time { return minterNow }

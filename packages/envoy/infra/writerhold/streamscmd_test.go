@@ -199,7 +199,7 @@ func (h *heldStack) requireStreamAbsent(stream string) {
 	require.ErrorIs(h.t, err, jetstream.ErrStreamNotFound, "read %s", stream)
 }
 
-// The streams commands (t-e-58, review H3; option A): the operator's released grant reads only,
+// The streams commands: the operator's released grant reads only,
 // so it makes no stream, ENVOY_MEASURE included, and changes none. As the `measure` entry,
 // `streams check` reports a copied bucket at one replica fewer than the build's. Then `streams
 // update` in its own hold makes the missing ENVOY_MEASURE and brings the bucket to the build's
@@ -255,14 +255,14 @@ func TestHoldTheStreamsCommands(t *testing.T) {
 	require.Zero(t, code)
 }
 
-// t-10's `streams update` makes no copied bucket (#4687's rule, streams.Update): in a set
+// `streams update` makes no copied bucket (streams.Update): in a set
 // streams-update hold with KV_envoy_roles gone, the update reports the bucket missing, naming
 // `envoy-infra buckets create`, the one command that makes a copied bucket, and exits 1, its stop
 // recorded; the bucket stays absent. The control is the same update once the bucket is back, as
-// envoy-infra buckets create makes it (bus.CreateCopiedBucket): it is done. At 415f831b9a, before
-// #4687's a1d6c726ea, the update made no bucket either, but only because #4296's open-only ensure
-// refused it through a failed STREAM.INFO ("bucket is missing; only `envoy-infra buckets` creates
-// it"), and this row fails there at the finding's text.
+// envoy-infra buckets create makes it (bus.CreateCopiedBucket): it is done. An update whose
+// open-only ensure refuses the bucket through a failed STREAM.INFO ("bucket is missing; only
+// `envoy-infra buckets` creates it") makes no bucket either, and this row fails there at the
+// finding's text.
 func TestHoldTheUpdateMakesNoCopiedBucket(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -387,14 +387,13 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
 }
 
-// The census reads the recorded fresh consumer names (CensusReaders.FreshNames; t-7's reader,
-// cybermonklabs/legion#4945, which this build does not carry) before it removes anything, and
+// The census reads the recorded fresh consumer names (CensusReaders.FreshNames; envoy-infra
+// consumer-names' reader, which this build does not carry) before it removes anything, and
 // passes them to streams.Census as RecordedFreshNames. It gives the reader its --family values,
 // --dispatch-database-file and each --daemon-database entry. With no reader, or a reader that
 // cannot read a store, the census is UNKNOWN (exit 2) and writes no done entry. The control is the
 // same census with a reader, which is done. That an unrecorded fresh-form consumer is removed and a
-// recorded one kept is streams.Census's own rule, which #4687 tests, and t-7's rows test with the
-// real reader.
+// recorded one kept is streams.Census's own rule, which its package's tests show.
 func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

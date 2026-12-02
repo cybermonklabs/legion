@@ -40,9 +40,14 @@ names:
 ```text
 row: gen 7, phase held, hold "J7Ge6lY74jslyOppV9afTV", signed at 2026-11-21T16:20:01.123456Z
 hold J7Ge6lY74jslyOppV9afTV: workflow buckets-create, record gen 3, complete false, hold_gen 7
-  1. hold set intent
-  2. hold set done
+  1. hold set intent inputs probe_audience=["envoy-nats"] probe_expiry=2026-11-21T17:15:42Z probe_issuer=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster> probe_subject=system:serviceaccount:envoy-operator:envoy-hold-probe probe_token_sha256=<sha256 of the token>
+  2. hold set done outputs exit.envoy-nats-0=exit 0 (Completed), graceful exit.envoy-nats-1=exit 0 (Completed), graceful exit.envoy-nats-2=exit 0 (Completed), graceful minters_allowance.0=--fleet none minters_render.0=<object> at generation <g>, commit <c>, run <r> server_id.envoy-nats-0=<server id> server_id.envoy-nats-1=<server id> server_id.envoy-nats-2=<server id>
 ```
+
+Each entry is its command and its state, then the `inputs` its intent recorded or the `outputs`
+its done or stop entry recorded, each `key=value`, in key order. `hold set`'s intent records the
+probe it admitted (see "The probe's refusal" below), and its done entry each restarted server's
+id and how its old container exited, beside the minter run's allowances and renders.
 
 The row's phase is `released` (no hold), `prepare` (a hold being prepared, with its cohort
 record) or `held`.
@@ -52,7 +57,7 @@ record) or `held`.
 | Command | What it does |
 |---|---|
 | `hold prepare --workflow W --reason R --minters-job J` | Runs the minter auditor as the Job `J` and checks its report against `envoy-operator/envoy-operator-accepted-minters` (see "The minter auditor's run" below), moves the row to `prepare` under a new hold id, and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it, and on stderr each allowance the minter run was given, and each credit, residual and render the report names. |
-| `hold set (--hold ID \| --workflow W --reason R) --minters-job J --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs §3a's steps, listed below, and moves the row to `held`. It prints on stderr each allowance the minter run was given (`--service-agent`, `--rbac-only-member`, `--fleet none`, the report's `allowances`) and records each in its `done` entry as `minters_allowance.<i>`; an allowance refuses nothing, and a report with no `allowances` list, or an allowance it cannot read whole, is UNKNOWN. It prints each credit, residual and render the report names on stderr too, and records the renders alone. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
+| `hold set (--hold ID \| --workflow W) --reason R --minters-job J --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs the steps listed below and moves the row to `held`. It prints on stderr each allowance the minter run was given (`--service-agent`, `--rbac-only-member`, `--fleet none`, the report's `allowances`) and records each in its `done` entry as `minters_allowance.<i>`; an allowance refuses nothing, and a report with no `allowances` list, or an allowance it cannot read whole, is UNKNOWN. It prints each credit, residual and render the report names on stderr too, and records the renders alone. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
 | `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since a hub-restore abort connects to the hub to reconcile the daemon stores. |
 | `hold release --hold ID --reason R` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
@@ -132,9 +137,10 @@ in namespace `envoy-minters-audit`, makes exactly the calls the deployment's Rol
    exit says, a finding or an unknown step after 0, or no finding after 1, is UNKNOWN naming both.
 
 The pinned form is the producer's four partitions, copied from the deployment's
-`cluster-grants/mintersauditor.go` at `f8b3b79c06fc5f8c20128659ed414688200202c6` into
-`testdata/mintersauditor-partitions.go.txt`, and held as Go in `mintersform.go`: for `PodSpec`,
-`Container`, `PodSecurityContext` and `SecurityContext`, each pinned field with its clause and each
+`cluster-grants/mintersauditor.go` at the commit `mintersAuditorFormCommit` names (a refusal of the
+pod names it too) into `testdata/mintersauditor-partitions.go.txt`, and held as Go in
+`mintersform.go`: for `PodSpec`, `Container`, `PodSecurityContext` and `SecurityContext`, each
+pinned field with its clause and each
 inert field with its reason. `TestHoldRunsTheMinterAuditor` holds the Go table's names to the
 copy's, both ways. The pod must satisfy every pinned field's clause, with the image and the ordered
 environment bound to the live CronJob's pod template; a clause that admits a default judges it (a
@@ -229,15 +235,17 @@ Each dial of the probe, at `hold set`'s step 2 and at the proof of each restarte
 presents the token it read, and counts the server's refusal as the hold's only when this hold's
 signed journal holds the admitted-probe record (a); the token is the admitted one by its sha256,
 or one that proves the recorded identity (b); and it lapses after now plus the probe's 10 s timeout
-(c). A token proves the recorded identity when internal/oidc's Verifier, the one both of the auth
-service's token readers wrap (natscallout.PlatformTokens hands a projected Kubernetes token to
-enroll.K8sPodVerifier and a Google identity token to api.GoogleTokens), accepts it for the
-recorded issuer and audience: the same issuer, audience, signature and expiry checks the auth
-service makes, against the issuer's published keys read as the auth service reads them
-(oidc.NewKeys); and it names the recorded subject and audiences. The wrappers themselves are not
-linked: they live in the broker's packages, which would put the broker's store and its embedded
-migrations into envoy-infra. A token the kubelet rewrote in place, for the same projected
-identity, passes. Otherwise the dial is UNKNOWN, naming which check failed, and the command writes
+(c). A token proves the recorded identity when internal/oidc's Verifier, the one the auth
+service's NATS verifiers wrap (natscallout.PlatformTokens hands each token to the verifier of its
+issuer among its `Verifiers []identity.CallerVerifier`, the identity registry's NATS verifiers: the
+Kubernetes provider's for a projected Kubernetes token, the Google provider's for a Google
+identity token), accepts it for the recorded issuer and audience: the same issuer, audience,
+signature and expiry checks the auth service makes, against the issuer's published keys read as
+the auth service reads them (oidc.NewKeys); and it names the recorded subject and audiences. The
+providers themselves are not called: they live in the broker's packages
+(`internal/cipher/identity/kubernetes` and `internal/cipher/identity/google`), which envoy-infra
+does not link. A token the kubelet rewrote in place, for the same projected identity, passes.
+Otherwise the dial is UNKNOWN, naming which check failed, and the command writes
 its stop and ends. `hold set`'s rerun on a `held` row, `hold prove` and `RestartProveAndBarrier`
 make the same check before they write or restart anything; set's rerun and prove's write the stop
 of their own pending intent there too, so `hold abort` is admitted after any of them.
@@ -245,7 +253,7 @@ of their own pending intent there too, so `hold abort` is admitted after any of 
 The verification reads the issuer's discovery document and key set over HTTPS, with no
 credential: for the dispatch cluster's projected tokens,
 `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`
-and its `/jwks`, which answered 200 with no credential on 2026-11-22. The operator's Job reaches
+and its `/jwks`, both of which answer 200 with no credential. The operator's Job reaches
 them: the `envoy-operator` namespace has no egress policy, and the Job already reaches Google's
 APIs. When either cannot be read, the dial is UNKNOWN (b), never a pass, and the command stops.
 
@@ -393,8 +401,8 @@ reads "no suitable peers for placement" alone.
   are the guards.
 - A prepared hold with no journal takes abort's `prepare` path. After a broker restart, whose floor
   of the records starts empty, a database admin who deletes a set hold's journal and puts back its
-  signed `prepare` row makes the abort release it. This is the plan's stated residual for the
-  database admin (§3a, "A stated residual").
+  signed `prepare` row makes the abort release it. The hold accepts this residual, which only a
+  database admin can cause.
 - The census and hub-restore's abort read ConfigMap `envoy-operator/envoy-operator-retired-stores`
   (`KubeDaemonDeployments`) with the operator's own Kubernetes identity, which needs `get` on it.
   That grant is the deployment's, beside the one on the accepted minters' ConfigMap. Until it
@@ -410,6 +418,5 @@ reads "no suitable peers for placement" alone.
   record the broker answers below its floor; a daemon store left unreconciled; a monitoring page
   missing.
 
-The operator's grant per phase is `natsgrant.Operator(phase)`; plan E's task t-e-55 names the
-table's source. Only the clustered hub is built: no VM hub path, no `compute.instances.*` read, and
-no IAP forwarding.
+The operator's grant per phase is `natsgrant.Operator(phase)`. Only the clustered hub is built: no
+VM hub path, no `compute.instances.*` read, and no IAP forwarding.

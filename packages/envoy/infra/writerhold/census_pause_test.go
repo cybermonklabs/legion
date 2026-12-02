@@ -13,8 +13,8 @@ import (
 // The writer census is read again after a pause only while another reading follows: a census that
 // is never whole, here one whose step-1 read found a stream STREAM.LIST does not hold, is read
 // censusReadings times with a pause between each two, and is UNKNOWN at once after its last
-// reading. The control is wholeCensusIn as it stood, which paused after its last reading too, and
-// so censusReadings times.
+// reading. The control is a wholeCensusIn that pauses after its last reading too, and so
+// censusReadings times.
 func TestTheWholeCensusPausesOnlyBetweenReadings(t *testing.T) {
 	_, url := testnats.Start(t)
 	nc := testnats.Connect(t, url)

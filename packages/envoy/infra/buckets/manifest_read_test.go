@@ -26,9 +26,8 @@ import (
 // signed done entry records, and a second read, when the check makes one, an edited manifest, which
 // records the state and the sha256 of another meta file; the bucket's directory holds that other
 // meta file, as a writer of the backup's directory would leave it. The check refuses, naming the
-// bucket: the bytes it hashed record the meta file the backup took. The control is the check as it
-// stood, which hashed the first read, decoded a second, the edited manifest, and found the bucket
-// covered.
+// bucket: the bytes it hashed record the meta file the backup took. The control is a check that
+// hashes the first read and decodes a second, the edited manifest, and finds the bucket covered.
 func TestRecreateChecksTheManifestBytesItHashed(t *testing.T) {
 	sum := func(b []byte) string {
 		s := sha256.Sum256(b)

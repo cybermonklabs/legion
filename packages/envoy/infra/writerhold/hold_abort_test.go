@@ -44,8 +44,8 @@ func (h *heldStack) hubRestoreHold() string {
 // prove of the restored claim is admitted, and once that prove is done, abort is refused
 // ErrExcluded. An abort killed before its row move reruns and releases; one killed after the move
 // leaves the row released, so the next hold is prepared. Controls: an abort intent with no stop
-// entry leaves every other command refused ErrBusy; v50's order, the done entry before the move,
-// leaves a complete record over a held row whose rerun is refused ErrAlreadyDone; and a fresh
+// entry leaves every other command refused ErrBusy; an abort that writes its done entry before its
+// move leaves a complete record over a held row whose rerun is refused ErrAlreadyDone; and a fresh
 // reading at abort's start, in place of the step-1 map, passes the restored disk. It fails when
 // abort releases over a restored disk, or leaves the hold with no way out.
 func TestHoldAbort(t *testing.T) {
@@ -85,8 +85,8 @@ func TestHoldAbort(t *testing.T) {
 
 	// A restore lands on claim 0: abort is refused at its disk check, with a stop entry, and a
 	// prove of the restored claim is then admitted and done. After the done prove, abort is admitted
-	// on its own stop (#4679's AbortAfterOwnStop), and its disk check compares each claim with the
-	// disk the done prove recorded, not step 1's (V67-1), so it releases over the proven disk. The
+	// on its own stop (holdrecord's AbortAfterOwnStop), and its disk check compares each claim with
+	// the disk the done prove recorded, not step 1's, so it releases over the proven disk. The
 	// control is the check against step 1's disks, which refused claim 0 here.
 	id = h.hubRestoreHold()
 	h.disks.Remake(0)
@@ -95,7 +95,7 @@ func TestHoldAbort(t *testing.T) {
 	require.Contains(t, stderr, holdtest.Claim(0))
 	require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase, "abort released over a restored disk")
 	require.Equal(t, "stop", latestState(h.journal(id), holdrecord.CommandAbort), "the refused abort wrote no stop entry")
-	// The control of R27-C: a reading made afresh at abort's start holds the restored disk, so an
+	// The control: a reading made afresh at abort's start holds the restored disk, so an
 	// abort that compared with such a reading, in place of the step-1 map, would have released over
 	// the restore. Step 1's map, which abort compares with, names claim 0's disk before the restore.
 	step1, ok := holdrecord.Step1(h.journal(id))
@@ -115,7 +115,7 @@ func TestHoldAbort(t *testing.T) {
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
 	require.True(t, h.journal(id).Complete, "abort's done entry did not complete the record")
 
-	// R26-E: after a done prove, an abort with no stop entry is refused ErrExcluded.
+	// After a done prove, an abort with no stop entry is refused ErrExcluded.
 	id = h.hubRestoreHold()
 	h.disks.Remake(1)
 	code, _, _ = h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(1)+"="+holdtest.Name(1))
@@ -150,19 +150,19 @@ func TestHoldAbort(t *testing.T) {
 	code, _, _ = h.run(actionAbort, "--hold", next, "--reason", "end the next hold")
 	require.Zero(t, code)
 
-	// The control of v50's order: the done entry before the move, killed between the two, leaves
-	// a complete record over a held row, and the rerun is refused ErrAlreadyDone.
+	// The control: an abort that writes its done entry before its move, killed between the two,
+	// leaves a complete record over a held row, and the rerun is refused ErrAlreadyDone.
 	id = h.hubRestoreHold()
 	_, err = h.s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandAbort}, nil)
 	require.NoError(t, err)
 	require.NoError(t, h.s.Records.AppendDone(ctx, id, holdrecord.CommandAbort, nil))
-	code, _, stderr = h.run(actionAbort, "--hold", id, "--reason", "the rerun after v50's order")
+	code, _, stderr = h.run(actionAbort, "--hold", id, "--reason", "the rerun after a done entry written before the move")
 	require.Equal(t, 1, code, "the control")
 	require.Contains(t, stderr, holdrecord.ErrAlreadyDone.Error())
 	require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase)
 }
 
-// A proven disk that is gone (v67 round 4, rule 1): after a restore onto claim 0, an abort's stop
+// A proven disk that is gone: after a restore onto claim 0, an abort's stop
 // and a done prove of the restored disk, that disk is made again under its name, so the name now
 // has another numeric id than the prove recorded. The abort, admitted on its own stop, reads the
 // proven disk by its name, finds it gone, and is refused naming it, with a stop, and the row stays
@@ -199,8 +199,8 @@ func TestHoldAbortAfterTheProvenDiskIsGone(t *testing.T) {
 // An abort killed after its row move and before its done entry leaves the row released under its
 // hold id and its intent pending, so the record is not complete and the end rule cannot apply: a
 // later `hold restore --hold` of that id would put an aborted hold back to held. Its rerun sends
-// no move and writes the done entry, which completes the record. The control is the rerun as it
-// stood, which printed "already released" and wrote nothing, leaving the record incomplete.
+// no move and writes the done entry, which completes the record. The control is a rerun that
+// prints "already released" and writes nothing, leaving the record incomplete.
 func TestHoldAnAbortKilledBeforeItsDoneEntry(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

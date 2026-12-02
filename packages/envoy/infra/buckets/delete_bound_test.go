@@ -212,8 +212,8 @@ func streamThere(t *testing.T, conn *natsgo.Conn, stream string) bool {
 }
 
 // A restore's delete waits its own bound, the restore's request bound, for the hub's answer, not
-// nats.go's 5 s default. In CI run 45074967422, at a load where the hub answered late, the delete of
-// a cut run's leftover had no answer within 5 s, and the restore stopped instead of running again
+// nats.go's 5 s default. With the default, at a load where the hub answers late, the delete of a
+// cut run's leftover gets no answer within 5 s, and the restore stops instead of running again
 // (TestHoldTheRestoresOneRerun). Here the hub's answer to each delete is held 7 s, past the default
 // and inside the bound: each delete is waited for, so the cut run's cleanup (deleteLeftover)
 // completes with the stream gone, sending the delete once while the stream was there, and never

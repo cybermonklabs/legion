@@ -44,11 +44,10 @@ func (c *countedDisks) arm(n int, hook func()) {
 }
 
 // In hub-restore, `hold release` reads the disks again after its row move and exits 1, naming any
-// change, as abort does (plan §3a, assumption A1: "Each of the two commands reads the disks again
-// after its row move and exits 1, naming any change, so the operator learns of it at once"). A
+// change, as abort does, so the operator learns of it at once. A
 // restore that lands on claim 1 between release's check and its move leaves the row released, the
-// release's done entry written, and the exit 1 naming claim 1. The control is release as it stood:
-// it checked the disks before its move alone and exited 0.
+// release's done entry written, and the exit 1 naming claim 1. The control is a release that
+// checks the disks before its move alone, which exits 0.
 func TestHoldReleaseReadsTheDisksAgainAfterItsMove(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()

@@ -58,8 +58,8 @@ func (w *signalWriter) String() string {
 // leader keeps its stats, so placement still selects it. The code is what matters, since
 // RetryPlacement keys on the code alone, and both reasons answer the same code.
 //
-// The control is the create's one attempt, as it stood at 599c9838f2 (a go test -overlay copy of
-// placement.go whose RetryPlacement runs fn once), under which the command fails with that code.
+// The control is a create of one attempt (a go test -overlay copy of placement.go whose
+// RetryPlacement runs fn once), under which the command fails with that code.
 func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
@@ -152,8 +152,8 @@ func excludeOneMember(t *testing.T, nc *natsgo.Conn, js natsgo.JetStreamContext,
 // against one placement limit across its two runs, and the limit passing is UNKNOWN naming the
 // restore and code 10005: no run is called stopped part way, and no leftover is searched for, since
 // the server stored nothing. With a 4 s limit the call ends within the limit and one attempt. The
-// reviewer's case (round 3's L-2): at 870ce0c500 each run took a full limit and then a 20 s search
-// for a leftover, 48.1 s in all with two "stopped part way" lines. Control: 870ce0c500.
+// control is a restore whose runs each take a full limit and then search 20 s for a leftover,
+// 48.1 s in all, with two "stopped part way" lines.
 func TestHoldARestoreJetStreamNeverPlacesStopsAtOneLimit(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()

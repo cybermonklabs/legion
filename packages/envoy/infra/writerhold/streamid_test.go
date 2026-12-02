@@ -22,7 +22,7 @@ import (
 )
 
 // fakeStores are daemon stores whose StreamIDs the census reconciles, by family daemon/<P>, as
-// t-7's writer (cybermonklabs/legion#4945, which this build does not carry) does: it reads
+// envoy-infra consumer-names' writer (which this build does not carry) does: it reads
 // ENVOY_NOTIFICATIONS' identity on the census's connection and the daemons' Deployments through the
 // listing the census hands it, and answers its StreamIDResult with each daemon family in exactly
 // one list: each store gone (gone), each already at the identity (Reconciled), and each left
@@ -380,9 +380,9 @@ func TestHoldTheCensusReportsGoneAndUnreconciledStores(t *testing.T) {
 // of its lists (StreamIDResult.Covers): a result that does passes, whatever families of no daemon
 // (session, dispatch) and stores of no given family it carries, and so does an empty result for
 // families of no daemon. A result missing a daemon family fails naming it, and one with a family in
-// two lists, or twice in one, fails naming the family and the lists. Control: the result a writer
-// answered before Reconciled, which named a store already at the stream's identity in no list,
-// fails for that store.
+// two lists, or twice in one, fails naming the family and the lists. Control: a result with no
+// Reconciled list, which names a store already at the stream's identity in no list, fails for that
+// store.
 func TestAStreamIDResultPlacesEachDaemonFamilyInOneList(t *testing.T) {
 	families := []string{"session", "dispatch", "daemon/C", "daemon/G", "daemon/R", "daemon/U"}
 	whole := func() StreamIDResult {
@@ -419,8 +419,8 @@ func TestAStreamIDResultPlacesEachDaemonFamilyInOneList(t *testing.T) {
 // found already at the stream's identity, which it left as it was, as `RECONCILED daemon/<P>:
 // stream_id "<id>" unchanged`, and one that records no identity yet as `RECONCILED daemon/<P>: no
 // stream_id recorded, unchanged`, after each CHANGED line; it names neither in the done entry's
-// outputs, which name what the census wrote or found gone. Red before the census printed the
-// writer's Reconciled: both lines were missing.
+// outputs, which name what the census wrote or found gone. Control: a census that does not print
+// the writer's Reconciled, under which both lines are missing.
 func TestTheCensusPrintsEachStoreItsWriterReconciled(t *testing.T) {
 	writer := func(context.Context, *nats.Conn, DaemonDeployments, []string, []string) (StreamIDResult, error) {
 		return StreamIDResult{

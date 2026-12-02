@@ -21,9 +21,9 @@ import (
 // answer can still lack it while its STREAM.INFO finds it, which is a reading not whole, never a
 // clean one and no refusal. Here the account's first STREAM.LIST and STREAM.NAMES answers lack
 // KV_envoy_sessions and the next ones hold it; the postcheck reads again after censusPause and
-// passes. Seen at 132256b2ad under load: `buckets recreate` in TestHoldBypassUnlistedMachine
-// stopped UNKNOWN, "STREAM.LIST does not hold KV_envoy_sessions, which its STREAM.INFO read found
-// present". Control: 132256b2ad, whose postcheck read the census once and was UNKNOWN.
+// passes. Under load, a postcheck that reads the census once stops `buckets recreate` in
+// TestHoldBypassUnlistedMachine UNKNOWN, "STREAM.LIST does not hold KV_envoy_sessions, which its
+// STREAM.INFO read found present"; such a postcheck is this row's control, and is UNKNOWN here.
 func TestThePostcheckReadsTheCensusAgainWhileItIsNotWhole(t *testing.T) {
 	ctx := t.Context()
 	_, url := testnats.StartConfig(t, "", nil, true)

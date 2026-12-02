@@ -21,7 +21,7 @@ import (
 // UNKNOWN, naming its first step, the stream's leader before the barrier, and runs neither the
 // barrier nor the read. A responder on a server with no JetStream answers STREAM.INFO with a
 // cluster and no leader, as a leaderless group's members do. The forced-order row waits for a
-// leader since 43126cebd4, so this row holds the wait (round 6's coverage note). Control: a go
+// leader before it reaches this step, so this row holds the wait. Control: a go
 // test -overlay copy of barrier.go whose streamLeader reads a cluster with no leader as a lone
 // server's stream; the row then fails, since ReadBucket goes on to the barrier.
 func TestReadBucketOnALeaderlessStreamIsUnknownNamingTheLeaderStep(t *testing.T) {
