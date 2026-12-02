@@ -1237,7 +1237,7 @@ func TestARowThatAddsALabelKeepsTheOthersAndItsUndoPutsThemBack(t *testing.T) {
 }
 
 // TestARowThatSetsADueDateAndARowThatClearsOneAreUndone: dispatch_issue_update writes an issue's
-// due date (main's due_date), and the update answers the day it found (issueUpdated.Previous), so
+// due date, and the update answers the day it found (issueUpdated.Previous), so
 // Undo of a plan whose one row sets a due date and whose other clears one puts both back: the day
 // the first issue had none of, and the day the second held.
 func TestARowThatSetsADueDateAndARowThatClearsOneAreUndone(t *testing.T) {
