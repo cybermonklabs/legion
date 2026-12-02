@@ -791,15 +791,15 @@ func TestGitCredentialsForkReadLeavesTheAirlocksProxyOut(t *testing.T) {
 	}
 }
 
-// R5 of dispatch://INFRA-7236: a daemon run inside `agent-secrets NAME -- command` hands its roles
-// gh directories whose token is the airlock's placeholder, which only the airlock swaps for the
-// real token. Under HTTPS_PROXY and https_proxy that name the airlock, where GH_CONFIG_DIR's token
-// is such a placeholder, the fork read (leakguard.DirectoryToken) sends it to curl, which keeps
-// both proxies, the caller's ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle, by
-// which curl verifies the airlock; it keeps no other trust store and no TLS key log. Where that
-// token is no placeholder, curl keeps neither the airlock's proxy, nor ALL_PROXY, nor
-// SSL_CERT_FILE, as before the placeholder rule. Both keep NO_PROXY and no_proxy as they are, and
-// the helper answers the fork's parent's token, acme's, here GH_CONFIG_DIR's own directory.
+// A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
+// the airlock's placeholder, which only the airlock swaps for the real token. Under HTTPS_PROXY and
+// https_proxy that name the airlock, where GH_CONFIG_DIR's token is such a placeholder, the fork
+// read (leakguard.DirectoryToken) sends it to curl, which keeps both proxies, the caller's
+// ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle, by which curl verifies the
+// airlock; it keeps no other trust store and no TLS key log. Where that token is no placeholder,
+// curl keeps neither the airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE. Both keep NO_PROXY and
+// no_proxy as they are, and the helper answers the fork's parent's token, acme's, here
+// GH_CONFIG_DIR's own directory.
 func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"

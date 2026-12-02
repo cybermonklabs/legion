@@ -3,6 +3,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -28,7 +29,7 @@ import {
 // daemon's database in that container or on that cluster (db_value); its Claude Code is the claude
 // on PATH, and with none the release a pin directory's lockfile names, installed with `npm ci`; the
 // real gh, jj, tmux and bun its daemon's PATH starts with are the ones mise names, and
-// where mise names none, as in a Legion issue pod, the first of each on PATH that is the program
+// where mise pins none, as in a Legion issue pod, the first of each on PATH that is the program
 // itself (lib/rig.sh's real_bin_path); and its Oh My Pi panes run LEGION_OMP_PATH where it is set,
 // with nothing installed, and the build mise installs for the pin otherwise. In a Legion role's
 // process (LEGION_ROLE set) it drops the role's own environment before anything else runs
@@ -362,17 +363,24 @@ exit 0`
   standIn(join(claudeBin, "claude"), 'echo "the claude on PATH"');
   // The pod's wrapper hands each call to `legion gh`; this one records it.
   standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
-  // mise which names STAND_IN_MISE_WHICH where a row sets it, and otherwise fails as a mise with no
-  // pin for the tool does; mise where finds no build installed, and mise install succeeds.
+  // mise which names STAND_IN_MISE_WHICH where a row sets it, fails with STAND_IN_MISE_FAILS on
+  // stderr where a row sets that, and otherwise fails as a mise with no pin for the tool does, in
+  // mise 2026.8.12's words; mise ls --current --missing prints STAND_IN_MISE_MISSING, a pin mise
+  // has not installed, where a row sets it, and nothing otherwise; mise where finds no build
+  // installed, and mise install succeeds.
   standIn(
     join(standIns, "mise"),
     `printf '%s\\n' "$*" >>"$RECORDS/mise"
 case $1 in
 which)
   if [ -n "\${STAND_IN_MISE_WHICH-}" ]; then echo "$STAND_IN_MISE_WHICH"; exit 0; fi
+  if [ -n "\${STAND_IN_MISE_FAILS-}" ]; then echo "$STAND_IN_MISE_FAILS" >&2; exit 1; fi
   echo "mise ERROR $2 is not a mise bin. Perhaps you need to install it first." >&2
+  echo "mise ERROR Version: 2026.8.12 linux-x64 (2026-08-24)" >&2
+  echo "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information" >&2
   exit 1
   ;;
+ls) [ -z "\${STAND_IN_MISE_MISSING-}" ] || echo "$STAND_IN_MISE_MISSING"; exit 0 ;;
 where) echo "not installed" >&2; exit 1 ;;
 install) exit 0 ;;
 esac
@@ -857,7 +865,7 @@ fact gh "$(readlink "$realbin/gh")"`;
       const r = run(link, [wrapperBin, realBin, standIns, hostBin]);
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
       expect(r.code).toBe(0);
-      expect(records(r, "mise")).toEqual(["which gh"]);
+      expect(records(r, "mise")).toEqual(["which gh", "ls --current --missing"]);
       expect(r.facts.get("realbin")).toBe(join(r.run, "work", "realbin"));
       expect(r.facts.get("gh")).toBe(realpathSync(join(realBin, "gh")));
       expect(records(r, "gh-wrapper")).toEqual([]);
@@ -889,6 +897,46 @@ fact gh "$(readlink "$realbin/gh")"`;
       expect(refusal).toContain(
         `no gh on PATH is the program itself: ${join(wrapperBin, "gh")} is a script`
       );
+      expect(r.facts.has("gh")).toBe(false);
+    },
+    slow
+  );
+
+  // A mise that does pin gh and cannot answer for it, under a config it does not trust or cannot
+  // read: the run stops, naming mise's own words, and takes no gh of its own choosing, though a gh
+  // that is the program itself is on PATH.
+  test(
+    "with a mise that fails for another reason, as under an untrusted config: refused, naming mise's message, with no link made",
+    () => {
+      const said = "mise ERROR Config files in /x/mise.toml are not trusted.";
+      const r = run(link, [wrapperBin, realBin, standIns, hostBin], { STAND_IN_MISE_FAILS: said });
+      expect(r.code).toBe(1);
+      const refusal = r.err.split("\n").find((line) => line.startsWith("fail: ")) ?? "";
+      expect(refusal).toContain("real_bin_path: mise which gh failed");
+      expect(refusal).toContain(said);
+      expect(records(r, "mise")).toEqual(["which gh"]);
+      expect(readdirSync(join(r.run, "work", "realbin"))).toEqual([]);
+      expect(r.facts.has("gh")).toBe(false);
+    },
+    slow
+  );
+
+  // mise says the same words for a bin no pin holds and for a pin it has not installed, so a pin
+  // not installed may be gh's: the run stops, naming it.
+  test(
+    "with a mise that names gh no mise bin while it pins a tool it has not installed: refused, naming that pin, with no link made",
+    () => {
+      const missing = "gh  2.0.0 (missing)  /x/mise.toml  2.0.0";
+      const r = run(link, [wrapperBin, realBin, standIns, hostBin], {
+        STAND_IN_MISE_MISSING: missing,
+      });
+      expect(r.code).toBe(1);
+      const refusal = r.err.split("\n").find((line) => line.startsWith("fail: ")) ?? "";
+      expect(refusal).toContain("real_bin_path: mise which gh failed");
+      expect(refusal).toContain("mise ERROR gh is not a mise bin.");
+      expect(refusal).toContain(missing);
+      expect(records(r, "mise")).toEqual(["which gh", "ls --current --missing"]);
+      expect(readdirSync(join(r.run, "work", "realbin"))).toEqual([]);
       expect(r.facts.has("gh")).toBe(false);
     },
     slow

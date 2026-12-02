@@ -470,31 +470,48 @@ func TokenOf(environ []string) TokenSource {
 //     HTTPS_PROXY, which agent-secrets replaced, or in ALL_PROXY, which this leaves out, the call
 //     fails on its connection.
 //   - For a gh directory's token that is the airlock's placeholder (it starts with
-//     cipheraddr.PlaceholderPrefix), where HTTPS_PROXY or https_proxy names the airlock,
-//     everything the first paragraph names is kept, the airlock's proxy included, and SSL_CERT_FILE
-//     too. A daemon run inside an `agent-secrets` command hands its roles such directories. Only
-//     the airlock swaps a placeholder for the real token, and a placeholder sent past it is a token
-//     GitHub refuses with 401, so the program must reach GitHub through the airlock and verify
-//     the airlock's certificate, which an authority of agent-secrets' own signs, whose bundle
-//     agent-secrets names in SSL_CERT_FILE. gh and curl each verify the airlock with
-//     SSL_CERT_FILE alone (measured on 2026-12-01 through a real airlock: curl 8.14.1 on OpenSSL
-//     3.5.9 and gh were answered with it, and failed verifying the airlock without it), so no
-//     other trust store is kept. A placeholder gives a proxy nothing, so the reason no trust
-//     store is kept for any other token, a proxy that would read the token, has no hold here,
-//     and the proxy that reads inside the tunnel is the one the token is meant for. ALL_PROXY and
-//     all_proxy are kept, as for the caller's own token: with the airlock in an https proxy
-//     variable, curl reads ALL_PROXY for no https URL, and gh never reads it, so it routes none of
-//     these programs' requests. Where no proxy variable names the airlock, a placeholder keeps
-//     what every other directory token keeps: there is no airlock to reach, and SSL_CERT_FILE
-//     then names no airlock's bundle.
+//     cipheraddr.PlaceholderPrefix), where HTTPS_PROXY or https_proxy names the airlock, everything
+//     the first paragraph names is kept, the airlock's proxy included, and SSL_CERT_FILE too. A
+//     placeholder of a kind that sets its own placeholder_prefix opens with that prefix in place of
+//     cipheraddr.PlaceholderPrefix, so it reads here as a token that is no placeholder: the program
+//     leaves the airlock out, and GitHub answers it 401. The rule takes no kind's prefix: those
+//     exist to look like real keys, for a client that checks a key's shape before it sends it, so a
+//     rule that took them would give a real token the caller's SSL_CERT_FILE. A daemon run inside
+//     an `agent-secrets` command hands its roles such directories. Only the airlock swaps a
+//     placeholder for the real token, and a placeholder sent past it is a token GitHub refuses with
+//     401, so the program must reach GitHub through the airlock and verify the airlock's
+//     certificate, which an authority of agent-secrets' own signs, whose bundle agent-secrets names
+//     in SSL_CERT_FILE. gh and curl each verify the airlock with SSL_CERT_FILE alone (measured
+//     through a real airlock: curl 8.14.1 on OpenSSL 3.5.9 and gh were answered with it, and failed
+//     verifying the airlock without it), so no other trust store is kept. A placeholder gives a
+//     proxy nothing, but the first paragraph's other reason holds: NamesAirlock reads only the
+//     proxy URL's user name (cipheraddr.NamesAirlockProxy), so a caller that names
+//     http://agent-secrets@<its own proxy> in HTTPS_PROXY and its own CA in SSL_CERT_FILE keeps
+//     both here, and that proxy can answer the guard's visibility read (Guard.Visibility, through
+//     CurlGet), which decides whether a push's target is public. That is accepted. Only a gh
+//     directory whose token opens with cipheraddr.PlaceholderPrefix reaches it, and only a daemon
+//     run inside an `agent-secrets` run, as a test deployment runs one, writes such directories
+//     (DirectoryToken): every other deployment's token_command prints real installation tokens
+//     (internal/appauth's token mode). The program sends only that placeholder, which GitHub
+//     refuses with 401 unless the airlock swaps it. And the airlock swaps it for an installation
+//     token cut to its grant's target alone (docs/site/src/content/docs/broker/concepts.md: "cut to
+//     the profile's repositories or the target's"), which the Claude Code test deployment's
+//     token_command names as its one smoke repository (scripts/e2e/lib/github-apps.sh,
+//     app_proxy_token_command). So a visibility answer such a proxy forges can let through only a
+//     push that the airlock itself limits to that one repository. ALL_PROXY and all_proxy are kept,
+//     as for the caller's own token: with the airlock in an https proxy variable, curl reads
+//     ALL_PROXY for no https URL, and gh never reads it, so it routes none of these programs'
+//     requests. Where no proxy variable names the airlock, a placeholder keeps what every other
+//     directory token keeps: there is no airlock to reach, and SSL_CERT_FILE then names no
+//     airlock's bundle.
 //   - For the caller's own token everything the first paragraph names is kept, the airlock's
 //     proxy included, and no trust store. The token is the caller's, and under `agent-secrets
 //     GH_TOKEN` it is the airlock's placeholder, which only the airlock swaps for the real token;
 //     a placeholder sent past it is a token GitHub refuses. Such a read works where the machine's
 //     store holds the airlock's roots, where agent-secrets writes no trust bundle, and fails
-//     verifying the airlock where it does not, as it did before a directory's token left the
-//     airlock out. token is not read for it: the placeholder rule above is a gh directory's, so a
-//     placeholder in the caller's own token keeps what any caller's token keeps.
+//     verifying the airlock where it does not. token is not read for it: the placeholder rule
+//     above is a gh directory's, so a placeholder in the caller's own token keeps what any
+//     caller's token keeps.
 //
 // The predicate takes the name and the value apart, so a predicate of the earlier shape, which
 // took a name or a whole entry, does not compile in its place. token is the token's own text,

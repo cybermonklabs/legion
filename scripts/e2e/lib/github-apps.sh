@@ -638,8 +638,8 @@ app_key_left() {
 # installation's token names the bot, and GET /apps/<slug> must answer the App's id and the write
 # permission the role's work needs (the implement App's contents, the review App's checks), which
 # refuses an App that lacks it. Legion's own two Apps each hold both at write (GitHub's GET
-# /apps/<slug> answered contents and checks at write for legion-implementer and legion-reviewer on
-# 2026-12-01), so the id is what tells those two apart. Under the proxy route (github_apps_proxy,
+# /apps/<slug> answered contents and checks at write for legion-implementer and legion-reviewer),
+# so the id is what tells those two apart. Under the proxy route (github_apps_proxy,
 # set by write_github_apps --proxy) lib/app-logins.ts runs inside an `agent-secrets` run of the
 # write profile narrowed to that repository, as the caller's daemon runs inside one: the
 # placeholder each token_command's nested run prints works only through such a run's proxy, which

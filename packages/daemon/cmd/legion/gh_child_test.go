@@ -63,15 +63,14 @@ func TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone(t *testing.T) {
 // is) and words that say it is no secret.
 const airlockPlaceholder = cipheraddr.PlaceholderPrefix + "invented-not-a-secret"
 
-// R5 of dispatch://INFRA-7236: a daemon run inside `agent-secrets NAME -- command` hands its roles
-// gh directories whose token is the airlock's placeholder, which only the airlock swaps for the
-// real token. Under HTTPS_PROXY and https_proxy that name the airlock, gh run with such a
-// directory keeps both, the caller's ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's
-// bundle, by which gh verifies the airlock; no other trust store reaches it. The directory read
-// is the one gh is handed (GH_CONFIG_DIR of ghChildEnviron's set, as runGh hands it), never the
-// caller's GH_CONFIG_DIR. Every other token keeps what it kept before the placeholder rule
-// (leakguard.TokenChildKeeps): a directory's token that is no placeholder keeps neither the
-// airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE, as the directory's row of
+// A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
+// the airlock's placeholder, which only the airlock swaps for the real token. Under HTTPS_PROXY and
+// https_proxy that name the airlock, gh run with such a directory keeps both, the caller's
+// ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle, by which gh verifies the
+// airlock; no other trust store reaches it. The directory read is the one gh is handed
+// (GH_CONFIG_DIR of ghChildEnviron's set, as runGh hands it), never the caller's GH_CONFIG_DIR.
+// Every other token (leakguard.TokenChildKeeps): a directory's token that is no placeholder keeps
+// neither the airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE, as the directory's row of
 // TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone does, and so does such a directory beside a
 // caller's GH_CONFIG_DIR that holds a placeholder; a placeholder under a proxy that is not the
 // airlock keeps the caller's proxies and no trust store; and the caller's own GH_TOKEN, a

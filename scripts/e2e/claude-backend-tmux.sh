@@ -9,12 +9,18 @@
 # through the `legion` MCP tool's handoff_complete naming the Dispatch handoff record it wrote with
 # `dispatch handoff-write` under that session, beside its pushed code commit, which carries no
 # `.legion/` path, and, once its pane is killed, comes back with `--resume` into the same Claude
-# Code session, its transcript's earlier turns intact and in its context. Before its teardown the
-# run reads its own Claude Code step's record (step-models-c-real): scripts/e2e/step-models-check.sh,
-# against the run's own Dispatch, with the daemon's log and an agents file the run writes from its
-# claims, transcripts and settings, prints `PASS: c-real: harness claude: …`, and the same reading
-# with --lower-one, its negative control, prints `FAIL: c-real: harness claude: …`; the notes and
-# the evidence directory hold both outputs.
+# Code session, its transcript's earlier turns intact and in its context. The run then sends the
+# issue back from testing once (claude-implementer-second-step): the Oh My Pi tester's verdict fail
+# names one correction and returns the issue to implementing for a second implementer step, which
+# starts with the Claude Code implementer live in its relaunched pane, so the daemon reads its calls
+# at that step's start (it read none at the first step's, which began before the claim launched);
+# the implementer ends that step by pushing the correction to the same pull request and completing
+# its phase again. Before its teardown the run reads its own Claude Code step's record
+# (step-models-c-real), which judges that second step: scripts/e2e/step-models-check.sh, against the
+# run's own Dispatch, with the daemon's log and an agents file the run writes from its claims,
+# transcripts and settings, prints `PASS: c-real: harness claude: …`, and the same reading with
+# --lower-one, its negative control, prints `FAIL: c-real: harness claude: …`; the notes and the
+# evidence directory hold both outputs.
 #
 # It runs in two places. On a devbox, from the operator's own Oh My Pi session, on either GitHub
 # route below, with that session's gh as the proof human. In a Legion issue pod, on the proxy route,
@@ -806,10 +812,32 @@ endpoint_mismatch() {
   done
   return 1
 }
+# pane_agent_read PANE_PID sets pane_agent to the pane's agent (agent_descendant), and where the
+# pane's tree does not give one, appends why to $evidence/agent-reads-refused.txt, which
+# report_agent_reads_refused prints when the wait below runs out.
+pane_agent_read() {
+  pane_agent=$(agent_descendant "$1") && return 0
+  printf '%s pane %s: %s\n' "$(date -u +%FT%T.%3NZ)" "$1" "$pane_agent" >>"$evidence/agent-reads-refused.txt"
+  return 1
+}
+report_agent_reads_refused() {
+  note "the last reads of the pane's agent that found none: $(tail -n 3 "$evidence/agent-reads-refused.txt" 2>/dev/null | tr '\n' ';')"
+}
+# assert_claim_endpoints ISSUE ROLE reads the agent of ROLE's pane and fails where its environment
+# names an endpoint outside the rig (endpoint_mismatch). A read of the pane's tree that finds no
+# agent is read again for up to 30 s: in an issue pod the read found none about 3 s after the pane
+# watcher had checked that same pane's agent, as the implementer's first turn began.
+# Each refused read is kept in the evidence, and a wait that runs out names the last ones.
 assert_claim_endpoints() {
-  local issue=$1 role=$2 pane_pid agent found status=0
+  local issue=$1 role=$2 pane_pid agent found status=0 hook
   pane_pid=$(claim_pane_pid "$issue" "$role") || fail "$role pane on $issue has no process locator"
-  agent=$(agent_descendant "$pane_pid") || fail "$role pane on $issue (pid $pane_pid) has no agent process"
+  if ! pane_agent_read "$pane_pid"; then
+    hook=$timeout_hook
+    timeout_hook=report_agent_reads_refused
+    until_true 30 "the agent process of the $role pane on $issue (pid $pane_pid), which a read of its tree did not find" pane_agent_read "$pane_pid"
+    timeout_hook=$hook
+  fi
+  agent=$pane_agent
   found=$(endpoint_mismatch "$agent") || status=$?
   case $status in
     0) fail "ABORT: $role pane on $issue (agent pid $agent) has $found" ;;
@@ -975,8 +1003,37 @@ background_pair_started() {
 # daemon as agent_start…agent_end like any other. A claim working on a pending delivery is the
 # daemon's own task and is not one.
 unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
+# phase_task_reached OFFSET: past OFFSET bytes the transcript holds the daemon's task of an
+# implementing step, the user entry that opens with `Working copy: ` and names
+# `Phase: implementing.`: the task that starts the implementer's second step, which the run's
+# instructions.md has it answer with one line and no tool.
+phase_task_reached() {
+  transcript_since "$1" | jq -R -s -e '
+    any(split("\n")[] | fromjson? | objects | select(.type == "user") | .message.content
+      | if type == "string" then . else [.[]? | select(.type == "text") | .text] | join("\n") end;
+      startswith("Working copy: ") and contains("Phase: implementing."))' >/dev/null
+}
+# implementer_at_rest: the implementer's claim is idle and holds no task, so the turn the daemon's
+# last task started has ended: a claim holds its task (`pending` in `legion claims list`) until that
+# turn ends. Idle alone reads true before the task is delivered too.
+implementer_at_rest() { implementer_claim | jq -e '.state == "idle" and .pending == null' >/dev/null; }
 
 # ---- the run's own reading of its Claude Code step (scripts/e2e/step-models-check.sh) -----------
+# implementer_start_read prints the daemon's read of the implementer's calls at the start of a step
+# of its, as `read at <time>, generation <n>, for the step started at <time>`, and fails while the
+# daemon's log holds none: the line the workflow logs where a step starts with its agent's launch
+# live (keepStartTotals, packages/daemon/internal/workflow/step_models.go). step-models-check.sh
+# takes a step only on one such start read of it and one end read (whyNot, lib/step-models-check.ts),
+# so the reading below has a Claude Code step to take only once this line is logged. The
+# implementer's first step started before its claim launched and has none; its second
+# (claude-implementer-second-step) starts with its Claude Code live, and the wait for this line
+# there fails a run whose start read never comes by name, not at the reading.
+implementer_start_read() {
+  jq -R -s -e -r --arg msg "workflow: a step used a read of its agent's calls" --arg claim "$token" '
+    [split("\n")[] | fromjson? | objects | select(.msg == $msg and .side == "start" and .kind == "step" and .claim == $claim)]
+    | last | select(. != null) | "read at \(.readAt), generation \(.generation), for the step started at \(.startedAt)"' \
+    "$evidence/logs/daemon.log"
+}
 # write_step_models_agents DIR writes DIR/agents.json, the agents file step-models-check.sh reads
 # (its README section, and stepModelsAgent in
 # packages/daemon/internal/daemon/step_models_live_test.go): a JSON object keyed by claim token,
@@ -1036,9 +1093,8 @@ write_step_models_agents() {
 # the first output holds the comparator's PASS line for the harness claude and the second its FAIL
 # line for that harness, since the second's c-real verdict, `c-real: FAIL`, covers every harness
 # and an Oh My Pi step's fault alone would make it. The first reading's own c-real verdict
-# covers every harness of the agents file and is noted whatever it is, failing nothing: c-real's Oh
-# My Pi half passed in production on 2026-11-30, and this run exists for the Claude Code half. The
-# notes hold both outputs whole.
+# covers every harness of the agents file and is noted whatever it is, failing nothing: this run
+# exists for c-real's Claude Code half. The notes hold both outputs whole.
 read_step_models() {
   local dir=$1 reader=$work/step-models-reader plain=$evidence/step-models-check.txt
   local lower=$evidence/step-models-check-lower-one.txt file line plain_status=0 lower_status=0
@@ -1157,7 +1213,7 @@ realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 route_proof_human_gh
 require_proof_human
 note_github_route
-gh repo view "$repo" --json name >/dev/null || fail "the devbox's ordinary gh cannot read $repo"
+gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
 # The Claude Code the run runs, installed only once the refusals above, which download nothing,
 # have passed (resolve_claude_code).
 resolve_claude_code
@@ -1248,9 +1304,7 @@ note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .versio
 # The watcher leads a process group of its own, as start_process starts each service (lib/rig.sh):
 # the teardown stops it with stop_tree, which stops it with SIGSTOP first, and a stopped member of
 # this shell's own group has the kernel hang up every member of that group once the group is
-# orphaned. In an issue pod on 2026-12-02, a run started from a Legion role's bash tool was hung up
-# (exit 129) at the first step of its teardown, which left every service and the smoke branch
-# behind. Its stdin is /dev/null, which monitor mode would otherwise not give it.
+# orphaned. Its stdin is /dev/null, which monitor mode would otherwise not give it.
 set -m
 pane_watcher </dev/null &
 watcher_pid=$!
@@ -1407,6 +1461,67 @@ argv_has_pair "$argv" --resume "$session" || fail "the relaunched claude was not
 send_agent "$issue" implementer "Claude backend proof after a relaunch: reply with one line starting WAITING that quotes the proof marker your implementation instruction in this session carried. Change nothing and call no tool."
 until_true 600 "the resumed implementer to quote its first instruction's marker" resumed_reply_names "$size" "$marker"
 note "killed pane $pane (generation $generation): generation $(jq -r .generation <<<"$claim") runs claude --resume $session; the transcript kept its $turns earlier turns ($size bytes unchanged) and the resumed session quoted $marker"
+pass
+
+# The implementer's second step, the one step-models-c-real judges. The comparator takes a step
+# only on one read of its agent's calls at its start and one at its end, and the daemon reads at a
+# step's start only an agent whose launch is live then (keepStartTotals,
+# packages/daemon/internal/workflow/step_models.go): the implementer's first step started before
+# its claim launched, so it has no start read. A tester's verdict fail sends the issue back from
+# testing for another step of the same implementer, as the Go live proof gets its steps
+# (serveStandins, packages/daemon/internal/daemon/step_models_live_test.go), and here that step
+# starts with the implementer's Claude Code live in its relaunched pane. The Oh My Pi tester the
+# daemon started at the implementer's handoff is waited for here, where the run first instructs it.
+# Its fail names the one correction the spec permits, a line appended to the pull request's one
+# file (smoke_spec, lib/workflow.sh), and is no review round: the round stays 0.
+begin claude-implementer-second-step
+wait_for_worker "$issue" tester
+pr_number=$(timeout 60 gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq '.[0].number // empty') ||
+  fail "could not list the open pull requests on $repo branch legion/$issue"
+[ -n "$pr_number" ] || fail "$repo has no pull request open on legion/$issue for the tester to fail"
+smoke_file=$(timeout 60 gh api --paginate "repos/$repo/pulls/$pr_number/files" --jq '.[].filename') ||
+  fail "could not list the files $repo#$pr_number changes"
+if [ -z "$smoke_file" ] || [ "$(wc -l <<<"$smoke_file")" != 1 ]; then
+  fail "$repo#$pr_number changes the files '$(tr '\n' ' ' <<<"$smoke_file")', want the spec's one file"
+fi
+correction="claude-proof-correction-$ptoken-$RANDOM$RANDOM"
+task_offset=$(stat -c %s "$transcript")
+send_agent "$issue" tester "Claude backend proof test operation: inspect the implementer's one-file change to $smoke_file on pull request #$pr_number, then fail it with one correction. Record the required test handoff with verdict fail, naming as its one correction: append the line \`$correction\` to the end of $smoke_file, below the lines already there, and change nothing else. The spec permits one more line in that file, so this correction is in scope. Then call the legion tool's handoff_complete with verdict fail and no return_to. Change no file yourself, and do not start another role."
+wait_for_phase "$issue" implementing 1200
+assert_handoff_record "$issue" tester testing 0
+verdict=$(db_value "select verdict from phases where issue = '$issue' and role = 'tester'")
+[ "$verdict" = fail ] || fail "the tester's completion moved $issue back to implementing with the verdict '$verdict', want fail"
+until_true 120 "the daemon's read of the implementer's calls at its second step's start, its Claude Code live" implementer_start_read
+start_read=$(implementer_start_read)
+# The step's task reaches the implementer, which answers it with one line and no tool
+# (instructions.md); the correction is sent once that turn has ended.
+until_true 120 "the second step's task to reach the implementer's Claude Code session" phase_task_reached "$task_offset"
+until_true 300 "the implementer's answer to that task to end" implementer_at_rest
+# The completion ends the step, and the daemon reads the implementer's calls then (the end read).
+# Claude Code answers the tool's result with one more response, and step-models-check.sh refuses a
+# step one of whose reads has a response ending within 2 s on either side of it (NEAR and gapsOf,
+# lib/step-models-check.ts), past the one that holds the completion call. In an issue pod a closing
+# reply of one line ended 1.310 s after the end read. So the instruction asks for a closing reply of
+# some length, which ends well past that margin, as the Go live proof's stand-ins wait 3 s before
+# each answer (stepModelsAnswerDelay, packages/daemon/internal/daemon/step_models_live_test.go).
+send_agent "$issue" implementer "Claude backend proof correction operation: the tester failed your change and names one correction: append the line \`$correction\` to the end of $smoke_file in your $repo workspace, below the lines already there, and change nothing else. Commit it on legion/$issue, push the branch to origin, which updates the existing pull request #$pr_number, write the required implementation handoff with dispatch handoff-write, then call the legion tool's handoff_complete with a concise summary: a push alone does not complete the phase. Do not merge. Once handoff_complete answers, call no other tool, and end your turn with a plain-prose reply of about 200 words that says what the correction changed, how you checked it, and what the legion tool answered."
+# The correction runs the implementer's whole loop (the edit, the push, the handoff record, the
+# completion), as a Stage 3 correction round does: 1200 s.
+wait_for_phase "$issue" testing 1200
+assert_handoff_record "$issue" implementer implementing 0
+second_commit=$(implementer_handoff)
+[ -n "$second_commit" ] && [ "$second_commit" != "$commit" ] ||
+  fail "the implementer's second completion reported the commit '$second_commit', want a new one past its first, $commit"
+tip=$(timeout 60 gh api "repos/$repo/git/ref/heads/legion/$issue" --jq .object.sha) ||
+  fail "could not read the tip of $repo branch legion/$issue"
+[ "$tip" = "$second_commit" ] ||
+  fail "$repo branch legion/$issue is at $tip, want the commit the implementer's second completion reported, $second_commit"
+last_line=$(timeout 60 gh api "repos/$repo/contents/$smoke_file?ref=$tip" --jq .content | base64 -d | tail -n 1) ||
+  fail "could not read $smoke_file at $tip on $repo"
+[ "$last_line" = "$correction" ] ||
+  fail "$smoke_file at $tip, the tip of $repo branch legion/$issue, ends with the line '$last_line', want the tester's correction $correction"
+until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
+note "the tester's verdict $verdict sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
 pass
 
 begin every-launch-endpoint-checked

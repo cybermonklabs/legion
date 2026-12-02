@@ -126,8 +126,8 @@ proc_unreadable() {
 # so no caller reads either as no children.
 #
 # A children file can name a child's threads beside the child itself: gVisor's does (measured in a
-# Legion issue pod on 2026-12-02, where the children file of a pane's `legion worker-shim` named
-# its Oh My Pi's pid and then each of that Oh My Pi's threads), where Linux's names child
+# Legion issue pod, where the children file of a pane's `legion worker-shim` named its Oh My Pi's
+# pid and then each of that Oh My Pi's threads), where Linux's names child
 # processes alone. A caller that counts the children running one program (child_running, child_of)
 # would then count one process once per thread and refuse it, so only an id that is its own
 # thread group's leader (proc_thread_group_leader) is printed.

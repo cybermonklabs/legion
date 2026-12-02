@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// Prefix opens every placeholder, so a value that leaks into a log or a bug report is
-// recognizable for what it is: a string that stands for a secret rather than a secret. It is
+// Prefix opens every placeholder of a kind that sets no placeholder_prefix, so a value that leaks
+// into a log or a bug report is recognizable for what it is: a string that stands for a secret
+// rather than a secret. A kind of the profiles file that sets one opens its placeholders with that
+// prefix in place of this one (proxyrules.Kind.PlaceholderPrefix, logmask.AddPrefixes). It is
 // cipheraddr.PlaceholderPrefix, which packages/daemon, outside this module's internal packages,
 // reads too.
 const Prefix = cipheraddr.PlaceholderPrefix
