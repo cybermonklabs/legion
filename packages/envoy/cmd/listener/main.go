@@ -127,8 +127,9 @@ type listenerDeps struct {
 	// the request's arrival. Zero uses the listener's route budget (sendRequestBudget in production).
 	// It is a seam for a test whose own work runs inside that budget, as a session's consumer lock
 	// it holds while it writes, or a hook a pass calls: such a test gives the registration what is
-	// left of the test binary's deadline here, so the budget does not count the test's work, which
-	// a loaded machine slows as it slows the bus.
+	// left of the test binary's deadline here (budgetsUntilTheDeadline), so the budget does not count
+	// the test's work, which a loaded machine slows as it slows the bus; a test build of the
+	// listener's binary sets it from storeRequestWaitBuild.
 	registrationBudget time.Duration
 }
 
@@ -252,17 +253,21 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // (legionagents.WithOpenWait, legionagents.WithReadWait), and for each bus connection of the start
 // (natsStart.options), as the wait of the JetStream requests nats.go runs for its client
 // (bus.WithRequestWait) and as the start's hang guard of each bucket opened on it, its stream's
-// ensure and its keeper's steps (bus.WithStartHangGuard). The rigs that run the listener's binary
-// set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's
-// aloneListenerBinary, which new_durable_replay_test.go's rig builds too, and send_state_test.go's
-// secondListenerBinary). No shared test give-up reaches a child process, so those rigs set a value
-// past every guard that runs their rows: envoy-go-race's 30-minute -timeout for cmd/listener, the
-// job that runs its untagged tests (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's
-// 20-minute one (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's
-// unit legs, legs that leave cmd/listener to the race lane (.github/go-legs.yaml). It is empty in
-// every deployed build, where each of those stores keeps its default, legionagents.ReadTimeout for
-// the Legion agent registry's reads and 10 s for the rest, and each bus connection the bus's own
-// waits, 10 s for a JetStream request and 36 s for the start's hang guard.
+// ensure and its keeper's steps (bus.WithStartHangGuard). It is also a registration's budget
+// (listenerDeps.registrationBudget) and the bound of a registration's own consumer call
+// (sessionDelivery.registrationCallBudget), the two bounds budgetsUntilTheDeadline sets in a
+// test's own process. The rigs that run the listener's binary set it with -ldflags
+// "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's aloneListenerBinary, which
+// new_durable_replay_test.go's rig builds too, and send_state_test.go's secondListenerBinary). No
+// shared test give-up reaches a child process, so those rigs set a value past every guard that runs
+// their rows: envoy-go-race's 30-minute -timeout for cmd/listener, the job that runs its untagged
+// tests (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
+// (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
+// that leave cmd/listener to the race lane (.github/go-legs.yaml). It is empty in every deployed
+// build, where each of those stores keeps its default, legionagents.ReadTimeout for the Legion
+// agent registry's reads and 10 s for the rest, each bus connection the bus's own waits, 10 s for a
+// JetStream request and 36 s for the start's hang guard, and a registration the route's budget
+// (3.5 s) and its consumer call sessionConsumerCallTimeout (5 s).
 var storeRequestWaitBuild string
 
 // storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves
@@ -1878,6 +1883,9 @@ func runListener(credentialWait time.Duration) {
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
+	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
+	// which keeps sessionConsumerCallTimeout.
+	delivery.registrationCallBudget = storeRequestWait()
 	// The answer to whether a takeover pass may run here is the session delivery's, which
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
@@ -1980,6 +1988,9 @@ func runListener(credentialWait time.Duration) {
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
 		repositories:        repositories,
+		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
+		// keeps the route budget.
+		registrationBudget: storeRequestWait(),
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 

@@ -649,6 +649,7 @@ func requireRoleSendLinesNameNoSender(t *testing.T, logs string) {
 func TestSenderLimitRoutes(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 
 	t.Run("send after the burst: 429, Retry-After, body, sentence, line naming the sender, nothing stored", func(t *testing.T) {
 		rig.limit(4, 2)
@@ -810,6 +811,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 func TestSenderLimitCost(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	logs := rig.harness.logs.String
 	steer := map[string]any{"payload": `{"delivery":{"mode":"steer"}}`}
 
@@ -847,6 +849,7 @@ func TestSenderLimitCost(t *testing.T) {
 	t.Run("topic publish while the listener waits for NATS to reconnect, sending nothing (503) costs nothing", func(t *testing.T) {
 		acks := clocktest.New(senderLimitStart)
 		down, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithPromptReconnect(), bus.WithPublishAcknowledgementClock(acks))
+		budgetsUntilTheDeadline(t, down.deps)
 		down.limit(4, 1)
 		const sender = "ses_cost_reconnecting"
 		down.knownSender(t, sender)
@@ -1171,6 +1174,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// the message, so it ends after the send however long the send took.
 	t.Run("topic publish answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
 		lost, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t))
+		budgetsUntilTheDeadline(t, lost.deps)
 		lost.limit(4, 1)
 		const sender = "ses_cost_publish_unacknowledged"
 		lost.knownSender(t, sender)
@@ -1213,6 +1217,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// the relay.
 	t.Run("send to a live target answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
 		lost, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t))
+		budgetsUntilTheDeadline(t, lost.deps)
 		lost.limit(4, 1)
 		routes := clocktest.New(senderLimitStart)
 		lost.deps.clock = routes

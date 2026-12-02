@@ -82,6 +82,7 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_registered", []string{team, "notifications.github.sjawhar.legion.pr.1"})
 
@@ -126,6 +127,7 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_stopping", []string{team})
 	registered, ok := rig.known.Get("ses_stopping")
@@ -161,6 +163,7 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	topics := []string{"notifications.team.deploy-squad"}
 	const heartbeats = 100
 	// 100 heartbeats five seconds apart span 8m15s, inside the refresh age, as a session's own
@@ -199,6 +202,7 @@ func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	kept, dropped := "notifications.team.deploy-squad", "notifications.team.other-squad"
 	rig.subscribe(t, "ses_refollow", []string{kept, dropped})
 	registered, ok := rig.known.Get("ses_refollow")
@@ -243,6 +247,7 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_admin_removed", []string{team})
 	registered, ok := rig.known.Get("ses_admin_removed")
@@ -288,6 +293,7 @@ func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
+	budgetsUntilTheDeadline(t, rig.deps)
 	if rig.deps.known != nil {
 		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
 	}

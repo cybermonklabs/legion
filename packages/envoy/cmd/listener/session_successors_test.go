@@ -332,9 +332,12 @@ func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServingWith(t, edgeTestProjects(t), []bus.ConnectOption{startGuardAtGiveUp(t)})
 	// The routes run on a clock nothing moves, as the other rows' do, so neither the successors
-	// route's budget nor the principal reads inside it can end a read the row needs answered. It is
-	// set before the row's first request: no work of the rig's reads it before then.
+	// route's budget nor the principal reads inside it can end a read the row needs answered, and
+	// the two registrations' budgets and their consumer calls take the time left to the test
+	// binary's deadline (budgetsUntilTheDeadline). Both are set before the row's first request: no
+	// work of the rig's reads them before then.
 	rig.deps.clock = unmovedClock()
+	budgetsUntilTheDeadline(t, rig.deps)
 	const reader, priv, infra, replaced = "ses_edge_successors_reader", "ses_edge_successors_priv", "ses_edge_successors_infra", "ses_edge_successors_replaced"
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")

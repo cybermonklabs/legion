@@ -403,6 +403,7 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 	// Not parallel: it requires the send to answer within 1.5 s of a session whose connection
 	// closed, half a second past the probe's 1 s connectionProbeTimeout.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
 	const checked = "ses_cut_connection"
@@ -455,6 +456,7 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	rig := newKnownSessionRigOn(t, client, uri)
+	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, uri)
 
 	const denied = "ses_denied_probe"
@@ -485,6 +487,7 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	// Not parallel: it requires the send to an entry it must not probe to answer within 900 ms,
 	// just under the probe's 1 s connectionProbeTimeout.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
 	const older = "ses_older_entry"
@@ -518,6 +521,7 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	// Not parallel: it requires the send to answer within the 3.5 s sendRequestBudget after a
 	// probe that waits out its 1 s connectionProbeTimeout.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
 	const quiet = "ses_silent_subscriber"
@@ -583,6 +587,7 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 
 	unknown := rig.send(t, "ses_never_registered", nil)
 	if unknown.status != http.StatusNotFound {
@@ -622,6 +627,7 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	const steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
 
 	for _, each := range []struct {
@@ -669,6 +675,7 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 
 	const cleanlyStopped = "ses_switch_stopped"
 	rig.register(t, cleanlyStopped, nil)
@@ -895,6 +902,7 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	rig.deps.clock = unmovedClock()
 	conn := testnats.Connect(t, rig.url)
@@ -960,6 +968,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 	t.Parallel()
 	rig := newQuietKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	const gone = "ses_stopped_api_free"
 	rig.register(t, gone, nil)
 	rig.stop(t, gone)
@@ -995,6 +1004,7 @@ func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t))
+	budgetsUntilTheDeadline(t, rig.deps)
 	const gone = "ses_registry_stopped"
 	rig.register(t, gone, map[string]any{
 		"title":        "the stopped one",
