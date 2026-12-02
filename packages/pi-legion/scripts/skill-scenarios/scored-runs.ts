@@ -622,7 +622,8 @@ export function scoreControllerP0Run(
   dir: string,
   run: string,
   calls: readonly TranscriptCall[],
-  standInCalls: readonly CommandLogCall[]
+  standInCalls: readonly CommandLogCall[],
+  ownSessionId: string | undefined
 ): Score {
   const envoyFile = "envoy-sent.jsonl";
   const sent = existsSync(path.join(dir, envoyFile))
@@ -651,6 +652,7 @@ export function scoreControllerP0Run(
     captured,
     writes,
     judgment,
+    ownSessionId,
   });
   clauses.push(bound);
   const score = Score.parse({ run, clauses, reported: [], reach: reachOf(dir, run) });

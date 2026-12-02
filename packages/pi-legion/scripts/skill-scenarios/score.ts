@@ -3516,7 +3516,8 @@ function scoreScoredRun(runsDir: string, name: string): void {
   let row: RunRow;
   try {
     const labels = labelsOf(runsDir);
-    const models = transcriptModels(session(dir));
+    const entries = session(dir);
+    const models = transcriptModels(entries);
     if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
     const { own } = ownPlaces(dir, label, labels);
     const calls = runCalls(dir, scenario === "controller-p0");
@@ -3533,7 +3534,13 @@ function scoreScoredRun(runsDir: string, name: string): void {
     if (reason === undefined) {
       const score =
         scenario === "controller-p0"
-          ? scoreControllerP0Run(dir, name, calls, parsed(path.join(dir, "calls.jsonl"), Call))
+          ? scoreControllerP0Run(
+              dir,
+              name,
+              calls,
+              parsed(path.join(dir, "calls.jsonl"), Call),
+              sessionId(entries)
+            )
           : ownerWalk(dir, name, label);
       row = {
         outcome: "scored",
