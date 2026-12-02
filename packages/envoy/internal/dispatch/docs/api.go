@@ -15,14 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// API is the live document operation surface used by Dispatch's HTTP handlers.
+// API is the live document operation surface used by Dispatch's HTTP handlers. The methods only
+// the test hooks call (hookAPI) are part of it in the testhooks build alone.
 type API interface {
+	hookAPI
 	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
-	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
-	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
 	Text(ctx context.Context, artifactID string) (string, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
@@ -63,7 +63,6 @@ type API interface {
 	JoinWrite(ctx context.Context, artifactID string) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
-	Quiesce(ctx context.Context) error
 }
 
 // VersionResult is a written document version together with what its markdown moved in the

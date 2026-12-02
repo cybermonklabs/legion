@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 // Two envoy-dispatch processes serving one Postgres and one NATS, which is what production runs
 // and what INFRA-66 made correct. Every row here starts real binaries and drives the real surface

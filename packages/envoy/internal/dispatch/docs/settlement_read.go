@@ -49,9 +49,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		}
 		return settleDone, st.stoppedShort(fmt.Errorf("lock document cursor: %w", err))
 	}
-	if s.afterSettleLock != nil {
-		s.afterSettleLock(room)
-	}
+	s.settleSeams.afterLock(room)
 	// The first read of a refused update's second order (roomRefusedUpdate): the room's
 	// persistence worker met the append gate's refusal before this settlement took the
 	// document's advisory lock, so the room's tree holds an update no store write of this

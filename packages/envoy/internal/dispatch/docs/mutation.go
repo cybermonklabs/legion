@@ -221,7 +221,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		}
 	}
 	if len(op.write.versions) == 0 {
-		s.hooks.parkLiveWrite(s.logger, op.write.artifactID, PauseAfterFirstAppend)
+		s.hooks.parkAfterFirstAppend(s.logger, op.write.artifactID)
 	}
 	// The transaction holds the document's advisory lock from its read to its end, so no eviction
 	// of the room can finish before then, and a later reload holds the write. A room that failed

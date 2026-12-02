@@ -479,7 +479,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 	case hookRotateSockets:
 		s.shutAllLiveSockets(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
 	case hookQuiesceDocuments:
-		if err := s.deps.Docs.Quiesce(ctx); err != nil {
+		if err := quiesceRooms(ctx, s.deps.Docs); err != nil {
 			answer := &errorAnswer{header: http.Header{}}
 			// A peer's notification carries no request; the hook answers that failure as /api/v1.
 			s.writeHandlerError(answer, nil, err)

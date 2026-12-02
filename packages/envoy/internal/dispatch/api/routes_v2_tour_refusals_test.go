@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 // routes_v2_tour_refusals_test.go holds each refusal the route tour draws to the committed /api/v2

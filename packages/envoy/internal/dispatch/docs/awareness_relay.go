@@ -235,6 +235,21 @@ type awarenessHost interface {
 	countAwarenessChange(room string, client uint64, change awarenessChange)
 }
 
+// awarenessChange is one change a room's awareness made to one client, as the test hooks count
+// it (RoomCounters.RelayedAwareness, countAwarenessChange).
+type awarenessChange int
+
+const (
+	// relayedState: another process's notification added the client or took a later state of it.
+	relayedState awarenessChange = iota
+	// relayedRemoval: another process's notification took the client away.
+	relayedRemoval
+	// ownRemoval: the room took the client away by itself - a peer of this process leaving, a
+	// close's removal of this process's clients, an expiry (awarenessExpiry), or a local peer's
+	// frame that removes the client.
+	ownRemoval
+)
+
 // awarenessWindows are the moments of the relay's own paths a test runs its work in, each one a
 // moment another goroutine runs in production: the two within a change's own path, the one
 // between the read an answer stands on and the record of it, and the two a flush is split at.

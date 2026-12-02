@@ -2643,8 +2643,9 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's seven values, each one distinct, are each
-// found on the dependencies the service is built from.
+// (newDocumentService, through documentDeps): boot's six values, each one distinct, are each
+// found on the dependencies the service is built from. The test hooks' switch is the testhooks
+// build's (TestDocumentDepsTurnTheDocumentTestHooksOn).
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
@@ -2654,7 +2655,6 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		EditNoticeQuiet:   14 * time.Second,
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
-		TestHooksEnabled:  true,
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -2667,7 +2667,6 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
-		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)
@@ -2710,7 +2709,7 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 
 // documentCapReachesTheService hands name, one of the document service's caps, to the service
 // main builds (newDocumentService) through the settings read alone, and reads back the cap it
-// sets (capOf of docs.Service.RoomCapsForTest): unset, the service's own default of 1,000; set,
+// sets where the build can (requireDocumentCap): unset, the service's own default of 1,000; set,
 // its value; and a value that is not a positive integer refuses startup naming it.
 func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
 	t.Helper()
@@ -2722,9 +2721,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 				t.Errorf("shut the document service down: %v", err)
 			}
 		})
-		if got := capOf(documents.RoomCapsForTest()); got != want {
-			t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
-		}
+		requireDocumentCap(t, documents, capOf, name, value, want)
 	}
 	for _, invalid := range []string{"0", "-5", "+3", "1.5", "lots"} {
 		refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))

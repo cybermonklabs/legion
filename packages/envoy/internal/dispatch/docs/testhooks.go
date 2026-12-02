@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -9,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
@@ -51,18 +54,73 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 	})
 }
 
+// settleSeams are the hooks a test sets at three points of every settlement (settleRoomWithin),
+// each through its setter below. Each is nil until a test sets it, and a settlement reads each
+// unlocked. The production build's twin is empty and runs nothing.
+type settleSeams struct {
+	// afterSettleLock runs after settleRoom has taken the document's advisory lock and before
+	// it touches the room. Tests use it to fail the room in that window.
+	afterSettleLock func(room string)
+	// beforeSettleStart runs as a settlement starts (settleRoomWithin), before it compares the
+	// room's generation under the state lock: after its timer fired, while the timer is still
+	// registered, or after settleLastPeer took the timer and counted the settlement running.
+	// Tests use it to open a write in that window.
+	beforeSettleStart func(room string)
+	// afterSettleVersionWrite runs once a settlement that is writing a version has queued it
+	// (writeVersionTx) and the delete of the pending authors it lists, and before it queues that
+	// version's own event; the write phase has not run. Tests return an error from it to force
+	// the settlement to abandon after its version write, before its commit.
+	afterSettleVersionWrite func(room string) error
+}
+
+// afterLock runs afterSettleLock, where a test set it.
+func (seams *settleSeams) afterLock(room string) {
+	if seams.afterSettleLock != nil {
+		seams.afterSettleLock(room)
+	}
+}
+
+// beforeStart runs beforeSettleStart, where a test set it.
+func (seams *settleSeams) beforeStart(room string) {
+	if seams.beforeSettleStart != nil {
+		seams.beforeSettleStart(room)
+	}
+}
+
+// afterVersionWrite runs afterSettleVersionWrite, where a test set it, and answers its error.
+func (seams *settleSeams) afterVersionWrite(room string) error {
+	if seams.afterSettleVersionWrite != nil {
+		return seams.afterSettleVersionWrite(room)
+	}
+	return nil
+}
+
 // AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner
 // lock - its issue's, for an issue's document - and before it reads the room. Tests in package
 // api hold a settlement there to race an issue's close against it. It is set before the service
 // settles anything, since a settlement reads it unlocked.
 func (s *Service) AfterSettleLockForTest(hook func(room string)) {
-	s.afterSettleLock = hook
+	s.settleSeams.afterSettleLock = hook
 }
 
 // SettlementApplicationName is the application_name a settlement's transaction shows in
 // pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
 // name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
+
+// nameSettlement names tx, a settlement's transaction, SettlementApplicationName in
+// pg_stat_activity for as long as it runs, where the test hooks are on (set_config's is_local: the
+// pooled connection's own name, none, comes back when it ends), so a test reading the database's
+// sessions can tell a settlement from the other document writes that wait on the same owner lock
+// with the same statement: the block-index pass, an edit, a rebuild. Without the hooks it sends
+// nothing.
+func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+	if h == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	return err
+}
 
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
 // queued that version, past its last check of the room's generation and before its write phase
@@ -71,7 +129,7 @@ const SettlementApplicationName = "dispatch-settlement"
 // piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
 // abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
-	s.afterSettleVersionWrite = hook
+	s.settleSeams.afterSettleVersionWrite = hook
 }
 
 // BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
@@ -80,7 +138,7 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 // otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
 // reads it unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
-	s.beforeSettleStart = hook
+	s.settleSeams.beforeSettleStart = hook
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption

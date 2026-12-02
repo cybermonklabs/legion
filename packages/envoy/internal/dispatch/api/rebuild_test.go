@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -231,45 +230,6 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+supplied.ID+"/text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":""`) {
 		t.Fatalf("read supplied empty rebuild: status=%d body=%s", text.Code, text.Body.String())
-	}
-}
-
-// The close's settlement loads the document's room, and the close's commit closes it on every
-// process (migration 20261101181500's trigger, which room sync hears), so the rebuild that follows
-// meets no live room and is refused for the closed issue alone.
-func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
-	t.Parallel()
-	var broken *invalidLoadOnceStore
-	handler, database, deps := newTestServer(t, testServerOptions{
-		settle: time.Hour,
-		persistence: func(database *store.Store) docs.VersionedStore {
-			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
-			return broken
-		},
-	})
-	documentService := deps.Docs.(*docs.Service)
-	runDocumentRoomSync(t, database, documentService)
-	issue := createArtifactIssue(t, handler)
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-		"name": "closed.md", "content": "before\n",
-	}, "alice")
-	artifact := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, created).Artifact
-	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
-		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
-	}
-	waitUntil(t, "the closed issue's document room to leave residency after the close", func() bool {
-		return !slices.Contains(documentService.ResidentRooms(), artifact.ID)
-	})
-	broken.failNextLoad(artifact.ID)
-	rebuilt := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/rebuild", map[string]any{"markdown": "changed\n"}, "alice")
-	if rebuilt.Code != http.StatusConflict || !strings.Contains(rebuilt.Body.String(), `"code":"ISSUE_CLOSED"`) {
-		t.Fatalf("closed issue rebuild: status=%d body=%s, want 409 ISSUE_CLOSED", rebuilt.Code, rebuilt.Body.String())
-	}
-	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
-	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"before\n"`) {
-		t.Fatalf("closed document after refused rebuild: status=%d body=%s, want unchanged before text", text.Code, text.Body.String())
 	}
 }
 

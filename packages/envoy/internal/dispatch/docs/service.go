@@ -112,9 +112,10 @@ type Deps struct {
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
 	// than two thousand.
 	DeferBlockIndexBlocks int
-	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
-	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
-	TestHooks bool
+	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go), in the build
+	// with the testhooks tag (dispatchd-test), whose cmd/dispatch turns it on. Without it every
+	// hook answers ErrTestHooksOff. The production build's TestHooks is empty.
+	TestHooks TestHooks
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes (recordEditNotice, RunEditNotices); zero means 30 s.
 	EditNoticeQuiet time.Duration
@@ -289,15 +290,17 @@ type Service struct {
 	shutdownRooms       sync.Map
 	nextConnection      atomic.Uint64
 	stopping            atomic.Bool
-	// quiescing holds off every settlement while Quiesce empties the rooms, so a timer that
-	// fires mid-quiesce cannot re-arm the room Quiesce just closed.
-	quiescing atomic.Bool
+	// quiesce holds off every settlement while Quiesce empties the rooms, so a timer that fires
+	// mid-quiesce cannot re-arm the room Quiesce just closed. The production build has no
+	// Quiesce, and its quiesceState is never active.
+	quiesce quiesceState
 	// afterSettleWarm runs after settleRoom has warmed the live document and before it
 	// reads it. Nil outside tests; tests use it to evict the room in that window.
 	afterSettleWarm func(room string)
-	// afterSettleLock runs after settleRoom has taken the document's advisory lock and before
-	// it touches the room. Nil outside tests; tests use it to fail the room in that window.
-	afterSettleLock func(room string)
+	// settleSeams are the hooks a test sets at three points of every settlement (testhooks.go):
+	// as it starts, once it holds the document's lock, and once it has queued its version. The
+	// production build's are empty and run nothing.
+	settleSeams settleSeams
 	// afterSettleTransaction runs once a settlement's transaction has ended, committed or rolled
 	// back, and before settleRoomWithin returns, while the settlement still counts as under way
 	// (roomState.settling). Nil outside tests; tests use it to hold a settlement past its commit,
@@ -325,11 +328,6 @@ type Service struct {
 	// when the flush packs it offers the state to the notification size check once
 	// (awarenessRelay.awarenessNotifications).
 	beforeAwarenessResolve func(room string, batch map[uint64]awarenessEntry)
-	// beforeSettleStart runs as a settlement starts (settleRoomWithin), before it compares the
-	// room's generation under the state lock: after its timer fired, while the timer is still
-	// registered, or after settleLastPeer took the timer and counted the settlement running. Nil
-	// outside tests; tests use it to open a write in that window.
-	beforeSettleStart func(room string)
 	// afterReadWarm runs after a version capture or VerifyMark has warmed a room - VerifyMark's once
 	// the Apply that warmed it has returned, since no close retires a room an Apply is inside - and
 	// before the version takes its document lock and reads it. Nil outside tests; tests use it to
@@ -405,11 +403,6 @@ type Service struct {
 	// its version is rendered from, and before it renders it. Nil outside tests; tests use it to
 	// edit the room while the version renders.
 	afterSettleVersionRead func(room string)
-	// afterSettleVersionWrite runs once a settlement that is writing a version has queued it
-	// (writeVersionTx) and the delete of the pending authors it lists, and before it queues that
-	// version's own event; the write phase has not run. Nil outside tests; tests return an error from
-	// it to force the settlement to abandon after its version write, before its commit.
-	afterSettleVersionWrite func(room string) error
 	// afterBlockIndexWrite runs inside the block-index tick's transaction once that tick has
 	// written one document's node, its tuples and its projection rows, and before its commit.
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
@@ -662,7 +655,7 @@ type Service struct {
 	// warmingAppends is set while warmRoomAppends opens a connection of the room-appends pool, so
 	// rooms that load together open one, not one each.
 	warmingAppends atomic.Bool
-	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
+	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks turns them on.
 	hooks *testHooks
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
 	// Shutdown stops and Quiesce pauses (compactionQueue). Every committed append and every load
@@ -1157,9 +1150,7 @@ func New(deps Deps) *Service {
 	default:
 		service.hostname = hostname
 	}
-	if deps.TestHooks {
-		service.hooks = newTestHooks()
-	}
+	service.hooks = newTestHooks(deps.TestHooks)
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// The store tells the queue of every append it commits and every load it reads; a store that
 	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
@@ -1622,72 +1613,8 @@ func settlementsUnconfirmed(cause error, owed map[string]bool, rooms []string) e
 		strings.Join(named, ", "), cause)
 }
 
-// Quiesce closes every live document room, flushing each through the store, and waits for the
-// settlements already in flight to finish. Unlike Shutdown it leaves the service able to load
-// rooms again, so the next document read starts from what the database now holds.
-//
-// Nothing in production calls it. It exists so the browser-test harness can truncate its
-// database between scenarios with every document the previous scenario had open already
-// written: a settlement still running would write to tables the truncate has just emptied, or
-// wait on the truncate's locks and fail once it commits. The compaction queue is held for the
-// same reason: it takes no note while Quiesce runs, Quiesce waits for a compaction already
-// running and drops the documents the queue held, and the queue takes notes again once Quiesce
-// returns.
-func (s *Service) Quiesce(ctx context.Context) error {
-	defer s.compactions.pause(ctx)()
-	s.quiescing.Store(true)
-	defer s.quiescing.Store(false)
-	s.stopAllSettleTimers()
-	var firstErr error
-	s.rooms.Range(func(key, value any) bool {
-		room := key.(string)
-		state := value.(*roomState)
-		state.mu.Lock()
-		// A settlement whose timer already fired reads the generation it was armed with, so
-		// bumping it here ends that settlement before it opens a transaction.
-		state.roomGeneration = s.nextRoomGeneration()
-		s.stopSettleTimer(state.settle)
-		// The closed room's settlement failures are not the next room's (see
-		// reserveRoomCloseLocked).
-		state.settleFailures = 0
-		// Quiesce cancels this document's settlement, and its caller empties the database behind
-		// it, so the edit source that settlement would have named goes with it: left here it
-		// would hold the record for a document nothing will settle (unusedLocked).
-		state.lastActor = nil
-		state.unsettled = false
-		state.mu.Unlock()
-		if err := s.evictRoom(ctx, room, state); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		return true
-	})
-	s.waitSettles(ctx)
-	s.waitEvictions(ctx)
-	// While the rooms closed, a browser's reconnect (onLoadDocument), its edit
-	// (creditContentChange) or a committed write (Ledger.creditRooms) can record an edit source on
-	// a record again, and quiescing refuses the settlement that would read it (scheduleSettle), so
-	// that source would hold the record of a document the harness truncates next (unusedLocked).
-	// Once every close and settlement has ended, a record whose room is gone and whose settlement
-	// is neither armed nor running drops it, and goes when nothing else holds it.
-	s.rooms.Range(func(key, value any) bool {
-		room := key.(string)
-		state := value.(*roomState)
-		state.mu.Lock()
-		if !state.released && s.srv.GetDoc(room) == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) {
-			state.lastActor = nil
-			state.unsettled = false
-		}
-		s.unlockState(room, state)
-		return true
-	})
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return firstErr
-}
-
 func (s *Service) scheduleSettle(room string) {
-	if s.stopping.Load() || s.quiescing.Load() || s.shuttingDown(room) {
+	if s.stopping.Load() || s.quiesce.active() || s.shuttingDown(room) {
 		return
 	}
 	state := s.lockState(room)
@@ -1703,7 +1630,7 @@ func (s *Service) scheduleSettleLocked(room string, state *roomState) {
 // on state, if any. A closed issue's room is armed as an open one's is: its document settles
 // whether or not its issue is closed (settleRoomWithin). Its caller holds state.mu.
 func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay time.Duration) {
-	if s.stopping.Load() || s.quiescing.Load() || s.shuttingDown(room) || state.failed != nil {
+	if s.stopping.Load() || s.quiesce.active() || s.shuttingDown(room) || state.failed != nil {
 		return
 	}
 	if state.liveWriter != nil {

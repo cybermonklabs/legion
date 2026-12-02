@@ -233,8 +233,8 @@ func (s *Service) warnCompaction(ctx context.Context, message, room string, err 
 // compactionQueue is a Service's queue of the rooms it compacts, and its one worker (run), started
 // with the Service (New). It holds a room once whatever notes it, ordered by when it is next
 // checked, so it is bounded by the distinct rooms noted; the worker checks and compacts one room at
-// a time, on the compaction pool. Shutdown stops it (shutDown, awaitStopped) and Quiesce pauses it
-// (pause); a room either drops is left to a later note.
+// a time, on the compaction pool. Shutdown stops it (shutDown, awaitStopped) and, in the testhooks
+// build, Quiesce pauses it (hold, pauseState); a room either drops is left to a later note.
 type compactionQueue struct {
 	step   func(ctx context.Context, room string, retrying bool) compactionNext
 	cancel context.CancelFunc
@@ -253,13 +253,13 @@ type compactionQueue struct {
 	// rooms is every room the queue holds, the one in flight included; due orders those waiting.
 	rooms map[string]*compactionEntry
 	due   compactionHeap
-	// current is the room in flight, and idle is closed once its step has ended.
+	// current is the room in flight.
 	current *compactionEntry
-	idle    chan struct{}
-	// shut is set once Shutdown has begun: no note is taken and no step starts after it. paused is
-	// set while Quiesce runs, and holds off both until Quiesce returns.
-	shut   bool
-	paused bool
+	// shut is set once Shutdown has begun: no note is taken and no step starts after it.
+	shut bool
+	// pause holds off both while Quiesce runs, until it returns, and tells Quiesce when the step
+	// in flight has ended. The production build's pauseState never holds.
+	pause pauseState
 }
 
 // compactionEntry is one room the queue holds: when it is next checked, and the backoff its next
@@ -300,7 +300,7 @@ func startCompactionQueue(c clock.Clock, step func(ctx context.Context, room str
 // compactMinRows rule would fold first.
 func (q *compactionQueue) note(room string) {
 	q.mu.Lock()
-	if q.shut || q.paused {
+	if q.shut || q.pause.held() {
 		q.mu.Unlock()
 		return
 	}
@@ -386,7 +386,7 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 	if q.shut {
 		return nil, 0, false
 	}
-	if q.paused || len(q.due) == 0 {
+	if q.pause.held() || len(q.due) == 0 {
 		return nil, 0, true
 	}
 	entry := q.due[0]
@@ -394,7 +394,8 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 		return nil, wait, true
 	}
 	heap.Pop(&q.due)
-	q.current, q.idle = entry, make(chan struct{})
+	q.current = entry
+	q.pause.stepStarted()
 	return entry, 0, true
 }
 
@@ -405,11 +406,11 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 func (q *compactionQueue) settle(entry *compactionEntry, next compactionNext) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	close(q.idle)
-	q.current, q.idle = nil, nil
+	q.pause.stepEnded()
+	q.current = nil
 	renoted := entry.renoted
 	entry.renoted = false
-	if q.shut || q.paused || (next.kind == compactionDone && !renoted) {
+	if q.shut || q.pause.held() || (next.kind == compactionDone && !renoted) {
 		if q.rooms[entry.room] == entry {
 			delete(q.rooms, entry.room)
 		}
@@ -472,30 +473,6 @@ func (q *compactionQueue) awaitStopped(ctx context.Context) {
 	case <-ctx.Done():
 		q.cancel()
 		<-q.done
-	}
-}
-
-// pause holds the queue for Quiesce: it takes no note and starts no step, waits within ctx for the
-// step in flight to end, and drops what the queue holds. The returned resume takes notes again.
-func (q *compactionQueue) pause(ctx context.Context) (resume func()) {
-	q.mu.Lock()
-	q.paused = true
-	idle := q.idle
-	q.mu.Unlock()
-	if idle != nil {
-		select {
-		case <-idle:
-		case <-ctx.Done():
-		}
-	}
-	q.mu.Lock()
-	q.dropQueuedLocked()
-	q.mu.Unlock()
-	return func() {
-		q.mu.Lock()
-		q.paused = false
-		q.mu.Unlock()
-		q.signal()
 	}
 }
 
