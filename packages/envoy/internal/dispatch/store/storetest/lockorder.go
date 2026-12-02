@@ -329,12 +329,35 @@ func (s TracedStatement) String() string {
 // BackendWaitsFor reports whether waiter has an ungranted lock blocked by holder.
 // Use a separate pool: a connection paused by StatementPause cannot query pg_locks.
 func BackendWaitsFor(ctx context.Context, pool *store.Pool, waiter, holder uint32) (bool, error) {
-	var waiting bool
-	err := pool.QueryRow(ctx, `select exists (
-		select from pg_locks where pid = $1 and not granted and $2 = any(pg_blocking_pids(pid))
-	)`, waiter, holder).Scan(&waiting)
+	blockers, err := BackendLockBlockers(ctx, pool, []uint32{waiter})
+	return slices.Contains(blockers[waiter], holder), err
+}
+
+// BackendLockBlockers reads the current blockers of the given backends in one
+// query. Use a separate pool from the backends whose locks the test inspects.
+func BackendLockBlockers(ctx context.Context, pool *store.Pool, pids []uint32) (map[uint32][]uint32, error) {
+	rows, err := pool.Query(ctx, `
+		select pid, pg_blocking_pids(pid)
+		from (
+			select distinct pid from pg_locks join pg_stat_activity using (pid)
+			where not granted and datname = current_database() and pid = any($1)
+		) as waiting
+	`, pids)
 	if err != nil {
-		return false, fmt.Errorf("inspect backend %d's locks: %w", waiter, err)
+		return nil, fmt.Errorf("inspect backend locks for %v: %w", pids, err)
 	}
-	return waiting, nil
+	defer rows.Close()
+	blockers := make(map[uint32][]uint32)
+	for rows.Next() {
+		var pid uint32
+		var heldBy []uint32
+		if err := rows.Scan(&pid, &heldBy); err != nil {
+			return nil, fmt.Errorf("scan backend lock blockers: %w", err)
+		}
+		blockers[pid] = heldBy
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read backend locks for %v: %w", pids, err)
+	}
+	return blockers, nil
 }
