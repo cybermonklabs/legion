@@ -4615,15 +4615,17 @@ Each of its refusals is a `core.InputError` naming the input it refuses: `author
 `core` also hands out the grants Envoy's own clients need, so no consumer spells Envoy's subjects.
 Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes as its `Publish`
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
-(`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus` and
-`packages/envoy/internal/contracts`), and `core` wraps each. The NATS auth service answers each
-connection it admits with a grant of the same table ([The auth service](docs/nats-hub.md#the-auth-service)),
+(`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
+`packages/envoy/internal/contracts` and `packages/envoy/legiontasks`), and `core` wraps each. The
+NATS auth service answers each connection it admits with a grant of the same table
+([The auth service](docs/nats-hub.md#the-auth-service)),
 so a hub's static user and an admitted connection of the same kind hold the same lists, deny
 lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
+but the session consumers' and the task bucket's is the base `HostPermissions` and
+`DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -4793,7 +4795,8 @@ listener takes it, and in the machine's own group, `notifications.role.> envoy-l
 a listener of an earlier release subscribes in and a listener refused the shared group falls back
 to.
 
-After those entries, and in `ListenerPermissions` and `ListenerHostPermissions` alone, come the
+After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
+`WebhookListenerHostPermissions` alone, come the
 calls of the session consumers, one durable pull consumer per session named `s-<session id>`
 (`bus.SessionConsumers`), on any consumer of the stream: `$JS.API.CONSUMER.CREATE` (with and
 without a filter subject in its subject), `INFO`, `DELETE` and `MSG.NEXT` on
@@ -4809,6 +4812,22 @@ own durable alone; the server refuses its consumer calls, so it refuses every re
 asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
+
+After the session consumers' calls, and in `ListenerPermissions`, `ListenerHostPermissions` and
+`WebhookListenerHostPermissions` alone, come the reads of the Legion daemons' task bucket
+`legion_tasks`, which holds each Legion
+claim's current task number as the delivered copy of the daemon's record, with the daemon as its
+one writer: the info of its stream `$JS.API.STREAM.INFO.KV_legion_tasks` (the open, and the
+bucket's epoch, the stream's creation time), its direct and stored-message gets
+`$JS.API.DIRECT.GET.KV_legion_tasks.>` and `$JS.API.STREAM.MSG.GET.KV_legion_tasks`, its watch's
+consumer create and delete `$JS.API.CONSUMER.CREATE.KV_legion_tasks.>` and
+`$JS.API.CONSUMER.DELETE.KV_legion_tasks.>`, and their flow-control replies
+`$JS.FC.KV_legion_tasks.>`. With them the listener that gives a session consumer delivery watches
+the bucket and relays each claim's value to the session holding the claim's role. They hold no
+create or update of the bucket's stream and no publish to its keys, so the server refuses the
+listener every write of a value. The bucket is not one of the listener's buckets above, so
+`HostPermissions`, `DispatchPermissions` and `SessionPermissions` hold nothing of it: a session
+reads its value from the relay frame its listener publishes, never from the bucket.
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
 to `_INBOX.>`, for the replies to a session consumer's
@@ -4837,8 +4856,9 @@ A host's user, holding `HostPermissions`, subscribes to `_INBOX.>` for its liste
 
 `HostPermissions(machineID)` is the grant of a host's one NATS user, which its listener and every
 session on the host share: in each direction the listener's base entries, the session consumers'
-left out, then each of the session's the base lacks, and `notifications.>` itself, which keeps a
-shared host user's sessions at today's reach until the auth service's per-session credentials;
+and the task bucket's left out, then each of the session's the base lacks, and `notifications.>`
+itself, which keeps a shared host user's sessions at today's reach until the auth service's
+per-session credentials;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
 registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane
 and GitHub's lane, so no session on the host publishes directly on either. A session on the host
@@ -4860,8 +4880,9 @@ lane queue groups, and the session user's refusal of a consumer create, in
 command that runs it.
 
 `ListenerHostPermissions(machineID)` is the grant of a listener's own NATS user, one no session
-shares: `ListenerPermissions(machineID)`, the session consumers' calls included, then a plain
-`notifications.>` subscribe that no Envoy program uses any more. A `gcp:NatsHub` user with
+shares: `ListenerPermissions(machineID)`, the session consumers' calls and the task bucket's reads
+included, then a plain `notifications.>` subscribe that no Envoy program uses any more. A
+`gcp:NatsHub` user with
 `listenerMachineId` holds it, for a listener whose process is the only thing holding that seed: a
 session connecting as it could create, pull and delete any session's consumer. A host whose
 sessions share the listener's user takes `machineId` and `HostPermissions` instead, whose
@@ -4933,6 +4954,9 @@ bucket, so it can change no stream's subjects, limits or republish:
   and was accepted for day one until the hub that renders this set ran nats-server 2.15.3, which
   refuses every publish whose reply is under `$JS.`. That is met: the deployment renders this set
   on the clustered hub alone, which runs 2.15.3, so no deployed edge has the reach.
+
+It holds none of the task bucket's reads that `ListenerPermissions` adds, and an edge listener runs no task relay: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
+So a session at the edge that holds a claim's role is relayed no task value.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
 none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
@@ -5101,10 +5125,16 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 starts. A daemon user that should delete that consumer takes `permissions` in place of
 `daemon: true`: this set's entries and that delete, for its project.
 
+The daemon is the one writer of the task bucket `legion_tasks` (`packages/envoy/legiontasks`),
+whose key for each Legion claim, the claim's token, holds the number of the claim's current task,
+the delivered copy of the daemon's record that the listeners relay to each claim's session. This
+set holds no subject of the bucket: a hub grants the bucket's reads to its listener alone, and the
+daemon code that writes the bucket brings the daemon's grant.
+
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
-`ListenerPermissions(machineID)`, the session consumers' left out, the info, filtered create,
-delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
+`ListenerPermissions(machineID)`, the session consumers' and the task bucket's left out, the info,
+filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; and subscription to every session's

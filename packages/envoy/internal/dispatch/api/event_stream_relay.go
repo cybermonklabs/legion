@@ -176,19 +176,19 @@ type eventStreamRelay struct {
 	server   *server
 	lifetime context.Context
 
-	// dial, listenIdle, pingTimeout and backoff are the listener's (pglisten.Listener). Nil dial
-	// is the shared pool's Listener, taken when a generation starts rather than when the relay is
-	// built: Register mounts a relay on every server, a storeless one included (the route table's).
-	dial                    func(ctx context.Context) (*pgx.Conn, error)
-	listenIdle, pingTimeout time.Duration
-	backoff                 func(attempt int) time.Duration
+	// dial is the listener's (pglisten.Listener). Nil dial is the shared pool's Listener, taken
+	// when a generation starts rather than when the relay is built: Register mounts a relay on
+	// every server, a storeless one included (the route table's).
+	dial func(ctx context.Context) (*pgx.Conn, error)
 	// coalesce is the window a notification waits before its read; zero is eventRelayCoalesce.
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
 	// zero is eventRelayGapMin.
 	coalesce, gapFallback time.Duration
-	// clock is what the coalescing window, the retry's wait and the gap's fallback run on; nil is
-	// the real clock. A test sets a fake it moves, so a verdict on the relay's cadence reads the
-	// timers it armed rather than how long it took.
+	// clock is what the coalescing window, the retry's wait, the gap's fallback re-read and every
+	// wait of the relay's listener (pglisten.Listener.Clock: its LISTEN, its idle period, its ping,
+	// its close and its redial backoff) run on; nil is the real clock. A test sets a fake it moves,
+	// so a row reads what the relay has armed rather than waiting a span of the relay's out on the
+	// wall clock.
 	clock clock.Clock
 	// aroundPage runs before each page a read takes of the event log (page), and the function it
 	// answers runs once that page's read has returned; nil in production. The read itself is
@@ -201,8 +201,8 @@ type eventStreamRelay struct {
 	// against them by what the relay is doing rather than by a sleep.
 	aroundRead func() (ended func())
 	// afterRead is called by run once a read has returned and its re-read is scheduled, with the
-	// horizon it read through and the gap it left open. Nil outside tests, which wait on it for a
-	// read the relay's own goroutine makes and then read what the relay has armed on its clock.
+	// horizon it read through and the gap it left open. Nil in production; tests wait on it for
+	// a read the relay's own goroutine makes and then read the relay's published cursor or timers.
 	afterRead func(safe int64, gap events.Gap)
 
 	// running counts every generation's goroutines. Add runs under mu and only while closed is
@@ -387,13 +387,13 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	if dial == nil {
 		dial = r.server.deps.Store.Pool.Listener
 	}
+	// The listener's waits run on the relay's clock, as run's timers do (one clock, so a test on a
+	// fake moves the relay through a redial as it moves it through a coalescing window).
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
 		Dial:        dial,
 		Channels:    []string{EventsChannel},
-		ListenIdle:  r.listenIdle,
-		PingTimeout: r.pingTimeout,
-		Backoff:     r.backoff,
+		Clock:       r.clock,
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}

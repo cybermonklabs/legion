@@ -11,28 +11,59 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 type treeOptions struct {
 	lean, axioms bool
 	test         *manifest.GoTest
-	quintTests   []string
+	extra        []string
+	patched      map[string]bool
+	fault, warm  string
 }
 
 func (s *session) inputs(model manifest.Model, use string) []string {
 	var paths []string
 	for _, input := range model.Inputs {
-		if input.Use == use && (input.Depth == "ci" || s.options.Depth == "deep") {
+		if input.Use == use && manifest.InputAt(input.Depth, s.options.Depth) {
 			paths = append(paths, input.Path)
 		}
 	}
 	return paths
 }
 
+// Quint callers can still enumerate their verdict rows without a tree when the limit ends.
+func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
+	tree, err := s.tree(ctx, model, opts)
+	if err != nil && limitDetail(ctx, "") != "" {
+		return "", nil
+	}
+	return tree, err
+}
+
 func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
-	paths := append([]string{model.Dir}, opts.quintTests...)
-	if opts.lean || opts.test != nil {
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
+	paths := append([]string{model.Dir}, opts.extra...)
+	if model.Kind == "quint" {
+		// Each Quint file the model imports from outside its directory, which validation requires
+		// an inputs entry to name, goes into every stage's tree.
+		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
+		if err != nil {
+			return "", err
+		}
+		for _, imp := range imports {
+			paths = append(paths, imp.Path)
+		}
+	}
+	copyCode := opts.lean || opts.test != nil
+	for path := range opts.patched {
+		paths = append(paths, path)
+		copyCode = copyCode || slices.ContainsFunc(model.Code, func(code string) bool { return manifest.Within(code, path) })
+	}
+	if copyCode {
 		paths = append(paths, model.Code...)
 	}
 	if opts.axioms {
@@ -43,10 +74,16 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
 		if err != nil {
 			return "", err
 		}
 		for dir, embeds := range packages {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			entries, err := os.ReadDir(filepath.Join(s.Root, dir))
 			if err != nil {
 				return "", err
@@ -65,18 +102,56 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			paths = append(paths, manifest.ToolRows)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	tree, err := os.MkdirTemp(s.work, "tree-")
 	if err != nil {
 		return "", err
 	}
-	if err := copyPaths(s.Root, tree, paths); err != nil {
+	if err := s.populateTree(ctx, model, opts, tree, paths); err != nil {
 		os.RemoveAll(tree)
 		return "", err
 	}
 	return tree, nil
 }
 
-func copyPaths(source, target string, paths []string) error {
+func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
+	if err := copyPaths(ctx, s.Root, tree, paths); err != nil {
+		return err
+	}
+	if opts.warm != "" {
+		lake := filepath.Join(m.Dir, ".lake")
+		source := filepath.Join(opts.warm, lake)
+		if info, err := os.Stat(source); err == nil && info.IsDir() {
+			root, err := os.OpenRoot(opts.warm)
+			if err != nil {
+				return err
+			}
+			defer root.Close()
+			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, true); err != nil {
+				return err
+			}
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if opts.fault != "" {
+		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
+		if out.Problem != "" {
+			return errors.New(out.Problem)
+		}
+		if out.Incomplete() || out.Code != 0 {
+			return fmt.Errorf("patch did not apply in the copy: %s", manifest.OneLine(out.Text))
+		}
+	}
+	return ctx.Err()
+}
+
+func copyPaths(ctx context.Context, source, target string, paths []string) error {
 	paths = slices.Clone(paths)
 	for i, p := range paths {
 		paths[i] = filepath.Clean(p)
@@ -91,6 +166,9 @@ func copyPaths(source, target string, paths []string) error {
 	defer root.Close()
 	var directories []string
 	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if slices.ContainsFunc(directories, func(dir string) bool { return manifest.Within(dir, p) }) {
 			continue
 		}
@@ -101,7 +179,7 @@ func copyPaths(source, target string, paths []string) error {
 		if err != nil {
 			return err
 		}
-		if err := copyPath(root, p, filepath.Join(target, p), info, nil); err != nil {
+		if err := copyPath(ctx, root, p, filepath.Join(target, p), info, nil, false); err != nil {
 			return err
 		}
 		if info.IsDir() {
@@ -111,7 +189,10 @@ func copyPaths(source, target string, paths []string) error {
 	return nil
 }
 
-func copyPath(root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo) error {
+func copyPath(ctx context.Context, root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, verbatim bool) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
 	if info.IsDir() {
 		for _, parent := range parents {
 			if os.SameFile(parent, info) {
@@ -127,16 +208,29 @@ func copyPath(root *os.Root, source, target string, info fs.FileInfo, parents []
 		}
 		parents = append(parents, info)
 		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			name := entry.Name()
-			if name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake" {
+			if !verbatim && manifest.SkippedInCopy(name) {
 				continue
 			}
 			p := filepath.Join(source, name)
+			if verbatim && entry.Type()&fs.ModeSymlink != 0 {
+				link, err := root.Readlink(p)
+				if err != nil {
+					return err
+				}
+				if err := os.Symlink(link, filepath.Join(target, name)); err != nil {
+					return err
+				}
+				continue
+			}
 			child, err := root.Stat(p)
 			if err != nil {
 				return err
 			}
-			if err := copyPath(root, p, filepath.Join(target, name), child, parents); err != nil {
+			if err := copyPath(ctx, root, p, filepath.Join(target, name), child, parents, verbatim); err != nil {
 				return err
 			}
 		}
