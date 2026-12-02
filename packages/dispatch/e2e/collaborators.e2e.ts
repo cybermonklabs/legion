@@ -1,25 +1,15 @@
-import type { LegionRole } from "@legion/contracts";
-
-import type { IssueCollaborators } from "../web/src/api/types";
 import {
-  issueRoleToken,
+  collaboratorRowNameSelector,
+  expectCollaboratorsWhileListenerDown,
   liveTester,
   newReviewer,
   oldImplementer,
   oldReviewer,
-  publishRoleHolderHistory,
+  seedCollaboratorsFixture,
   setListsState,
-  setLiveSessions,
-  setSessionRecord,
 } from "./agents";
-import {
-  createComment,
-  createIssue,
-  createMessage,
-  createProject,
-  listComments,
-  patchIssue,
-} from "./api";
+import { listComments } from "./api";
+import { answerTo } from "./keyed-writes";
 import { openRefPicker, pickerRows } from "./ref-picker";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -29,70 +19,10 @@ import { asUser } from "./users";
 // Collaborators tab lists everyone who worked the issue, running or not, each agent one click from
 // its live conversation, and the mention picker offers the issue's Legion roles nobody live holds
 // under "Not running", addressed to the role rather than to a session that has ended.
-//
-// Fixture: a closed issue assigned to alice, which bob commented on and messaged before the close;
-// the Legion agents its role holders name, as the Legion daemon published them while it worked the
-// issue: a stopped implementer, one live tester, and two reviewer sessions of one role token, the
-// new one replacing the old. Dispatch builds the tab's Legion agents from those publications
-// alone (`issueCollaboratorsOf`, packages/envoy/internal/dispatch/api/issue_collaborators.go) and
-// each role token from the issue's key, so the live tester's token is the one the listener lists
-// it under (`issueRoleToken`).
-
-const spec = "The quick brown fox jumps over the lazy dog.";
-
-interface Fixture {
-  readonly issueKey: string;
-  readonly tokens: Readonly<Record<"implementer" | "reviewer" | "tester", string>>;
-}
-
-async function seed(): Promise<Fixture> {
-  await createProject({ key: "E2E", name: "Collaborators" });
-  const issue = await createIssue({ project: "E2E", spec, title: "Asked after it closed" });
-  const issueKey = issue.key;
-  await patchIssue(issueKey, { assignee: "alice" });
-  await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
-  await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
-
-  // The daemon's publications as its claims changed (`publishRoleHolderHistory`). The view lists
-  // every pair a publication named, in the stored set or in a change's
-  // (`issue.role_holders_changed`), each started when Dispatch first recorded it, so the
-  // implementer the last set leaves out is listed too.
-  await publishRoleHolderHistory(issueKey);
-  await patchIssue(issueKey, { status: "done" }, { login: "bob" });
-
-  const token = (role: LegionRole) => issueRoleToken(issueKey, role);
-  await setLiveSessions([
-    {
-      capabilities: ["aside", "btw", "steer"],
-      roles: [token("tester")],
-      session_id: liveTester,
-      title: `Legion tester · ${issueKey}`,
-    },
-    { session_id: oldReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: newReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: oldImplementer, title: `Legion implementer · ${issueKey}` },
-  ]);
-  for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
-    await setSessionRecord(stopped, "absent");
-  }
-  return {
-    issueKey,
-    tokens: {
-      implementer: token("implementer"),
-      reviewer: token("reviewer"),
-      tester: token("tester"),
-    },
-  };
-}
-
-/** The selector for an agent's own row name: the name `Row` marks `data-collaborator`
- *  (`CollaboratorsTab.tsx`), never one that names it as another row's replacement. */
-const rowNameSelector = (sessionId: string) =>
-  `[data-collaborator] [data-agent-name="${sessionId}"]`;
 
 /** An agent's own row name in the Legion agents section. */
 function agentRowName(legion: Locator, sessionId: string): Locator {
-  return legion.locator(rowNameSelector(sessionId));
+  return legion.locator(collaboratorRowNameSelector(sessionId));
 }
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
@@ -101,7 +31,7 @@ function agentRowName(legion: Locator, sessionId: string): Locator {
 test("the Collaborators tab lists an issue's people and its Legion agents, running or not @pr", async ({
   browser,
 }) => {
-  const { issueKey } = await seed();
+  const { issueKey } = await seedCollaboratorsFixture();
   const alice = await asUser(browser, "alice");
 
   try {
@@ -139,7 +69,9 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
     // holds the new session's name, in the line that says what replaced it, so a row selected by
     // any name inside it would match both.
     const rowOf = (sessionId: string) =>
-      reviewers.getByRole("listitem").filter({ has: page.locator(rowNameSelector(sessionId)) });
+      reviewers
+        .getByRole("listitem")
+        .filter({ has: page.locator(collaboratorRowNameSelector(sessionId)) });
     await expect(rowOf(oldReviewer).locator(`[data-replaced-by="${newReviewer}"]`)).toContainText(
       `replaced by Legion reviewer · ${issueKey}`
     );
@@ -195,61 +127,16 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
 test("the Collaborators tab lists the issue's Legion agents while the Envoy listener is unreachable", async ({
   browser,
 }) => {
-  const { issueKey, tokens } = await seed();
+  const { issueKey } = await seedCollaboratorsFixture();
   await setListsState("down");
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    const collaborators = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/collaborators`
-    );
+    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
     await page.goto(`/issues/${issueKey}/collaborators`);
-    const answer = await collaborators;
-    expect(answer.status()).toBe(200);
-    const body = (await answer.json()) as IssueCollaborators;
-    expect(body).toMatchObject({
-      agents: [
-        {
-          legion: { replaced_by: null, role: "implementer", role_token: tokens.implementer },
-          session_id: oldImplementer,
-        },
-        {
-          legion: { replaced_by: null, role: "tester", role_token: tokens.tester },
-          session_id: liveTester,
-        },
-        {
-          legion: { replaced_by: null, role: "reviewer", role_token: tokens.reviewer },
-          session_id: newReviewer,
-        },
-        {
-          legion: { replaced_by: newReviewer, role: "reviewer", role_token: tokens.reviewer },
-          session_id: oldReviewer,
-        },
-      ],
-      legion_registry: "ok",
-    });
-    const [, , newest, replaced] = body.agents ?? [];
-    expect(replaced?.legion?.replaced_at).toBe(newest?.legion?.started_at);
-
     const tab = page.getByRole("tabpanel", { name: "Collaborators" });
-    const legion = tab.getByRole("region", { name: "Legion agents" });
-    await expect(legion.getByRole("heading", { level: 3 })).toHaveText([
-      "implementer",
-      "tester",
-      "reviewer",
-    ]);
-    const names = legion.locator("[data-collaborator] [data-agent-name]");
-    await expect(names).toHaveCount(4);
-    expect(
-      await names.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-agent-name")))
-    ).toEqual([oldImplementer, liveTester, newReviewer, oldReviewer]);
-    await expect(legion.locator(`[data-replaced-by="${newReviewer}"]`)).toHaveCount(1);
-    await expect(
-      tab.getByText("Legion's record of this issue's agents could not be read.")
-    ).toHaveCount(0);
+    await expectCollaboratorsWhileListenerDown(collaborators, issueKey, tab);
 
     const people = tab.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
@@ -264,7 +151,7 @@ test("the Collaborators tab lists the issue's Legion agents while the Envoy list
 test("the mention picker offers the issue's stopped roles and sends one as a role mention", async ({
   browser,
 }) => {
-  const { issueKey, tokens } = await seed();
+  const { issueKey, tokens } = await seedCollaboratorsFixture();
   // On the closed issue itself, which is this issue's whole point: a finished issue's agents are
   // asked from its own page, so the composer is the one a closed issue keeps and the comment is a
   // closed issue's comment.
@@ -320,7 +207,7 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
 test("a stopped role's mention is stored as a link to the role and fails at once, with Retry", async ({
   browser,
 }) => {
-  const { issueKey, tokens } = await seed();
+  const { issueKey, tokens } = await seedCollaboratorsFixture();
   const alice = await asUser(browser, "alice");
 
   try {
