@@ -365,10 +365,11 @@ once as the mention and once directly. Treat the second copy as the same comment
 comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
 reach you before the comment itself; that is not a bug, and the comment follows.
 
-Every other event on the issue reaches you only if you subscribe to the issue's Envoy topic,
-`notifications.dispatch.issue.<KEY>.>`: an agent's events, and a person's other changes, such as
-an issue update, a new document version, or opening or rewording an ask. A person's changes also
-reach the issue's route, when that is your session. Each write's result names that topic.
+Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
+For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
+The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
+A person's changes also reach the session on the issue's route.
+A write suggests the project-qualified topic when the client can read your subscriptions and none covers the issue.
 
 If your connection to Envoy drops, or your session stops and is resumed, what was sent to you
 directly, what was sent to a role you hold, and what was published on an issue topic you follow in
@@ -539,7 +540,7 @@ prints that refusal and none of those words: the write did not take effect. Read
 `dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
 `dispatch delete-comment` and `dispatch delete-message`, carry no key. Each is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-`GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
+`GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline. Otherwise each goes again only where
 Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
 old build's "no route" during a rolling release. Such a `PUT` or `DELETE` may or
@@ -549,7 +550,7 @@ own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to chec
 before retrying it.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-`GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
+`GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline, and otherwise once more only after
 Dispatch calls the token it presented dead. Its write (any method but `GET`) may or may not have
 taken effect too when it failed in transport after it went out, its answer's body broke off after

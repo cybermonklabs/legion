@@ -249,7 +249,7 @@ func (s *server) goingSearch(project string, author model.Actor) func(context.Co
 		// No display tree: the answerer reads a hit's title and its href, never its markdown, so
 		// reading each hit for display would be work no reader of this answer ever sees, which is
 		// what these parameters leaving trees unset says.
-		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, offset: 0, who: author}
+		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, waitForMeaning: true}
 		found, err := s.runSearch(ctx, parameters)
 		if err != nil {
 			return nil, err

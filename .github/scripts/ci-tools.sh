@@ -116,6 +116,9 @@
 #                                         manifest's own `registry` under that name. A field
 #                                         the manifest leaves null reads as an empty string.
 #   ci_tools_digest <row>                 that row's pinned digest.
+#   ci_tools_check_quint_pairing <manifest>
+#                                         each Quint pairing mismatch as row, field and message,
+#                                         tab-separated; nonzero with a diagnostic on a read error.
 #   ci_tools_source_name <row>
 #                   <primary|second>      the one word that source is named by, for a call site
 #                                         that must write no source word of its own.
@@ -378,6 +381,75 @@ ci_tools_field() {
   local value
   ci_tools__read value "$1" "$2" || return 1
   printf '%s\n' "$value"
+}
+
+# ci_tools_check_quint_pairing <manifest> writes row, field and problem (tab-separated).
+# It checks both architectures even when the installer only needs one of them.
+ci_tools_check_quint_pairing() {
+  python3 -B - "$1" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+manifest = Path(sys.argv[1])
+try:
+    rows = {row["name"]: row for row in yaml.safe_load(manifest.read_text(encoding="utf-8"))["tools"]}
+except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError) as error:
+    print(error, file=sys.stderr)
+    sys.exit(1)
+
+
+def problem(row, field, message):
+    print(row, field, message, sep="\t")
+
+
+def check(name, version, pin):
+    if name not in rows:
+        problem(name, "version", f"the {name} row is missing, but {pin} requires version {version}")
+    elif rows[name].get("version") != version:
+        actual = rows[name].get("version")
+        problem(name, "version", f"the {name} row's version is {actual!r}, but {pin} pins {version}")
+
+release = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def is_release(version):
+    return isinstance(version, str) and release.fullmatch(version) is not None
+
+
+def compare_arm64(name, base):
+    version = rows.get(base, {}).get("version")
+    if is_release(version):
+        check(name, version, f"the {base} row")
+
+
+for quint, evaluator in (("quint", "quint-evaluator"), ("quint-aarch64", "quint-evaluator-aarch64")):
+    if quint not in rows:
+        problem(quint, "version", f"the {quint} row is missing from the Quint release pairing")
+        continue
+    version = rows[quint].get("version")
+    source = rows[quint].get("pairing_read_from")
+    if not is_release(version):
+        problem(quint, "version", f"the {quint} row's version must be a release version, got {version!r}")
+    if not is_release(source):
+        problem(quint, "pairing_read_from", f"the {quint} row's pairing_read_from must be a release version, got {source!r}")
+    elif is_release(version) and source != version:
+        problem(quint, "version", f"the {quint} row's version is {version!r}, but its pairing_read_from pins {source}; "
+                "read the evaluator and Apalache versions from the new Quint release")
+    if quint != "quint":
+        compare_arm64(quint, "quint")
+    for field, name in (("evaluator_version", evaluator), ("apalache_version", "apalache")):
+        expected = rows[quint].get(field)
+        pin = f"the {quint} row's {field}"
+        if not is_release(expected):
+            problem(quint, field, f"{pin} must be a release version, got {expected!r}")
+        else:
+            check(name, expected, pin)
+    if evaluator != "quint-evaluator":
+        compare_arm64(evaluator, "quint-evaluator")
+PY
 }
 
 # ci_tools_source_name <row> <primary|second>: the one word that source of that row is named by,
