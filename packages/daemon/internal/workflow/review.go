@@ -37,7 +37,7 @@ import (
 // begins with the settlement's identity (intake.SettlementIdentity), by which it is matched to
 // the listener's line that published the settlement, and is written once for each identity
 // (logDroppedSettlement).
-func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken claim.Role) (intake.Result, error) {
+func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Role) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
@@ -687,18 +687,24 @@ func keptStatuses(pr record.PullRequest, head string) []record.CommitStatus {
 // tellChecks tells the roles that work the issue what the settlement now standing for the pull
 // request's head says (CISettledMessage), and moves nothing: the daemon passes the CI result on,
 // and the worker that holds the phase decides whether to re-run, wait or fix
-// (dispatch://INFRA-714/spec R1). One message goes to three roles - the worker holding the issue's
-// phase, the implementer, whose code the checks ran on, and the architect that owns the issue
+// (dispatch://INFRA-714/spec R1). One message goes to each role told - the worker of each running
+// step where the issue stands and, for an issue held for its stopped task, the worker of the step
+// the stop ended, which is no running step (record.WorkingRoles of record.StandsAt), the
+// implementer, whose code the checks ran on, and the architect that owns the issue
 // (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
 // a role holder with a message, at the urgency the settlement's rule gives that reader in the
-// issue's phase (texts.UrgencyOf): med for the worker of the phase, and for the architect where
-// no worker holds the phase, low for the others. In merging the implementer is not told: the merge
-// and what breaks it are the merger's to decide, and the merger asks the implementer when it needs
-// it. A held issue tells the worker of Hold.From (record.StandsAt),
-// at the urgency the rule gives it in the held phase, where no worker works: low. A role named
-// twice, the implementer holding the phase, is told once, and a phase no worker holds names none
-// (addressRoles). told is what the settlement standing for the head said before this one
-// (settledHead), so a second settlement of the same head that leaves the same conclusions and
+// issue's phase (texts.UrgencyOf): med for the worker of the phase, which is the role of a running
+// step where the issue stands as well as phase.RoleFor's role (the variant names the role then,
+// texts.Variant.Role, so a role the deployment defines at step reads med), and for the architect
+// where no worker holds the phase, the worker of a running step included (its variant names the
+// first such worker that is not the architect), low for the others. In merging the implementer is
+// not told: the merge and what breaks it are the merger's to decide, and the merger asks the
+// implementer when it needs it. A held issue tells the worker of each step where it stood
+// (record.StandsAt), at the urgency the rule gives it in the held phase, where no worker works:
+// low, so its variant names no role. A role named twice, the implementer holding the step, is told
+// once, and an issue where no step works names no worker of a step (addressRoles). told is what
+// the settlement standing for the head said before this one (settledHead), so a second settlement
+// of the same head that leaves the same conclusions and
 // each commit status in the same state tells nobody again, and so does a settlement that stands
 // for no head. Linger holds a member of a closed tree where it stood (record.TreeLingers): every
 // role of the tree is suspended there, so the settlement is recorded and nobody is told. A parent
@@ -739,13 +745,14 @@ func keptStatuses(pr record.PullRequest, head string) []record.CommitStatus {
 // A role whose released pod this same settlement woke is told nothing: its wake task already
 // names the settlement (SettlementWake), and a message about the same settlement
 // would reach it as a second wake of one release, described to the worker as something somebody
-// published to its role topic. woken is that role, "" when the settlement woke nobody, and every
+// published to its role topic. woken is each such role (wakeOnSettlement), none when the
+// settlement woke nobody, and every
 // other role — a live one, and one the wake did not reach — is told as before.
 //
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledHead, woken claim.Role) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledHead, woken []claim.Role) error {
 	settled := settledChecks(*pr)
 	if settled.head == "" || settled.same(told) || settled.changesOnlySkippedRuns(told) {
 		return nil
@@ -761,7 +768,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	// In other phases the ordinary owner walk selects the architect. If this
 	// settlement already woke the architect, the wake delivers its task.
 	recipients := []roleRecipient{}
-	if woken != claim.RoleArchitect {
+	if !slices.Contains(woken, claim.RoleArchitect) {
 		owner := issue.Key
 		if issue.Phase != phase.Accepting {
 			owner, err = e.owningArchitect(ctx, tx, *issue)
@@ -771,12 +778,16 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 		recipients = append(recipients, roleRecipient{issue: owner, role: claim.RoleArchitect, row: issue.Key})
 	}
-	roles := []claim.Role{RoleFor(record.StandsAt(*issue))}
+	roles, err := record.WorkingRoles(ctx, e.store, tx, *issue, record.StandsAt(*issue))
+	if err != nil {
+		return err
+	}
+	stepWorkers := roles
 	if !record.StandsIn(*issue, phase.Merging) {
 		roles = append(roles, claim.RoleImplementer)
 	}
 	for _, role := range roles {
-		if role == claim.RoleArchitect || role == woken {
+		if role == claim.RoleArchitect || slices.Contains(woken, role) {
 			continue
 		}
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
@@ -786,8 +797,25 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		return err
 	}
 	message := CISettledMessage(issue.Key, *pr, issue.Phase)
+	standing := record.StandsAt(*issue) == issue.Phase
+	var worker claim.Role
+	if standing {
+		for _, role := range stepWorkers {
+			if role != claim.RoleArchitect {
+				worker = role
+				break
+			}
+		}
+	}
 	for _, to := range addressed {
-		urgency := texts.UrgencyOf(texts.CISettled, to.role, texts.Variant{Phase: issue.Phase})
+		variant := texts.Variant{Phase: issue.Phase}
+		if standing && slices.Contains(stepWorkers, to.role) {
+			variant.Role = to.role
+		}
+		if to.role == claim.RoleArchitect && worker != "" {
+			variant.Role = worker
+		}
+		urgency := texts.UrgencyOf(texts.CISettled, to.role, variant)
 		if err := e.roleMessage(ctx, tx, to.issue, to.token, message, urgency); err != nil {
 			return err
 		}

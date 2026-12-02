@@ -13258,6 +13258,88 @@
     },
     {
       "kind": "tree-stalled",
+      "variant": "steps",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1233",
+      "summary": "tree-stalled on ALPHA-1233",
+      "payload": {
+        "kind": "tree-stalled",
+        "issue": "ALPHA-1233",
+        "quiet_for": "6h0m0s",
+        "members": [
+          {
+            "key": "ALPHA-1233",
+            "phase": "step",
+            "turns": [
+              "checker",
+              "linter"
+            ],
+            "pull_request": "alpha-works/alpha-tower#911",
+            "pull_request_state": "open"
+          },
+          {
+            "key": "ALPHA-1234",
+            "phase": "held",
+            "turns": [
+              "tester"
+            ],
+            "pull_request": "",
+            "pull_request_state": ""
+          }
+        ],
+        "first": "read_tree",
+        "decide": [
+          "ask_role_what_it_waits_on",
+          "move_root_to_backlog"
+        ]
+      }
+    },
+    {
+      "kind": "tree-stalled",
+      "variant": "steps",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2233",
+      "summary": "tree-stalled on BRAVO-2233",
+      "payload": {
+        "kind": "tree-stalled",
+        "issue": "BRAVO-2233",
+        "quiet_for": "7h0m0s",
+        "members": [
+          {
+            "key": "BRAVO-2233",
+            "phase": "step",
+            "turns": [
+              "checker",
+              "linter"
+            ],
+            "pull_request": "bravo-labs/bravo-yard#912",
+            "pull_request_state": "open"
+          },
+          {
+            "key": "BRAVO-2234",
+            "phase": "held",
+            "turns": [
+              "tester"
+            ],
+            "pull_request": "",
+            "pull_request_state": ""
+          }
+        ],
+        "first": "read_tree",
+        "decide": [
+          "ask_role_what_it_waits_on",
+          "move_root_to_backlog"
+        ]
+      }
+    },
+    {
+      "kind": "tree-stalled",
       "variant": "stopped",
       "sample": 1,
       "reader": "controller",
@@ -13273,21 +13355,24 @@
           {
             "key": "ALPHA-1230",
             "phase": "reviewing",
-            "turn": "reviewer",
+            "turns": [
+              "reviewer"
+            ],
             "pull_request": "alpha-works/alpha-tower#901",
             "pull_request_state": "merged"
           },
           {
             "key": "ALPHA-1231",
             "phase": "testing",
-            "turn": "tester",
+            "turns": [
+              "tester"
+            ],
             "pull_request": "",
             "pull_request_state": ""
           },
           {
             "key": "ALPHA-1232",
             "phase": "admitted",
-            "turn": "",
             "pull_request": "",
             "pull_request_state": ""
           }
@@ -13316,21 +13401,24 @@
           {
             "key": "BRAVO-2230",
             "phase": "reviewing",
-            "turn": "reviewer",
+            "turns": [
+              "reviewer"
+            ],
             "pull_request": "bravo-labs/bravo-yard#902",
             "pull_request_state": "merged"
           },
           {
             "key": "BRAVO-2231",
             "phase": "testing",
-            "turn": "tester",
+            "turns": [
+              "tester"
+            ],
             "pull_request": "",
             "pull_request_state": ""
           },
           {
             "key": "BRAVO-2232",
             "phase": "admitted",
-            "turn": "",
             "pull_request": "",
             "pull_request_state": ""
           }

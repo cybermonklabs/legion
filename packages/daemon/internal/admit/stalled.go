@@ -315,9 +315,23 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if err != nil {
 		return err
 	}
+	// The step a stop ended is no running step, and the notice names its role all the same, read
+	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep).
+	stoppedSteps := map[string]claim.Role{}
+	for _, root := range unsent {
+		for _, member := range members[root.Key] {
+			step, ok, err := a.store.StoppedStep(ctx, tx, member)
+			if err != nil {
+				return err
+			}
+			if ok {
+				stoppedSteps[member.Key] = step.Role
+			}
+		}
+	}
 	for _, root := range unsent {
 		measure := quiet[root.Key]
-		notice, err := record.ControllerNoticeOf(TreeStalledNotice(root.Key, measure, members[root.Key], requests))
+		notice, err := record.ControllerNoticeOf(TreeStalledNotice(root.Key, measure, members[root.Key], requests, stoppedSteps))
 		if err != nil {
 			return err
 		}
@@ -866,14 +880,16 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 
 // TreeStalledNotice is what a stalled-tree notice tells the project's controller: the root, how
 // long the tree has been quiet (to the minute), and, for each member of the tree
-// (record.TreeMember), the phase its record carries — `held` for a held issue — the role whose
-// turn that issue's standing is (workflow.RoleFor over record.StandsAt, which is the phase a held
-// issue was held from), empty where the phase has no role, and its pull request with that pull
-// request's state, each empty where the record holds none. An issue standing at admitted is told
-// as a phase no role works, as it was before workflow.RoleFor named the architect there: that
-// answer is for the readers that start, resume or report the architect, and this notice keeps
-// what it said (dispatch://INFRA-2614 R2). Accepting was the architect's before as well, so an
-// issue standing there names the architect, as it did.
+// (record.TreeMember), the phase its record carries — `held` for a held issue — the role of each
+// running step where that issue stands (record.Issue.RolesAt over record.StandsAt, which is the
+// phase a held issue was held from, and which at step is the role of the running step), whose turn
+// its standing is, each in the member's turns and none where the phase has no role, and its pull
+// request with that pull request's state, each empty where the record holds none. An issue
+// standing at admitted runs no step (record.RunningOf), so it is told as a phase no role works,
+// and an issue standing at accepting names the architect, whose step the owner's acceptance is. A
+// stopped task's step is no running step, and a member held for its stopped task names the role of
+// the step the stop ended all the same: stopped holds that role by the member's key, which the
+// caller reads from the plan rows (record.Store.StoppedStep).
 //
 // The membership is the measure's own and is read from the one predicate, so the notice names
 // exactly the issues whose stillness was measured: a root, whatever its own status says, and
@@ -888,17 +904,16 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // answer. It tells the controller to read the tree first (texts.TreeStalledFirst) and names what
 // it decides among once it has read the tree (texts.TreeStalledChoices), the step
 // dispatch://INFRA-2560's R5 has the notice give: read the tree and decide.
-func TreeStalledNotice(root string, measure record.TreeQuiet, members []record.Issue, requests map[string]record.PullRequest) texts.TreeStalledRecord {
+func TreeStalledNotice(root string, measure record.TreeQuiet, members []record.Issue, requests map[string]record.PullRequest,
+	stopped map[string]claim.Role,
+) texts.TreeStalledRecord {
 	stalled := texts.TreeStalledRecord{NoticeHead: texts.NoticeHead{Kind: texts.TreeStalled, Issue: root},
 		QuietFor: measure.Quiet.Round(time.Minute).String(), Members: make([]texts.TreeMember, 0, len(members)),
 		First: texts.TreeStalledFirst, Decide: texts.TreeStalledChoices()}
 	for _, member := range members {
-		named := texts.TreeMember{Key: member.Key, Phase: member.Phase}
-		// The architect works admitted (workflow.RoleFor), and this notice says what it said
-		// before that: no role works an issue standing there (dispatch://INFRA-2614 R2).
-		standsAt := record.StandsAt(member)
-		if role := workflow.RoleFor(standsAt); standsAt != phase.Admitted {
-			named.Turn = role
+		named := texts.TreeMember{Key: member.Key, Phase: member.Phase, Turns: member.RolesAt(record.StandsAt(member))}
+		if role, ok := stopped[member.Key]; ok && len(named.Turns) == 0 {
+			named.Turns = append(named.Turns, role)
 		}
 		if pr, recorded := requests[member.Key]; recorded {
 			named.PullRequest, named.PullRequestState = texts.PullRequestRef(pr.Repo, pr.Number), string(pr.State)

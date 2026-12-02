@@ -21,7 +21,9 @@ const (
 // urgency of the row it copies. The json names are the payload keys the facts come from, so
 // json.Unmarshal of a notice's payload gives its variant.
 type Variant struct {
-	// Role is the worker role that the notice names.
+	// Role is the worker role that the notice names. A ci-settled message names a role of a
+	// running step where the issue stands: its reader's own where the reader works one, and, for
+	// the architect, the first such role that is not the architect.
 	Role claim.Role `json:"role,omitempty"`
 	// Phase is the phase that the text names: the phase that ended, or the issue's phase.
 	Phase phase.Phase `json:"phase,omitempty"`

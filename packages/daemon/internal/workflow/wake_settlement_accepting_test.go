@@ -211,10 +211,10 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 // icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
 // request wakes no architect. The row is a child in backlog with no architect of its own, whose
 // acceptance the root's released architect would own: wakeReleased reads only the standing of the
-// owner and of the tree root, both in the workflow, so settlementWakeRole's own check is what keeps
+// owner and of the tree root, both in the workflow, so settlementWakeRoles' own check is what keeps
 // the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
 //
-// Negative control: without the InWorkflow check in settlementWakeRole, the settlement wakes the
+// Negative control: without the InWorkflow check in settlementWakeRoles, the settlement wakes the
 // root's architect.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()

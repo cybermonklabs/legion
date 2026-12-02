@@ -20,7 +20,7 @@ func TestATreeStalledNoticeTellsTheControllerToReadTheTreeAsAField(t *testing.T)
 		{Key: "LEGION-1230", Tree: "LEGION-1230", Phase: phase.Reviewing},
 		{Key: "LEGION-1231", Tree: "LEGION-1230", Phase: phase.Testing},
 	}
-	notice := TreeStalledNotice("LEGION-1230", record.TreeQuiet{Quiet: 6 * time.Hour}, members, nil)
+	notice := TreeStalledNotice("LEGION-1230", record.TreeQuiet{Quiet: 6 * time.Hour}, members, nil, nil)
 	if !slices.Equal(notice.Decide, []string{texts.DecideAskRole, texts.DecideBacklog}) {
 		t.Fatalf("`decide` holds %q, want %q and %q (texts.DecideAskRole, texts.DecideBacklog)", notice.Decide, texts.DecideAskRole, texts.DecideBacklog)
 	}

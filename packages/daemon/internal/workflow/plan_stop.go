@@ -64,29 +64,43 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		return nil, err
 	}
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why)
-	role := StoppedStepRole(issue)
-	if role == "" {
-		return nil, nil
+	role, err := StoppedStepRole(ctx, e.store, tx, issue)
+	if err != nil || role == "" {
+		return nil, err
 	}
 	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: said})
 }
 
 // StoppedStepRole is the role whose process the stop of issue's task stopped (stopTask's
-// step_stop): the role of the phase a task-stopped hold is from, and no role for an issue held for
-// any other reason or not held, for a stop at a phase no role works, and for a stop at accepting,
-// whose architect is the owner itself and runs no process of Legion's for the step. That role
-// starts again only when its task does: a later version of the plan that starts the task again,
-// or a person's todo on a stopped root, clears the hold in the same write that queues the role's
-// start (restartTask), and every other start of that role while the hold stands finishes without
-// acting where every start of a role is run (the daemon outbox's start).
-func StoppedStepRole(issue record.Issue) claim.Role {
-	if !record.HeldFor(issue, record.HoldTaskStopped) {
-		return ""
+// step_stop): the role that works the step the task stands at while a task-stopped hold holds the
+// issue (record.Store.StoppedStep, read in tx on s, since a stopped task's step is no running
+// step), at step the role of the deployment that runs it, and no role for an issue held for any
+// other reason or not held, for a stop at no act, and for a stop at accepting, whose architect is
+// the owner itself and runs no process of Legion's for the step. That role starts again only when
+// its task does: a later version of the plan that starts the task again, or a person's todo on a
+// stopped root, clears the hold in the same write that queues the role's start (restartTask), and
+// every other start of that role while the hold stands finishes without acting where every start
+// of a role is run (the daemon outbox's start).
+func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
+	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
+	if err != nil || !ok || stopped.Role == claim.RoleArchitect {
+		return "", err
 	}
-	if role := phase.RoleFor(issue.Hold.From); role != claim.RoleArchitect {
-		return role
+	return stopped.Role, nil
+}
+
+// heldStepRole is the role of the step that works issue at the phase it works
+// (record.Issue.WorkingPhase: the phase its hold is from while it is held): the first of the roles
+// that work issue there (record.WorkingRoles: its running step there, or the step its stopped
+// task's stop ended), and where no step stands there, the role of that phase (RoleFor). It is the
+// role a held issue's notice names (HeldNotice) and a retry starts again (retryPhase).
+func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
+	at := issue.WorkingPhase()
+	roles, err := record.WorkingRoles(ctx, s, tx, issue, at)
+	if err != nil || len(roles) == 0 {
+		return RoleFor(at), err
 	}
-	return ""
+	return roles[0], nil
 }
 
 // stopRefusal is the refusal of a stop of task of issue where issue stands, and nil where the
@@ -136,11 +150,12 @@ func StopUnreturnedNotice(issue, task string, place int, role claim.Role, at pha
 }
 
 // OwnerStoppedNotice is the task-stopped notice of task of issue, which its owner's stop_task
-// stopped where the issue stood, in phase at, whose role is that phase's: it names the architect
-// claim that made the call (StoppedBy), which the daemon's notice executor reads to publish the
-// notice only where the architect the issue's notices reach is another claim (texts.TaskStoppedByOwner).
-func OwnerStoppedNotice(issue, task string, at phase.Phase, by claim.Token) texts.TaskStoppedRecord {
-	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: phase.RoleFor(at), Phase: at, Task: task,
+// stopped where the issue stood, in phase at, naming role, the role of the step the stop ended
+// (Role): it names the architect claim that made the call (StoppedBy), which the daemon's notice
+// executor reads to publish the notice only where the architect the issue's notices reach is
+// another claim (texts.TaskStoppedByOwner).
+func OwnerStoppedNotice(issue, task string, at phase.Phase, role claim.Role, by claim.Token) texts.TaskStoppedRecord {
+	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: role, Phase: at, Task: task,
 		Cause: texts.TaskStoppedByOwner, StoppedBy: by}
 }
 
@@ -241,7 +256,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, OwnerStoppedNotice(issue.Key, w.Task, from, fact.By))
+	// The role of the step the stop ended, read on the issue as it stood before the stop: its running
+	// step where the issue stood, and where no step of it runs there, the role of that phase
+	// (record.Issue.WorkerAt): the architect at admitted, before the task's first step.
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, OwnerStoppedNotice(issue.Key, w.Task, from, issue.WorkerAt(from), fact.By))
 }
 
 // restartTask starts w's task of issue again at its first step, in the caller's transaction, for

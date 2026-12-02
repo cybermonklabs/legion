@@ -78,6 +78,65 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 	}
 }
 
+// A settlement on an issue of one task whose owner stopped it in testing tells the tester, the role
+// of the step the stop ended, beside the architect and the implementer: a stopped task's step is no
+// running step, so the roles told are read with the step its stop ended (record.WorkingRoles).
+//
+// The fault it catches is a settlement that reads the running steps alone (its control: the roles
+// of issue.RunningAt(record.StandsAt(*issue)), which names no role of the stopped task).
+func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION", Title: "root",
+		Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "testing", Rank: "U"})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/" + key, HeadSHA: "head"})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim"})
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskStopped,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, StoppedReason: "stopped by its owner"}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing"},
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+	})
+	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+	roles := []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}
+	assertRoleMessages(t, pool, key, settledTold(t, roles, phase.Held, "head", 1, failed("unit")))
+}
+
+// A settlement on an issue at step whose running step is a role the deployment defines tells that
+// role beside the implementer and the architect: phase.RoleFor names no worker at step, and the
+// checker works the step the issue stands at, so its message is med (the row names the role,
+// texts.Variant.Role), the implementer's, whose code the checks ran on, is low, and so is the
+// architect's, since a worker holds the step: the architect's row names that worker.
+//
+// The fault it catches is a rule that reads the phase's worker as phase.RoleFor alone (its control:
+// tellChecks naming no role in the variant), which gives the checker a low message, one that starts
+// no turn of a role whose pod was released, and the architect a med one.
+func TestASettlementAtAStepOfADeploymentRoleIsMedToThatRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Step)
+	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "checker-claim"})
+	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+	roles := []claim.Role{claim.RoleArchitect, "checker", claim.RoleImplementer}
+	told := settledTold(t, roles, phase.Step, "head", 1, failed("unit"))
+	for i, urgency := range []texts.Urgency{texts.Low, texts.Med, texts.Low} {
+		told[i].Urgency = urgency
+	}
+	assertRoleMessages(t, pool, root.Key, told)
+}
+
 // The message is the whole of what the daemon knows of the head's CI, so a settlement that leaves
 // it the same says nothing new and tells nobody again: the listener redelivers a settlement, and a
 // re-run that ends as the run before it did settles the same head with the same conclusions. A

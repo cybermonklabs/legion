@@ -266,15 +266,17 @@ const (
 // notice holds a list another can write.
 func TreeStalledChoices() []string { return []string{DecideAskRole, DecideBacklog} }
 
-// TreeMember is one issue of a stopped tree: its key, its phase, the role whose turn it is (empty
-// where no role works the phase), and its pull request with that pull request's state (each empty
-// where the record holds none).
+// TreeMember is one issue of a stopped tree: its key, its phase, each role whose turn it is (Turns:
+// the role of each running step where the issue stands, each once in task id order, or the role of
+// the step a stop ended for a member held for its stopped task; absent where no role works the
+// phase), and its pull request with that pull request's state (each empty where the record holds
+// none).
 type TreeMember struct {
-	Key              string      `json:"key"`
-	Phase            phase.Phase `json:"phase"`
-	Turn             claim.Role  `json:"turn"`
-	PullRequest      string      `json:"pull_request"`
-	PullRequestState string      `json:"pull_request_state"`
+	Key              string       `json:"key"`
+	Phase            phase.Phase  `json:"phase"`
+	Turns            []claim.Role `json:"turns,omitempty"`
+	PullRequest      string       `json:"pull_request"`
+	PullRequestState string       `json:"pull_request_state"`
 }
 
 // ArchitectStalledRecord is the notice that a root's own architect has stalled (admit's

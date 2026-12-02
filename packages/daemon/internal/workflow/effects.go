@@ -54,10 +54,10 @@ func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue rec
 // It goes once no checkout a comparison run can name predates dispatch://INFRA-2800: then
 // daemon-pane.go calls phase.RoleFor against every checkout it is built inside, and this module
 // holds one exported name for the rule again rather than two a new caller could pick between.
-// Until then this name has callers of its own inside this module and its tests. Each reads the
-// same table as a caller of phase.RoleFor, since that is the one definition and this forwards to
-// it. A reader that holds the issue reads the role that works it at a phase with the issue instead
-// (record.Issue.RoleAt).
+// Until then this name has callers of its own inside this module and its tests, each of which
+// reads the same table as a caller of phase.RoleFor, since that is the one definition and this
+// forwards to it. A reader that holds the issue reads the role that works it at a phase with the
+// issue instead (record.Issue.WorkerAt).
 func RoleFor(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }
@@ -149,21 +149,21 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 }
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
-// of the worker of issue's open phase (OpenRoleOf), on an issue at work in a tree that does
-// not linger, up and between turns, in no update round, holding no task it still works, with no
-// acting stop and no queued start and recorded in root's tree. Ready and idle are both a process
-// waiting to be prompted; the role, not the state, tells a fault from health. The last three
-// terms are StartFor's, read the other way, so no claim a start of the daemon's is already on
-// its way to is named. Admission's repair of a role behind its entry (admit's owedEntryRoles)
-// can name the same claim when it is behind the entry its phases row names, and both then send
-// that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a queued start
-// the other's rule reads and passes over. BackgroundStalledWorker stands on it too, so the two
-// rules agree on which claim they are about.
+// of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
+// tree that does not linger, up and between turns, in no update round, holding no task it still
+// works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
+// both a process waiting to be prompted; the role, not the state, tells a fault from health. The
+// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
+// already on its way to is named. Admission's repair of a role behind its entry (admit's
+// owedEntryRoles) can name the same claim when it is behind the entry its phases row names, and
+// both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
+// queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
+// so the two rules agree on which claim they are about.
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
 	}
-	if working := OpenRoleOf(issue); working == "" || working != role {
+	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
 	if !record.AtWork(issue, gate) || root.Lingers() {
@@ -1366,7 +1366,7 @@ type PhaseMove struct {
 	// that phase asked for the move, and its words are Reason, given at At.
 	BackFrom phase.Phase
 	// BackBy is the role that asked for the move, read with the issue before the move
-	// (record.Issue.RoleAt): the role of the running step at step, and phase.RoleFor(BackFrom) at
+	// (record.Issue.WorkerAt): the role of the running step at step, and phase.RoleFor(BackFrom) at
 	// every other phase. Where it is zero, PhaseAssignment reads phase.RoleFor(BackFrom).
 	BackBy claim.Role
 	// Review is the decision of the review round a request for changes ended
@@ -1717,13 +1717,18 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an
-// escalation: the phase the hold came from, the role that works it, and the hold's reason word.
-// Admission tells a carried root's own architect with it, since the hold's first notice was
-// routed in the tree the root was handed over from, where it reached an architect above the root
-// unless the root's own architect held its role then; so its variant is texts.HoldCarried.
-func HeldNotice(issue record.Issue) texts.HeldRecord {
-	return texts.HeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.Held, Issue: issue.Key}, Role: phase.RoleFor(issue.Hold.From),
-		Phase: issue.Hold.From, Hold: texts.HoldCarried, Reason: string(issue.Hold.Reason)}
+// escalation: the phase the hold came from, the role that works it, and the hold's reason word. The
+// role is the one the hold keeps at that phase (heldStepRole: the issue's running step held there,
+// the first in task id order; where its hold is its stopped task's, the step the stop ended, read in
+// tx on s from the plan rows, since a stopped task's step is no running step; and where no step
+// stands there, the role of that phase). Admission tells a carried root's own architect with it,
+// since the hold's first notice was routed in the tree the root was handed over from, where it
+// reached an architect above the root unless the root's own architect held its role then; so its
+// variant is texts.HoldCarried.
+func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (texts.HeldRecord, error) {
+	role, err := heldStepRole(ctx, s, tx, issue)
+	return texts.HeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.Held, Issue: issue.Key}, Role: role,
+		Phase: issue.Hold.From, Hold: texts.HoldCarried, Reason: string(issue.Hold.Reason)}, err
 }
 
 // ChildReenteredNotice is the notice the architect above a re-entered child is told, whichever path

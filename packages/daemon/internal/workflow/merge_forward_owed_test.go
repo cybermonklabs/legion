@@ -91,7 +91,7 @@ func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEntersOutsideARound(t *testing
 	unread := record.ConflictRulesUnread
 	for _, tc := range []struct {
 		name  string
-		steps []string // none: no plan rows, today's line
+		steps []string
 		to    phase.Phase
 		want  []record.MergeForwardMessage
 		// asked is the role the record's ask names after the move, and in the phase it was made in.

@@ -21,7 +21,7 @@ func TestATreeStalledNoticeOffersNoMoveBackAPhase(t *testing.T) {
 		{Key: "LEGION-1240", Tree: "LEGION-1240", Phase: phase.Reviewing},
 		{Key: "LEGION-1241", Tree: "LEGION-1240", Phase: phase.Testing},
 	}
-	notice := TreeStalledNotice("LEGION-1240", record.TreeQuiet{Quiet: 6 * time.Hour}, members, nil)
+	notice := TreeStalledNotice("LEGION-1240", record.TreeQuiet{Quiet: 6 * time.Hour}, members, nil, nil)
 	want := []string{"ask_role_what_it_waits_on", "move_root_to_backlog"}
 	if !slices.Equal(notice.Decide, want) {
 		t.Fatalf("the tree-stalled notice decides among %q, want %q: main's notice names asking a role what it waits on "+

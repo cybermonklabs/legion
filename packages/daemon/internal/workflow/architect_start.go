@@ -404,13 +404,14 @@ func freshTree(task *texts.ArchitectStartRecord, start ArchitectStart) {
 // worker: the promotion that opens the root's tree passes it over (admit's startMidPhaseMembers)
 // and the merge ended the work, and the root stands in it until the rest of its tree has left the
 // workflow, when the daemon closes it (closeMerged, closeAwaitingMerge). Otherwise it turns on the
-// role that works the phase (phase.RoleFor): the worker of a phase a worker works is started by the
-// daemon — by that promotion where the carry put the root there, by the transition that moved it
-// where it moved on — accepting is the architect's own phase, and a phase no role works, which is
-// held or a wait on a person, starts no worker until the architect retries it or the person
-// answers.
+// role that works the root at that phase (record.Issue.WorkerAt: phase.RoleFor's role, and at step
+// the role of the root's running step that its plan names): the worker of a step a worker works is
+// started by the daemon — by that promotion where the carry put the root there, by the transition
+// that moved it where it moved on — admitted and accepting are the architect's own phases, and a
+// phase no role works, which is held or a wait on a person, starts no worker until the architect
+// retries it or the person answers.
 func carriedPhase(task *texts.ArchitectStartRecord, start ArchitectStart) {
-	role := phase.RoleFor(start.Root.Phase)
+	role := start.Root.WorkerAt(start.Root.Phase)
 	starts := !start.PhaseFinished && role != "" && role != claim.RoleArchitect
 	task.Shape, task.GateCarried, task.Merged, task.DaemonStartsWorker = texts.ShapeCarriedPhase, &start.GateCarried, start.PhaseFinished, &starts
 	task.FirstAct = []string{FirstActClaim, FirstActResumePhase}

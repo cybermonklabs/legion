@@ -67,7 +67,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		b.notice(r, "gate-opened", arch, workflow.NoticeFor(r.key(99), workflow.TriggerGateOpened, phase.Admitted, phase.Planning, record.PhaseRow{}, "", "", now),
 			goldenWant("issue", r.key(99), "phase", phase.Admitted, "to", phase.Planning))
 		// The pass of a step of a role the deployment defines, which runs as the phase step: the
-		// notice names the role that reported (record.Issue.RoleAt), no handoff record, and its
+		// notice names the role that reported (record.Issue.WorkerAt), no handoff record, and its
 		// summary by that role.
 		checker := claim.Role("checker")
 		stepped := record.PhaseRow{Role: checker, Verdict: "pass", HandoffCommit: r.sha("finished/step-commit"), Summary: r.words("finished/step", 80), CompletedAt: r.at(57)}
@@ -181,7 +181,11 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	// held: a carried hold, a failure's, and an escalation with the architect's words.
 	held := issue
 	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
-	b.notice(r, "carried", arch, workflow.HeldNotice(held),
+	carried, err := workflow.HeldNotice(context.Background(), record.NewStore(), nil, held)
+	if err != nil {
+		t.Fatalf("build the carried hold's notice: %v", err)
+	}
+	b.notice(r, "carried", arch, carried,
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", phase.Testing, "hold", texts.HoldCarried))
 	b.notice(r, "failure", arch, workflow.HeldFailureNotice(issue.Key, claim.RoleTester, phase.Testing, failure),
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", phase.Testing, "hold", texts.HoldFailure, "failure.cause", "launch_failures"))
@@ -393,7 +397,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		task := "task-" + r.words("stopped/task", 3)
 		at := []phase.Phase{phase.Testing, phase.Reviewing}[r.n-1]
 		by := r.token(t, r.key(99), arch)
-		b.notice(r, "owner", arch, workflow.OwnerStoppedNotice(issue.Key, task, at, by),
+		b.notice(r, "owner", arch, workflow.OwnerStoppedNotice(issue.Key, task, at, phase.RoleFor(at), by),
 			goldenWant("issue", issue.Key, "role", phase.RoleFor(at), "phase", at, "task", task, "cause", texts.TaskStoppedByOwner, "stoppedBy", string(by)))
 		role := []claim.Role{claim.RoleTester, claim.RoleReviewer}[r.n-1]
 		b.notice(r, "no-return", arch, workflow.StopUnreturnedNotice(issue.Key, task, 1+r.n, role, at),
@@ -798,14 +802,31 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 	{
 		root := r.key(230)
 		members := []record.Issue{
-			{Key: root, Tree: root, Phase: phase.Reviewing, Status: "needs_review"},
-			{Key: r.key(231), Tree: root, Phase: phase.Testing, Status: "testing"},
+			{Key: root, Tree: root, Phase: phase.Reviewing, Status: "needs_review",
+				Running: []record.RunningStep{{Phase: phase.Reviewing, Role: claim.RoleReviewer}}},
+			{Key: r.key(231), Tree: root, Phase: phase.Testing, Status: "testing",
+				Running: []record.RunningStep{{Phase: phase.Testing, Role: claim.RoleTester}}},
 			{Key: r.key(232), Tree: root, Phase: phase.Admitted, Status: "todo"},
 		}
 		requests := map[string]record.PullRequest{root: {Repo: r.repo, Number: 900 + r.n, State: record.PullRequestMerged}}
-		b.notice(r, "stopped", ctl, admit.TreeStalledNotice(root, record.TreeQuiet{Quiet: time.Duration(5+r.n) * time.Hour}, members, requests),
+		b.notice(r, "stopped", ctl, admit.TreeStalledNotice(root, record.TreeQuiet{Quiet: time.Duration(5+r.n) * time.Hour}, members, requests, nil),
 			goldenWant("issue", root, "members[0].key", root, "members[0].phase", phase.Reviewing, "members[0].pull_request",
 				texts.PullRequestRef(r.repo, 900+r.n), "members[1].key", r.key(231), "members[1].phase", phase.Testing))
+		// A member of two running steps of roles the deployment defines names both, and a member held
+		// for its stopped task names the role of the step the stop ended, which is no running step.
+		stepped := r.key(233)
+		steps := []record.Issue{
+			{Key: stepped, Tree: stepped, Phase: phase.Step, Status: "in_progress",
+				Running: []record.RunningStep{{Phase: phase.Step, Role: "checker"}, {Phase: phase.Step, Role: "linter"}}},
+			{Key: r.key(234), Tree: stepped, Phase: phase.Held, Status: "in_progress",
+				Hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
+		}
+		stoppedSteps := map[string]claim.Role{r.key(234): claim.RoleTester}
+		open := map[string]record.PullRequest{stepped: {Repo: r.repo, Number: 910 + r.n, State: record.PullRequestOpen}}
+		b.notice(r, "steps", ctl, admit.TreeStalledNotice(stepped, record.TreeQuiet{Quiet: time.Duration(5+r.n) * time.Hour}, steps, open, stoppedSteps),
+			goldenWant("issue", stepped, "members[0].key", stepped, "members[0].phase", phase.Step, "members[0].pull_request",
+				texts.PullRequestRef(r.repo, 910+r.n), "members[0].turns", []string{"checker", "linter"},
+				"members[1].key", r.key(234), "members[1].phase", phase.Held, "members[1].turns", []string{string(claim.RoleTester)}))
 	}
 	{
 		root := record.Issue{Key: r.key(240), Tree: r.key(240), Phase: phase.Admitted}

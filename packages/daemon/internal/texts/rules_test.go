@@ -138,7 +138,11 @@ func TestEachKindHasTheUrgencyItsRuleGives(t *testing.T) {
 		}
 		for _, reader := range entry.Readers {
 			for _, v := range variants {
-				if entry.Kind == CISettled && !slices.Contains(ciPhases, v.Phase) {
+				// A ci-settled row names the architect in Role only at accepting, the phase the
+				// architect works, and never at a phase another role works: the sample variant that
+				// does (the checks-red one) is no row of this kind. The rule reads Role, and the test
+				// below holds each reading of it.
+				if entry.Kind == CISettled && (!slices.Contains(ciPhases, v.Phase) || v.Role == architect && v.Phase != phase.Accepting) {
 					continue
 				}
 				got := UrgencyOf(entry.Kind, reader, v)
@@ -153,6 +157,43 @@ func TestEachKindHasTheUrgencyItsRuleGives(t *testing.T) {
 					t.Errorf("%s to the %s with %+v is %q; the Design says %q", entry.Kind, reader, v, got, want)
 				}
 			}
+		}
+	}
+}
+
+// A CI settlement reads the worker of the phase as the role its row names (Variant.Role, which the
+// engine sets to the role of a running step where the issue stands) and as phase.RoleFor's role
+// where it names none. At step, where phase.RoleFor names no worker, a role the deployment defines
+// that works a running step there is med to itself where its row names it, and low where the row
+// names no role. The architect is low while such a worker holds the step, whether the row names it
+// or phase.RoleFor does, and med where no role works a running step there
+// (dispatch://INFRA-3686/comment/f30fe5a6-adc6-419f-acdc-f6dc98b9960c). The implementer is low
+// beside any such step.
+//
+// The fault it catches is a rule that reads the phase's worker as phase.RoleFor alone, which is
+// low to the checker whatever its row names, and med to the architect beside the checker's step.
+func TestACISettlementReadsTheRoleOfARunningStepAsTheWorkerOfThePhase(t *testing.T) {
+	checker := claim.Role("checker")
+	for _, tc := range []struct {
+		name   string
+		reader claim.Role
+		v      Variant
+		want   Urgency
+	}{
+		{"the checker, named by the row at step", checker, Variant{Role: checker, Phase: phase.Step}, Med},
+		{"the checker, named by no row at step", checker, Variant{Phase: phase.Step}, Low},
+		{"the implementer beside the checker's step", claim.RoleImplementer, Variant{Role: checker, Phase: phase.Step}, Low},
+		{"the architect beside the checker's step", claim.RoleArchitect, Variant{Role: checker, Phase: phase.Step}, Low},
+		{"the architect at step, no role works a running step", claim.RoleArchitect, Variant{Phase: phase.Step}, Med},
+		{"the tester, named by the row in testing", claim.RoleTester, Variant{Role: claim.RoleTester, Phase: phase.Testing}, Med},
+		{"the implementer beside the tester's step", claim.RoleImplementer, Variant{Role: claim.RoleTester, Phase: phase.Testing}, Low},
+		{"the architect beside the tester's step", claim.RoleArchitect, Variant{Role: claim.RoleTester, Phase: phase.Testing}, Low},
+		{"the architect in testing, the row naming no role", claim.RoleArchitect, Variant{Phase: phase.Testing}, Low},
+		{"the architect in accepting, the row naming itself", claim.RoleArchitect, Variant{Role: claim.RoleArchitect, Phase: phase.Accepting}, Med},
+		{"the architect in accepting, the row naming no role", claim.RoleArchitect, Variant{Phase: phase.Accepting}, Med},
+	} {
+		if got := UrgencyOf(CISettled, tc.reader, tc.v); got != tc.want {
+			t.Errorf("ci-settled to %s with %+v is %q, want %q", tc.name, tc.v, got, tc.want)
 		}
 	}
 }

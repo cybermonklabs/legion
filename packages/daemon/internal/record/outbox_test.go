@@ -108,7 +108,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ControllerNotice(mustNotice(t, texts.ProviderErrorsRecord{NoticeHead: head(texts.ProviderErrors), Role: claim.RoleImplementer,
 			Turns: 6, Model: "claude-opus-4-8", HTTPStatus: 529, RetryEvery: "10m0s"})),
 		ControllerNotice(mustNotice(t, texts.TreeStalledRecord{NoticeHead: head(texts.TreeStalled), QuietFor: "7h0m0s",
-			Members: []texts.TreeMember{{Key: "LEGION-208", Phase: phase.Reviewing, Turn: claim.RoleReviewer, PullRequest: "sjawhar/legion#42", PullRequestState: "open"}}})),
+			Members: []texts.TreeMember{{Key: "LEGION-208", Phase: phase.Reviewing, Turns: []claim.Role{claim.RoleReviewer}, PullRequest: "sjawhar/legion#42", PullRequestState: "open"}}})),
 		ControllerNotice(mustNotice(t, texts.ArchitectStalledRecord{NoticeHead: head(texts.ArchitectStalled), Role: claim.RoleArchitect,
 			Arm: string(ArchitectTookNothing), Phase: phase.Implementing, Entry: 1, QueuedAt: now.Add(-time.Hour), Interrupted: true,
 			Since: now.Add(-30 * time.Minute), Bound: "30m0s"})),

@@ -157,19 +157,27 @@ func restingRootUrgency(reader claim.Role, v Variant) Urgency {
 	return Med
 }
 
-// ciSettledUrgency is the CI settlement's rule, read from the issue's phase (Variant.Phase). For
-// the architect it is Low while a worker holds the phase, and Med where none does (admitted,
-// accepting, held, awaiting_person). For a phase role it is Med where that role works the phase
-// and Low otherwise.
+// ciSettledUrgency is the CI settlement's rule, read from the issue's phase (Variant.Phase) and
+// the role of a running step where the issue stands, where the row names one (Variant.Role). The
+// worker of the phase is that role where the row names it, and phase.RoleFor's role of the phase
+// otherwise. For the architect it is Low while a worker that is not the architect holds the
+// phase, and Med where none does (admitted, accepting, held, awaiting_person, and step where no
+// role works a running step: dispatch://INFRA-3686/comment/f30fe5a6-adc6-419f-acdc-f6dc98b9960c).
+// For another role it is Med where that role works the phase, which is phase.RoleFor's role or the
+// role of a running step that Variant.Role names (a role the deployment defines at step), and Low
+// otherwise.
 func ciSettledUrgency(reader claim.Role, v Variant) Urgency {
 	worker := phase.RoleFor(v.Phase)
 	if reader == claim.RoleArchitect {
+		if v.Role != "" {
+			worker = v.Role
+		}
 		if worker != "" && worker != claim.RoleArchitect {
 			return Low
 		}
 		return Med
 	}
-	if reader == worker {
+	if reader == worker || reader == v.Role {
 		return Med
 	}
 	return Low

@@ -360,10 +360,10 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 	}
 	want := []stalledNotice{
 		toldOf(stalledRootA, 7*time.Hour,
-			texts.TreeMember{Key: stalledRootA, Phase: phase.Implementing, Turn: claim.RoleImplementer, PullRequest: "acme/widgets#41", PullRequestState: "open"},
-			texts.TreeMember{Key: stalledChildA, Phase: phase.Merging, Turn: claim.RoleMerger, PullRequest: "acme/widgets#42", PullRequestState: "merged"}),
+			texts.TreeMember{Key: stalledRootA, Phase: phase.Implementing, Turns: []claim.Role{claim.RoleImplementer}, PullRequest: "acme/widgets#41", PullRequestState: "open"},
+			texts.TreeMember{Key: stalledChildA, Phase: phase.Merging, Turns: []claim.Role{claim.RoleMerger}, PullRequest: "acme/widgets#42", PullRequestState: "merged"}),
 		toldOf(stalledRootB, 7*time.Hour,
-			texts.TreeMember{Key: stalledRootB, Phase: phase.Retro, Turn: claim.RoleImplementer, PullRequest: "acme/widgets#43", PullRequestState: "merged"}),
+			texts.TreeMember{Key: stalledRootB, Phase: phase.Retro, Turns: []claim.Role{claim.RoleImplementer}, PullRequest: "acme/widgets#43", PullRequestState: "merged"}),
 	}
 	if got := stalledNotices(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the controller was told %#v, want %#v", got, want)
@@ -420,7 +420,7 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 	impatient.now = func() time.Time { return fourHoursQuiet }
 	tick(t, pool, impatient, "stall-6")
 	want = []stalledNotice{toldOf(movingRoot, 4*time.Hour,
-		texts.TreeMember{Key: movingRoot, Phase: phase.Implementing, Turn: claim.RoleImplementer})}
+		texts.TreeMember{Key: movingRoot, Phase: phase.Implementing, Turns: []claim.Role{claim.RoleImplementer}})}
 	if got := stalledNotices(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the two-hour deployment was told %#v, want %#v: the bound is the deployment's own number", got, want)
 	}

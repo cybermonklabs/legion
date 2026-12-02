@@ -1465,7 +1465,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // it is at work, and it does not wait by design (admit's tellStalledTrees says which trees are
 // told). Its issue is that root, and the fields of its record (texts.TreeStalledRecord,
 // admit.TreeStalledNotice) name how long the tree has been quiet, each issue the workflow still
-// runs with its phase, the role whose turn it is and its pull request and state, what the
+// runs with its phase, each role whose turn it is and its pull request and state, what the
 // controller reads first, and what it decides among. It is told once for each stall: the daemon
 // marks the root with the movement the notice was told for, and tells again only once the tree
 // moves past that mark. When admission sends each is its rule (admit.Admission.wakeController and
