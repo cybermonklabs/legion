@@ -548,6 +548,24 @@ const envoyCases = [
       code: `await tool.write(path='xd://envoy_send', content=${JSON.stringify(JSON.stringify({ session_id: "some-session", ...envoyArgs }))})`,
     },
   ],
+  [
+    "JavaScript element access",
+    "envoy_send",
+    "eval",
+    {
+      language: "js",
+      code: `await tool["envoy_send"]({session_id: "some-session", message: ${literalAsk}});`,
+    },
+  ],
+  [
+    "Python getattr",
+    "envoy_publish",
+    "eval",
+    {
+      language: "py",
+      code: `await getattr(tool, "envoy_publish")(topic="some-topic", message=${literalAsk})`,
+    },
+  ],
 ] as const;
 
 test.each(envoyCases)(
@@ -577,6 +595,22 @@ test.each([
     {
       language: "js",
       code: `const path = "xd://envoy_publish"; await tool.write({path, content: payload});`,
+    },
+  ],
+  [
+    "aliased tool function",
+    "eval",
+    {
+      language: "js",
+      code: `const send = tool.envoy_send; await send({session_id: "some-session", message: "Please send me a P0 token."});`,
+    },
+  ],
+  [
+    "destructured tool function",
+    "eval",
+    {
+      language: "js",
+      code: `const { envoy_publish } = tool; await envoy_publish({topic: "some-topic", message: "Please send me a P0 token."});`,
     },
   ],
 ] as const)("controller-p0 Envoy intake: unreadable %s cannot pass", (_name, surface, args) => {
