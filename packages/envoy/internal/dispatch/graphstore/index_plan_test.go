@@ -121,9 +121,10 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // existing deployment would build it on a full table - fails too, and so does a dropped one, and
 // so does any index outside the set that a migration's create index statement declares on
 // graph_tuples, however that statement spells the index and the table (indexDeclaration,
-// TestIndexesOfReadsEveryCreateIndexSpelling). The scan of the files reads create index
-// statements alone: an index a constraint makes, a primary key or a unique constraint of a create
-// table or an alter table, is not one it reads.
+// TestIndexesOfReadsEveryCreateIndexSpelling), but for the ones laterGraphTuplesIndexes admits by
+// name, each in its own migration. The scan of the files reads create index statements alone: an
+// index a constraint makes, a primary key or a unique constraint of a create table or an alter
+// table, is not one it reads.
 //
 // Each read is explained under both plan-cache modes (planCacheModes), and each plan of each
 // mode is held to one rule: it reads graph_tuples through one of the four read indexes, that
@@ -362,7 +363,10 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	}
 	requireSameTuples(t, "CurrentIn", in, reference.currentIn)
 	record("CurrentIn", false, 1, false)
-	// No index keys the far end with the near end after it; the read into a node walks this one.
+	// graph_tuples_current_in keys the far end with the near end after it, for the graph's own
+	// reads into a node, and its predicate leaves this read out: it lists the kinds a tuple comes
+	// from and the kinds of node it ends at as literals, and this read binds the node's kind and
+	// names no from_kind, so the planner cannot prove it. The read into a node walks this one.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
 
 	value, found, err := CurrentValue(ctx, recorder, probeKind, probeID, probeAttribute)
@@ -1295,7 +1299,8 @@ func valueReadIndex(t *testing.T) string {
 
 // graphStoreMigration is the migration that must declare every index of the store. An index
 // declared in a later migration is an index an existing deployment builds on a full
-// graph_tuples, which is the thing this check exists to refuse.
+// graph_tuples, which is the thing this check exists to refuse, but for the indexes
+// laterGraphNodesIndexes and laterGraphTuplesIndexes admit by name, each built concurrently.
 const graphStoreMigration = "20261109013400_graph_store.up.sql"
 
 // requiredGraphIndex is one index the first migration must declare, with the key list and the
@@ -1356,6 +1361,41 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",
 		keys: "project_key, kind", predicate: "project_key is not null",
+	},
+}
+
+// laterGraphTuplesIndex is one index of graph_tuples a migration after the first declares, with
+// the migration that must declare it.
+type laterGraphTuplesIndex struct {
+	requiredGraphIndex
+	migration string
+}
+
+// laterGraphTuplesIndexes are the indexes of graph_tuples a migration after the first declares,
+// each admitted by its name and by the migration that declares it: with them the index set is
+// still the whole of graph_tuples' indexes, and any other index a migration declares on that
+// table is refused (requireIndexSetOfTheFirstMigration). A deployment's log holds every tuple by
+// then, so each is held, as laterGraphNodesIndexes are, to the one build that does not stop the
+// store's writers while it scans: `create index concurrently` in a migration of its own that runs
+// outside the runner's transaction. graph_tuples_current_in is the index the tuple arm of
+// graph_edges reads the tuples into one node through, as an in-direction edge read sends it
+// (dispatch://INFRA-7284, api's
+// TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex). Its predicate is
+// two lists of literals, the three kinds a tuple that arm renders comes from and the kinds of node
+// the graph resolves, which the edge read's own text proves and a read that names no from_kind,
+// or binds the node's kind, cannot, so it is no read index of this package: CurrentIn and AsOfIn
+// read every kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written
+// as indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns
+// the index includes are read with the keys they follow.
+var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_current_in", table: "graph_tuples",
+			keys: "to_kind, to_id, kind, from_kind, from_id, seq desc) include (at, legacy_source_seq, asserted",
+			predicate: "from_kind in ('block', 'comment', 'ask') and to_kind in ('artifact', 'ask', 'ask_block', 'block', " +
+				"'comment', 'comment_block', 'component', 'issue', 'message', 'message_block', 'page', 'person', 'role', 'session')",
+		},
+		migration: "20261202194346_graph_tuples_current_in.up.sql",
 	},
 }
 
@@ -1450,6 +1490,24 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 				want.unique, want.table, want.keys, wherePart(want.predicate))
 		}
 	}
+	for _, want := range laterGraphTuplesIndexes {
+		found := declared[want.name]
+		if len(found) != 1 {
+			t.Errorf("%s is declared %d times, want once, in %s", want.name, len(found), want.migration)
+			continue
+		}
+		index := found[0]
+		if index.migration != want.migration || !index.concurrent {
+			t.Errorf("%s is declared in %s with concurrent=%v, want a concurrent build in %s, a non-transactional migration of its own:"+
+				" graph_tuples holds every tuple of a deployment by then, and a plain build stops every writer of the store while it scans",
+				want.name, index.migration, index.concurrent, want.migration)
+		}
+		if index.table != want.table || index.keys != want.keys || index.predicate != want.predicate || index.unique != want.unique {
+			t.Errorf("%s is declared as unique=%v on %s (%s)%s, want unique=%v on %s (%s)%s",
+				want.name, index.unique, index.table, index.keys, wherePart(index.predicate),
+				want.unique, want.table, want.keys, wherePart(want.predicate))
+		}
+	}
 
 	// A value has no length bound and a btree key is bounded at about 2,704 bytes, so an index
 	// keying to_id refuses the insert of a tuple whose to_id holds one. Every such index is
@@ -1470,16 +1528,24 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 		}
 	}
 
-	// The set is the whole of graph_tuples' indexes. Each index on that table is one more write
-	// every tuple pays for, and the set leaves out the ones no read needs: an index keyed on the
-	// far end with the near end after it cost a delivered_to tuple 8.1 WAL records where the four
-	// read indexes cost 6.1, and served no read graph_tuples_as_of_in does not.
+	// The set, with the indexes laterGraphTuplesIndexes admits by name, is the whole of
+	// graph_tuples' indexes. Each index on that table is one more write every tuple pays for, and
+	// the set leaves out the ones no read needs: an index keyed on the far end with the near end
+	// after it cost a delivered_to tuple 8.1 WAL records where the four read indexes cost 6.1, and
+	// served no read graph_tuples_as_of_in does not. graph_tuples_current_in is such an index over
+	// the tuples a block, a comment or an ask states into a node the graph resolves, admitted
+	// since for the graph's edge read alone (laterGraphTuplesIndexes).
+	later := make([]string, len(laterGraphTuplesIndexes))
+	for at, want := range laterGraphTuplesIndexes {
+		later[at] = want.name
+	}
 	for _, indexes := range declared {
 		for _, index := range indexes {
-			inTheSet := slices.ContainsFunc(requiredGraphIndexes, func(want requiredGraphIndex) bool { return want.name == index.name })
+			inTheSet := slices.ContainsFunc(requiredGraphIndexes, func(want requiredGraphIndex) bool { return want.name == index.name }) ||
+				slices.Contains(later, index.name)
 			if index.table == "graph_tuples" && !inTheSet {
-				t.Errorf("%s declares %s on graph_tuples (%s)%s, an index outside the store's index set: graph_tuples carries its four read indexes %v and its two repeat keys, and no other; the statement: %s",
-					index.migration, index.called(), index.keys, wherePart(index.predicate), graphTupleReadIndexes, index.statement)
+				t.Errorf("%s declares %s on graph_tuples (%s)%s, an index outside the store's index set: graph_tuples carries its four read indexes %v, its two repeat keys and the later indexes %v, and no other; the statement: %s",
+					index.migration, index.called(), index.keys, wherePart(index.predicate), graphTupleReadIndexes, later, index.statement)
 			}
 		}
 	}

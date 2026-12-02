@@ -1,0 +1,88 @@
+-- pgmigrate:non-transactional
+-- 20261202194346_graph_tuples_current_in.up.sql
+--
+-- The in-direction index of the tuple log for the graph's edge read (dispatch://INFRA-7284, the
+-- architect's decision D19): the mirror of graph_tuples_current (20261109013400), keyed on the
+-- far end and then the near end, over the tuples the tuple arm of graph_edges can answer into a
+-- node the graph resolves. The edge read (refs' readEdgeRows, behind refs.Edges and
+-- refs.ReferencedBy) reads the edges into one node from graph_edges by to_kind and to_id, and the
+-- view's tuple arm (20261125163554) picks the newest tuple of each relation by
+-- `distinct on (to_kind, to_id, kind, from_kind, from_id) ... order by` those five columns and
+-- `seq desc`, over the tuples whose `to_kind <> 'value'` and whose from_kind and kind it renders.
+-- graph_tuples_as_of_in, the one index that led with the far end, keys
+-- (to_kind, to_id, kind, at desc, seq desc): it reaches the node's inbound tuples and no further,
+-- so the arm read each of those rows from the table and sorted them before it could pick.
+--
+-- The key is the arm's own order, so the read walks the node's range of the index with the newest
+-- tuple of each relation first and sorts nothing, and the three columns the arm answers beside
+-- the key (at, legacy_source_seq, asserted) are included, so it reads no row of the table where
+-- the visibility map vouches for the page.
+--
+-- The predicate is two lists of literals. The planner proves it only for a read that writes, as
+-- literals, the kind of the node it reads into and a kind its tuples come from, which is how the
+-- graph's own reads into a node are written: the edge read, the tuple arms of the backlink counts
+-- (refs' currentRelations) and the members of a held document (refs' heldDocumentBlocks), each
+-- keyed on the far end as the index is. A read that names no from_kind, or that states
+-- `to_kind <> 'value'` alone, cannot prove it under any plan, and a read that binds the node's
+-- kind cannot under the generic plan a cached statement settles on, so none of them reads the
+-- index.
+--
+-- `from_kind in ('block', 'comment', 'ask')` names the three kinds a tuple the arm renders comes
+-- from: each of the six alternatives of the arm's test names `from_kind = 'block'`, `'comment'`
+-- or `'ask'`, so the planner proves the list from the view's own text, under a generic plan too.
+-- graphstore's CurrentIn and AsOfIn read every kind into one node and name no from_kind, so they
+-- cannot prove it. With `to_kind <> 'value'` for the whole predicate the generic plan of each
+-- took this index in place of graph_tuples_as_of_in, and AsOfIn then tested its cut after it had
+-- read the row from the table, where graph_tuples_as_of_in tests it in the index: on a test node
+-- of 4,001 inbound tuples with 40 of them at or before the cut, 1,217 buffers and 0.88 ms against
+-- 20 and 0.1 ms.
+--
+-- `to_kind in (...)` names every kind of node the graph resolves (refs' nodeKinds: the kinds of
+-- its registry that carry a loader), sorted. It stands in place of the arm's `to_kind <> 'value'`,
+-- which follows from it: no value is in the list, so no value reaches a key that holds to_id (a
+-- value has no length bound, 20261109013400). readEdgeRows writes the kind of the node it reads
+-- into its statement as a literal and binds only the node's id (its doc comment says why), so the
+-- planner proves this list as well for the in read of a node of any kind in it. A read that
+-- states `to_kind <> 'value'` alone, or that binds the far end's kind, cannot. That is what the
+-- list is for: heldDocumentBlocks' read of the links each block of a held document states is
+-- keyed on the near end and names `from_kind = 'block'` and `to_kind <> 'value'`, which proved
+-- the first list, and this index holds every column it answers, so under thin statistics the
+-- planner read it through this index by neither of its leading columns: 4,855 index searches and
+-- 15,749 buffers for 1,000 blocks, where graph_tuples_as_of_out takes 1,000 and 11,000 (refs'
+-- TestTheHeldDocumentReadProbesEachMembersNodeOnce).
+--
+-- So the two lists are the text of two pieces of code. A migration that gives the arm a
+-- from_kind outside the first, and a build whose registry resolves a node kind outside the
+-- second, leave the predicate unproven for the reads they add, which then read
+-- graph_tuples_as_of_in and sort. api's
+-- TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex holds the in read
+-- of a node of every kind the graph resolves to this index and fails then; the change that adds
+-- the kind carries the migration that builds the index again with the kind in its list.
+--
+-- The predicate names no kind of tuple. The arm's test proves no kind absent, since a block's
+-- tuple of any kind but part_of passes it, so a predicate that left delivered_to out, as
+-- graph_tuples_current's does, is one the planner could not prove for this read. Every tuple a
+-- block, a comment or an ask states into a node of a listed kind therefore pays one more index
+-- write, a comment's delivered_to into a session or a role among them: the cost 20261109013400
+-- names when it leaves an index keyed on the far end and then the near end out.
+--
+-- Measured on a copy of Dispatch at production's size with `to_kind <> 'value'` for the whole
+-- predicate, the index cut the edge read's cold reads by about a quarter and its p95 by more than
+-- half for a document's in-edges (cold p95 242-320 ms to 85.5 ms, and 77-79 ms to 49.3 ms for an
+-- issue's), with no family of reads slower beyond the spread between two runs of the base, and
+-- was 1,082,712,064 bytes over 13,788,120 tuples, 78.5 bytes a tuple. The two lists take rows
+-- out of it and none the edge read reads.
+--
+-- It is built `concurrently`, outside the runner's transaction, because graph_tuples is written
+-- by every write that states a node or an edge, and a table past the census limit takes a new
+-- index only this way (store/README.md, "A table past the census limit still takes a new index").
+-- A plain build holds SHARE on it for one read of the table, which blocks every one of those
+-- writes until it ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read
+-- or write waits on, at the cost of two passes over the table and a wait for the transactions
+-- already open. A failed build leaves an INVALID index of this name on graph_tuples, which the
+-- runner drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+create index concurrently if not exists graph_tuples_current_in on graph_tuples (to_kind, to_id, kind, from_kind, from_id, seq desc)
+    include (at, legacy_source_seq, asserted)
+    where from_kind in ('block', 'comment', 'ask')
+      and to_kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'component', 'issue',
+                      'message', 'message_block', 'page', 'person', 'role', 'session');

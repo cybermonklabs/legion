@@ -32,10 +32,15 @@ const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, so
 // seq the order by ends at, so the planner takes the newest row of each relation off the index
 // and sorts nothing, where narrow proves the index's predicate; a read that cannot, and a read
 // into a node, which graph_tuples_as_of_in serves, sort the node's tuples the index condition
-// reaches. columns is what each row answers, t.asserted among it for the cut. narrow is the
-// predicate that bounds the read, written inside the `where` so it cuts the rows the `distinct on`
-// sorts rather than its answer. The caller writes all three from its own text and never from a
-// value a request carried.
+// reaches. graph_tuples_current_in keys a read into a node as graph_tuples_current keys one out
+// of it, for the graph's own reads into a node (the tuple arm of graph_edges, as refs'
+// readEdgeRows reads it): its predicate lists, as literals, the kinds a tuple comes from (block,
+// comment and ask) and the kinds of node the graph resolves, so a read whose narrow binds the
+// node's kind, or names no from_kind among those three, cannot prove it and reads
+// graph_tuples_as_of_in. columns is what each row answers, t.asserted among it for the cut.
+// narrow is the predicate that bounds the read, written inside the `where` so it cuts the rows
+// the `distinct on` sorts rather than its answer. The caller writes all three from its own text
+// and never from a value a request carried.
 func CurrentTupleRead(relation, columns, narrow string) string {
 	return CurrentTupleReadIn(`graph_tuples`, relation, columns, narrow)
 }
@@ -75,8 +80,12 @@ func CurrentOut(ctx context.Context, q Queryer, fromKind, fromID string, kinds [
 
 // CurrentIn answers, for each (kind, from_kind, from_id) into one node, the newest tuple, while
 // that newest one asserts (CurrentTupleRead). It reads through graph_tuples_as_of_in, which holds
-// a node's inbound tuples by kind, and sorts the node's tuples it reaches; no index keys the far
-// end with the near end after it. A value is no node, so nothing points into one.
+// a node's inbound tuples by kind, and sorts the node's tuples it reaches. graph_tuples_current_in
+// keys the far end with the near end after it, for the graph's own reads into a node, and its
+// predicate leaves this read out: it lists, as literals, the kinds a tuple comes from and the
+// kinds of node the graph resolves, and this read binds the node's kind and reads the tuples of
+// every kind into it, so the planner cannot prove it (TestEveryCurrentStoreReadRunsThroughTheTupleIndexes
+// holds the read to graph_tuples_as_of_in). A value is no node, so nothing points into one.
 func CurrentIn(ctx context.Context, q Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
@@ -143,7 +152,9 @@ func AsOfOut(ctx context.Context, q Queryer, fromKind, fromID string, at time.Ti
 }
 
 // AsOfIn answers the state into one node at a moment, as AsOfOut answers it out of one, through
-// graph_tuples_as_of_in.
+// graph_tuples_as_of_in, whose key holds the time it cuts at. graph_tuples_current_in holds that
+// time beside its key and not in it, and its predicate leaves this read out as it leaves
+// CurrentIn out.
 func AsOfIn(ctx context.Context, q Queryer, toKind, toID string, at time.Time, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (

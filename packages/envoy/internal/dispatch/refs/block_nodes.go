@@ -752,12 +752,15 @@ type heldLink struct{ kind, toKind, toID string }
 // blocks, and that release deleted the rows of the blocks and the links its version dropped and
 // retracted nothing, so no row is left to say what the store still holds. The pass's input stays
 // the version's render: this read is what the store would otherwise go on asserting against it,
-// as heldBlockParentDifferences is for the parents. The members come through
-// graph_tuples_as_of_in in one probe and each member's links through graph_tuples_as_of_out in
-// one probe a block, in one statement: the links are every kind but two, which proves nothing of
-// graph_tuples_current's predicate, and that index leaves delivered_to out. The kinds and the
-// value kind are written into the text so the planner can prove each index's partial predicate
-// whatever plan it caches.
+// as heldBlockParentDifferences is for the parents. The members come in one probe through an
+// index keyed on the document and the tuple's kind - graph_tuples_current_in, whose predicate the
+// read's literals prove (the document's kind and the block's), where the planner takes it, and
+// graph_tuples_as_of_in otherwise - and each member's links through graph_tuples_as_of_out in one
+// probe a block, in one statement: the links are every kind but two, which proves nothing of
+// graph_tuples_current's predicate, and that index leaves delivered_to out, and they state
+// `to_kind <> 'value'` alone, which proves nothing of the kinds graph_tuples_current_in lists for
+// a tuple's far end. The kinds and the value kind are written into the text so the planner can
+// prove each index's partial predicate whatever plan it caches.
 //
 // Each member probes its own node through graph_nodes' primary key, in a subquery behind an
 // offset 0 the planner cannot flatten. Joined plainly, the planner took `kind = 'block'` alone

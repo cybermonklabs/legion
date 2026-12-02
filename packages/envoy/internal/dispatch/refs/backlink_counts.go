@@ -333,14 +333,19 @@ func TupleKinds() []string {
 // currentRelations is the newest tuple of each relation pointing at the node or nodes toIDIs keys,
 // of the kind toKind, among the tuples narrow keeps: the way the store reads a current relation
 // (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads the tuples pointing at
-// one node, in one read of graph_tuples_as_of_in, which leads with the far end, and one sort of
-// what that read reaches. Its rows answer asserted, which the caller keeps them by, so a
-// relation whose newest tuple retracts it is absent rather than answered as ended. narrow tests
-// columns of the relation's key alone, so it keeps or drops whole relations and changes no newest
-// tuple. The sort is in byte order (`collate "C"`): the default collation is deterministic, so it
-// groups exactly the rows byte order groups, and a sort under it compares each pair of ids by
-// locale rules, 72 ms against 24 ms for the 4,680 tuples pointing at one issue of 5,083 backlinks
-// on production.
+// one node, in one read of an index that leads with the far end and one sort of what that read
+// reaches. Two indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
+// graph_tuples_current_in keys the far end and then the near end, for the graph's own reads into
+// a node, under a predicate that lists as literals the kinds a tuple comes from (block, comment
+// and ask) and the kinds of node the graph resolves: this read writes toKind as a literal and its
+// callers' narrow names a block or a comment as the kind the tuple comes from, so the planner
+// proves that predicate here and reads through that index where it costs less. Its rows answer
+// asserted, which the caller keeps them by, so a relation whose newest tuple retracts it is
+// absent rather than answered as ended. narrow tests columns of the relation's key alone, so it
+// keeps or drops whole relations and changes no newest tuple. The sort is in byte order
+// (`collate "C"`): the default collation is deterministic, so it groups exactly the rows byte
+// order groups, and a sort under it compares each pair of ids by locale rules, 72 ms against
+// 24 ms for the 4,680 tuples pointing at one issue of 5,083 backlinks on production.
 func currentRelations(toKind, toIDIs, narrow string) string {
 	return graphstore.CurrentTupleRead(`t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C"`,
 		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
