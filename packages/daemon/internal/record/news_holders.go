@@ -46,10 +46,10 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 }
 
 // NewsHolder is the claim that holds one member's phase now, as the reconcile, the start, the send
-// and the root architect's summary all name it (NewsClaims.HolderOf): the claim of the role the
-// member's phase names, or, for a member in accepting, the architect that owns it. Issue is the
-// issue whose role that claim holds, the member itself or the issue the owning architect's token
-// names, and Role and Token are the claim's.
+// and the root architect's summary all name it (NewsClaims.HolderOf): the claim of the role of the
+// member's first step that takes work (PhaseHolder), or, for a member in accepting, the architect
+// that owns it. Issue is the issue whose role that claim holds, the member itself or the issue the
+// owning architect's token names, and Role and Token are the claim's.
 type NewsHolder struct {
 	Issue Issue
 	Role  claim.Role
@@ -57,14 +57,16 @@ type NewsHolder struct {
 }
 
 // PhaseHolder is the holder of member's phase where a phase worker holds it: the claim, in the
-// project whose token is project, of the role the phase names. A phase no role holds, accepting,
-// which the owning architect holds (NewsClaims.HolderOf), and a token that cannot be built name
-// none.
+// project whose token is project, of the role of member's step that takes work, the first in task
+// id order (FirstOpenStep: not held, not the architect's). A member none of whose steps takes
+// work, accepting among them, which the owning architect holds (NewsClaims.HolderOf), and a token
+// that cannot be built name none.
 func PhaseHolder(project string, member Issue) (NewsHolder, bool) {
-	role := phase.RoleFor(member.Phase)
-	if role == "" || role == claim.RoleArchitect {
+	open, ok := member.FirstOpenStep()
+	if !ok {
 		return NewsHolder{}, false
 	}
+	role := open.Role
 	token, err := claim.NewToken(project, member.Key, role)
 	if err != nil {
 		return NewsHolder{}, false
@@ -152,15 +154,15 @@ func (c *NewsClaims) Member(ctx context.Context, tx pgx.Tx, records Store, key s
 // itself, as the reviewer's approval notice that moved it there was routed and as sign_off accepts
 // it, which ends at its own architect while that claim holds its role, else at the nearest one
 // above it whose claim does, else at the tree root's); for a member in any other phase, the claim
-// of the role that phase names (PhaseHolder). The daemon's reconcile hands a member's news to it,
-// a start carries the news of the members it holds, a send tells a member only while the claim it
-// is held for is it, and the root architect's summary says how it is told.
+// of the role of its first step that takes work (PhaseHolder). The daemon's reconcile hands a
+// member's news to it, a start carries the news of the members it holds, a send tells a member
+// only while the claim it is held for is it, and the root architect's summary says how it is told.
 //
-// A member it names no holder of is held by no claim, in every one of those readers alike: a phase
-// no role holds, and a token that cannot be built, the owning architect's among them. No
-// news-only start is queued for such a member, no start attaches its news, a send drops it, and
-// the summary says that the next start of its phase tells it, as it says of a member whose holder
-// has no claim. The walk is read in the caller's transaction, once.
+// A member it names no holder of is held by no claim, in every one of those readers alike: a
+// member none of whose steps takes work, and a token that cannot be built, the owning architect's
+// among them. No news-only start is queued for such a member, no start attaches its news, a send
+// drops it, and the summary says that the next start of its phase tells it, as it says of a member
+// whose holder has no claim. The walk is read in the caller's transaction, once.
 func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, member Issue) (NewsHolder, bool, error) {
 	switch {
 	case c.project == "":

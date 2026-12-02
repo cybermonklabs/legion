@@ -10,7 +10,7 @@ import (
 func TestTheDaemonStartsAP0OutsideTheCapAndBeforeP0DoesNot(t *testing.T) {
 	urgent := Issue{Key: "ACME-1", Priority: P0}
 	if !MainRule.StartsNow || !MainRule.StartsOutsideCap(urgent) || !(SlotRule{}).StartsOutsideCap(urgent) {
-		t.Errorf("the daemon's own rule starts no P0 issue outside the cap (StartsNow %t), and it starts one since cybermonklabs/legion#5488",
+		t.Errorf("the daemon's own rule starts no P0 issue outside the cap (StartsNow %t), want it to start one",
 			MainRule.StartsNow)
 	}
 	if rule := beforeP0(); rule.StartsOutsideCap(urgent) {

@@ -190,13 +190,16 @@ var ErrMachineKeyBindsReadToken = errors.New("a live read token is bound to this
 // key belongs to was made on another machine, or by another account than the one the person's
 // token names, and either way the box signs in again with a key of its own; or the account the
 // person's token names no longer holds the person's address, which another account holds now.
-// Any other error from it is a 500 server_error.
+// Except for ErrApproveNeedsNewSignIn, any other error from it is a 500 server_error.
 var (
 	ErrSignInRevoked         = errors.New("the person has revoked this machine's sign-in")
 	ErrSignInMachineChanged  = errors.New("this sign-in was made on another machine")
 	ErrSignInSubjectChanged  = errors.New("this sign-in was made by another account")
 	ErrSignInSubjectReplaced = errors.New("another account holds this person's address now")
 )
+
+// ErrApproveNeedsNewSignIn refuses a trade that asks for approve on a sign-in made without it.
+var ErrApproveNeedsNewSignIn = errors.New("this sign-in never opened an approve request")
 
 // TokenHooks are the broker's own steps around a token request the library has validated.
 type TokenHooks struct {
@@ -314,7 +317,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		// that window the broker's own.
 		DPoPClockSkew:             c.ProofSkew,
 		DPoPProofLifespan:         time.Second,
-		RFC8693TokenTypes:         c.Exchange.tokenTypes(),
+		RFC8693TokenTypes:         c.Exchange.tokenTypes(context.Background()),
 		DefaultRequestedTokenType: tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
@@ -342,7 +345,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	}
 	factories = append(factories, compose.DPoPTokenFactory,
 		compose.RFC8693TokenExchangeGrantFactory, compose.RFC8693AccessTokenTypeFactory,
-		compose.RFC8693RefreshTokenTypeFactory, compose.RFC8693CustomJWTTypeFactory,
+		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
 		compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}
@@ -627,10 +630,18 @@ func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
 
 // writeRevocationError answers err as RFC 7009's refusal, logging a server error's cause as
 // writeError does: the library's own answer carries no body for a 500, so the log is the only
-// record of what the broker failed at.
+// record of what the broker failed at. A server error of a revocation whose caller went away
+// (context.Canceled) is that leaving and no failure of the broker or its store, as for
+// writeError: it is answered as the library answers it, writes no line and is counted cancelled
+// (answer.Recorder.NoteCallerEnded). One that passed the request bound (context.DeadlineExceeded)
+// waited on a store too slow to answer, which is a failure, and writes its line.
 func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWriter, err error) {
 	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
-		slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		if errors.Is(ctx.Err(), context.Canceled) {
+			answer.FromContext(ctx).NoteCallerEnded()
+		} else {
+			slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		}
 	}
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }
@@ -681,7 +692,11 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 // request the store refused to keep (oauthstore.ErrUnstorableText, however the library wrapped it:
 // a control character in a form parameter or a DPoP proof's jti, or a proof's jti and target URI
 // too long) is the caller's, not the broker's: it is answered 400 invalid_request REQUEST_INVALID
-// and logs nothing.
+// and logs nothing. A server error of a request whose caller went away (context.Canceled) is that
+// leaving and no failure of the broker or its store: it is answered as the library answers it,
+// writes no line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a reread and a
+// held read are. One that passed the request bound (context.DeadlineExceeded) waited on a store
+// too slow to answer, which is a failure, and writes its line.
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
@@ -689,7 +704,11 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 		return
 	}
 	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
-		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		if errors.Is(ctx.Err(), context.Canceled) {
+			answer.FromContext(ctx).NoteCallerEnded()
+		} else {
+			slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		}
 	}
 	p.oauth.WriteAccessError(ctx, w, request, err)
 }

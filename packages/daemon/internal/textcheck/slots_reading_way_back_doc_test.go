@@ -1,8 +1,9 @@
 package textcheck
 
 // This test reads the slots reading's migration through migrations.WayBack, as the plan
-// ratings' does, so the guide is its one read.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheSlotsReadingWayBackIsOneTextInTheHeaderAndTheGuide (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`) and TestTheSlotsReadingMigrationsEntryLinksItsWayBack (`packages/daemon/internal/textcheck/migration_entry_link_test.go#entryLinkIn` of `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText`)
+// ratings' does, so the guide and the rollback files are its rows.
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheSlotsReadingWayBackIsOneTextInTheHeaderAndTheGuide (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`) and TestTheSlotsReadingMigrationsEntryLinksItsWayBack (`packages/daemon/internal/textcheck/migration_entry_link_test.go#entryLinkIn` of `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages`)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheSlotsReadingWayBackIsOneTextInTheHeaderAndTheGuide (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`) and TestTheSlotsReadingMigrationsEntryLinksItsWayBack (`packages/daemon/internal/textcheck/migration_entry_link_test.go#entryLinkIn` of `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages`)
 
 import "testing"
 
@@ -40,7 +41,7 @@ func TestTheSlotsReadingWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 // entry links the section that gives the block, held where a reader follows it (entryLinkIn).
 func TestTheSlotsReadingMigrationsEntryLinksItsWayBack(t *testing.T) {
 	migration := migrationNames(t, slotsReadingVersion)[0]
-	if err := entryLinkIn(shippedText(t, wayBackGuide), migration, slotsReadingWayBackSection); err != nil {
+	if err := entryLinkIn(shippedPages(t), migration, slotsReadingWayBackSection); err != nil {
 		t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
 			"a rollback to a release before %s takes that section's steps",
 			wayBackGuide, phaseEntryMigration, err, slotsReadingWayBackSection,
