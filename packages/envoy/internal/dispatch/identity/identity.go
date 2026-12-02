@@ -2,6 +2,7 @@
 package identity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,14 +121,20 @@ func (i HeaderIdentity) Login(r *http.Request) (string, error) {
 	if email == "" {
 		return "", ErrNoIdentity
 	}
-	if i.Cache.Recorded(email) {
+	return recordPerson(r.Context(), i.People, i.Cache, email)
+}
+
+// recordPerson records email in people as having signed in, skipping the write while cache holds a
+// live record entry for them, and answers email on success.
+func recordPerson(ctx context.Context, people auth.PeopleStore, cache *Cache, email string) (string, error) {
+	if cache.Recorded(email) {
 		return email, nil
 	}
-	read := i.Cache.Read()
-	if err := i.People.Record(r.Context(), email); err != nil {
+	read := cache.Read()
+	if err := people.Record(ctx, email); err != nil {
 		return "", err
 	}
-	i.Cache.KeepRecorded(email, read)
+	cache.KeepRecorded(email, read)
 	return email, nil
 }
 

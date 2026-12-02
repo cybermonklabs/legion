@@ -16,8 +16,9 @@ const (
 	IdentityCacheTTL = 5 * time.Second
 	// identityCacheEntries bounds a Cache: one entry for each login's cookie, each login's record
 	// and each personal token, the least recently used dropped first. A dropped entry costs its
-	// credential one read again and refuses nothing. An entry is about 200 bytes, so a full cache
-	// holds about 13 MB.
+	// credential one read again and refuses nothing. The entry struct is about 200 bytes, and an
+	// entry with its list element, map slots and strings is about half a kilobyte, so a full cache
+	// holds a few tens of MB.
 	identityCacheEntries = 65536
 )
 

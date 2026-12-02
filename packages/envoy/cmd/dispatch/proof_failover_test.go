@@ -30,12 +30,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -47,18 +45,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,10 +65,6 @@ const failoverPostgresBin = "/usr/lib/postgresql/18/bin"
 // server listens on no TCP address: it names the server's socket file, .s.PGSQL.5432, in a
 // directory no other server uses, so every server can have the same one.
 const failoverPort = "5432"
-
-// failoverOrigin is Dispatch's origin in the drill (DISPATCH_SERVER_URL), which each proof names in
-// its htu and the verifier checks it against.
-const failoverOrigin = "http://127.0.0.1"
 
 // failoverRoute is the route each presentation calls: a read that resolves its caller and writes
 // nothing, so its answer is the credential's check and no more.
@@ -105,14 +95,14 @@ type failoverServer struct {
 // for pg_basebackup. A program that is missing fails t.
 func failoverProgram(t *testing.T, name string) string {
 	t.Helper()
-	path := filepath.Join(failoverPostgresBin, name)
 	if name == "pg_basebackup" {
 		found, err := exec.LookPath(name)
 		if err != nil {
 			t.Fatalf("the failover drill needs %s on the PATH: %v", name, err)
 		}
-		path = found
+		return found
 	}
+	path := filepath.Join(failoverPostgresBin, name)
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("the failover drill needs Postgres 18's %s: %v", name, err)
 	}
@@ -290,46 +280,14 @@ func startFailoverBroker(t *testing.T) *ciphertest.Rig {
 }
 
 // failoverDispatchOptions are the options of every Dispatch the drill starts: it checks broker
-// tokens at rig's broker, presenting rig's own account token, and proofs against failoverOrigin.
+// tokens at rig's broker, presenting rig's own account token, and proofs against revokeOrigin.
 func failoverDispatchOptions(t *testing.T, rig *ciphertest.Rig) dispatchOptions {
 	t.Helper()
 	return dispatchOptions{Env: map[string]string{
-		"DISPATCH_SERVER_URL":                       failoverOrigin,
+		"DISPATCH_SERVER_URL":                       revokeOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-account-token", rig.UIToken),
 	}}
-}
-
-// failoverBrokerToken trades a subject token of a pod of the rig's DaemonExchangeAccount for an
-// access token at the rig's token endpoint, proved with key, and answers the access token: a
-// session's token, legion-daemon:EXAMPLE of project EXAMPLE acting for the rig's Operator, bound
-// to key.
-func failoverBrokerToken(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) string {
-	t.Helper()
-	form := url.Values{
-		"grant_type":         {cipherclient.GrantTypeTokenExchange},
-		"client_id":          {oauthwire.ExchangeClientID},
-		"subject_token":      {rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, uuid.NewString())},
-		"subject_token_type": {oauthwire.SubjectTokenTypeKubernetes},
-	}
-	request, err := http.NewRequest(http.MethodPost, rig.URL+cipherclient.TokenPath, strings.NewReader(form.Encode()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := (&http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}).Do(request)
-	if err != nil {
-		t.Fatalf("trade at the broker: %v", err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	var traded struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(body, &traded); err != nil || response.StatusCode != http.StatusOK || traded.AccessToken == "" {
-		t.Fatalf("trade at the broker: %d %s, want 200 and an access token", response.StatusCode, body)
-	}
-	return traded.AccessToken
 }
 
 // failoverProof is one presentation of an access token with a fresh proof of its key for
@@ -340,17 +298,13 @@ type failoverProof struct {
 	issued time.Time
 }
 
-// newFailoverProof signs a fresh proof of key for GET failoverRoute at failoverOrigin, bound to
+// newFailoverProof signs a fresh proof of key for GET failoverRoute at revokeOrigin, bound to
 // presented by its 'ath'.
 func newFailoverProof(t *testing.T, key *ecdsa.PrivateKey, presented string) failoverProof {
 	t.Helper()
-	hash := sha256.Sum256([]byte(presented))
-	proof, err := dpopproof.Sign(key, http.MethodGet, failoverOrigin+failoverRoute, "", base64.RawURLEncoding.EncodeToString(hash[:]))
-	if err != nil {
-		t.Fatalf("sign a proof: %v", err)
-	}
-	signed := failoverProof{header: http.Header{"Authorization": {"DPoP " + presented}, "Dpop": {proof}}}
-	signed.jti, signed.issued = failoverClaims(t, proof)
+	header := brokerHeaders(t, key, presented, http.MethodGet, failoverRoute)
+	signed := failoverProof{header: header}
+	signed.jti, signed.issued = failoverClaims(t, header.Get("Dpop"))
 	return signed
 }
 
@@ -473,7 +427,7 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("make the caller's key: %v", err)
 	}
-	presented := failoverBrokerToken(t, rig, key)
+	presented := brokerToken(t, rig, key)
 
 	spent := newFailoverProof(t, key, presented)
 	if first := presentFailoverProof(t, before, spent); first.status != http.StatusOK {
@@ -516,7 +470,7 @@ func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.
 	if err != nil {
 		t.Fatalf("make the caller's key: %v", err)
 	}
-	presented := failoverBrokerToken(t, rig, key)
+	presented := brokerToken(t, rig, key)
 	if served := presentFailoverProof(t, process, newFailoverProof(t, key, presented)); served.status != http.StatusOK {
 		t.Fatalf("failover verdict: FAIL: a fresh proof before the stop was answered %s, want 200", served)
 	}
@@ -563,7 +517,7 @@ func failoverMemoryServer(t *testing.T, broker *ciphertokentest.StubBroker) http
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL:         broker.Server.URL,
 		Account:           ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, writeFile(t, "dispatch-account-token", "the-control's-own-account-token")),
-		Origins:           []string{failoverOrigin},
+		Origins:           []string{revokeOrigin},
 		Replay:            &failoverMemorySpends{spent: map[string]bool{}},
 		Address:           auth.ForwardedAddress,
 		ServesReadOnly:    true,
@@ -631,7 +585,7 @@ func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})
-	signed := caller.Signed(t, http.MethodGet, failoverOrigin+failoverRoute, presented)
+	signed := caller.Signed(t, http.MethodGet, revokeOrigin+failoverRoute, presented)
 	proof := failoverProof{header: signed.Header.Clone()}
 	proof.jti, proof.issued = failoverClaims(t, signed.Header.Get("DPoP"))
 

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -448,12 +447,7 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 		return false, nil
 	}
 	err = tx.Commit(ctx)
-	// A commit that failed may have landed all the same, and a drop costs only a read. The cache
-	// knows a token by its id as id::text spells it, which uuid's String spells too, and the path
-	// may spell it otherwise (upper case, braces), as uuid.Parse and Postgres both read.
-	if canonical, parseErr := uuid.Parse(id); parseErr == nil {
-		id = canonical.String()
-	}
+	// A commit that failed may have landed all the same, and a drop costs only a read.
 	s.deps.IdentityCache.ForgetToken(id)
 	if err != nil {
 		return false, fmt.Errorf("revoke agent token: %w", err)
@@ -537,7 +531,6 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	if err != nil {
 		return identity.KeptToken{}, false, fmt.Errorf("look up agent token: %w", err)
 	}
-	token.ExpiresAt = token.ExpiresAt.UTC()
 	token.Expired = left <= 0
 	if token.ReadOnly {
 		token.Scopes = slices.DeleteFunc(token.Scopes, func(scope string) bool { return scope == model.ScopeRead })

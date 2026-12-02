@@ -398,10 +398,10 @@ func proofStoreFault(err error) string {
 	var refused *pgconn.PgError
 	var unconnected *pgconn.ConnectError
 	switch {
-	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
-		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
+		return "timeout"
 	case errors.As(err, &unconnected):
 		return "unreachable"
 	case errors.As(err, &refused):

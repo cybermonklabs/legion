@@ -15,18 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// holdsReplyBlock reports whether a value of ty can hold a model.ReplyBlock as encoding/json
-// writes it: ty is one, or holds one in a member of a struct, through pointers, slices, arrays
-// and maps.
-func holdsReplyBlock(ty reflect.Type) bool {
-	block := reflect.TypeFor[model.ReplyBlock]()
+// holdsType reports whether a value of ty can hold a target as encoding/json writes it: ty is one,
+// or holds one in a member of a struct, through pointers, slices, arrays and maps.
+func holdsType(ty, target reflect.Type) bool {
 	seen := map[reflect.Type]bool{}
 	var holds func(ty reflect.Type) bool
 	holds = func(ty reflect.Type) bool {
 		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Array || ty.Kind() == reflect.Map {
 			ty = ty.Elem()
 		}
-		if ty == block {
+		if ty == target {
 			return true
 		}
 		if ty.Kind() != reflect.Struct || seen[ty] {
@@ -41,6 +39,12 @@ func holdsReplyBlock(ty reflect.Type) bool {
 		return false
 	}
 	return holds(ty)
+}
+
+// holdsReplyBlock reports whether a value of ty can hold a model.ReplyBlock as encoding/json
+// writes it.
+func holdsReplyBlock(ty reflect.Type) bool {
+	return holdsType(ty, reflect.TypeFor[model.ReplyBlock]())
 }
 
 // replyQuoteAnswerExceptions are the answers, by route and status, whose Go type can hold a

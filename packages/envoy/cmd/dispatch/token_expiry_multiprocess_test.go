@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,10 +33,6 @@ type expiringToken struct {
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
-
-// liveSocketExpiryBound is R2's bound on a socket a credential opened once the credential stops:
-// it closes within 10 seconds.
-const liveSocketExpiryBound = 10 * time.Second
 
 // On one envoy-dispatch process, c-c-expiry's run, row by row:
 //
@@ -60,7 +57,7 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	person := asUser(dispatchTestLogin)
 	mint := func(t *testing.T, body map[string]any) httpAnswer {
 		t.Helper()
-		return process.send(t, http.MethodPost, "/api/v1/me/agent-tokens", expiryBody(t, body), person)
+		return process.send(t, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, body), person)
 	}
 	minted := func(t *testing.T, answer httpAnswer) expiringToken {
 		t.Helper()
@@ -121,12 +118,13 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 		named := expiryDatabaseNow(t, database).Add(20 * 24 * time.Hour)
 		token := minted(t, mint(t, map[string]any{"name": "its scopes change", "scopes": []string{model.ScopePerson}, "expires_at": named.Format(time.RFC3339Nano)}))
 		patched := process.send(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID,
-			expiryBody(t, map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}), person)
+			encodedBody(t, map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}), person)
 		var answered expiringToken
 		if patched.status != http.StatusOK || json.Unmarshal(patched.body, &answered) != nil {
 			t.Fatalf("change the token's scopes: %s, want 200 with the token", patched)
 		}
-		if len(answered.Scopes) != 2 || !answered.ExpiresAt.Equal(named) {
+		slices.Sort(answered.Scopes)
+		if !slices.Equal(answered.Scopes, []string{model.ScopeApprove, model.ScopePerson}) || !answered.ExpiresAt.Equal(named) {
 			t.Errorf("the patch answered scopes %q and expires_at %s, want person and approve and the %s the mint named",
 				answered.Scopes, answered.ExpiresAt.Format(time.RFC3339Nano), named.Format(time.RFC3339Nano))
 		}
@@ -161,11 +159,11 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	select {
 	case end := <-ended:
 		t.Logf("the token's live socket ended %s after the database's clock was seen past its expiry: %v", end.at.Sub(passed), end.err)
-		if end.at.Sub(passed) > liveSocketExpiryBound {
-			t.Errorf("the token's live socket ended %s after its expiry, want within %s", end.at.Sub(passed), liveSocketExpiryBound)
+		if end.at.Sub(passed) > revokeBound {
+			t.Errorf("the token's live socket ended %s after its expiry, want within %s", end.at.Sub(passed), revokeBound)
 		}
-	case <-time.After(liveSocketExpiryBound):
-		t.Errorf("the token's live socket was still open %s after the database's clock was seen past its expiry", liveSocketExpiryBound)
+	case <-time.After(revokeBound):
+		t.Errorf("the token's live socket was still open %s after the database's clock was seen past its expiry", revokeBound)
 	}
 }
 
@@ -219,14 +217,4 @@ func listedExpiringToken(t *testing.T, process *dispatchProcess, prefix, id stri
 	}
 	t.Fatalf("GET %s/me/agent-tokens lists no token %s", prefix, id)
 	return expiringToken{}
-}
-
-// expiryBody is value as a request body.
-func expiryBody(t *testing.T, value any) string {
-	t.Helper()
-	body, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encode a request body: %v", err)
-	}
-	return string(body)
 }

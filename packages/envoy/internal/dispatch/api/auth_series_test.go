@@ -234,6 +234,11 @@ func TestEveryCredentialKindHasAnAuthLabel(t *testing.T) {
 	}
 }
 
+// authCredentials is every label the authentication-time series takes.
+var authCredentials = [...]authCredential{
+	authCookie, authIAP, authHeader, authPersonalToken, authBrokerToken, authSharedToken, authServiceToken, authNone,
+}
+
 // Each request is observed once, under the credential it presented: a sign-in cookie on a cookie
 // server, a personal token, a broker-issued token, the shared token, a service-account token,
 // header identity on a header server, an IAP assertion on an IAP server, and a request that

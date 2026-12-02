@@ -4795,7 +4795,7 @@ func requireWhoami(t *testing.T, pair *dispatchPair, p *dispatchProcess, session
 // what refreshed watches for. Every answer until then is the kept one, 200 naming the person.
 func requireWhoamiOnceTheEntryEnds(t *testing.T, pair *dispatchPair, p *dispatchProcess, session *http.Cookie, what string, refreshed func() bool) {
 	t.Helper()
-	answer, status := whoamiOnceTheEntryEnds(t, p, session, pair.name(p)+" to read "+what, func(_ string, status int) bool {
+	answer, status := whoamiOnceTheEntryEnds(t, p, session, pair.name(p)+" to read "+what, func(status int) bool {
 		return status != http.StatusOK || refreshed()
 	})
 	if status != http.StatusOK || !strings.Contains(answer, cookiePerson) {

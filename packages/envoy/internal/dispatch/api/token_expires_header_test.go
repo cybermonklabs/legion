@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,7 +50,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	mint := func(name string, scopes []string) agentTokenResponse {
 		t.Helper()
 		minted := asPerson(http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
-			"name": name, "scopes": scopes, "expires_at": instantText(expiry),
+			"name": name, "scopes": scopes, "expires_at": timestampValue(expiry),
 		})
 		if minted.Code != http.StatusCreated {
 			t.Fatalf("mint %q: status=%d body=%s", name, minted.Code, minted.Body.String())
@@ -85,8 +86,8 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	expired := mint("expired", []string{model.ScopePerson})
 	setTokenExpiry(t, database, tokenKinds[0], expired.ID, databaseNow(t, database.Pool).Add(-time.Minute))
 	writingExpiry, readOnlyExpiry := listedExpiry(writing.ID), listedExpiry(readOnly.ID)
-	if writingExpiry != instantText(expiry) {
-		t.Fatalf("the list answers expires_at %s for the token minted to expire at %s", writingExpiry, instantText(expiry))
+	if writingExpiry != timestampValue(expiry) {
+		t.Fatalf("the list answers expires_at %s for the token minted to expire at %s", writingExpiry, timestampValue(expiry))
 	}
 
 	server := httptest.NewServer(handler)
@@ -111,47 +112,54 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 		name   string
 		answer func(t *testing.T) tokenAnswered
 		status int
+		// code is the refusal code the answer must carry, and "" when none is checked.
+		code string
 		// expires is the header the answer must carry, and "" for an answer that carries none.
 		expires string
 	}{
 		{"a token that writes, on a read", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, writing.Token))
-		}, http.StatusOK, writingExpiry},
+		}, http.StatusOK, "", writingExpiry},
 		{"a token that writes, on a read of /api/v2", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, writing.Token))
-		}, http.StatusOK, writingExpiry},
+		}, http.StatusOK, "", writingExpiry},
 		{"a token that writes, on a write", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodPost, "/api/v1/issues", issueBody, writing.Token))
-		}, http.StatusCreated, writingExpiry},
+		}, http.StatusCreated, "", writingExpiry},
 		{"a token that writes, on a write the route's scope gate refuses", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "another"}, writing.Token))
-		}, http.StatusForbidden, writingExpiry},
+		}, http.StatusForbidden, "", writingExpiry},
 		{"a read-only token, on a read", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, readOnly.Token))
-		}, http.StatusOK, readOnlyExpiry},
+		}, http.StatusOK, "", readOnlyExpiry},
 		{"a read-only token, on a write the read-only gate refuses", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodPost, "/api/v1/issues", issueBody, readOnly.Token))
-		}, http.StatusForbidden, readOnlyExpiry},
+		}, http.StatusForbidden, "", readOnlyExpiry},
 		{"the GET /ws/live upgrade with a token that writes", func(t *testing.T) tokenAnswered {
 			return upgrade(t, writing.Token)
-		}, http.StatusSwitchingProtocols, writingExpiry},
+		}, http.StatusSwitchingProtocols, "", writingExpiry},
 		{"the person's session cookie", func(*testing.T) tokenAnswered {
 			return answeredBy(asPerson(http.MethodGet, "/api/v1/whoami", nil))
-		}, http.StatusOK, ""},
+		}, http.StatusOK, "", ""},
 		{"the shared token", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "agent-token"))
-		}, http.StatusOK, ""},
+		}, http.StatusOK, "", ""},
 		{"a revoked token", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, revoked.Token))
-		}, http.StatusUnauthorized, ""},
+		}, http.StatusUnauthorized, "TOKEN_REVOKED", ""},
 		{"an expired token", func(t *testing.T) tokenAnswered {
 			return answeredBy(agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, expired.Token))
-		}, http.StatusUnauthorized, ""},
+		}, http.StatusUnauthorized, "TOKEN_EXPIRED", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answered := row.answer(t)
 			if answered.status != row.status {
 				t.Fatalf("answered %d %s, want %d", answered.status, answered.body, row.status)
+			}
+			if row.code != "" {
+				if got := responseCode(t, &httptest.ResponseRecorder{Body: bytes.NewBufferString(answered.body)}); got != row.code {
+					t.Fatalf("answered %d %q (%s), want code %s", answered.status, got, answered.body, row.code)
+				}
 			}
 			if got := answered.header.Values(tokenExpiresHeader); row.expires == "" && len(got) != 0 {
 				t.Errorf("%s: %q, want no such header", tokenExpiresHeader, got)

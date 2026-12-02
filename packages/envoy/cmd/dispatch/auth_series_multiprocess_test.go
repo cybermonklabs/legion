@@ -18,7 +18,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -133,19 +132,16 @@ func requireAuthSeriesBuckets(t *testing.T, process *dispatchProcess, name strin
 //
 // Its negative control is DISPATCH_AUTH_SERIES_TEST_BINARY in the test's environment, naming an
 // envoy-dispatch built from the base: both processes run that build, whose GET /metrics holds no
-// such series, and every row fails.
+// such series, and every row that expects a count fails.
 func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	rig := ciphertest.NewRig(t)
 	binary := os.Getenv("DISPATCH_AUTH_SERIES_TEST_BINARY")
 	if binary != "" {
-		t.Logf("DISPATCH_AUTH_SERIES_TEST_BINARY=%s: both processes run that build, so every row fails if it serves no %s", binary, authSeriesMetric)
+		t.Logf("DISPATCH_AUTH_SERIES_TEST_BINARY=%s: both processes run that build, so every row that expects a count fails if it serves no %s", binary, authSeriesMetric)
 	}
-	accountToken := filepath.Join(t.TempDir(), "dispatch-account-token")
-	if err := os.WriteFile(accountToken, []byte(rig.UIToken), 0o600); err != nil {
-		t.Fatalf("write Dispatch's account token for the broker: %v", err)
-	}
+	accountToken := writeFile(t, "dispatch-account-token", rig.UIToken)
 	signIn := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary, Env: map[string]string{
 		"DISPATCH_DEV_SIGNIN":                       "1",
 		"DISPATCH_DEV_SIGNIN_SHARED_KEY":            "auth-series-harness",
@@ -173,7 +169,7 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		})
 
 		var minted expiringToken
-		if err := json.Unmarshal(revokeCall(t, signIn, http.MethodPost, "/api/v1/me/agent-tokens", expiryBody(t, map[string]any{"name": "timed", "scopes": []string{model.ScopePerson}}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
+		if err := json.Unmarshal(revokeCall(t, signIn, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, map[string]any{"name": "timed", "scopes": []string{model.ScopePerson}}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
 			t.Fatalf("mint a personal token: %v", err)
 		}
 		requireAuthSeriesMoved(t, signIn, "a request with a personal token", map[string]int64{"personal_token": 1}, func() {

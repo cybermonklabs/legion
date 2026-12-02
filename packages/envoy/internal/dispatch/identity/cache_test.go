@@ -89,18 +89,18 @@ func TestAnEntryNeverOutlivesTheConfirmationOrTheTokensExpiry(t *testing.T) {
 
 	read = cache.Read()
 	cache.KeepToken(hash, token, read, 0)
-	cache.KeepSession("alice@d.example", 0, read, -time.Minute)
-	if _, held := cache.Token(hash); held {
-		t.Error("a token the read found at its expires_at was kept")
+	if held := cache.order.Len(); held != 0 {
+		t.Errorf("a token the read found at its expires_at left %d entries in the cache, want none", held)
 	}
-	if _, held := cache.Session("alice@d.example"); held {
-		t.Error("a cookie whose confirmation the read found lapsed was kept")
+	cache.KeepSession("alice@d.example", 0, read, -time.Minute)
+	if held := cache.order.Len(); held != 0 {
+		t.Errorf("a cookie whose confirmation the read found lapsed left %d entries in the cache, want none", held)
 	}
 	read = cache.Read()
 	fake.Advance(time.Second)
 	cache.KeepToken(hash, token, read, time.Second)
-	if _, held := cache.Token(hash); held {
-		t.Error("a keep that came once the token's time had run out was kept")
+	if held := cache.order.Len(); held != 0 {
+		t.Errorf("a keep that came once the token's time had run out left %d entries in the cache, want none", held)
 	}
 }
 

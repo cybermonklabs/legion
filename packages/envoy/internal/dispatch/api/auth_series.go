@@ -35,7 +35,7 @@ const authSecondsMetric = "envoy_dispatch_auth_duration_seconds"
 var authSecondsBuckets = []float64{0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1}
 
 // authCredential is the series' credential label: the kind of credential a request presented,
-// one of authCredentials and nothing else.
+// one of the labels below and nothing else.
 type authCredential string
 
 const (
@@ -56,11 +56,6 @@ const (
 	// authNone is a request that presented no credential its route could read.
 	authNone authCredential = "none"
 )
-
-// authCredentials is every label the series takes.
-var authCredentials = [...]authCredential{
-	authCookie, authIAP, authHeader, authPersonalToken, authBrokerToken, authSharedToken, authServiceToken, authNone,
-}
 
 // registerAuthSeconds adds the histogram to registry and answers it. A nil registry, as most of
 // this package's tests run, adds none and answers nil, and a server with none times nothing

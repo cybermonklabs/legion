@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -1020,6 +1021,38 @@ func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
 		if strings.Contains(lines, unwanted) {
 			t.Fatalf("the log names %q, want the proof store's line and its class alone:\n%s", unwanted, lines)
 		}
+	}
+}
+
+// canceledTimeoutError stands for pgx's already-done error on a canceled context, which wraps
+// context.Canceled and also reports Timeout() == true (pgconn.Timeout).
+type canceledTimeoutError struct{}
+
+func (canceledTimeoutError) Error() string { return "context canceled" }
+func (canceledTimeoutError) Unwrap() error { return context.Canceled }
+func (canceledTimeoutError) Timeout() bool { return true }
+
+// proofStoreFault logs a canceled context as canceled even when pgconn reports it as a timeout,
+// and classifies timeouts, unreachable primaries, SQLSTATE refusals and other failures by name.
+func TestProofStoreFaultClassifiesCanceledBeforeTimeout(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a canceled context", fmt.Errorf("record DPoP proof: %w", context.Canceled), "canceled"},
+		{"a canceled context pgconn reports as a timeout", fmt.Errorf("record DPoP proof: %w", canceledTimeoutError{}), "canceled"},
+		{"a deadline exceeded", fmt.Errorf("record DPoP proof: %w", context.DeadlineExceeded), "timeout"},
+		{"a connect error", fmt.Errorf("record DPoP proof: %w", &pgconn.ConnectError{}), "unreachable"},
+		{"a Postgres refusal", fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Code: "57P01"}), "sqlstate 57P01"},
+		{"any other error", errors.New("something else"), "failed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := proofStoreFault(row.err); got != row.want {
+				t.Errorf("proofStoreFault(%v) = %q, want %q", row.err, got, row.want)
+			}
+		})
 	}
 }
 

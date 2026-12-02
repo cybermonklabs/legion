@@ -101,9 +101,9 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
 					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
 				}
-				live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
-					t.Fatalf("Live = %+v, %v; want %+v, %v", live, err, want, wantErr)
+					t.Fatalf("LiveUntil = %+v, %v; want %+v, %v", live, err, want, wantErr)
 				}
 			})
 		}

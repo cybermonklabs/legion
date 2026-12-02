@@ -267,7 +267,7 @@ func asHeaderPerson(request *http.Request) *http.Request {
 type refusedRefresh struct{ t *testing.T }
 
 func (r refusedRefresh) Refresh(context.Context, string) (oidc.Session, error) {
-	r.t.Errorf("a membership confirmed a minute ago was refreshed")
+	r.t.Errorf("a membership confirmed at the row's sign-in was refreshed")
 	return oidc.Session{}, oidc.ErrGrantRefused
 }
 
@@ -278,10 +278,11 @@ type cacheRow struct {
 	// build is the process and the request that presents the row's credential, made before any
 	// counted request.
 	build func(t *testing.T, off bool) (*cacheProcess, func() *http.Request)
-	// reads is the identity statements one read of the credential runs, each once, and whether
-	// the read writes the token's use.
-	reads []string
-	use   bool
+	// reads is the identity statements one read of the credential runs, each once, whether
+	// the read writes the token's use, and whether its answers carry Dispatch-Token-Expires.
+	reads   []string
+	use     bool
+	expires bool
 }
 
 // cacheRows are the credentials the cache keeps: a sign-in cookie whose membership is confirmed, a
@@ -322,8 +323,8 @@ func cacheRows() []cacheRow {
 			},
 			reads: []string{"CurrentSessionGeneration", "PgPeopleStore.Membership"},
 		},
-		{name: "a personal token that writes", build: tokenRow([]string{model.ScopePerson}), reads: []string{"the personal token's lookup"}, use: true},
-		{name: "a read-only personal token", build: tokenRow([]string{model.ScopeRead, model.ScopePerson}), reads: []string{"the personal token's lookup"}, use: true},
+		{name: "a personal token that writes", build: tokenRow([]string{model.ScopePerson}), reads: []string{"the personal token's lookup"}, use: true, expires: true},
+		{name: "a read-only personal token", build: tokenRow([]string{model.ScopeRead, model.ScopePerson}), reads: []string{"the personal token's lookup"}, use: true, expires: true},
 		{
 			name: "header identity",
 			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
@@ -413,6 +414,9 @@ func TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement(t *testing.T) {
 				}
 				switch got := response.Header().Get("Dispatch-Token-Expires"); {
 				case n == 0:
+					if row.expires && got == "" {
+						t.Errorf("request 1 carried no Dispatch-Token-Expires header")
+					}
 					expiry = got
 				case got != expiry:
 					t.Errorf("request %d named the token's expiry %q, want %q as the first did", n+1, got, expiry)
@@ -630,15 +634,17 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     from person and approve to person alone, which the next request acts under.
 func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 	t.Parallel()
+	asPerson := func(cookie *http.Cookie) func(*http.Request) *http.Request {
+		return func(request *http.Request) *http.Request {
+			request.Header.Set("Origin", "http://dispatch.test")
+			request.AddCookie(cookie)
+			return request
+		}
+	}
 	tokenRevoke := func(scopes []string) func(t *testing.T, p *revocationProcess) {
 		return func(t *testing.T, p *revocationProcess) {
 			cookie := p.signIn(t, "google-subject-a")
-			asPerson := func(request *http.Request) *http.Request {
-				request.Header.Set("Origin", "http://dispatch.test")
-				request.AddCookie(cookie)
-				return request
-			}
-			id, secret := p.mintToken(t, asPerson, "the revoked token", scopes)
+			id, secret := p.mintToken(t, asPerson(cookie), "the revoked token", scopes)
 			p.keptOnce(t, func() *http.Request { return bearer(secret) })
 			if response := p.serve(write(cookie, http.MethodDelete, "/api/v1/me/agent-tokens/"+strings.ToUpper(id), nil)); response.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token: status=%d body=%s, want 204", response.Code, response.Body.String())
@@ -699,12 +705,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 		{"a revoke of a read-only personal token", tokenRevoke([]string{model.ScopeRead, model.ScopePerson})},
 		{"a change of a personal token's scopes", func(t *testing.T, p *revocationProcess) {
 			cookie := p.signIn(t, "google-subject-a")
-			asPerson := func(request *http.Request) *http.Request {
-				request.Header.Set("Origin", "http://dispatch.test")
-				request.AddCookie(cookie)
-				return request
-			}
-			id, secret := p.mintToken(t, asPerson, "the narrowed token", []string{model.ScopePerson, model.ScopeApprove})
+			id, secret := p.mintToken(t, asPerson(cookie), "the narrowed token", []string{model.ScopePerson, model.ScopeApprove})
 			scopes := func() []string {
 				t.Helper()
 				response := p.serve(bearer(secret))

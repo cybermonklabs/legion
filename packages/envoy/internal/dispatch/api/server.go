@@ -337,7 +337,7 @@ type Deps struct {
 	ParentStatusRule ParentStatusRule
 }
 
-// defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
+// defaultStreamHeartbeat is Deps.StreamHeartbeat: how often a live socket pings its page and sends a heartbeat frame.
 const defaultStreamHeartbeat = 15 * time.Second
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second, so a
@@ -440,9 +440,6 @@ type DepsInput struct {
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
-	// StreamHeartbeat replaces the live socket's ping and heartbeat frame
-	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds.
-	StreamHeartbeat time.Duration
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
@@ -540,7 +537,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
 		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
 	}
-	heartbeat := cmp.Or(input.StreamHeartbeat, defaultStreamHeartbeat)
 	check := cmp.Or(input.CredentialCheck, defaultCredentialCheck)
 	identityCache := input.IdentityCache
 	switch {
@@ -577,7 +573,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
-		StreamHeartbeat:        heartbeat,
+		StreamHeartbeat:        defaultStreamHeartbeat,
 		CredentialCheck:        check,
 		RouteRosterTTL:         input.RouteRosterTTL,
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
@@ -2134,12 +2130,9 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 		actor, human, err := s.optionalActor(r)
 		lacked := -1
 		if err == nil {
-			for index, scope := range scopes {
-				if !actor.Credential.Holds(scope) {
-					lacked = index
-					break
-				}
-			}
+			lacked = slices.IndexFunc(scopes, func(scope string) bool {
+				return !actor.Credential.Holds(scope)
+			})
 		}
 		timed.stop()
 		if err != nil {
@@ -2224,13 +2217,35 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	// whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it.
 	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
+	// limitedTokenRefusal is the code and message the gate answers r with, and whether it refuses r
+	// at all, in the gate's order: a results token, an approve-only token, then a read-only token's
+	// cut and its call of a row that is no read. It is built once a mount, from the route's read,
+	// refusesACut and noPastAnswer above; a request it does not refuse answers the zero code.
+	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if !route.ResultsScope && resultsOnlyRequest(r) {
+			return apicode.ResultsOnlyToken, resultsOnlyRefusal(), true
+		}
+		if !route.ApproveOnly && approveOnlyRequest(r) {
+			return apicode.ApproveOnlyToken, s.approveRefusal, true
+		}
+		credential := readOnlyCredential(r.Context())
+		switch {
+		case credential == nil:
+			return
+		case refusesACut && !credential.Cut.IsZero():
+			return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + cutText(credential.Cut) + noPastAnswer, true
+		case !read:
+			return apicode.ReadOnlyToken, readOnlyRefusal, true
+		}
+		return
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := authTimeOf(r.Context())
 		timed.start()
 		r = s.resolvePersonalToken(r)
 		// Before any answer, so a refusal here or by any layer behind carries it too.
 		nameTokenExpiry(w, r)
-		code, message, refused := s.limitedTokenRefusal(r, route, read, refusesACut, noPastAnswer)
+		code, message, refused := limitedTokenRefusal(r)
 		timed.stop()
 		if refused {
 			writeError(w, r, code, message)
@@ -2238,29 +2253,6 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		}
 		next(w, r)
 	}
-}
-
-// limitedTokenRefusal is the code and message refuseLimitedToken answers r with on route, and
-// whether it refuses r at all, in the gate's order: a results token, an approve-only token, then a
-// read-only token's cut and its call of a row that is no read. read and refusesACut are the
-// route's, and noPastAnswer the end of a cut's refusal, as the gate reads them once at mount.
-func (s *server) limitedTokenRefusal(r *http.Request, route apiRoute, read, refusesACut bool, noPastAnswer string) (apicode.Code, string, bool) {
-	if !route.ResultsScope && resultsOnlyRequest(r) {
-		return apicode.ResultsOnlyToken, resultsOnlyRefusal(), true
-	}
-	if !route.ApproveOnly && approveOnlyRequest(r) {
-		return apicode.ApproveOnlyToken, s.approveRefusal, true
-	}
-	credential := readOnlyCredential(r.Context())
-	switch {
-	case credential == nil:
-		return apicode.Code{}, "", false
-	case refusesACut && !credential.Cut.IsZero():
-		return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + cutText(credential.Cut) + noPastAnswer, true
-	case !read:
-		return apicode.ReadOnlyToken, readOnlyRefusal, true
-	}
-	return apicode.Code{}, "", false
 }
 
 // resultsOnlyRequest reports whether decideBrokerToken resolved r's caller to a results

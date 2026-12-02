@@ -471,18 +471,6 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) 
 	return caller, nil
 }
 
-// Live is Verify without the proof check: the broker's answer alone, cached or fresh.
-//
-// It is for a connection that outlives the request that opened it and whose caller has to keep
-// resolving while it is open, where the opening request's proof already authenticated the
-// caller. A proof is single use by its 'jti' and 'htu', so presenting that one again is a replay
-// and would close a sound connection; what is left to ask of an open connection is whether the
-// token is still live, which is this. Nothing admits a caller through it.
-func (v *Verifier) Live(ctx context.Context, r *http.Request) (Caller, error) {
-	_, _, caller, err := v.live(ctx, r, true)
-	return caller, err
-}
-
 // Lapsed reports whether caller, a Caller this verifier answered, is not held and its NotHeldUntil
 // is set and not after this verifier's clock: the deadline an IAP deployment's Dispatch put on its
 // answer that the person is not held has passed, so whether they may still act cannot be read,
@@ -493,15 +481,19 @@ func (v *Verifier) Lapsed(caller Caller) bool {
 	return !caller.Held && !caller.NotHeldUntil.IsZero() && !caller.NotHeldUntil.After(v.now())
 }
 
-// LiveUntil is Live and the instant the broker's answer says the token stops being live: its
-// 'exp', or the zero time when the broker named none. A connection that outlives its request reads
-// it to tell a token whose life ended from one the broker ended early, since both answer
-// ErrNotActive once they are over and only the first was due: the listener's relay socket closes
-// the one for a fresh trade at once and the other as a refusal (cmd/listener, relay_socket.go).
+// LiveUntil is Verify without the proof check — the broker's answer alone, cached or fresh — plus
+// the instant the broker's answer says the token stops being live: its 'exp', or the zero time
+// when the broker named none. It is for a connection that outlives the request that opened it and
+// whose caller has to keep resolving while it is open, where the opening request's proof already
+// authenticated the caller (a proof is single use by its 'jti' and 'htu', so presenting that one
+// again is a replay). Nothing admits a caller through it. The expiry lets a connection tell a
+// token whose life ended from one the broker ended early, since both answer ErrNotActive once they
+// are over and only the first was due: the listener's relay socket closes the one for a fresh
+// trade at once and the other as a refusal (cmd/listener, relay_socket.go).
 //
-// Unlike Live it spends nothing of the source address's bucket: its caller is a connection whose
-// opening request Verify admitted with its proof, which spent the bucket then, and which asks
-// again at an interval its own process sets (the relay socket's 20 s check of at most
+// It spends nothing of the source address's bucket: its caller is a connection whose opening
+// request Verify admitted with its proof, which spent the bucket then, and which asks again at an
+// interval its own process sets (the relay socket's 20 s check of at most
 // relaySocketMaxPerListener sockets, and Dispatch's live socket check every api.Deps.CredentialCheck
 // in api.whileCallerResolves). Charging it would let a stranger who empties the bucket of an
 // address, which every client behind one load balancer shares, close every connection opened from
@@ -514,11 +506,11 @@ func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time
 	return caller, expiryOf(answer), nil
 }
 
-// live is the broker's half of both checks: the token r presents, the broker's answer about it,
-// and the caller sessionCaller reads that answer as, held to this verifier's read-only and results
-// switches. Verify, Live and LiveUntil all read the answer through here, so an open connection's
-// check is held to the same rule as the request that opened it, both switches included. spend says
-// whether an introspection spends the source address's bucket (known).
+// live is the broker's half of Verify and LiveUntil: the token r presents, the broker's answer
+// about it, and the caller sessionCaller reads that answer as, held to this verifier's read-only
+// and results switches. Both Verify and LiveUntil read the answer through here, so an open
+// connection's check is held to the same rule as the request that opened it, both switches
+// included. spend says whether an introspection spends the source address's bucket (known).
 func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, Introspection, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {

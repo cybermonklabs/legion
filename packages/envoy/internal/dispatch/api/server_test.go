@@ -196,6 +196,8 @@ type testServerOptions struct {
 	// request to read its token again, passes one on a fake it moves past the entry
 	// (identity.IdentityCacheTTL), as the time the move stands for would.
 	identityCache *identity.Cache
+	// identityCacheOff turns the server's identity cache off (DepsInput.IdentityCacheOff).
+	identityCacheOff bool
 	// envoyURL points the Envoy listener client at a fake listener; empty leaves the client
 	// unconfigured, which is every test that never asks whether a session is live.
 	envoyURL string
@@ -244,8 +246,6 @@ type testServerOptions struct {
 	// clock.Real(), and a test that drives a timer, or sets the moment a route judges against,
 	// passes a clocktest.Fake.
 	clock clock.Clock
-	// streamHeartbeat replaces the live socket's fifteen-second ping and heartbeat frame.
-	streamHeartbeat time.Duration
 	// credentialCheck replaces the sockets' one-second check of their caller
 	// (Deps.CredentialCheck).
 	credentialCheck time.Duration
@@ -496,6 +496,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Store:            database,
 		Identity:         people,
 		IdentityCache:    options.identityCache,
+		IdentityCacheOff: options.identityCacheOff,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
@@ -509,7 +510,6 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
 		CredentialCheck:  options.credentialCheck,
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,

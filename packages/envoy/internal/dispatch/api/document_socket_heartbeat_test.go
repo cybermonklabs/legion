@@ -239,12 +239,11 @@ func closesAtTheNextLookup(t *testing.T, fake *clocktest.Fake, next time.Time, l
 	}
 }
 
-// verifierClock is the broker-token verifier's clock (Options.Now) on a documentSocketTokenRig:
-// the rig's fake, the server's clock, read through a stand-in that counts the reads. Every Live
-// call reads it first (Verifier.known), so a live socket's heartbeat that resolves a broker token
-// reads it at least once, and a remembered answer costs that one read alone. hold makes the reads
-// made once the fake has reached a moment wait until the test lets them go, so a row reads the
-// server between a heartbeat's start and that heartbeat's check of the token.
+// verifierClock is a stand-in clock wrapping a test's fake (used as the broker-token verifier's
+// Options.Now on a documentSocketTokenRig and as the identity cache's clock in
+// credential_check_test.go) that counts reads of Now and can hold them from a given moment on.
+// Every LiveUntil call reads it first (Verifier.known), as does every cache lookup that finds an
+// entry, so a row can observe the server between a check's start and its answer.
 type verifierClock struct {
 	fake  *clocktest.Fake
 	reads atomic.Int64
@@ -413,7 +412,7 @@ func TestADocumentSocketClosesOnceItsCookieEndsThoughALiveTokenRidesBesideIt(t *
 			if asked := rig.broker.Count(); asked != 0 {
 				t.Fatalf("the document socket's heartbeat asked the broker %d times about a token it was not admitted by, want 0", asked)
 			}
-			if _, err := rig.verifier.Live(context.Background(), presented); err != nil {
+			if _, _, err := rig.verifier.LiveUntil(context.Background(), presented); err != nil {
 				t.Fatalf("the token beside the cookie no longer resolves (%v), so the close says nothing of the cookie", err)
 			}
 		})

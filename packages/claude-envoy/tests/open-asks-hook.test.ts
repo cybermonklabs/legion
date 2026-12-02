@@ -2241,6 +2241,13 @@ const REVIEWED_WAIT_SITES: readonly {
       "DispatchClient's default fetchImpl (its constructor's `fetchImpl = fetch`), called by #fetch for the requests of #sendOnce and #attempt",
   },
   {
+    file: "packages/envoy-client/src/dispatch-http.ts",
+    text: "fetchImpl(input, init)",
+    count: 1,
+    bound:
+      "readingTokenExpiry's wrapper (:1865) forwards init, and so the caller's signal, to the fetchImpl it wraps; every DispatchClient request passes its deadline signal in init (#sendOnce at :4114 and #attempt at :4496), and the open-asks mode does not reach readingTokenExpiry",
+  },
+  {
     file: "packages/envoy-client/src/session-answers.ts",
     text: "fetch",
     kind: "fetch handed on as a value",

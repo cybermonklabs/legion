@@ -82,13 +82,5 @@ func (i IAPIdentity) Login(r *http.Request) (string, error) {
 		slog.Debug("dispatch: IAP assertion expired", "error", err)
 		return "", ErrCredentialExpired
 	}
-	if i.Cache.Recorded(email) {
-		return email, nil
-	}
-	read := i.Cache.Read()
-	if err := i.People.Record(r.Context(), email); err != nil {
-		return "", err
-	}
-	i.Cache.KeepRecorded(email, read)
-	return email, nil
+	return recordPerson(r.Context(), i.People, i.Cache, email)
 }

@@ -14,12 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // agentTokenExpiryVersion is this tree's migration that gives each personal token an expiry.
@@ -53,25 +50,26 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 	`).Scan(&previousKnowsExpiry); err != nil {
 		t.Fatalf("read whether the previous build's schema holds expires_at: %v", err)
 	}
-	mintOn := func(t *testing.T, p *dispatchProcess, name string) twobuildToken {
+	mintPrevious := func(name string) twobuildToken {
 		t.Helper()
 		var minted struct {
 			ID    string `json:"id"`
 			Token string `json:"token"`
 		}
-		answer := p.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+		answer := previous.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
 			jsonBody(t, map[string]any{"name": name, "scopes": []string{model.ScopePerson}}), http.StatusCreated)
 		if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" {
-			t.Fatalf("decode the token the %s minted: %v: %s", builds.buildName(p), err, answer)
+			t.Fatalf("decode the token the %s minted: %v: %s", builds.buildName(previous), err, answer)
 		}
 		return twobuildToken{name: name, id: minted.ID, token: minted.Token}
 	}
 	// stored is a token's created_at and expires_at as its row holds them, and whether the
-	// expiry is 90 days after from by the database's arithmetic.
-	stored := func(t *testing.T, token twobuildToken, from time.Time) (createdAt, expiresAt time.Time, ninetyDays bool) {
+	// expiry is 90 days after from (or after created_at when from is nil) by the database's
+	// arithmetic.
+	stored := func(t *testing.T, token twobuildToken, from *time.Time) (createdAt, expiresAt time.Time, ninetyDays bool) {
 		t.Helper()
 		if err := builds.database.Pool.QueryRow(ctx, `
-			select created_at, expires_at, expires_at = $2::timestamptz + interval '90 days' from agent_tokens where id = $1
+			select created_at, expires_at, expires_at = coalesce($2::timestamptz, created_at) + interval '90 days' from agent_tokens where id = $1
 		`, token.id, from).Scan(&createdAt, &expiresAt, &ninetyDays); err != nil {
 			t.Fatalf("read the expiry of the token %q: %v", token.name, err)
 		}
@@ -94,7 +92,7 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 		return time.Time{}
 	}
 
-	before := mintOn(t, previous, "minted by the previous build before the migration")
+	before := mintPrevious("minted by the previous build before the migration")
 	current := builds.startCurrent(t, nil)
 	var applied time.Time
 	if err := builds.database.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = $1`, agentTokenExpiryVersion).Scan(&applied); err != nil {
@@ -102,28 +100,32 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 	}
 
 	t.Run("the migration's row", func(t *testing.T) {
-		from, what := applied, "the migration ran"
+		var from *time.Time
+		what := "its own mint, since the previous build already carries the migration"
 		if previousKnowsExpiry {
-			created, _, _ := stored(t, before, time.Time{})
-			from, what = created, "its own mint, since the previous build already carries the migration"
 			t.Logf("the %s carries the expiry migration, applied at %s, before its mint", builds.previousName(), applied.Format(time.RFC3339Nano))
 		} else {
+			from = &applied
+			what = "the migration ran"
 			t.Logf("the %s predates the expiry migration, which this tree applied at %s", builds.previousName(), applied.Format(time.RFC3339Nano))
 		}
-		_, expiresAt, ninetyDays := stored(t, before, from)
+		created, expiresAt, ninetyDays := stored(t, before, from)
+		reference := created
+		if from != nil {
+			reference = *from
+		}
 		if !ninetyDays {
 			t.Errorf("the token the previous build minted before the migration expires at %s, want 90 days after %s, %s",
-				expiresAt.Format(time.RFC3339Nano), what, from.Format(time.RFC3339Nano))
+				expiresAt.Format(time.RFC3339Nano), what, reference.Format(time.RFC3339Nano))
 		}
 		if listed := listedExpiry(t, current, before); !listed.Equal(expiresAt) {
 			t.Errorf("the %s lists expires_at %s, want the %s the row holds", builds.currentName(), listed.Format(time.RFC3339Nano), expiresAt.Format(time.RFC3339Nano))
 		}
 	})
 
-	during := mintOn(t, previous, "minted by the previous build during the rollout")
+	during := mintPrevious("minted by the previous build during the rollout")
 	t.Run("the rollout's row", func(t *testing.T) {
-		created, _, _ := stored(t, during, time.Time{})
-		_, expiresAt, ninetyDays := stored(t, during, created)
+		created, expiresAt, ninetyDays := stored(t, during, nil)
 		if !ninetyDays {
 			t.Errorf("the token the previous build minted during the rollout, at %s, expires at %s, want 90 days after its mint",
 				created.Format(time.RFC3339Nano), expiresAt.Format(time.RFC3339Nano))
@@ -160,21 +162,5 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 // clears it.
 func previousBuildDatabase(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, "the previous build alone "+build.dir, func(url string) error {
-		migrateInOrder(t, url, build.path("envoy-dispatch"))
-		ctx := context.Background()
-		config, err := store.ConnConfig(url)
-		if err != nil {
-			return err
-		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			return err
-		}
-		defer conn.Close(ctx)
-		_, err = conn.Exec(ctx, `do $$ begin
-			if to_regclass('owner_lock_legacy_mark') is not null then delete from owner_lock_legacy_mark; end if;
-		end $$`)
-		return err
-	})
+	return laneDatabase(t, "the previous build alone "+build.dir, build.path("envoy-dispatch"))
 }

@@ -56,8 +56,8 @@ var agentTokenCalls = map[string]func(t *testing.T, handler http.Handler, patter
 // over every route whose answer holds a personal token, found by the Go type its declaration says
 // it answers (routesAnsweringAgentTokens): the lists, the mints and the scope patches of both
 // versions. Each route is called for a token that writes and a read-only one (scopes [read]), and
-// each token item of each answer must carry expires_at, null or not, so that a client reads when
-// the token stops working from the answer itself.
+// each token item of each answer must carry expires_at as a non-zero RFC 3339 instant after
+// created_at, so that a client reads when the token stops working from the answer itself.
 //
 // The scope patch answers the token that writes alone: no token changes to or from read only, so a
 // patch of the read-only one is refused 400 TOKEN_SCOPES_INPUT and its answer holds no token
@@ -112,38 +112,11 @@ func routesAnsweringAgentTokens() map[string]apiRoute {
 		for _, also := range route.Shape.Also {
 			bodies = append(bodies, also.Body)
 		}
-		if slices.ContainsFunc(bodies, func(body any) bool { return body != nil && holdsAgentToken(reflect.TypeOf(body)) }) {
+		if slices.ContainsFunc(bodies, func(body any) bool { return body != nil && holdsType(reflect.TypeOf(body), agentTokenType) }) {
 			answering[route.Method+" "+route.Pattern] = route
 		}
 	}
 	return answering
-}
-
-// holdsAgentToken reports whether a value of ty can hold a model.AgentToken as encoding/json writes
-// it: ty is one, or holds one in a member of a struct, through pointers, slices, arrays and maps.
-// It is holdsReplyBlock's walk (reply_quote_answers_test.go) for another type.
-func holdsAgentToken(ty reflect.Type) bool {
-	seen := map[reflect.Type]bool{}
-	var holds func(ty reflect.Type) bool
-	holds = func(ty reflect.Type) bool {
-		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Array || ty.Kind() == reflect.Map {
-			ty = ty.Elem()
-		}
-		if ty == agentTokenType {
-			return true
-		}
-		if ty.Kind() != reflect.Struct || seen[ty] {
-			return false
-		}
-		seen[ty] = true
-		for index := range ty.NumField() {
-			if field := ty.Field(index); field.Tag.Get("json") != "-" && holds(field.Type) {
-				return true
-			}
-		}
-		return false
-	}
-	return holds(ty)
 }
 
 // holdTokenAnswer fails t for an answer of route that is not the one its route declares at its
@@ -151,7 +124,7 @@ func holdsAgentToken(ty reflect.Type) bool {
 func holdTokenAnswer(t *testing.T, route apiRoute, answer tokenAnswer) {
 	t.Helper()
 	declared := declaredAnswerType(route.Shape, answer.response.Code)
-	if declared == nil || !holdsAgentToken(declared) {
+	if declared == nil || !holdsType(declared, agentTokenType) {
 		t.Errorf("%s: answered %d %s, which is no answer holding a token", answer.what, answer.response.Code, answer.response.Body.String())
 		return
 	}
@@ -170,8 +143,16 @@ func holdTokenAnswer(t *testing.T, route apiRoute, answer tokenAnswer) {
 		}
 	}
 	for _, item := range items {
-		if _, carried := item["expires_at"]; !carried {
-			t.Errorf("%s: the item of the token %v (name %v, scopes %v) has no expires_at", answer.what, item["id"], item["name"], item["scopes"])
+		rawExpiry, _ := item["expires_at"].(string)
+		expiresAt, err := time.Parse(time.RFC3339Nano, rawExpiry)
+		if err != nil || expiresAt.IsZero() {
+			t.Errorf("%s: the item of the token %v (name %v, scopes %v) has expires_at %v, want a non-zero RFC 3339 instant", answer.what, item["id"], item["name"], item["scopes"], item["expires_at"])
+			continue
+		}
+		rawCreated, _ := item["created_at"].(string)
+		createdAt, err := time.Parse(time.RFC3339Nano, rawCreated)
+		if err != nil || !expiresAt.After(createdAt) {
+			t.Errorf("%s: the item of the token %v (name %v, scopes %v) has expires_at %s beside created_at %v, want expires_at after created_at", answer.what, item["id"], item["name"], item["scopes"], rawExpiry, item["created_at"])
 		}
 	}
 }
@@ -314,16 +295,13 @@ var tokenKinds = []tokenKind{
 // its routes under.
 var tokenRouteVersions = []string{"/api/v1", "/api/v2"}
 
-// instantText is at as a row's failure names it, and as a refusal's message names a time.
-func instantText(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
-
 // mintRequest asks the mint route at pattern for a token of login's named name, holding scopes and
 // naming expiresAt where it is not nil, and answers whatever the route answers.
 func mintRequest(t *testing.T, handler http.Handler, pattern, login, name string, scopes []string, expiresAt *time.Time) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"name": name, "scopes": scopes}
 	if expiresAt != nil {
-		body["expires_at"] = instantText(*expiresAt)
+		body["expires_at"] = timestampValue(*expiresAt)
 	}
 	return dispatchRequest(t, handler, http.MethodPost, pattern, body, login)
 }
@@ -376,7 +354,7 @@ func databaseLater(t *testing.T, database *store.Store, at time.Time, interval s
 	t.Helper()
 	var later time.Time
 	if err := database.Pool.QueryRow(context.Background(), `select $1::timestamptz + $2::interval`, at, interval).Scan(&later); err != nil {
-		t.Fatalf("add %s to %s on the database's clock: %v", interval, instantText(at), err)
+		t.Fatalf("add %s to %s on the database's clock: %v", interval, timestampValue(at), err)
 	}
 	return later
 }
@@ -408,7 +386,7 @@ func databaseClockAt(t *testing.T, database *store.Store, at time.Time) *store.S
 	// Without this check a search_path the store ignored would leave the row judging against the
 	// true clock and passing for the wrong reason.
 	if now := databaseNow(t, pinned.Pool); !now.Equal(at) {
-		t.Fatalf("the pinned clock reads %s, want %s", instantText(now), instantText(at))
+		t.Fatalf("the pinned clock reads %s, want %s", timestampValue(now), timestampValue(at))
 	}
 	return pinned
 }
@@ -419,7 +397,7 @@ func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id stri
 	t.Helper()
 	moved, err := database.Pool.Exec(context.Background(), `update `+kind.table+` set expires_at = $2 where id = $1`, id, expiresAt)
 	if err != nil || moved.RowsAffected() != 1 {
-		t.Fatalf("move the expiry of %s %s to %s: %v (%d rows)", kind.name, id, instantText(expiresAt), err, moved.RowsAffected())
+		t.Fatalf("move the expiry of %s %s to %s: %v (%d rows)", kind.name, id, timestampValue(expiresAt), err, moved.RowsAffected())
 	}
 }
 
@@ -436,11 +414,11 @@ func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 				want := databaseLater(t, database, minted.CreatedAt, "90 days")
 				if !minted.ExpiresAt.Equal(want) {
 					t.Errorf("the mint answered expires_at %s for created_at %s, want 90 days after it, %s",
-						instantText(minted.ExpiresAt), instantText(minted.CreatedAt), instantText(want))
+						timestampValue(minted.ExpiresAt), timestampValue(minted.CreatedAt), timestampValue(want))
 				}
 				for _, list := range tokenRouteVersions {
 					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(want) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, instantText(listed.ExpiresAt), instantText(want))
+						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, timestampValue(listed.ExpiresAt), timestampValue(want))
 					}
 				}
 			})
@@ -460,11 +438,11 @@ func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 				named := databaseNow(t, database.Pool).Add(10*24*time.Hour + 123456*time.Microsecond)
 				minted := mintTokenAt(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, version+", "+kind.name, kind.scopes, &named)
 				if !minted.ExpiresAt.Equal(named) {
-					t.Errorf("the mint answered expires_at %s, want the %s it named", instantText(minted.ExpiresAt), instantText(named))
+					t.Errorf("the mint answered expires_at %s, want the %s it named", timestampValue(minted.ExpiresAt), timestampValue(named))
 				}
 				for _, list := range tokenRouteVersions {
 					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(named) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, instantText(listed.ExpiresAt), instantText(named))
+						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, timestampValue(listed.ExpiresAt), timestampValue(named))
 					}
 				}
 			})
@@ -503,7 +481,7 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 					response := mintRequest(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, name, kind.scopes, &row.expiresAt)
 					if response.Code != row.status {
 						t.Fatalf("a mint naming %s, with the database's clock at %s: status=%d body=%s, want %d",
-							instantText(row.expiresAt), instantText(clock), response.Code, response.Body.String(), row.status)
+							timestampValue(row.expiresAt), timestampValue(clock), response.Code, response.Body.String(), row.status)
 					}
 					minted := slices.ContainsFunc(listedTokens(t, handler, "/api/v1", tokenExpiryLogin), func(token agentTokenRow) bool {
 						return token.Name == name
@@ -518,7 +496,7 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 						return
 					}
 					if answered := decodeBody[agentTokenResponse](t, response); !answered.ExpiresAt.Equal(row.expiresAt) {
-						t.Errorf("the mint answered expires_at %s, want the %s it named", instantText(answered.ExpiresAt), instantText(row.expiresAt))
+						t.Errorf("the mint answered expires_at %s, want the %s it named", timestampValue(answered.ExpiresAt), timestampValue(row.expiresAt))
 					}
 					if !minted {
 						t.Errorf("the list holds no token named %q after its mint answered 201", name)
@@ -568,8 +546,8 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 				if moment.status != http.StatusUnauthorized {
 					continue
 				}
-				if code, message := refusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, instantText(expiry)) {
-					t.Errorf("%s: whoami answered %s %q, want TOKEN_EXPIRED naming the expiry %s", moment.name, code, message, instantText(expiry))
+				if code, message := refusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, timestampValue(expiry)) {
+					t.Errorf("%s: whoami answered %s %q, want TOKEN_EXPIRED naming the expiry %s", moment.name, code, message, timestampValue(expiry))
 				}
 			}
 		})
@@ -616,11 +594,11 @@ func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 					t.Errorf("the patch answered scopes %q, want person and approve", answered.Scopes)
 				}
 				if !answered.ExpiresAt.Equal(minted.ExpiresAt) {
-					t.Errorf("the patch answered expires_at %s, want the %s the mint gave", instantText(answered.ExpiresAt), instantText(minted.ExpiresAt))
+					t.Errorf("the patch answered expires_at %s, want the %s the mint gave", timestampValue(answered.ExpiresAt), timestampValue(minted.ExpiresAt))
 				}
 				for _, list := range tokenRouteVersions {
 					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(minted.ExpiresAt) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s after the patch, want %s", list, instantText(listed.ExpiresAt), instantText(minted.ExpiresAt))
+						t.Errorf("GET %s/me/agent-tokens lists expires_at %s after the patch, want %s", list, timestampValue(listed.ExpiresAt), timestampValue(minted.ExpiresAt))
 					}
 				}
 			})
@@ -629,7 +607,7 @@ func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 }
 
 // The use update (agentTokenUse) writes no last use to a token past its expiry, in either table:
-// run as personalTokenActor runs it, on a token whose expiry SQL moved a minute into the past, it
+// run as lookUpPersonalToken runs it, on a token whose expiry SQL moved a minute into the past, it
 // changes no row and leaves last_used_at null. On a token before its expiry, the control, it
 // writes the use.
 func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
@@ -637,7 +615,7 @@ func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	for _, kind := range tokenKinds {
-		// Each statement names its table in its own text, as personalTokenActor's do.
+		// Each statement names its table in its own text, as lookUpPersonalToken's do.
 		recordUse := `update agent_tokens ` + agentTokenUse
 		if kind.table == "agent_read_tokens" {
 			recordUse = `update agent_read_tokens ` + agentTokenUse

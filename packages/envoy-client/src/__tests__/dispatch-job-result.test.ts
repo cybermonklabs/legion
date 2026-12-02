@@ -1526,36 +1526,23 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // The reserve of the one bound is set from the waits Dispatch's check of a token takes before any
   // handler runs, on the broker and then on its proof store, which the command copies: each copy is
   // held to Go's own constant, so a change of either wait changes the reserve with it.
-  test("the reserve's copy of Dispatch's token-check wait is Go's introspectTimeout", () => {
-    const go = readFileSync(
-      join(import.meta.dir, "..", "..", "..", "envoy", "internal", "ciphertoken", "introspect.go"),
-      "utf8"
-    );
-    const seconds = /^const introspectTimeout = (\d+) \* time\.Second$/m.exec(go)?.[1];
-    expect(seconds === undefined ? undefined : Number(seconds) * 1_000).toBe(
-      DISPATCH_TOKEN_CHECK_WAIT_MS
-    );
-  });
-
-  test("the reserve's copy of Dispatch's proof-spend wait is Go's proofSpendTimeout", () => {
-    const go = readFileSync(
-      join(
-        import.meta.dir,
-        "..",
-        "..",
-        "..",
-        "envoy",
-        "internal",
-        "dispatch",
-        "store",
-        "dpop_proofs.go"
-      ),
-      "utf8"
-    );
-    const seconds = /^const proofSpendTimeout = (\d+) \* time\.Second$/m.exec(go)?.[1];
-    expect(seconds === undefined ? undefined : Number(seconds) * 1_000).toBe(
-      DISPATCH_PROOF_SPEND_WAIT_MS
-    );
+  test.each([
+    {
+      name: "token-check wait is Go's introspectTimeout",
+      path: ["envoy", "internal", "ciphertoken", "introspect.go"],
+      pattern: /^const introspectTimeout = (\d+) \* time\.Second$/m,
+      want: DISPATCH_TOKEN_CHECK_WAIT_MS,
+    },
+    {
+      name: "proof-spend wait is Go's proofSpendTimeout",
+      path: ["envoy", "internal", "dispatch", "store", "dpop_proofs.go"],
+      pattern: /^const proofSpendTimeout = (\d+) \* time\.Second$/m,
+      want: DISPATCH_PROOF_SPEND_WAIT_MS,
+    },
+  ])("the reserve's copy of Dispatch's $name", ({ path, pattern, want }) => {
+    const go = readFileSync(join(import.meta.dir, "..", "..", "..", ...path), "utf8");
+    const seconds = pattern.exec(go)?.[1];
+    expect(seconds === undefined ? undefined : Number(seconds) * 1_000).toBe(want);
   });
 
   // A job's log is read by its runner, which ends a line at \n and at \r, and reads a workflow

@@ -20,7 +20,7 @@ import (
 // (identity.Cache), so a confirmation a test dates back by SQL reaches p's requests only once the
 // entry p's last request on the cookie kept has ended, as the hour that dating stands for would
 // have ended it. The wait is for p's answer to change, bounded by the test binary's deadline alone.
-func whoamiOnceTheEntryEnds(t *testing.T, p *dispatchProcess, session *http.Cookie, what string, done func(answer string, status int) bool) (string, int) {
+func whoamiOnceTheEntryEnds(t *testing.T, p *dispatchProcess, session *http.Cookie, what string, done func(status int) bool) (string, int) {
 	t.Helper()
 	type answered struct {
 		Status int
@@ -28,7 +28,7 @@ func whoamiOnceTheEntryEnds(t *testing.T, p *dispatchProcess, session *http.Cook
 	}
 	last := testwait.Until(t, what, func() (answered, bool) {
 		answer, status := whoami(t, p, session)
-		return answered{Status: status, Answer: answer}, done(answer, status)
+		return answered{Status: status, Answer: answer}, done(status)
 	})
 	return last.Answer, last.Status
 }
@@ -112,7 +112,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 		t.Fatalf("date the confirmation two hours back: %v", err)
 	}
 	signInIssuer.FailToken(http.StatusServiceUnavailable, "")
-	if answer, status := whoamiOnceTheEntryEnds(t, process, session, "/auth/whoami past the hour to read the lapsed confirmation", func(_ string, status int) bool {
+	if answer, status := whoamiOnceTheEntryEnds(t, process, session, "/auth/whoami past the hour to read the lapsed confirmation", func(status int) bool {
 		return status != http.StatusOK
 	}); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {
 		t.Fatalf("/auth/whoami past the hour while the token endpoint answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, answer)
