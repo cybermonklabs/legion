@@ -15,7 +15,7 @@ GATE = gate("envoy_go_race_docs", "envoy-go-race-docs", runs=[ceiling_run(RACE_D
     (GO_LEGS_SCRIPT, f"{at(RACE_DOCS_LEGS_JOB, RACE_DOCS_STEP, ENVOY_GO_RACE_DOCS_FILE)} runs it for the leg's group and package"),
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
     (f"{GO_LEGS_GROUPS}/**", f"{GO_LEGS_SCRIPT} reads the groups of a split package's tests from it"),
-) + ceiling_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE) + service_settings_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE)
+) + ceiling_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE) + service_settings_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE) + pg_client_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE)
   + setup_go(RACE_DOCS_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_RACE_DOCS_FILE)
   + go_test_events(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE))
 GATE = with_reads(GATE, [

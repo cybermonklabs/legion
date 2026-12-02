@@ -897,6 +897,17 @@ def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
     return reads((SERVICE_SETTINGS, f"{at(job, step, workflow)} runs it"))
 
 
+# Each Dispatch Go lane that runs storetest.Restore wraps the Postgres service container's own
+# pg_dump and pg_restore through .github/scripts/pg-client-from-service.sh so their major version
+# matches the service container's server rather than the runner image's older clients.
+PG_CLIENT = ".github/scripts/pg-client-from-service.sh"
+PG_CLIENT_STEP = "Wrap the service's Postgres clients for restore tests"
+
+
+def pg_client_reads(job, workflow="", step=PG_CLIENT_STEP):
+    """pg-client-from-service.sh itself, which `job`'s restore-client wrapper step runs."""
+    return reads((PG_CLIENT, f"{at(job, step, workflow)} runs it"))
+
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each
 # package's TestForcedOrder tests under -tags odatrace and -race against a copy of nats-server
 # that the script hooks with internal/testnats/testdata/hooked/v<version>, and replaces through a

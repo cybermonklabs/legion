@@ -941,3 +941,38 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
 	}
 }
+
+// A process of this build registers block_spans true, and Live reads it true; a row that an
+// earlier build writes without block_spans reads false.
+func TestRegisterWritesBlockSpansAndLiveReadsBothBuilds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegister(t, database, "c1", "K0")
+
+	var stored bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select block_spans from server_processes where instance = $1`, registration.ID).Scan(&stored); err != nil {
+		t.Fatalf("read the registered row's block_spans: %v", err)
+	}
+	if !stored {
+		t.Error("registered row's block_spans = false, want true")
+	}
+	if got := liveProcess(t, database, registration.ID); !got.BlockSpans {
+		t.Errorf("Live(this build).BlockSpans = false, want true")
+	}
+
+	// A process of an earlier build inserts without naming block_spans, taking the default false.
+	var legacyID string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys,
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+			legion_state_intake)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1, '', false, $2, $3)
+		returning instance::text`,
+		fingerprints(t, "K0"), store.OwnerLockProtocol, LegionStateIntake).Scan(&legacyID); err != nil {
+		t.Fatalf("insert a row as an earlier build writes it: %v", err)
+	}
+	if got := liveProcess(t, database, legacyID); got.BlockSpans {
+		t.Errorf("Live(earlier build).BlockSpans = true, want false")
+	}
+}
