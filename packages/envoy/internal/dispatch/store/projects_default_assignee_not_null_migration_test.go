@@ -56,7 +56,7 @@ func TestTheDefaultAssigneeBackfillFillsEveryProject(t *testing.T) {
 		}
 	}
 
-	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name) values ('NODEF', 'No default')`); !isSQLState(err, pgerrcode.NotNullViolation) {
+	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name) values ('NODEF', 'No default')`); !ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
 		t.Fatalf("a project inserted with no default: %v, want not_null_violation", err)
 	}
 }

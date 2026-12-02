@@ -68,6 +68,16 @@ func TestGCSUploadsABodyOverSixteenMiBInOneMultipartRequest(t *testing.T) {
 
 const gcsTestToken = "dispatch-test-token"
 
+// gcsTestKeyPEM is the one service-account key the credential tests share: an RSA key takes
+// longer to make than the tests that use it, and no test reads which key it holds.
+var gcsTestKeyPEM = sync.OnceValues(func() ([]byte, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), nil
+})
+
 // gcsTestCredentials gives ADC a local service account and records its token assertions.
 func gcsTestCredentials(t *testing.T) func() []string {
 	t.Helper()
@@ -83,11 +93,10 @@ func gcsTestCredentials(t *testing.T) func() []string {
 	}))
 	t.Cleanup(tokenServer.Close)
 
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	keyPEM, err := gcsTestKeyPEM()
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	credential, err := json.Marshal(map[string]string{
 		"type":         "service_account",
 		"client_email": "dispatch-test@example.invalid",
@@ -286,6 +295,8 @@ func TestGCSRetriesATransientAnswerWithinItsBound(t *testing.T) {
 		reads, uploads          int
 	}{
 		{"503", testBucket, "", func(f *filestest.GCS) { f.FailNext(http.StatusServiceUnavailable) }, 2, 1},
+		// A write of one request keeps no copy of its body, so the library cannot send it again.
+		{"503 on the upload", testBucket, "Service Unavailable", func(f *filestest.GCS) { f.FailNextUpload(http.StatusServiceUnavailable) }, 1, 1},
 		{"403", testBucket, "storage.objects.get", func(f *filestest.GCS) { f.Grant() }, 1, 0},
 		{"missing bucket 404", "no-such-bucket", "bucket does not exist", nil, 1, 0},
 		{"412", testBucket, "", func(f *filestest.GCS) { f.RaceNextUpload("text/plain", []byte("other bytes")) }, 1, 1},

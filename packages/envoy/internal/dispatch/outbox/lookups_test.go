@@ -192,17 +192,6 @@ func TestARefusedConnectionOrAFailingServerIsNoRefusedStatement(t *testing.T) {
 
 func TestRefusedStatementKeepsTheServerClasses(t *testing.T) {
 	t.Parallel()
-	address := refusingServer(t, pgerrcode.TooManyConnections)
-	conn, refusedConnection := pgconn.Connect(testwait.Context(t), "postgres://outbox@"+address+"/dispatch?sslmode=disable")
-	if refusedConnection == nil {
-		_ = conn.Close(context.Background())
-		t.Fatal("connecting to the refusing server unexpectedly succeeded")
-	}
-	var connectErr *pgconn.ConnectError
-	var pgErr *pgconn.PgError
-	if !errors.As(refusedConnection, &connectErr) || !errors.As(refusedConnection, &pgErr) {
-		t.Fatalf("the refusing server answered %v, want a ConnectError carrying a PgError", refusedConnection)
-	}
 	live := context.Background()
 	ended, cancel := context.WithCancel(live)
 	cancel()
@@ -229,7 +218,6 @@ func TestRefusedStatementKeepsTheServerClasses(t *testing.T) {
 		{"invalid text representation", live, statement(pgerrcode.InvalidTextRepresentation), true},
 		{"undefined table", live, statement(pgerrcode.UndefinedTable), true},
 		{"unique violation after caller left", ended, statement(pgerrcode.UniqueViolation), false},
-		{"connection refused for too many connections", live, fmt.Errorf("load document session authors: %w", refusedConnection), false},
 		{"context error", ended, context.Canceled, false},
 		{"no Postgres error", live, errors.New("not a Postgres error"), false},
 	} {

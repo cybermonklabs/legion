@@ -125,7 +125,7 @@ func TestAWriteThatClearsTheOwnerIsRefused(t *testing.T) {
 		t.Fatalf("seed project: %v", err)
 	}
 	_, err := store.Pool.Exec(ctx, `update projects set owner = null where key = 'KEPT'`)
-	if !isSQLState(err, pgerrcode.CheckViolation) {
+	if !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Fatalf("clearing the owner: %v, want check_violation (%s)", err, pgerrcode.CheckViolation)
 	}
 	if got := projectOwner(t, store, "KEPT"); got != "carol@example.com" {
@@ -147,10 +147,10 @@ func TestAnOwnerIsANonEmptyLowercaseLogin(t *testing.T) {
 		t.Fatalf("seed project: %v", err)
 	}
 	for _, owner := range []string{"", "Dave@example.com"} {
-		if _, err := store.Pool.Exec(ctx, `update projects set owner = $1 where key = 'KEPT'`, owner); !isSQLState(err, pgerrcode.CheckViolation) {
+		if _, err := store.Pool.Exec(ctx, `update projects set owner = $1 where key = 'KEPT'`, owner); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Errorf("owner %q: %v, want check_violation (%s)", owner, err, pgerrcode.CheckViolation)
 		}
-		if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner) values ('NEW', 'New', 'carol@example.com', $1)`, owner); !isSQLState(err, pgerrcode.CheckViolation) {
+		if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner) values ('NEW', 'New', 'carol@example.com', $1)`, owner); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Errorf("an insert naming owner %q: %v, want check_violation (%s)", owner, err, pgerrcode.CheckViolation)
 		}
 	}

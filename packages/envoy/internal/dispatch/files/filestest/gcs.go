@@ -36,6 +36,9 @@ type GCS struct {
 	requests      []string
 	authorization []string
 	failNext      int
+	// failNextUpload, when set, is the status the next upload answers once, after the
+	// metadata reads before it have been answered as usual.
+	failNextUpload int
 	// granted is the set of permissions the caller holds on the bucket; nil holds every one.
 	granted map[string]bool
 	// racer, when set, is stored under the next upload's name just before that upload is
@@ -81,6 +84,13 @@ func (f *GCS) FailNext(status int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failNext = status
+}
+
+// FailNextUpload makes the next upload answer status once, without storing it.
+func (f *GCS) FailNextUpload(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNextUpload = status
 }
 
 // Object is what the bucket holds under key.
@@ -159,6 +169,11 @@ func (f *GCS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeGCSObject(w, bucket, key, object)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/upload/storage/v1/b/"):
 		bucket, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/upload/storage/v1/b/"), "/o")
+		if status := f.failNextUpload; status != 0 {
+			f.failNextUpload = 0
+			writeGCSError(w, false, status, "backendError", http.StatusText(status))
+			return
+		}
 		if bucket != f.bucket {
 			writeGCSError(w, false, http.StatusNotFound, "notFound", "The specified bucket does not exist.")
 			return

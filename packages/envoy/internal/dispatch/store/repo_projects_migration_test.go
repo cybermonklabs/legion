@@ -41,7 +41,7 @@ func TestMigrationAddsADefaultMappingAndTheIssueRepository(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select count(*) from repo_projects where is_default`).Scan(&defaults); err != nil || defaults != 0 {
 		t.Fatalf("defaults after the migration = %d (%v), want none: no mapping is the default until a person sets one", defaults, err)
 	}
-	if _, err := store.Pool.Exec(ctx, `update repo_projects set is_default = true`); !isSQLState(err, pgerrcode.UniqueViolation) {
+	if _, err := store.Pool.Exec(ctx, `update repo_projects set is_default = true`); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("two defaults in CORE: %v, want unique_violation", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `update issues set repo = 'acme/widgets' where key = 'CORE-1'`); err != nil {
@@ -133,10 +133,6 @@ func TestMigrationAppliesOverAChain32LinksDeep(t *testing.T) {
 	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)); err != nil {
 		t.Fatalf("migrate to %d over a 32-link chain: %v", repoProjectsDefaultVersion, err)
 	}
-}
-
-func isSQLState(err error, code string) bool {
-	return ReadSQLState(err).Is(code)
 }
 
 // awaitMigrationLockWait waits until a backend of store's database other than the pool's own

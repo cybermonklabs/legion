@@ -43,7 +43,7 @@ func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 	if err := insertCheckResultRole(ctx, store, "tester"); err != nil {
 		t.Fatalf("a tester's result before the migration: %v", err)
 	}
-	if err := insertCheckResultRole(ctx, store, ""); !isSQLState(err, pgerrcode.CheckViolation) {
+	if err := insertCheckResultRole(ctx, store, ""); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Fatalf("a result with no role before the migration: %v, want SQLSTATE %s from the role check", err, pgerrcode.CheckViolation)
 	}
 

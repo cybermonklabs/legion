@@ -90,7 +90,7 @@ func TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0(t *testing.T) {
 			t.Errorf("an insert of a token holding %s (%q): %v, want SQLSTATE %s naming agent_tokens_scopes_check", name, scopes, err, pgerrcode.CheckViolation)
 		}
 	}
-	if err := insertAgentTokenRow(ctx, store, "agent_read_tokens", "read and p0", []string{"read", "p0"}); !isSQLState(err, pgerrcode.CheckViolation) {
+	if err := insertAgentTokenRow(ctx, store, "agent_read_tokens", "read and p0", []string{"read", "p0"}); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Errorf("an insert of a read-only token holding read and p0: %v, want SQLSTATE %s", err, pgerrcode.CheckViolation)
 	}
 }
