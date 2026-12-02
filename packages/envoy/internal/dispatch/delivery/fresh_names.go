@@ -618,8 +618,15 @@ var errCreateRefused = &jetstream.APIError{Code: 403, Description: "the connecti
 // the one this process read, or, where this process has not read it, the one the server answers
 // on the candidate's connection (predecessorOf): a predecessor the server does not hold leaves
 // this build's config, and a read that fails sends no create, so the operation stays open for the
-// next attempt rather than create the generation without a newer build's settings. A create the
-// server answered with an error is a *jetstream.APIError, one at the stream's max_consumers wraps
+// next attempt rather than create the generation without a newer build's settings. A start by
+// sequence -- a replace's, at the predecessor's ack floor + 1, or a recover's or a lost current's,
+// at the record's saved start -- that lies past the stream's end is moved back to the first
+// message the stream holds, as the fixed take-over moves one (withinStream), since nats-server
+// moves a start back from past the end only when the create names none: the stream's ends are
+// read on the intake's own connection (freshNaming.reader), a read that fails sends no create, and
+// the move is logged at ERROR once the create has succeeded (startMovedBackLine). A native start
+// (NativeNew, NativeAll) names no sequence and is sent as it is. A create the server answered with
+// an error is a *jetstream.APIError, one at the stream's max_consumers wraps
 // consumernames.ErrConsumerLimit, and any other failure is a create whose outcome is unknown, which
 // the protocol settles with an info.
 func (d *heldDurable) createFresh(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
@@ -635,13 +642,19 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 		return nil, notSent(fmt.Errorf("read %s's predecessor %s before its create: %w", name, candidate.old, err))
 	}
 	config := d.createConfig(name, predecessor)
+	var plan startPlan
 	switch start.Native {
 	case consumernames.NativeNew:
 		config.DeliverPolicy, config.OptStartSeq = natsgo.DeliverNewPolicy, 0
 	case consumernames.NativeAll:
 		config.DeliverPolicy, config.OptStartSeq = natsgo.DeliverAllPolicy, 0
 	default:
-		config = startingAt(config, start.Seq)
+		stream, err := d.fresh.reader.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+		if err != nil {
+			return nil, notSent(fmt.Errorf("read the stream's ends before %s's create: %w", name, err))
+		}
+		plan = withinStream(start.Seq, streamEnds{first: stream.State.FirstSeq, last: stream.State.LastSeq})
+		config = startingAt(config, plan.start)
 	}
 	if candidate.delivery == nil {
 		delivery, err := d.subscribeOn(candidate.client, name, config.DeliverSubject)
@@ -659,6 +672,9 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 	info, err := d.tuning.createDurable(candidate.client.JS(), &config, natsgo.Context(ctx))
 	if err == nil {
 		d.fresh.read[name] = info
+		if plan.pastEnd != 0 {
+			d.tuning.log.Error(startMovedBackLine, "name", d.name, "start_seq", plan.pastEnd, "created_at", config.OptStartSeq)
+		}
 		if err := d.freshStep(stepCreated, name); err != nil {
 			return nil, err
 		}

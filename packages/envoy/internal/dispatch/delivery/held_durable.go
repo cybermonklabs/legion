@@ -604,7 +604,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		return
 	}
 	if pastEnd != 0 {
-		d.tuning.log.Error("dispatch delivery: a NATS consumer's start lay past the stream's end; it was created at the first message the stream holds",
+		d.tuning.log.Error(startMovedBackLine,
 			"name", d.name, "start_seq", pastEnd, "created_at", create.OptStartSeq)
 	}
 	bound := intakeHoldToken{subject: create.DeliverSubject}

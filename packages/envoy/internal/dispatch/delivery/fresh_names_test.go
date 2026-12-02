@@ -680,6 +680,93 @@ func TestAFreshRecoverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettin
 	}
 }
 
+// A fresh take-over of a current whose floor lies past the stream's end creates the next
+// generation at the first message the stream holds, and says so at ERROR, as the fixed take-over
+// does (TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage). The first
+// process creates the durable's first generation on a one-copy stream of 20 messages, and the
+// server reports it acknowledged up to 20: the events durable delivers and acknowledges all 20
+// (DeliverAll), and the jobs and Legion state durables start after them (DeliverNew), which the
+// server reports as a floor of 20. Once it stops, the stream's whole first message block is cut
+// (testnats CutStream), so the restarted server holds no message and leaves the current at its
+// floor of 20, past the stream's end. Two messages are published after the cut, at 1 and 2. The
+// second process replaces the current at its floor + 1, 21 (consumernames' saveReplaceStart), and
+// creates the generation at 1, so both reach it; created at 21, the generation would deliver
+// nothing until the stream passed 20. Each of the three replaces by start sequence, whatever the
+// native policy of its first create, so the row runs for all three.
+func TestAFreshTakeOverOfACurrentWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage(t *testing.T) {
+	const before = 20
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			hub, pool := freshRig(t, 0)
+			hub.publish(t, kind, before)
+			first := startDurableProcess(t, hub, pool, kind, freshNames)
+			current := awaitDelivering(t, hub, pool, kind.logical)
+			_, js := hub.admin(t)
+			var floor uint64
+			waitFor(t, 40*time.Second, func() bool {
+				info, err := js.ConsumerInfo(bus.Stream, current)
+				if err == nil {
+					floor = info.AckFloor.Stream
+				}
+				return floor == before
+			}, func() string {
+				return fmt.Sprintf("the server reports the current %s's ack floor as %d, want %d, the stream's last sequence", current, floor, before)
+			})
+			first.stop()
+
+			hub.server.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
+			_, js = hub.admin(t)
+			var stored uint64
+			var readErr error
+			waitFor(t, 30*time.Second, func() bool {
+				stream, err := js.StreamInfo(bus.Stream)
+				if readErr = err; err == nil {
+					stored = stream.State.LastSeq
+				}
+				return err == nil
+			}, func() string {
+				return fmt.Sprintf("the stream answered no state read after the cut and the restart: %v", readErr)
+			})
+			if stored != 0 {
+				t.Fatalf("the stream's last sequence after the whole block was cut is %d, want 0", stored)
+			}
+			after := hub.publish(t, kind, 2)
+			cut, err := js.ConsumerInfo(bus.Stream, current)
+			if err != nil {
+				t.Fatalf("read the current %s after the cut: %v", current, err)
+			}
+			if cut.AckFloor.Stream <= after[len(after)-1] {
+				t.Fatalf("control: after the cut the server reports the current %s's ack floor as %d, want it above the stream's last sequence %d: the current this case is for is the one nats-server v2.15.1 leaves at its floor of %d",
+					current, cut.AckFloor.Stream, after[len(after)-1], before)
+			}
+
+			second := startDurableProcess(t, hub, pool, kind, freshNames)
+			waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
+				return fmt.Sprintf("no generation replaced %s, whose floor lies past the stream's end: record %+v; logged %q",
+					current, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
+			})
+			next := awaitDelivering(t, hub, pool, kind.logical)
+			created, err := js.ConsumerInfo(bus.Stream, next)
+			if err != nil {
+				t.Fatalf("read the next generation %s: %v", next, err)
+			}
+			if created.Config.OptStartSeq != after[0] {
+				t.Errorf("the take-over created %s at %d, want %d, the first message the stream holds", next, created.Config.OptStartSeq, after[0])
+			}
+			awaitHandled(t, after, second)
+			said := slices.ContainsFunc(logs(), func(record map[string]any) bool {
+				return record["msg"] == startMovedBackLine && record["level"] == "ERROR" && record["name"] == kind.logical &&
+					record["start_seq"] == float64(cut.AckFloor.Stream+1) && record["created_at"] == float64(after[0])
+			})
+			if !said {
+				t.Errorf("no ERROR line %q names %s with start_seq %d and created_at %d; logged %q",
+					startMovedBackLine, kind.logical, cut.AckFloor.Stream+1, after[0], loggedMessages(logs()))
+			}
+		})
+	}
+}
+
 // Race regression, lost selection state: with the table, its sentinel or the durable's row
 // missing, or the cutover not run or rolled back, the fresh take-over refuses before it creates
 // anything, says so at ERROR naming the durable and why, and never falls back to the fixed name.
