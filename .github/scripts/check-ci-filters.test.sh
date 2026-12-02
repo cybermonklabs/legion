@@ -2055,6 +2055,252 @@ replace "$root/mod/lib/list_test.go" '//ci:reads docs/readme.md TestList reads t
 run_check "$root"
 check "and passes once a ! glob of the line leaves the directory out" "$(is "$status" 0)"
 
+# Rule 29 reads a path a function of another package builds for the test: what it returns, its
+# parameters standing for the arguments the test passes (fixture.Path("data.json")), and what it
+# joins onto those parameters (fixture.Read's filepath.Join(root, name)). A relative path it builds
+# names one under the test's directory, where go test runs it.
+echo "case: a test that reads a file a function of another package builds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-other-package)
+mkdir -p "$root/mod/fixture"
+cat > "$root/mod/fixture/fixture.go" <<'GO'
+package fixture
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// Path is the path of a fixture, from the directory of a package directly under the module.
+func Path(name string) string {
+	return filepath.Join("..", "..", "fixtures", name)
+}
+
+// Read reads the file at name under root.
+func Read(root, name string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(root, name))
+}
+GO
+cat > "$root/mod/lib/helper_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestHelper reads it through fixture.Path
+
+import (
+	"os"
+	"testing"
+
+	"example.com/m/fixture"
+)
+
+func TestHelper(t *testing.T) {
+	if _, err := os.ReadFile(fixture.Path("data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "a read through the other package's function that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/helper_test.go" $'//ci:reads fixtures/data.json TestHelper reads it through fixture.Path\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the call that returns it" \
+  "$(contains "$out" '::error file=mod/lib/helper_test.go::mod/lib/helper_test.go reads fixtures/data.json through fixture.Path("data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/helper_test.go" $'package lib\n\n\nimport (' \
+  $'package lib\n\n//ci:reads fixtures/data.json TestHelper reads it through fixture.Path\n\nimport ('
+replace "$root/mod/lib/helper_test.go" $'\t"os"\n\t"testing"\n' $'\t"os"\n\t"path/filepath"\n\t"testing"\n'
+replace "$root/mod/lib/helper_test.go" $'\t\tt.Fatal(err)\n\t}\n}' \
+  $'\t\tt.Fatal(err)\n\t}\n\tif _, err := fixture.Read(filepath.Join("..", ".."), "docs/readme.md"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}'
+run_check "$root"
+check "a path the other package's function joins onto a root the test passes fails without its line" \
+  "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/helper_test.go::mod/lib/helper_test.go reads docs/readme.md through fixture.Read'"'"'s filepath.Join(root, name), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/helper_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads docs/readme.md TestHelper reads it through fixture.Read under ../..\n'
+run_check "$root"
+check "and passes with it" "$(is "$status" 0)"
+
+# A function of the test's own package that takes the root as a parameter and joins more onto it
+# reads what it joins, its parameters standing for the arguments the test passes.
+echo "case: a test that passes a root to a function of its package that joins a path onto it, and no //ci: line of its file names the path"
+root=$(fixture declared-read-root-parameter)
+cat > "$root/mod/lib/under_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestUnder reads it through readUnder under ../..
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestUnder(t *testing.T) {
+	for _, name := range []string{"fixtures/data.json"} {
+		if _, err := readUnder(filepath.Join("..", ".."), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// readUnder reads the file at name under root.
+func readUnder(root, name string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(root, name))
+}
+GO
+run_check "$root"
+check "a path the function joins onto the root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/under_test.go" $'//ci:reads fixtures/data.json TestUnder reads it through readUnder under ../..\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/under_test.go::mod/lib/under_test.go reads fixtures/data.json through readUnder'"'"'s filepath.Join(root, name), outside its module mod, and no //ci:reads')"
+
+# A root can be the test file's own directory, which runtime.Caller(0) names, or the first directory
+# above the test's that holds a marker, which a loop finds: `.git` at the repository's root, a
+# go.mod at its module's directory.
+echo "case: a test that reads a file under the directory of its own source or under the directory a climb to .git finds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-caller)
+cat > "$root/mod/lib/caller_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestCaller reads it two directories above its own source
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestCaller(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("no path for this file")
+	}
+	if _, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "fixtures", "data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "a read under the file's own directory that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/caller_test.go" $'//ci:reads fixtures/data.json TestCaller reads it two directories above its own source\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/caller_test.go::mod/lib/caller_test.go reads fixtures/data.json through filepath.Join(filepath.Dir(file), "..", "..", "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/caller_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads fixtures/data.json TestCaller reads it two directories above its own source\n'
+cat > "$root/mod/lib/climb_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestClimb(t *testing.T) {
+	if _, err := os.ReadFile(filepath.Join(repositoryRoot(t), "docs", "readme.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(above(t, "go.mod"), "..", "fixtures", "data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// repositoryRoot is the first directory above the package's that holds .git.
+func repositoryRoot(t *testing.T) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no .git above the package")
+		}
+		dir = parent
+	}
+}
+
+// above is the first of the package's directory and the directories above it that holds marker.
+func above(t *testing.T, marker string) string {
+	dir, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+GO
+run_check "$root"
+check "a read under the directory a climb to .git finds fails without its line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/climb_test.go::mod/lib/climb_test.go reads docs/readme.md through filepath.Join(repositoryRoot(t), "docs", "readme.md"), outside its module mod, and no //ci:reads')"
+check "and one beside the module's directory, which a climb to go.mod finds" \
+  "$(contains "$out" '::error file=mod/lib/climb_test.go::mod/lib/climb_test.go reads fixtures/data.json through filepath.Join(above(t, "go.mod"), "..", "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/climb_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads docs/readme.md TestClimb reads it under the repository\'s root, the first directory above that holds .git\n//ci:reads fixtures/data.json TestClimb reads it beside the module\'s directory, the first directory above that holds go.mod\n\n'
+run_check "$root"
+check "and passes with it" "$(is "$status" 0)"
+
+# A path runtime.Caller(0)'s directory reaches past the repository's root, and a climb that finds no
+# `.git` in the repository - one that starts above its root, or one for a marker no directory holds
+# -, name no path of the repository, though the rest of the path names one (fixtures/data.json,
+# docs/readme.md).
+echo "case: a path that climbs past the repository's root, and a climb that finds no .git, are no reads"
+root=$(fixture declared-read-past-root)
+cat > "$root/mod/lib/outside_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestOutside(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	if _, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "..", "..", "fixtures", "data.json")); err == nil {
+		t.Log("read a file above the checkout")
+	}
+	if _, err := os.ReadFile(filepath.Join(climb(t, filepath.Join(filepath.Dir(file), "..", "..", ".."), ".git"), "docs", "readme.md")); err == nil {
+		t.Log("read a file above the checkout")
+	}
+	here, _ := os.Getwd()
+	if _, err := os.ReadFile(filepath.Join(climb(t, here, ".hg"), "docs", "readme.md")); err == nil {
+		t.Log("read a file of a checkout no .git holds")
+	}
+}
+
+// climb is the first of dir and the directories above it that holds marker.
+func climb(t *testing.T, dir, marker string) string {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Skip("no directory above holds " + marker)
+		}
+		dir = parent
+	}
+}
+GO
+run_check "$root"
+check "passes with no line for either" "$(is "$status" 0)"
+check "and says nothing of the file" "$(is "$(contains "$out" 'outside_test.go')" false)"
+
 # A test that reads a file of its own module outside its package names it in a //ci: line too, when
 # no package the job builds holds the file: go list sees no such read, so a line taken out drops the
 # file from the filter, and a change to it starts no job that runs the test. At cab8a563 the check

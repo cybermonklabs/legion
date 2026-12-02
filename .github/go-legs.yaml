@@ -384,8 +384,6 @@ packages/envoy:
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
       - internal/dispatch/specform/ste
-      - internal/dispatch/specreport
-      - internal/dispatch/specresults
       - internal/dispatch/routefile
       - internal/dispatch/agentstream
       - internal/dispatch/envoy
@@ -418,6 +416,8 @@ packages/envoy:
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
       - internal/dispatch/mergewindow/mergewindowtest
+      - internal/dispatch/specreport
+      - internal/dispatch/specresults
       - cmd/merge-window
       - internal/legionagents
       - internal/legionclaim

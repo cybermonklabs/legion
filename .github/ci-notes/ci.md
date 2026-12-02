@@ -1903,7 +1903,7 @@ The job `broker-client`: The secrets broker's TypeScript client, which packages/
 
 The job `worker-image`: The worker image's pull-request build: worker-image.yaml builds the head and publishes its sha- tag only. Main's image builds are release.yaml's call of the same workflow.
 
-The `ci-ok` job's `timeout-minutes: 189`: The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not), with four over: three for the checkout, the two refusals and the step that names each Go test that passed only on its retry, and one for the step that reads ci-ok's classes off each job's condition, whose own `timeout-minutes: 1` holds it to that. The retry step's own `timeout-minutes: 3` holds it to those three, so a stalled download of the Go jobs' test events ends there rather than using the job's whole budget; the checkout and the two refusals take seconds.
+The `ci-ok` job's `timeout-minutes: 189`: The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not), with four over for the checkout, the two refusals, the classes' read and the step that names each Go test that passed only on its retry. That step's own `timeout-minutes: 3` holds it to its share of those four, so a stalled download of the Go jobs' test events ends there rather than using the job's whole budget; the checkout, the two refusals and the classes' read take seconds.
 
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
@@ -4723,9 +4723,9 @@ queue's refs needs no token at all.
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), the
-gh-read.sh and runner-shutdown.sh they source, and the retry report's action, ci-ok-retries.sh
-and the go-test.jq it includes, so the .github cone is the whole checkout it needs.
+ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and the
+gh-read.sh and runner-shutdown.sh they source, and the retry report's action, ci-ok-retries.sh and
+the go-test.jq it includes, so the .github cone is the whole checkout it needs.
 
 The retry report, "Name each Go test that passed only on its retry", runs before the verdict,
 so the hold stays the step right after it, under `!cancelled()`, with `continue-on-error`: it
