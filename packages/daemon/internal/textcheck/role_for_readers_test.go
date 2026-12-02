@@ -120,6 +120,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                     {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
 	{file: "internal/workflow/fix.go", fn: "Engine.startFix"}:                          {calls: 1, test: "TestTheFixStartsInItsOwnCopyWithItsJob"},
 	{file: "internal/workflow/fix.go", fn: "Engine.tellStepsOfFix"}:                    {calls: 1, test: "TestTheReviewerIsToldOfTheFix"},
+	{file: "internal/workflow/fix_rule.go", fn: "Engine.moveFromHold"}:                 {calls: 1, test: "TestRows3And4ForAnImplementerReviewerTask"},
 	{file: "internal/workflow/fix.go", fn: "Engine.unboundFacts"}:                      {calls: 1, test: "TestEachStartBesideAFixHoldsItsFixAndItsBranch"},
 	{file: "internal/workflow/fix.go", fn: "Engine.keptFacts"}:                         {calls: 1, test: "TestAWay2KeepsTheBranchesAndTheRerunTakesItsOwn"},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                     {calls: 2, test: "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"},
