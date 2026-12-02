@@ -7,10 +7,14 @@ type counts struct {
 	// paced says the requests of this count are paced (Reconciler.pace): a pass's are, and the
 	// verify loop's, which answers a listener waiting on it, are not.
 	paced bool
-	// marks says the pass runs beside a listener that marks records (besideMarks), as the
-	// bucket's marks read at the pass's start (readMarks), which decides which heads it waits on,
-	// which it reads again at once and which a record carries.
-	marks bool
+	// marks says the pass runs beside a listener that marks records (besideMarks), as the marks
+	// this process has read of the bucket stood once the pass's own read of them ended (readMarks),
+	// which decides which heads it waits on, which it reads again at once and which a record
+	// carries. marksRead says the pass's own read of the marks succeeded; a pass whose read failed
+	// runs on what the process's reads before it found, and on the older listener's rule, clearing
+	// no stamp, where none has succeeded yet.
+	marks     bool
+	marksRead bool
 	// unread counts the heads the pass took up: open pull request heads an event left unread for
 	// CI (unreadHeads). recorded counts those of them whose record the listener's webhooks had
 	// made already, which the pass stamps with no GitHub read, and heads those it read from
@@ -81,9 +85,10 @@ func (c *counts) mark(head pullHead) {
 // failed and wait to be read again (heads_failed), the heads whose record carries nothing after
 // their read and are left to be read again (heads_waiting), the heads it left out because they
 // wait still (heads_held), the heads it gave up for a failure no later read mends
-// (heads_given_up), whether it ran beside a listener that marks records as it began
-// (listener_marks), whether its own bound ended it (deadline_reached) and how long it took. Last,
-// what this process's verify loop spent on the listener's read requests since the line before
+// (heads_given_up), whether it ran beside a listener that marks records (listener_marks), whether
+// its own read of the bucket's webhook marks succeeded (marks_read), whether its own bound ended
+// it (deadline_reached) and how long it took. Last, what this process's verify loop spent on the
+// listener's read requests since the line before
 // (read_requests_read, read_request_requests). Read requests another process answers are on that
 // process's verify lines ("ci verify read a held head from GitHub", requests), and the hourly
 // check of the App's installations (checkApp) is counted under the CI reconcile's caller kind in
@@ -106,6 +111,7 @@ func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 		"heads_held", c.held,
 		"heads_given_up", c.gaveUp,
 		"listener_marks", c.marks,
+		"marks_read", c.marksRead,
 		"first_head", c.firstHead.String(),
 		"last_head", c.lastHead.String(),
 		"deadline_reached", c.deadline,

@@ -34,7 +34,7 @@ type Writer interface {
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
-	ReadMarks(ctx context.Context, since time.Time, after uint64) (cistore.Marks, error)
+	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error

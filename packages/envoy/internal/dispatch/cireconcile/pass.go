@@ -93,16 +93,14 @@ func (r *Reconciler) stampRead(ctx context.Context, head unreadHead) {
 }
 
 // unstampOpenHeads leaves every open head unread for CI again: it clears each open row's
-// ci_read_sha, so the round the pass makes beside a listener of the release before reaches the
-// heads that passes stamped beside a listener that marks records, whose marks the older listener
+// ci_read_sha, so the round the pass makes beside a listener that writes no mark reaches the heads
+// that passes stamped beside a listener that marks records, whose marks the older listener
 // neither keeps nor writes again, and which it asks Dispatch to read no head of. The pass calls it
-// as it begins beside the older listener after a pass of this process ran beside one that marks
-// records, and at the first such pass of the process, since a restart remembers nothing of the
-// heads an earlier process stamped (takeUp). Where a listener that marks records runs after all,
-// its first webhook write puts the next pass back beside it (readMarks), and each head whose marked
-// record carries it is stamped again at its take-up with no GitHub read; a head that was given up
-// or overflowed is read once more and stamped again. It answers how many rows it left
-// unread.
+// as it begins beside the older listener while the reads of the marks owe a clear (takeUp,
+// readMarks). Where a listener that marks records runs after all, its first webhook write puts the
+// next pass back beside it, and each head whose marked record carries it, an overflowed record's
+// among them, is stamped again at its take-up with no GitHub read; a head that was given up is
+// read from GitHub once more and stamped again. It answers how many rows it left unread.
 func (r *Reconciler) unstampOpenHeads(ctx context.Context) (int64, error) {
 	tag, err := r.Pool.Exec(ctx, `
 		update pull_request_heads set ci_read_sha = null
@@ -203,10 +201,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		return
 	}
 	r.checkApp(ctx)
-	if !r.readMarks(ctx, writer, &c) {
-		r.report(&c, nil, time.Since(started))
-		return
-	}
+	r.readMarks(ctx, writer, &c)
 	c.marks = r.besideMarks(r.clock())
 	var where string
 	at, where = r.takeUp(ctx, writer, &c)
@@ -220,15 +215,14 @@ func (r *Reconciler) Pass(ctx context.Context) {
 
 // takeUp takes up the unread heads of one pass in turn (takeUpHead), until the last of them, the
 // pass's own bound or a rate limit, and answers the limit that ended it with the head it ended at.
-// It chooses the heads by the listener the pass runs beside as the pass began (counts.marks), and as
-// it begins beside the older listener after a pass that ran beside one that marks records, whose
-// heads that pass may have stamped, or at the first such pass of this process, it leaves every open
-// head unread again first (unstampOpenHeads).
+// It chooses the heads by the listener the pass runs beside once its read of the marks ended
+// (counts.marks). As it begins beside the older listener while the reads of the marks owe a clear
+// (clearOwed), it leaves every open head unread again first (unstampOpenHeads). A process none of
+// whose reads of the marks has succeeded cannot tell which listener ran before it, so it clears
+// nothing and takes up the unread heads by the older listener's rule, which stamps none that a
+// marked record carries.
 func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts) (*stop, string) {
-	switch {
-	case c.marks:
-		r.unstamped = false
-	case !r.unstamped:
+	if !c.marks && r.marksKnown && r.clearOwed {
 		rows, err := r.unstampOpenHeads(ctx)
 		if err != nil {
 			if !r.cutShort(ctx, c) {
@@ -236,7 +230,7 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts) (*sto
 			}
 			return nil, ""
 		}
-		r.unstamped = true
+		r.clearOwed = false
 		r.Logger.Info("ci reconcile reads every open head again: it runs beside a listener that marks no record", "heads_unstamped", rows)
 	}
 	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks)
@@ -366,35 +360,48 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 }
 
 // readMarks reads the webhook marks of the records the CI bucket changed since this process's last
-// read of them (cistore's ReadMarks), or, at its first, of every record written in the last
-// MarkWindow, and moves markedAt to the newest of them, at most now: the mark's time is the
-// listener's clock, which may run ahead of the pass's. A mark is the time a listener's webhook
-// wrote it, which no read or write of Dispatch's moves (cistore's State.WebhookAt), so the pass
-// tells the listener it runs beside from what the bucket holds rather than from the heads this
-// process has read: a new process beside a listener that marked a record in the last MarkWindow
-// begins beside it, and a mark a listener rolled back below #6376 left in the bucket keeps the
-// pass beside a listener that marks records for MarkWindow after that listener's last webhook
-// write and no longer, however often Dispatch writes the record. A read that fails is named at
-// WARN and answers false, and the pass takes no head up, so it judges no head by a listener it
-// could not tell; the next pass reads again from where the last read ended.
-func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bool {
+// read of them that succeeded (cistore's ReadMarks), or, at its first and wherever that read began
+// more than MarkWindow ago, of every record written in the last MarkWindow, and moves markedAt to
+// the newest of them, at most now: the mark's time is the listener's clock, which may run ahead of
+// the pass's. A mark is the time a listener's webhook wrote it, which no read or write of
+// Dispatch's moves (cistore's State.WebhookAt), so the pass tells the listener it runs beside from
+// what the bucket holds rather than from the heads this process has read: a new process beside a
+// listener that marked a record in the last MarkWindow begins beside it, and a mark a rolled-back
+// listener left in the bucket keeps the pass beside a listener that marks records for MarkWindow
+// after that listener's last webhook write and no longer, however often Dispatch writes the record.
+//
+// A read that moves markedAt, and one that had to read the bucket whole, owes a clear of the
+// stamps (clearOwed), which the next pass beside the older listener makes (takeUp): a newer mark
+// shows that a listener that marks records ran, beside which some process may have stamped heads,
+// and a read of the bucket whole shows that this process does not know what ran before it. A pass
+// beside the older listener moves no mark, so its steady round clears nothing again.
+//
+// A read that fails is named at WARN and changes nothing: the pass goes on with what the reads
+// before it found, so it still takes up the unread heads, and the next pass reads again from where
+// the last read that succeeded ended.
+func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) {
 	now := r.clock()
-	marks, err := writer.ReadMarks(ctx, now.Add(-MarkWindow), r.markRevision)
+	marks, err := writer.ReadMarks(ctx, now, now.Add(-MarkWindow), r.markCursor)
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not read the webhook marks of the CI bucket", "error", err)
 		}
-		return false
+		return
 	}
-	r.markRevision = marks.Revision
+	c.marksRead = true
+	r.marksKnown = true
+	r.markCursor = marks.Cursor
+	if marks.Whole {
+		r.clearOwed = true
+	}
 	at := marks.Newest
 	if at.After(now) {
 		at = now
 	}
 	if at.After(r.markedAt) {
 		r.markedAt = at
+		r.clearOwed = true
 	}
-	return true
 }
 
 // carriesHead asks the CI bucket whether head's record, keyed by owner, repo and number, carries

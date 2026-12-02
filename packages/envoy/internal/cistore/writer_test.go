@@ -275,7 +275,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		}, false, false},
 	} {
 		sha := fmt.Sprintf("%040s", c.number)
-		before, err := writer.ReadMarks(ctx, time.Time{}, 0)
+		before, err := writer.ReadMarks(ctx, time.Now(), time.Time{}, cistore.MarksCursor{})
 		if err != nil {
 			t.Fatalf("%s: read the marks before the write: %v", c.name, err)
 		}
@@ -287,9 +287,9 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		if err != nil || carriage.Carried != c.want || carriage.Overflowed != (c.number == "47") {
 			t.Fatalf("%s: CarriesHead = %+v (%v), want carried %t, overflowed %t", c.name, carriage, err, c.want, c.number == "47")
 		}
-		marks, err := writer.ReadMarks(ctx, time.Time{}, before.Revision)
+		marks, err := writer.ReadMarks(ctx, time.Now(), time.Time{}, before.Cursor)
 		if marked := !marks.Newest.IsZero(); err != nil || marked != c.marked {
-			t.Fatalf("%s: the marks past revision %d are %+v (%v), want marked %t", c.name, before.Revision, marks, err, c.marked)
+			t.Fatalf("%s: the marks past revision %d are %+v (%v), want marked %t", c.name, before.Cursor.Revision, marks, err, c.marked)
 		}
 		if c.marked && marks.Newest.Before(written) {
 			t.Fatalf("%s: the record's mark is at %s, before the write at %s", c.name, marks.Newest, written)
