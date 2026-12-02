@@ -181,7 +181,8 @@ func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
 // cutTokenAnswerDifference says how got, the cut token's answer, differs from want, the same read
 // with as_of at the cut by the same token with no cut, and is empty when it is that answer: the
 // same status, the same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for
-// took_ms, the request's own time.
+// took_ms, the request's own time, and search_id, the id of a search's own record, which each
+// search makes afresh.
 func cutTokenAnswerDifference(want, got asOfAnswer) string {
 	if got.status != want.status {
 		return fmt.Sprintf("answered %d %s, and as_of at the cut answered %d", got.status, abbreviateAnswer(got.body), want.status)
@@ -199,8 +200,7 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 		}
 		return ""
 	}
-	dropMember(wantDoc, []string{"took_ms"})
-	dropMember(gotDoc, []string{"took_ms"})
+	dropFreshSearchMembers(wantDoc, gotDoc)
 	if difference, found := firstDifference("", wantDoc, gotDoc); found {
 		return difference
 	}
