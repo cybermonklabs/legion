@@ -363,15 +363,15 @@ func TestAWayIsTakenOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := fixAfterReview(t, returnEngine(), tc.trigger, tc.after, tc.end)
-			way := r.latestFix().Way
-			if way == 0 {
+			way := fixWay(r.latestFix().Way)
+			if way == wayPending {
 				t.Fatalf("the fix took no way: %+v", r.latestFix())
 			}
 			r.move(tc.next, "", record.PhaseRow{})
 			if counts := r.counts(); counts.Pass != 1 {
 				t.Fatalf("the task counts %+v one step past the way, want one return", counts)
 			}
-			if fix := r.latestFix(); fix.Way != way {
+			if fix := r.latestFix(); fixWay(fix.Way) != way {
 				t.Fatalf("the fix's way moved from %d to %d one step past it", way, fix.Way)
 			}
 		})
