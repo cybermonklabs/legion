@@ -486,14 +486,15 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 // plugin: there a stale registration stands (supervise's staleRegistration), which is the one way
 // a plugin below this daemon's contract is answered a registration at all. A registration refused
 // is no role served: the checker's below deploymentRolesContract's entry is refused with the
-// sentence that names both numbers, and any other refusal fails the test.
+// sentence that names both numbers and the remedy, before its machine records it, so the stored
+// claim holds no session and no capability; any other refusal fails the test.
 func registeredRoles(t *testing.T, contract int) []string {
 	t.Helper()
 	h := newHarnessIn(t, false, checkerDeployment())
 	var roles []string
 	for i, role := range []claim.Role{claim.RoleImplementer, "checker"} {
 		issue := fmt.Sprintf("LEGION-%d", 208+i)
-		_, boot := h.launch(issue, role)
+		token, boot := h.launch(issue, role)
 		session := fmt.Sprintf("ses_%s_%d", role, 208+i)
 		answer := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: boot, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
@@ -502,8 +503,14 @@ func registeredRoles(t *testing.T, contract int) []string {
 		if added := entryNumber(deploymentRolesContract); role == "checker" && contract < added {
 			wantRefusal(t, answer, http.StatusConflict, fmt.Sprintf("the role checker is one this "+
 				"deployment defines, and the plugin speaks daemon API contract %d, which reads a claim's "+
-				"role as one of Legion's six; a plugin of contract %d or later registers it",
+				"role as one of Legion's six; a plugin of contract %d or later registers it, and this "+
+				"daemon relaunches onto no plugin until runtime.kubernetes.plugins names one",
 				contract, added))
+			if stored := h.stored(token); stored.Session != "" || len(stored.CapabilityHash) > 0 {
+				t.Errorf("the refused registration of the checker at contract %d left the claim the session "+
+					"%q and a capability of %d bytes, want neither: it is refused before its machine records it",
+					contract, stored.Session, len(stored.CapabilityHash))
+			}
 			continue
 		}
 		if answer.Code != http.StatusOK {
