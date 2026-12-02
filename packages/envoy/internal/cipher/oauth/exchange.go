@@ -546,10 +546,11 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 // BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
 //
 // decide marks a developer-box trade with oauthwire.ClaimDeveloperBox. The trade and any renewal
-// check that no project the token lists is closed to developer boxes (projectAccess). If the
-// oldest answer reaches projectaccess.CacheTTL before commit, the transaction rolls back.
-// exchangeGrant then reads every project afresh outside the transaction and retries the writes
-// once. If the new answers age out before commit too, it rolls back and refuses as a failed read.
+// check that no project the token lists is closed to developer boxes (projectAccess). The
+// transaction checks the oldest answer's age after locking the listed projects against the count.
+// If the answer has reached projectaccess.CacheTTL at that check, the transaction rolls back.
+// exchangeGrant reads every project afresh outside the transaction and retries the writes once.
+// If the answers are too old at the second check too, it rolls back and refuses as a failed read.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
 	if err := p.reserveSessions(ctx); err != nil {
@@ -650,7 +651,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 }
 
-var errProjectAnswerAged = errors.New("oauth: the oldest project answer reached its age limit before commit")
+var errProjectAnswerAged = errors.New("oauth: the oldest project answer reached its age limit at the pre-commit check")
 
 // storeExchange runs the transaction half on a validated request and writes the response only
 // after commit. errProjectAnswerAged means rollback succeeded and the caller can ask Dispatch again.
@@ -739,6 +740,21 @@ func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request
 	taken, fixed, err := p.claimSession(txCtx, session)
 	if err != nil {
 		return err
+	}
+	if developerBox, _ := session.Extra[oauthwire.ClaimDeveloperBox].(bool); developerBox {
+		stored, ok := session.Extra[ClaimProjects].(string)
+		if !ok {
+			return oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
+		}
+		projects, err := oauthwire.ParseProjects(stored)
+		if err != nil {
+			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
+		if len(projects) > 0 {
+			if err := p.store.LockDeveloperBoxProjects(txCtx, projects); err != nil {
+				return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+			}
+		}
 	}
 	if projectaccess.Stale(p.exchange.Projects, projectsAsked) {
 		if err := p.store.Rollback(txCtx); err != nil {

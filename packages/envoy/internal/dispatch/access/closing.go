@@ -13,8 +13,9 @@ import (
 
 // closedToDeveloperBoxesSQL is the one rule of a project closed to developer boxes, over its
 // projects row p: in its closing state (closing_since, the start of its owner's switch to private)
-// or private. The membership answer carries it (Answer), and the secrets broker mints and renews no
-// developer-box token that lists such a project.
+// or private. The membership answer carries it (Answer), and from at most projectaccess.CacheTTL
+// (30 s, the secrets broker's answer cache) after the closing state begins, the broker mints and
+// renews no developer-box token that lists such a project.
 func closedToDeveloperBoxesSQL(p string) string {
 	return `(` + p + `.closing_since is not null or ` + p + `.visibility = 'private')`
 }

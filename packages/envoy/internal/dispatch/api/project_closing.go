@@ -14,17 +14,15 @@ import (
 )
 
 // A switch of a project to private first closes it to developer boxes (access.StartClosing): the
-// membership answer then says so, and the secrets broker mints and renews no developer-box token
-// that lists it. The closing state commits on its own, whatever the switch answers, so the broker
-// reads it. The switch completes only once the broker counts no developer-box token of the
-// project live and the closing state is developerBoxSettle old; until then it is refused, and a
-// later switch of the owner's completes it. The owner's switch to public ends the closing state
-// (access.SetVisibility).
+// membership answer then says so. The closing state commits on its own, whatever the switch
+// answers, so the broker reads it. The switch completes only once the broker counts no live
+// developer-box token of the project and the closing state is developerBoxSettle old; until then
+// it is refused, and a later switch of the owner's completes it. The owner's switch to public
+// ends the closing state (access.SetVisibility).
 
-// developerBoxSettle is how long after the closing state began a switch to private first trusts
-// the broker's count of 0: twice projectaccess.CacheTTL (30 s), once for the broker's cache of
-// Dispatch's answer and once for the fence that stores a developer-box token only while the answer
-// it rests on is younger than that. It is measured on the database's clock, against closing_since.
+// developerBoxSettle is how long the project must have been closing before the switch can finish:
+// 60 seconds, twice the broker's projectaccess.CacheTTL (30 seconds). This outlasts cached open
+// answers. It is measured on the database's clock, against closing_since.
 const developerBoxSettle = 60 * time.Second
 
 // readClosingForOwner takes project key's locks as an access write does (access.LockForAccessWrite)
@@ -48,11 +46,11 @@ func readClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 // The first starts the closing state where the project is in none, and commits. A project that
 // is private already, and closing no more, is answered as it is. The broker is then asked how
 // many live developer-box tokens list the project. The switch goes on only when it counts 0 and
-// the first transaction's database time is developerBoxSettle or more past closing_since, so the
-// count was read after every token the broker may store on an answer from before the closing
-// state. The second transaction checks the owner again, and completes the switch
-// (access.SetVisibility) only while the closing state is still the one the first read, so a
-// switch to public and a new start in between are not taken for it.
+// the first transaction's database time is developerBoxSettle or more past closing_since. The
+// count waits for stores that already hold the broker's project lock. A store that takes the lock
+// later must check the age of its answers then. The second transaction checks the owner again,
+// and completes the switch (access.SetVisibility) only while the closing state is still the one
+// the first read, so a switch to public and a new start in between are not taken for it.
 //
 // It answers the access as the last transaction it committed left it, and the events each of them
 // appended, alongside any refusal or other failure.

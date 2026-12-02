@@ -1,0 +1,35 @@
+package oauthstore
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// DeveloperBoxLockKey is the shared SQL expression for the advisory lock that orders a project's
+// developer-box token stores against its count. projectSQL is a SQL expression, not a project key.
+func DeveloperBoxLockKey(projectSQL string) string {
+	return `hashtextextended('developer-box/' || ` + projectSQL + `, 0)`
+}
+
+// LockDeveloperBoxProjects takes the projects' shared locks in the transaction ctx carries.
+// Every store takes the distinct keys in the same order, so waiting counts cannot form a cycle
+// between stores. Each lock gets its own statement: ORDER BY need not order function calls.
+func (s *Store) LockDeveloperBoxProjects(ctx context.Context, projects []string) error {
+	db := s.db(ctx)
+	rows, err := db.Query(ctx, `select distinct `+DeveloperBoxLockKey("p")+` as k from unnest($1::text[]) p order by k`, projects)
+	if err != nil {
+		return fmt.Errorf("read developer-box project lock keys: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("read developer-box project lock keys: %w", err)
+	}
+	for _, key := range keys {
+		if _, err := db.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, key); err != nil {
+			return fmt.Errorf("lock developer-box project key %d: %w", key, err)
+		}
+	}
+	return nil
+}

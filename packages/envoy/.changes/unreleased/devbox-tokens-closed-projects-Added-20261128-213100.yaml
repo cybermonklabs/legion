@@ -1,24 +1,28 @@
 kind: Added
 body: |-
   The broker refuses developer-box token trades and renewals that list a closing or private
-  project the token's person can see, with `invalid_target` naming the project; a person who
-  cannot see the project is refused `invalid_request`, as before. The rule covers tokens that act
+  project. Because the broker caches membership answers, refusal starts within 30 seconds
+  (`projectaccess.CacheTTL`) after the closing state begins. It continues while the project is
+  private. The broker returns `invalid_target` naming the project if the token's person can see
+  it, and `invalid_request` if they cannot, as before. The rule covers tokens that act
   as a person from a machine login or a sign-in on a machine, including a Dispatch sign-in. A
   limited member's machine login and Dispatch sign-in follow the same rule. An operator entry's
   `named` token does not.
   The broker uses Dispatch's `closed_to_developer_boxes` membership answer, and reads an absent
-  key, as an earlier Dispatch sends, as false. It stores a developer-box token only on membership
-  answers younger than 30 seconds at its commit: when the oldest answer reaches that age first, it
-  rolls back, asks Dispatch again (skipping its cache) and applies the same project refusals to the
-  new answers. While no project is closed, every trade is answered as before, also by a broker that
+  key, as an earlier Dispatch sends, as false. Before checking the age of its membership answers,
+  a store takes a shared lock for every listed project and holds it until the transaction ends.
+  If the oldest answer has reached `projectaccess.CacheTTL` at the check, the broker rolls back,
+  asks Dispatch again (skipping its cache) and applies the same project refusals to the new
+  answers. While no project is closed, every trade is answered as before, also by a broker that
   reaches production before this Dispatch, except for two outcomes after that rollback. If the
   second read fails, the trade is refused as a failed first read is: `server_error` if Dispatch
   refuses the broker's account or the broker cannot read its token file, and `temporarily_unavailable`
-  for other read failures. A second late commit also returns `temporarily_unavailable`. Neither
-  refusal stores anything.
+  for other read failures. A second attempt whose answers are too old at the check also returns
+  `temporarily_unavailable`. Neither refusal stores anything.
   `GET /v1/admin/machine-tokens?project=<KEY>` counts live developer-box tokens that list the
-  project, including limited members' machine-login tokens. Only the caller name `dispatch` may
-  read the count.
+  project, including limited members' machine-login tokens. The count takes the project's
+  exclusive lock, waits for stores holding its shared lock to finish, and counts their live
+  tokens even if they committed late. Only the caller name `dispatch` may read the count.
   Dispatch's switch of a project to private first puts the project in a closing state
   (`projects.closing_since`), and its membership answer then says the project is closed to
   developer boxes. The switch completes only once the broker counts no such token and the
