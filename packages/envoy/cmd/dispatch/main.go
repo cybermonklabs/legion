@@ -157,14 +157,8 @@ type bootConfig struct {
 	SpecRoots     string
 	EnvoyURL      string
 	GitHubAPIBase string
-	// ReviewerAppID is DISPATCH_REVIEWER_APP_ID, the id of the App whose `tester` and `architect`
-	// check runs are Legion's verdicts, as the text of the number GitHub's own objects carry it
-	// as. Empty means the CI reconcile pass records no verdict check at all.
-	ReviewerAppID string
-	// VerdictAppID is DISPATCH_VERDICT_APP_ID, the id of the App that writes `legion-verdict`, as
-	// the text of the number GitHub's own objects carry it as. The CI reconcile pass leaves that
-	// App's check suites out of the record, as the listener does (ENVOY_VERDICT_APP_ID). Empty
-	// means the pass records every App's completed suite.
+	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
+	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
 	VerdictAppID string
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
@@ -398,6 +392,10 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
+	// present lets its meaning statement run before it starts its keyword statement beside it
+	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
+	SearchHedgeAfter time.Duration
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
@@ -1432,18 +1430,15 @@ func main() {
 	// its consumer.
 	ciVerifyWatch := newCIVerifyWatch()
 	defer endCIVerifyWatch(ciVerifyWatch)
-	reconciler, err := ciReconciler(natsClient, backgroundStore, appCfg, boot.GitHubAPIBase, boot.ReviewerAppID, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, backgroundStore, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
 	}
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
-		if boot.ReviewerAppID == "" {
-			slog.Info("dispatch: the CI reconcile pass records no tester or architect check run: DISPATCH_REVIEWER_APP_ID is unset, so no App's verdict checks are trusted")
-		}
 		if boot.VerdictAppID == "" {
-			slog.Info("dispatch: the CI reconcile pass leaves no App's check suites out: DISPATCH_VERDICT_APP_ID is unset; give it the listener's ENVOY_VERDICT_APP_ID")
+			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and keeps every completed suite: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID")
 		}
 		reconciler.GitHubReads = recordGitHubRead
 		// The period argument is what makes one process serve each period (duty_passes): the
@@ -2087,6 +2082,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
+		return bootConfig{}, err
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -2128,9 +2126,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
-	}
-	if boot.ReviewerAppID, err = reviewerAppID(env); err != nil {
-		return bootConfig{}, err
 	}
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
@@ -2674,6 +2669,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
+	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -2855,6 +2851,25 @@ func searchFillOff(env settingValues) (bool, error) {
 	default:
 		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
 	}
+}
+
+// searchHedgeAfter reads DISPATCH_SEARCH_HEDGE_AFTER, a Go duration with whitespace at either end
+// ignored: how long a search of the present lets its meaning statement run before it starts its
+// keyword statement beside it. Unset or empty, it is 0, no hedge, and search runs the meaning
+// statement under its whole bound and then one keyword read of 1 s, the fallback after the
+// bound. A value that is not a positive duration below api.SearchStatementBound refuses the
+// boot, naming the variable: a hedge at or past the bound would leave the keyword statement no
+// time inside it.
+func searchHedgeAfter(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 || value >= api.SearchStatementBound {
+		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
 }
 
 // openFileStore is the uploaded-file store boot names (files.Open: gs://<bucket> is a Cloud
