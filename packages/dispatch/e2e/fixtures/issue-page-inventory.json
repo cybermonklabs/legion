@@ -1,7 +1,7 @@
 {
-  "commit": "8f9e887479a575118f625bf6d507facb7a4d833a",
-  "recordedAtHead": "8f9e887479a575118f625bf6d507facb7a4d833a",
-  "recordedAt": "2026-12-02T08:36:05.849Z",
+  "commit": "765fd428d1f4214f09a76247e0725a8abeeb9352",
+  "recordedAtHead": "765fd428d1f4214f09a76247e0725a8abeeb9352",
+  "recordedAt": "2026-12-02T13:00:54.135Z",
   "open-1440": [
     {
       "name": "1 references on block",
@@ -824,6 +824,10 @@
       "role": "textbox"
     },
     {
+      "name": "Due date of LAY-2",
+      "role": "textbox"
+    },
+    {
       "name": "Your answer",
       "role": "textbox"
     }
@@ -1551,6 +1555,10 @@
     },
     {
       "name": "Document editor",
+      "role": "textbox"
+    },
+    {
+      "name": "Due date of LAY-2",
       "role": "textbox"
     },
     {
@@ -2306,6 +2314,10 @@
     {
       "name": "Document editor",
       "role": "textbox"
+    },
+    {
+      "name": "Due date of LAY-2",
+      "role": "textbox"
     }
   ],
   "closed-390": [
@@ -2967,6 +2979,10 @@
     },
     {
       "name": "Document editor",
+      "role": "textbox"
+    },
+    {
+      "name": "Due date of LAY-2",
       "role": "textbox"
     }
   ]
