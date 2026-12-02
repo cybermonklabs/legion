@@ -77,7 +77,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 //
 //   - A worker of its issue's phase: the role that works the phase its worker works
 //     (record.Issue.WorkingPhase), which a held issue keeps from the phase it left, as
-//     record.Issue.RoleAt reads it (at step, the role of the running step). Only a start
+//     record.Issue.RoleAt reads it. Only a start
 //     of that phase brings back a failed or a retired worker, so either is stranded once no such
 //     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
 //     operator or the controller suspended it, or when its suspension was recorded

@@ -61,9 +61,9 @@ type roleForReader struct {
 // implementer step with each tester, reviewer and acceptance step after it, and
 // record.StoredPlan.Running, which reads the phase of the step, the retro or the merge a running
 // task stands at, and answers an error for a task that stands at no act), or reads the retro's
-// own phase, merging or the phase of the last step of a parent's task, none of which is admitted
-// (retroHeldNotice, Engine.StartHeldRetro and Engine.holdBeforeRetro, which run only for a parent
-// held before its retro for the issues beneath it, and Engine.retroAgentRole, which names the
+// own phase or the phase of the last step of a parent's task, neither of which is admitted
+// (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its retro
+// for the issues beneath it, and Engine.retroAgentRole, which names the
 // agent of the retro after a close by the retro's phase alone, the implementer, never the
 // architect, even for an issue that closes at admitted), or answers RoleFor's role for every phase
 // but step to the readers this list holds (record.Issue.RoleAt and record's roleAt), or never
@@ -119,7 +119,6 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                     {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                       {calls: 2, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                     {calls: 2, test: "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"},
-	{file: "internal/workflow/engine.go", fn: "Engine.holdBeforeRetro"}:                {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}:                    {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                 {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                 {calls: 1, test: "TestATodoOnAStoppedRootStartsItsTaskAtStepOne"},

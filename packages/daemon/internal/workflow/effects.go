@@ -56,8 +56,7 @@ func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue rec
 // Until then this name has callers of its own inside this module and its tests. Each reads the
 // same table as a caller of phase.RoleFor, since that is the one definition and this forwards to
 // it. A reader that holds the issue reads the role that works it at a phase with the issue instead
-// (record.Issue.RoleAt), which at step is the role of the running step, a role the deployment
-// defines, where RoleFor names none.
+// (record.Issue.RoleAt).
 func RoleFor(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }
