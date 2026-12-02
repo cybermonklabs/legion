@@ -11,7 +11,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -229,34 +231,71 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 
 // TestAMessageOfAProjectThatDoesNotAnswerPublicRaisesNoPublicFollowedWake holds followed-topic
 // wakes to the private-form rule: a report names its topic, which can hold the project's issue
-// key, and is stored on the public wake subject, so neither a message stored in a project's
-// private form nor a public-form message of a project the view does not answer public wakes a
-// stopped or gone follower, and the durable skips each such message for that wake. The view has
-// had no answer, so it answers every project unknown; the team topic, of no project, is the
-// positive control for the same followers.
+// key, so the report of a message of a project that does not answer public is stored in that
+// project's private form of the wake lane, and nothing of it reaches the public wake subject
+// (followedWakeLane). While the view has had no answer, and so answers every project unknown, a
+// message stored in PRIV's private form and a public-form message of PRIV each wake a stopped and a
+// gone follower, whose records list PRIV, on PRIV's private form, as they do once the view answers
+// PRIV private, and the durable needs each for the stopped row's wake. The team topic, of no
+// project, is the positive control on the public wake subject for the same followers.
 func TestAMessageOfAProjectThatDoesNotAnswerPublicRaisesNoPublicFollowedWake(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const stopped, owned = "ses_stopped_private_form", "ses_owned_private_form"
+	const project = "PRIV"
 	putWakeFollower(t, harness, stopped, "notifications.>", true)
-	cfg := harness.config
-	cfg.privateProjects = newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
-	const issueTopic = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
-	privateForm := contracts.PrivateSubject("PRIV", issueTopic)
-	for _, subject := range []string{privateForm, issueTopic} {
-		if needed, _ := durableNeedsDelivery(cfg, subject, 1); needed {
-			t.Errorf("the durable needs %s for the stopped row's wake, want it skipped", subject)
+	storeFollowerRecord(t, harness.client.JS(), harness, stopped, "", project)
+	unknown := harness.config
+	unknown.privateProjects = newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
+	answered := harness.config
+	answered.privateProjects = newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
+	data, err := privatebucket.Encode(privatebucket.NewProject(project, nil, nil), 1<<20)
+	if err != nil {
+		t.Fatalf("encode %s's value: %v", project, err)
+	}
+	privateProjectsCopy{v: answered.privateProjects}.Apply(kvwatch.Entry{Key: project, Revision: 1, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
+	// The view watches the copy the put filled, confirmed now, so it answers PRIV private.
+	answered.privateProjects.mu.Lock()
+	answered.privateProjects.state, answered.privateProjects.confirmedAt = privateProjectsWatched, answered.privateProjects.now()
+	answered.privateProjects.mu.Unlock()
+	requireViewAnswer(t, answered.privateProjects, project, projectPrivate, "once the put is confirmed")
+	requireViewAnswer(t, unknown.privateProjects, project, projectUnknown, "on a view with no answer")
+
+	views := []struct {
+		answer string
+		cfg    listenerDeliveryHandlerConfig
+	}{{"unknown", unknown}, {"private", answered}}
+	// Each answer's two messages, one stored in PRIV's private form and one in the public form,
+	// name issues of their own, so no report of one is the memo's or the stream's duplicate of
+	// another's.
+	subjects := func(view int) []string {
+		issue := func(n int) string {
+			return fmt.Sprintf("notifications.dispatch.issue.%s.%s-%d.comment.created", project, project, n)
+		}
+		return []string{contracts.PrivateSubject(project, issue(2*view+1)), issue(2*view + 2)}
+	}
+	for i, view := range views {
+		for _, subject := range subjects(i) {
+			if needed, _ := durableNeedsDelivery(view.cfg, subject, 1); !needed {
+				t.Errorf("the durable skips %s while the view answers %s %s, want a wake for the stopped row", subject, project, view.answer)
+			}
 		}
 	}
-	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1); !needed {
+	if needed, _ := durableNeedsDelivery(unknown, followedTeamTopic, 1); !needed {
 		t.Errorf("the durable skips %s, want a wake for the same stopped row", followedTeamTopic)
 	}
 
 	putWakeFollower(t, harness, owned, "notifications.>", false)
-	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
+	storeFollowerRecord(t, harness.client.JS(), harness, owned, "", project)
 	conn := harness.client.Conn
-	reports := subscribeWakes(t, conn)
-	for _, subject := range []string{privateForm, issueTopic, followedTeamTopic} {
+	publicWakes := subscribeWakes(t, conn)
+	privateWakes, err := conn.SubscribeSync(contracts.PrivateSubject(project, bus.LegionWakeTopic))
+	if err != nil {
+		t.Fatalf("subscribe to %s's wake lane: %v", project, err)
+	}
+	t.Cleanup(func() { _ = privateWakes.Unsubscribe() })
+	hand := func(handler natsgo.MsgHandler, subject string) {
+		t.Helper()
 		item := listenerTestEnvelope(contracts.PublicForm(subject), subject)
 		item.Payload = `{}`
 		ack, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
@@ -265,5 +304,13 @@ func TestAMessageOfAProjectThatDoesNotAnswerPublicRaisesNoPublicFollowedWake(t *
 		}
 		handFollowedMessage(t, harness.client, handler, ack.Sequence)
 	}
-	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic, stopped, owned)
+	for i, view := range views {
+		handler := durableTestHandler(t, wireTestRoleForwarder(t, view.cfg))
+		for _, subject := range subjects(i) {
+			hand(handler, subject)
+			requireFollowedWakes(t, heardFollowedWakes(t, conn, privateWakes), contracts.PublicForm(subject), stopped, owned)
+		}
+	}
+	hand(durableTestHandler(t, wireTestRoleForwarder(t, unknown)), followedTeamTopic)
+	requireFollowedWakes(t, heardFollowedWakes(t, conn, publicWakes), followedTeamTopic, stopped, owned)
 }

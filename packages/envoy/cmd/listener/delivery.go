@@ -1440,8 +1440,9 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 // would take the form of a project the view cannot tell is reported in neither form: the message
 // is given back to the stream and judged again at its next delivery (applyDeliveryOutcome,
 // holdForView), and at the stream's last delivery the exception is held until the view answers.
-// Before settling the message it waits for any followed-topic wake reports to be stored, which a
-// message of a project that does not answer public raises none of (followedWakesRaised).
+// Before settling the message it waits for any followed-topic wake reports to be stored, each in
+// the form of the message (followedWakeLane) and none to a follower that does not see the project
+// of a message stored in its private form (followedWakeSees).
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	if reportFollowedWakes(cfg, message, item, items) {

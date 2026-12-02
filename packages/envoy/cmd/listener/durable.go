@@ -398,15 +398,17 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 // cmd/listener/delivery.go decides it); with none, the fan-out would deliver it to nobody and report
 // nothing. On a listener that is not an edge, a subject also needs it when a stopped row
 // (store.Registry.AnyStopped), or an interest of this machine whose session is gone, follows it
-// and is owed a wake (followedWakeOwed). The fan-out reports that wake (reportFollowedWakes). A
-// subject that reaches a private subject for that follower, whose wake is already stored for the
-// interval, or whose message's project does not answer public (followedWakesRaised) needs no
-// decode for that wake. An interest that matches subject only through a topic its session's
-// consumer filter leaves out is no recipient at all, an earlier build's row, and is skipped with
-// its WARN line (skipLeftOutInterest): were it read as a consumer that holds the message, the
-// message would be acknowledged here, before the fan-out could see it, with no word. Nor, for a
-// message in P's form, is the interest of a session whose stored record does not see P, or of one
-// with no record to say it does (entrySees), which the fan-out skips and counts as nothing.
+// and is owed a wake (followedWakeOwed): for a subject in P's form both are matched on S, the
+// public subject a session follows, and only a follower that sees P is owed it (followedWakeSees),
+// as only one is a recipient of P's message; the fan-out reports that wake in the form of the
+// message (reportFollowedWakes, followedWakeLane). A subject that reaches a private subject for
+// that follower, or whose wake is already stored for the interval, needs no decode for that wake.
+// An interest that matches subject only through a topic its session's consumer filter leaves out
+// is no recipient at all, an earlier build's row, and is skipped with its WARN line
+// (skipLeftOutInterest): were it read as a consumer that holds the message, the message would be
+// acknowledged here, before the fan-out could see it, with no word. Nor, for a message in P's form,
+// is the interest of a session whose stored record does not see P, or of one with no record to say
+// it does (entrySees), which the fan-out skips and counts as nothing.
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (needed bool, skipped int) {
 	project, wrapped, private := contracts.SplitPrivate(subject)
 	if private {
@@ -419,15 +421,14 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject))
 	}
 	var interval time.Time
-	var overlapsPrivate, raised bool
+	var overlapsPrivate bool
 	wakeOwed := func(sessionID string) bool {
 		if interval.IsZero() {
 			interval = cfg.now().Truncate(followedWakeInterval)
 			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
-			raised = followedWakesRaised(cfg, project, subject)
 		}
 		key := followedWakeKey{session: sessionID, subject: subject}
-		return raised && followedWakeOwed(cfg, interval, key, overlapsPrivate)
+		return followedWakeOwed(cfg, interval, key, overlapsPrivate) && (!private || followedWakeSees(cfg, sessionID, project))
 	}
 	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
 		return true, 0
