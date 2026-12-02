@@ -15,8 +15,8 @@ import (
 // streamSignal is the hooked server's point the row below holds (testdata/hooked/v<version>/
 // server.patch): a stream's signalConsumersLoop with the signal of one stored message taken off the
 // stream's queue, before it signals the stream's consumers (nats-server v2.15.1 server/stream.go:8433,
-// v2.10.29 stream.go:4826). The goroutine holds no lock there, so while it is held the stream still
-// stores and answers publishes.
+// v2.15.3 stream.go:8539, v2.10.29 stream.go:4826). The goroutine holds no lock there, so while it is
+// held the stream still stores and answers publishes.
 const streamSignal = testnats.Point("stream.signal")
 
 // signalStream is the stream the row uses, heldStream's, and signalSubject the one subject of it
@@ -33,7 +33,8 @@ const (
 // signal on from a goroutine of its own (:8433), and only the signal counts the message pending
 // (consumer.go:7096, processStreamSignal). nats-server v2.10.29, which the package's second
 // forced-order step hooks, orders them the same way (stream.go:4656, 4761, 4766 and 4826;
-// consumer.go:5469). So a ConsumerInfo read after the publish has returned and before that signal
+// consumer.go:5469), and so does v2.15.3, which the third hooks (stream.go:7480, 7534, 7617, 7622
+// and 8539; consumer.go:7284). So a ConsumerInfo read after the publish has returned and before that signal
 // shows the message neither pending nor delivered: a durable that had acknowledged everything
 // before it reads as having nothing left. The wait awaitEverythingAcknowledged in
 // internal/dispatch/delivery rests on this: it reads the stream's last sequence first and waits

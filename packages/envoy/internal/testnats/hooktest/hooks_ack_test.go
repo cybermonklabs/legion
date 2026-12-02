@@ -14,9 +14,10 @@ import (
 
 // ackProcess is the hooked server's point the row below holds (testdata/hooked/v<version>/
 // server.patch): a consumer's processInboundAcks with one acknowledgement taken off the consumer's
-// ack queue, before the consumer applies it (nats-server v2.15.1 server/consumer.go:5328, v2.10.29
-// consumer.go:3924). The goroutine holds no lock there: it let go of the consumer's lock once it
-// had read its server and stream (v2.15.1 :5297-5301, v2.10.29 :3900-3904), and the queue's pop
+// ack queue, before the consumer applies it (nats-server v2.15.1 server/consumer.go:5328, v2.15.3
+// consumer.go:5496, v2.10.29 consumer.go:3924). The goroutine holds no lock there: it let go of the
+// consumer's lock once it had read its server and stream (v2.15.1 :5297-5301, v2.15.3 :5465-5469,
+// v2.10.29 :3900-3904), and the queue's pop
 // lets go of the queue's own before it returns (ipqueue.go). So while it is held the server still
 // stores publishes, delivers messages and answers ConsumerInfo, and only the consumer's
 // acknowledgements wait.
@@ -40,7 +41,9 @@ const (
 // acknowledgement, can answer before the acknowledgement is applied, and a ConsumerInfo read right
 // after that flush then shows the message outstanding and the ack floor below it. nats-server
 // v2.10.29, which the package's second forced-order step hooks, orders them the same way
-// (consumer.go:1230, client.go:3514, consumer.go:2088-2090, 3898, 3922 and 3924). The graceful-stop
+// (consumer.go:1230, client.go:3514, consumer.go:2088-2090, 3898, 3922 and 3924), and so does
+// v2.15.3, which the third hooks (consumer.go:1851, client.go:4045, consumer.go:2878-2880, 5463, 5494
+// and 5496). The graceful-stop
 // row of internal/dispatch/delivery, TestAGracefulStopHandsTheBufferedMessagesToTheStandby, rests
 // on this: the holder's stop waits for its hand-backs to reach the server, which makes the
 // holder's acknowledgement of the message its handler held reach it too, but not for the server to
