@@ -34,6 +34,9 @@
 # daemon-go-race jobs 139278625746, 139299288812, 139321421627, 139337574008); a package with none
 # ran under a second or has no test. internal/ghroute had run in no merge group when it was listed,
 # so its time is one pull-request run's, 45683245721 (daemon-go job 139449902589).
+# internal/testenvoy had run in no merge group when it was listed, so its time is one pull-request
+# run's, 46655994905 (daemon-go job 142675319216), which printed
+# `ok github.com/sjawhar/legion/daemon/internal/testenvoy 7.603s`.
 # Rebalance from the times the legs' own runs print, `ok <package> <seconds>s`.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 packages/daemon:
@@ -165,6 +168,7 @@ packages/daemon:
       - internal/modeltoken                     # 11 s
       - internal/stream                         # 11 s
       - internal/capabilities                   # 10 s
+      - internal/testenvoy                      # 8 s
   # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
   # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
   # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since
