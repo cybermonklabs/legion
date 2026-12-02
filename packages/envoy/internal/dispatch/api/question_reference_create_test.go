@@ -298,10 +298,10 @@ func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 // (refs.AskIndexedText), and the drain appends no event, as refs.RebuildAll's re-index appends
 // none. The target's row is one the settlement's transaction queued, and a read of the asks
 // table answers for none of it (refs.Pending).
-func TestANewAskBlocksEventNamesTheAskOfTheSameEdit(t *testing.T) {
+func TestNoEventNamesTheAskASameEditIDCitesAndTheDrainWritesItsEdge(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := blockAskHandlerWithDocuments(t)
-	issue := createInteractionIssue(t, handler, "TEST", "An event naming a question of the same edit", "Context\n")
+	issue := createInteractionIssue(t, handler, "TEST", "No event naming a question of the same edit", "Context\n")
 	written := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "" +
