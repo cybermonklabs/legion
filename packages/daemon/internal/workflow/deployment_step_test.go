@@ -63,8 +63,9 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 // implementer's completion the issue stands at step with the role running and the role started
 // once. The role's fail returns the task to the first step of the type implementation before it,
 // whose task carries the role's report under its own name, not the tester's, and the failed
-// step's record says failed, returned to 1. The role's pass moves the task to its retro, starts
-// the implementer's retro, and tells the architect in a phase-finished notice that names the role.
+// step's record says failed, returned to 1. The role's pass, of the task's last step, moves the
+// task to its merge, starts the merger, gives the implementer the retro beside the merge as a task
+// of no phase, and tells the architect in a phase-finished notice that names the role.
 func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -114,11 +115,10 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "fixed", "impl-2")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+			mark := lastOutboxID(t, pool)
 			stepVerdict(t, pool, engine, root.Key, tc.role, "pass", "All clear.")
-			assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-			if retros := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(retros) != 1 {
-				t.Fatalf("the implementer's retro starts = %+v, want one", retros)
-			}
+			assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+			assertMergerBesideTheRetro(t, pool, root.Key, root.Generation, mark)
 			finished := noticesOf(t, pool, root.Key, "phase-finished")
 			if last := finished[len(finished)-1]; last.Role != tc.role || last.Phase != phase.Step || last.Verdict != "pass" {
 				t.Fatalf("the notice of the %s's pass = %+v, want a phase-finished of step naming the %s with its verdict pass", tc.role, last, tc.role)
