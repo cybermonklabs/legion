@@ -158,7 +158,8 @@ if [[ -n $HOME && -d $HOME ]]; then printf 'yes'; fi > "$record/home-exists"
 
 // stubGit replaces the git stand-in. before runs after recording, with the original arguments,
 // the subcommand in $verb and the scratch path in $git_dir. afterFetch runs after recording the
-// scratch's object types. A row can exit, exec a sleeper, or inspect the paths in either fragment.
+// scratch's object types and whether it has an alternates file. A row can exit, exec a sleeper,
+// or inspect the paths in either fragment.
 func (h *forkHarness) stubGit(t *testing.T, before, afterFetch string) {
 	t.Helper()
 	script := "#!/usr/bin/env bash\n" + recordForkCall(filepath.Join(h.root, "git-calls")) + `
@@ -219,6 +220,7 @@ if [[ $input == /dev/null ]]; then
 else
     "$real_git" "${args[@]}" < "$input" || status=$?
 fi
+if [[ $git_dir && -e $git_dir/objects/info/alternates ]]; then printf 'yes'; fi > "$record/alternates-exists"
 if [[ $git_dir && -d $git_dir/objects ]]; then
     shopt -s nullglob
     for idx in "$git_dir"/objects/pack/*.idx; do
@@ -317,6 +319,16 @@ func (call forkCall) objectTypes(t *testing.T) []string {
 	return strings.Fields(string(data))
 }
 
+// hasAlternates reports whether the scratch had an alternates file after the fetch.
+func (call forkCall) hasAlternates(t *testing.T) bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(call.record, "alternates-exists"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data) == "yes"
+}
+
 // publishParentMain makes the clone's current history public through the parent's main alone.
 // It returns the next parent commit, which the clone cannot use without a fetch.
 func (h *forkHarness) publishParentMain(t *testing.T) string {
@@ -388,8 +400,8 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 	})
 }
 
-// TestTheParentsMissingTipsAreFetchedAsCommitsOnly checks the filter and verifies that the fetch
-// does not copy trees or blobs from the parent or from the clone.
+// TestTheParentsMissingTipsAreFetchedAsCommitsOnly checks that the fetch requests commits only
+// and uses neither an alternate nor negotiation tips. The scratch stores commits, not trees or blobs.
 func TestTheParentsMissingTipsAreFetchedAsCommitsOnly(t *testing.T) {
 	h := newForkHarness(t)
 	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")
@@ -408,6 +420,17 @@ func TestTheParentsMissingTipsAreFetchedAsCommitsOnly(t *testing.T) {
 	fetch := fetches[0]
 	if !slices.Contains(fetch.Argv, "--filter=tree:0") {
 		t.Errorf("fetch argv %q lacks --filter=tree:0", fetch.Argv)
+	}
+	if fetch.hasAlternates(t) {
+		t.Error("the scratch has objects/info/alternates after the fetch")
+	}
+	for _, arg := range fetch.Argv {
+		if strings.HasPrefix(arg, "--negotiation-tip") {
+			t.Errorf("fetch argv includes %q, want no --negotiation-tip argument", arg)
+		}
+	}
+	if _, ok := fetch.Env["GIT_ALTERNATE_OBJECT_DIRECTORIES"]; ok {
+		t.Error("the fetch environment includes GIT_ALTERNATE_OBJECT_DIRECTORIES")
 	}
 	kinds := fetch.objectTypes(t)
 	if len(kinds) == 0 || slices.ContainsFunc(kinds, func(kind string) bool { return kind != "commit" }) {
