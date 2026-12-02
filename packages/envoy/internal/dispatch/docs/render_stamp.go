@@ -1,8 +1,5 @@
 package docs
 
-// A version's render stamp: what a version write records of the state its markdown was rendered
-// from, and the text read that serves that markdown rather than rendering the document again.
-
 import (
 	"context"
 	"fmt"

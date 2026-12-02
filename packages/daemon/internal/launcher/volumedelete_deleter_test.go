@@ -807,7 +807,7 @@ func TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom(t *testing.T) {
 	}
 	for _, sweep := range []string{ownHoldContained, ownHoldInProcess, ownHoldSeparate} {
 		t.Run(sweep, func(t *testing.T) {
-			attr, err := roleNamespaceAttr()
+			attr, err := roleNamespaceAttr(false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -867,7 +867,7 @@ func TestASweepsOwnDeleterIsNoHoldHelper(t *testing.T) {
 	start := inProcessRemovals
 	if sweep != ownHoldInProcess {
 		useContainedDeleter(t)
-		start = startRemover(&pidGuard{})
+		start = startRemover(&pidGuard{}, false)
 	}
 	f := newTrimFixture(t, 0)
 	f.cover = coverUnder(t, namespaceScratch(t, ""))
@@ -980,7 +980,7 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	requireRoleNamespaces(t)
 	useContainedDeleter(t)
 	guard := &pidGuard{}
-	remover, err := startContainedRemover(guard, coverUnder(t, namespaceScratch(t, "")), nil)
+	remover, err := startContainedRemover(guard, false, coverUnder(t, namespaceScratch(t, "")), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1028,7 +1028,7 @@ func TestTheMemoryGuardSparesTheSweepsRunningDeleter(t *testing.T) {
 	requireRoleNamespaces(t)
 	useContainedDeleter(t)
 	guard := &pidGuard{}
-	remover, err := startContainedRemover(guard, coverUnder(t, namespaceScratch(t, "")), nil)
+	remover, err := startContainedRemover(guard, false, coverUnder(t, namespaceScratch(t, "")), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1070,7 +1070,7 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = handle.Close() })
 	listed := &sweepDir{root: ReclaimableRoot{Path: dir}, handle: handle}
-	remover, err := startContainedRemover(&pidGuard{}, coverUnder(t, namespaceScratch(t, "")), []*sweepDir{listed})
+	remover, err := startContainedRemover(&pidGuard{}, false, coverUnder(t, namespaceScratch(t, "")), []*sweepDir{listed})
 	if err != nil {
 		t.Fatal(err)
 	}
