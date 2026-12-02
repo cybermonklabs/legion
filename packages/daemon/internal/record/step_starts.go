@@ -194,8 +194,8 @@ func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepE
 // The update locks the row, so two transactions that end one run at one time end it once: the
 // second finds no open run once the first commits.
 func (s *Postgres) EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit ...string) (StepStart, bool, error) {
-	// Until D1 the end commit is variadic: a caller of the release before gives none, and the
-	// run's end writes the empty commit the column defaults to.
+	// The end commit is variadic for the callers that still pass none: their run's end writes the
+	// empty commit the column defaults to.
 	commit := ""
 	if len(endCommit) > 0 {
 		commit = endCommit[0]

@@ -506,8 +506,8 @@ func TestAStepIsMarkedOnlyBesideAFixCountedFrom1(t *testing.T) {
 	})
 }
 
-// Until D1 EndStepStart keeps #6589's four-argument form on both record.Store and *Postgres so
-// callers above S2 compile and end a run with no end commit, as main does.
+// EndStepStart keeps its four-argument form on both record.Store and *Postgres for the callers
+// that still pass no end commit: they end a run with none, as main does.
 func TestEndStepStartWithNoEndCommit(t *testing.T) {
 	st := migratedStore(t)
 	var store Store = NewStore()

@@ -230,7 +230,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 }
 
 // An update round's ask to a step beside a fix names the branch that step pushes to, whether the
-// branch is the fix's own, and whether the fix still reads its job (supervise.UpdatePush), so a test
+// branch is the fix's own, and whether the fix still reads its job, so a test
 // reads them from the row: the three members decode strictly and encode again unchanged. An ask
 // with no push carries none of them, so its row is the row the release before writes.
 func TestAnUpdateAskCarriesThePushOfAStepBesideAFix(t *testing.T) {
