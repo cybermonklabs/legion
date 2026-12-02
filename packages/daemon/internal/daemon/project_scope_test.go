@@ -101,7 +101,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		if servedBootCall(t, w, r, own[:strings.Index(own, "-")]) {
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+own) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+own) || strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+own) {
 			ownOnce.Do(func() { close(ownRun) })
 		}
 		if strings.Contains(r.URL.Path, other) {

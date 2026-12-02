@@ -1071,9 +1071,18 @@ export function createLegionTool(deps: {
         "that no claim records in time (POD_UPDATE_NOT_RECORDED), and answers 500 POD_UPDATE_FAILED where it cannot " +
         "read the claims back after the post: either round can still open, so read updateRound on the issue's claims " +
         "before you ask again. It refuses replace_pod while the project is paused (PROJECT_PAUSED, naming the pause that " +
-        "stands), and for a pod a pause holds (POD_HELD_BY_PAUSE): the hold of a pause that began after the daemon read " +
-        "the project as running, or a hold the resume left on a pod until a role of that pod is running again; neither " +
-        "opens a round. " +
+        "stands), and for a pod a pause holds that a claim of the issue still records, by its process in the pod or a " +
+        "launch that waits on the pod (POD_HELD_BY_PAUSE): a pause began after the daemon read the project as running, " +
+        "or, after the resume, more than a launch that waits for this pod's round still needs the pod, such as a role " +
+        "with a process in it; ask again at a later wake, and the hold ends once a role of the pod is ready. Where no " +
+        "claim records a pod, a pod the pause still holds and still needs is refused NO_POD. A held pod that nothing " +
+        "needs after the resume, or only launches that wait for its round, is not refused, and its round wakes no role: " +
+        "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
+        "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
+        "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
+        "The end of a later pause can also permit another round. " +
+        "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
+        "through the same read of it. " +
         "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
