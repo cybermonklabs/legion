@@ -130,7 +130,7 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	before := f.count(t, "oauth_access_tokens")
 	traded := boundedTokenEndpoint(t, f.provider)
 	start := time.Now()
-	status, _, body := traded.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
+	status, _, body := traded.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), kubernetes.SubjectTokenType, "public-session-1"), newKey(t))
 	expectMintedInBound(t, "the no-project entry's trade while Dispatch hangs", status, body, time.Since(start), capture)
 	if after := f.count(t, "oauth_access_tokens"); after != before+1 {
 		t.Errorf("the trade left %d access tokens, want the %d before it and the one it minted", after, before)
@@ -206,7 +206,7 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	traded := boundedTokenEndpoint(t, f.provider)
 	start := time.Now()
-	status, _, body := traded.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
+	status, _, body := traded.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), kubernetes.SubjectTokenType, "implementer-g1"), newKey(t))
 	expectMintedInBound(t, "the pod's trade while its issuer's key endpoint hangs", status, body, time.Since(start), capture)
 	if set.hung.Load() == 0 {
 		t.Errorf("the trade did not read the key set again, want one read the issuer did not answer: the cached set was not stale")
