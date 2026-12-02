@@ -13,9 +13,11 @@ import (
 
 // The loop runs one pass at a time, so the page that serves a person's write, a save of the
 // delivery settings or a move of a project's default repository, waits for what the pass is busy
-// with when the write commits. Three works of a pass, each up to seconds on a large database,
+// with when the write commits. Four works of a pass, each up to seconds on a large database,
 // therefore yield to such a write, which so waits for a cancel alone: a page's work after its
-// settings rewrite (page); each batch of the rebuild (rebuildBatch), a batch of its walk of a
+// settings rewrite (page); each day of a walk in the open (walkBatch), of the delivery walk, whose
+// first day of a whole build or of a walk begun again reads every deploy run of the history, and
+// of each project's Legion walk; each batch of the rebuild (rebuildBatch), a batch of its walk of a
 // family's day rows (rebuildWalk), a batch of a project's figures walk (foldRebuild) and a check
 // run before its flip (verifyQueued); and the flip's first transaction (flipRebuild, T0 below),
 // which writes every day row, member, serving record and mark the rebuild staged.
@@ -25,12 +27,13 @@ import (
 //     (RefresherDeps.Writes). Each page takes a write that waits just before it reads the delivery
 //     settings, which it then reads whatever page of the pass it is, and it reads the projects'
 //     default repositories after them (syncDefaults), so it serves that write too.
-//   - A batch of the rebuild, and the flip before it would begin T0, takes a write that waits
-//     first, whatever the pass has built: it begins nothing, and the pass ends with the rebuild
-//     pending and the walks' batch kept (refreshed.yielded), so the next pass, which the write's
-//     own change wakes, serves the write's page first and begins the work again after it. A pass
-//     that has yielded begins no later walk's day, figures batch or batch of the rebuild
-//     (refresh.yields).
+//   - A day of a walk in the open, a batch of the rebuild (watchedBatch) and the flip before it
+//     would begin T0 each take a write that waits first, whatever the pass has built, and so begin
+//     nothing: the pass ends with the walk's days left or the rebuild pending and the walks' batch
+//     kept (refreshed.yielded), so the next pass, which the write's own change wakes, serves
+//     the write's page first and begins the work again after it. A pass that has held back or
+//     rolled back work for a write (yieldToWrite) begins no later walk's day, figures batch or
+//     batch of the rebuild (refresh.yields), and no batch of the refold (refoldStaleCuts).
 //   - The work runs under a context of its own (watchWrites), which a write that arrives while it
 //     runs cancels: pgx ends the statement in flight (it sends Postgres a CancelRequest and closes
 //     the connection, so the backend aborts the transaction), and a loop of the work's Go code
@@ -47,11 +50,15 @@ import (
 // walk's position with its staged figures, and a check run its removal of its days from the
 // rebuild's queue (dropVerified): so the walks, the queue and the staging stand as they stood
 // before it, and the pass, which spends a batch's days of the walks' batch (gapBatch) only once it
-// has committed, leaves them to the next pass to build again. A page's watch begins once its
-// settings rewrite (syncSettings) has committed, the person's write's own work, which it never
-// cancels, and covers syncKept, syncDefaults, apply and commitPage: what apply wrote before the
-// cancel, in transactions of its own, the next pass writes again, since it reads the same changes
-// from the cursor the page left, which only the page's commit moves.
+// has committed, leaves them to the next pass to build again. A day of a walk in the open writes
+// its rows in one transaction, its last, that moves the walk's record past it (walkWrite): the
+// days of its batch before it stand, each committed in its own, and the batch records the walk at
+// the day rolled back and spends the days before it alone (walkBatch), so the next pass builds
+// that day and no day before it again. A page's watch begins once its settings rewrite
+// (syncSettings) has committed, the person's write's own work, which it never cancels, and covers
+// syncKept, syncDefaults, apply and commitPage: what apply wrote before the cancel, in
+// transactions of its own, the next pass writes again, since it reads the same changes from the
+// cursor the page left, which only the page's commit moves.
 //
 // A page never cancels for a write it serves: a write it took before its read of the settings
 // committed before that read. One that committed before the read though its notification reached
@@ -106,6 +113,14 @@ func (r *refresh) takeWrite() (PersonWrite, bool) {
 	default:
 		return PersonWrite{}, false
 	}
+}
+
+// yieldToWrite records that the pass held back or rolled back work for a person's write: the pass
+// is yielded, so its walks and the rebuild's batches stop at their next check (yields), and its
+// refold begins no batch (refoldStaleCuts, writeYielded), where a pass an owed wake stopped still
+// folds one.
+func (r *refresh) yieldToWrite() {
+	r.report.yielded, r.writeYielded = true, true
 }
 
 // flipAttempts is the loop's count of the first transactions of a rebuild's flip (seeding.flips),
@@ -253,14 +268,14 @@ func (w *writeWatch) beforeCommit() error {
 }
 
 // watchLockNamespace is the first key of the watch's lock ("YELD"), the transaction advisory lock
-// (watchLockNamespace, 0) that every transaction of a watched page or batch of the rebuild takes
-// in share mode as its first statement (joinWatch) and holds to its end, so the line a cancel logs
-// can say when Postgres ended the transaction the cancel rolled back (watchEnded). No other family
-// of the module's two-key locks takes this first key (duty.leaseNamespace lists them). No other
-// transaction takes the lock, so it is in no step of the eval tables' lock order (defaults.go): a
-// watched transaction waits for it only behind the wait of watchEnded, which holds no other lock,
-// and runs only once the pass's watched work has answered, when the pass has no watched
-// transaction open.
+// (watchLockNamespace, 0) that every transaction of a watched page, batch of the rebuild or day of
+// a walk in the open takes in share mode as its first statement (joinWatch) and holds to its end,
+// so the line a cancel logs can say when Postgres ended the transaction the cancel rolled back
+// (watchEnded). No other family of the module's two-key locks takes this first key
+// (duty.leaseNamespace lists them). No other transaction takes the lock, so it is in no step of
+// the eval tables' lock order (defaults.go): a watched transaction waits for it only behind the
+// wait of watchEnded, which holds no other lock, and runs only once the pass's watched work has
+// answered, when the pass has no watched transaction open.
 const watchLockNamespace int32 = 0x59454C44
 
 // joinWatch takes, in tx, the watch's lock in share mode (watchLockNamespace), where ctx is the
@@ -307,16 +322,52 @@ func (s *Store) endedBehind(ctx context.Context, what, wait string, arg any) (ti
 	return time.Now(), nil
 }
 
+// watchedBatch runs run, one batch of the pass's work that yields to a person's write, a batch of
+// the rebuild (rebuildBatch) or a day of a walk in the open (walkBatch), under a watch of the
+// pass's signal (watchWrites), and answers whether a write ended the pass; fields name the batch
+// in the lines it logs. The batch's transaction, where it writes, is its last: it takes the
+// watch's lock (joinWatch) and ends with the watch's check before its commit
+// (writeWatch.beforeCommit). A write that waits as the batch would begin holds it back: it begins
+// nothing, and one line is logged. One that arrives while it runs cancels it, its reads, the loops
+// of its builds and its transaction, which rolls back whole at its next statement or at its check
+// before the commit, and one line logs the rollback (logRollback). Either way the pass is yielded
+// to the write (yieldToWrite). A write the watch took after the batch's last statement, where the
+// batch then answered nil, ends the pass the same way, a rollback whose cause is errWriteYielded:
+// the batch committed nothing, since its check before the commit answers that error once a write
+// has come.
+func (r *refresh) watchedBatch(ctx context.Context, run func(context.Context) error, fields ...any) (bool, error) {
+	if write, waits := r.takeWrite(); waits {
+		r.yieldToWrite()
+		slog.Info("dispatch: the eval day-row refresher held a batch back for a person's write",
+			append(fields, "channel", write.Channel, "project", write.Project, "known_ms", msSince(write.At, time.Now()))...)
+		return true, nil
+	}
+	began := time.Now()
+	watched, watch := r.watchWrites(ctx)
+	watch.sending("its reads")
+	err := run(watched)
+	yield := watch.stop()
+	if yield == nil {
+		return false, err
+	}
+	if err == nil {
+		err = errWriteYielded
+	}
+	r.logRollback("dispatch: the eval day-row refresher rolled back a batch for a person's write", began, yield, err,
+		func() (time.Time, error) { return r.store.watchEnded(ctx) }, fields...)
+	return true, nil
+}
+
 // logRollback logs message, one line of a watched work begun at began that yield rolled back,
-// cause its answer, fields first: the pass is yielded, and the line states the write and how long
-// the rollback took from the moment the write was known (its notification reached the process): to
-// the moment the work was told to end (its context cancelled, or its check before the commit
-// taking the write), to its answer here (pgx's answer to the cancel, which sends Postgres a
-// CancelRequest and closes the connection, or the rollback's), and to the end of its rollback on
-// Postgres, which ended answers.
+// cause its answer, fields first: the pass is yielded to the write (yieldToWrite), and the line
+// states the write and how long the rollback took from the moment the write was known (its
+// notification reached the process): to the moment the work was told to end (its context
+// cancelled, or its check before the commit taking the write), to its answer here (pgx's answer to
+// the cancel, which sends Postgres a CancelRequest and closes the connection, or the rollback's),
+// and to the end of its rollback on Postgres, which ended answers.
 func (r *refresh) logRollback(message string, began time.Time, yield *writeYield, cause error, ended func() (time.Time, error), fields ...any) {
 	returned := time.Now()
-	r.report.yielded = true
+	r.yieldToWrite()
 	known := yield.write.At
 	fields = append(fields, "channel", yield.write.Channel, "project", yield.write.Project, "statement", yield.statement,
 		"ran_ms", msSince(began, returned), "known_to_cancel_ms", msSince(known, yield.cancelled), "known_to_return_ms", msSince(known, returned))

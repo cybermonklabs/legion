@@ -717,14 +717,14 @@ var rebuildTables = []string{
 }
 
 // The messages of the lines a flip's first transaction logs as it begins, as a person's write rolls
-// it back and as it flips, and those a batch of the rebuild (rebuildBatch) and a page log when they
-// yield to a person's write.
+// it back and as it flips, and those a batch that yields to a person's write (watchedBatch: a batch
+// of the rebuild or a day of a walk in the open) and a page log when they yield to one.
 const (
 	flipBegan       = "dispatch: the eval day-row refresher began a flip's first transaction"
 	flipRolledBack  = "dispatch: the eval day-row refresher rolled back a flip's first transaction for a person's write"
 	flipCommitted   = "dispatch: the eval day-row refresher flipped a rebuild"
-	batchHeld       = "dispatch: the eval day-row refresher held a rebuild's batch back for a person's write"
-	batchRolledBack = "dispatch: the eval day-row refresher rolled back a rebuild's batch for a person's write"
+	batchHeld       = "dispatch: the eval day-row refresher held a batch back for a person's write"
+	batchRolledBack = "dispatch: the eval day-row refresher rolled back a batch for a person's write"
 	pageRolledBack  = "dispatch: the eval day-row refresher rolled back a page for a person's write"
 )
 
