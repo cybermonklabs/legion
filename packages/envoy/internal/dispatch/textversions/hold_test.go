@@ -26,7 +26,7 @@ import (
 )
 
 // TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds runs the fill as two serving
-// processes run it, each on a store of its own and on a fake clock of its own (Config.clock), which
+// processes run it, each on a store of its own and on a fake clock of its own (Config.Clock), which
 // its hold runs on too, and writes events while both are woken by each: the hold and the cursor row
 // name the first process alone, which writes every event's rows, while the second stands by. No
 // release wakes the standby, so only its ticker of standbyRetry brings a try: the test moves the
@@ -53,11 +53,11 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	first := startFillWith(t, storetest.SecondProcess(t, database), nil, true, func(config *Config) { config.clock = clocktest.New(fakeStart) })
+	first := startFillWith(t, storetest.SecondProcess(t, database), nil, true, func(config *Config) { config.Clock = clocktest.New(fakeStart) })
 	firstHolder := awaitLiveHolder(t, database, "a fill to take the hold")
 	plantHoldExpiry(t, database, firstHolder, 24*time.Hour)
 	standbyClock := clocktest.New(fakeStart)
-	second := startFillWith(t, storetest.SecondProcess(t, database), nil, true, func(config *Config) { config.clock = standbyClock })
+	second := startFillWith(t, storetest.SecondProcess(t, database), nil, true, func(config *Config) { config.Clock = standbyClock })
 	second.AwaitLine(t, standingByMessage)
 	tick := fakeStart.Add(standbyRetry)
 	standbyClock.AwaitArmedAt(t, "the standby's first tick, standbyRetry after it stood by", tick)
@@ -141,7 +141,7 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 // TestAStandbyTakesTheReleasedHoldAtOnce stops the holder as a serving process stops, by its
 // context: the batch in flight commits or rolls back and the hold is released, which notifies
 // the standby through its listener (duty.HoldReleasedChannel on a pglisten.Hub, as the server
-// registers it). The standby runs on a fake clock the test never moves (Config.clock), so its
+// registers it). The standby runs on a fake clock the test never moves (Config.Clock), so its
 // ticker of standbyRetry never ticks, and its released wake is signalled by a notification naming
 // the fill's hold alone (releasedWake), so the notification is the one thing that can make it take
 // the hold: it takes the hold, and a pass writes the next event. Its hold runs on that clock too,
@@ -161,7 +161,7 @@ func TestAStandbyTakesTheReleasedHoldAtOnce(t *testing.T) {
 	standbyStore := storetest.SecondProcess(t, database)
 	released := releasedWake(t, standbyStore)
 	standbyClock := clocktest.New(fakeStart)
-	second := startFillWith(t, standbyStore, released, true, func(config *Config) { config.clock = standbyClock })
+	second := startFillWith(t, standbyStore, released, true, func(config *Config) { config.Clock = standbyClock })
 	second.AwaitLine(t, standingByMessage)
 	// The holder writes an event before it stops, so what it releases is a hold it fills under.
 	written := commitComment(t, database, broker, textversionstest.Issue).id
@@ -197,7 +197,7 @@ func TestAStandbyTakesTheReleasedHoldAtOnce(t *testing.T) {
 // TestAStandbyTakesAFreeHoldWithNoNotification gives the standby a released wake that is never
 // signalled, as a standby whose listener is down has: the holder releases its hold and nothing
 // tells the standby, which leaves the hold free until its next retry. The standby's ticker of
-// standbyRetry runs on a fake clock (Config.clock), which the test moves to each tick once the
+// standbyRetry runs on a fake clock (Config.Clock), which the test moves to each tick once the
 // ticker has armed it, as standbyRetry passing does, until a try at a tick takes the free hold.
 // Its hold runs on that clock too, which the test does not move again, so it is never renewed: its
 // expiry is planted a day ahead once it holds (plantHoldExpiry), so no check after the take waits
@@ -218,7 +218,7 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 	first := startFill(t, storetest.SecondProcess(t, database), nil, true)
 	firstHolder := awaitLiveHolder(t, database, "a fill to take the hold")
 	standbyClock := clocktest.New(fakeStart)
-	second := startFillWith(t, storetest.SecondProcess(t, database), make(chan struct{}), true, func(config *Config) { config.clock = standbyClock })
+	second := startFillWith(t, storetest.SecondProcess(t, database), make(chan struct{}), true, func(config *Config) { config.Clock = standbyClock })
 	second.AwaitLine(t, standingByMessage)
 	tick := fakeStart.Add(standbyRetry)
 	standbyClock.AwaitArmedAt(t, "the standby's first tick, standbyRetry after it stood by", tick)
@@ -318,7 +318,7 @@ func requireNothingWritten(t *testing.T, database *store.Store, when string) {
 	}
 }
 
-// TestACaughtUpFillSendsNoStatement runs the fill, and its hold, on a fake clock (Config.clock),
+// TestACaughtUpFillSendsNoStatement runs the fill, and its hold, on a fake clock (Config.Clock),
 // on a store whose every statement a tracer sees, the hold's renewals counted apart from the rest.
 // Once the fill has written the events, it waits for its next pass with no timer, no wake standing
 // and no statement since (Config.waiting), and the fake, which has not moved, holds only its hold's
@@ -348,7 +348,7 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 		others      int64
 	}
 	fill := startFillWith(t, storetest.TracedStore(t, database, tracer), nil, true, func(config *Config) {
-		config.clock = fake
+		config.Clock = fake
 		// config is startFillWith's Config, whose Events the fill's goroutine sets before it runs
 		// Run on it, and the hook runs on that goroutine.
 		config.waiting = func(due time.Duration) {
@@ -426,7 +426,7 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 // caughtUpWhy is why TestACaughtUpFillSendsNoStatement holds a span with the fill's clock standing
 // still, after the state and the later action that prove what they can.
 const caughtUpWhy = "the waiting hook and the fake's armed set show the fill between passes with no timer but its hold's renewal and loss deadline, " +
-	"and the four renewals on the fake give every timer of the fill and its hold on Config.clock 20 s to fire, " +
+	"and the four renewals on the fake give every timer of the fill and its hold on Config.Clock 20 s to fire, " +
 	"but no state reports, no clock of the test drives and no later action is ordered against a statement from a timer left on the wall clock " +
 	"or from work no state reports, and synctest.Wait cannot hold the fill's real Postgres connections; " +
 	"19 s is main's 9 s of quiet and the 10 s after it: main fails a statement that recurs with a period under 19 s, " +
@@ -470,7 +470,7 @@ func startFill(t *testing.T, db *store.Store, released <-chan struct{}, serving 
 }
 
 // startFillWith is startFill with configure's change to the Config the fill runs with: the clock
-// its standby's ticker, its hold and its waits run on (Config.clock), or a hook that reports its
+// its standby's ticker, its hold and its waits run on (Config.Clock), or a hook that reports its
 // state to the test.
 func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
 	t.Helper()
