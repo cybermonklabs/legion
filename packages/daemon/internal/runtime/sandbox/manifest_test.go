@@ -1063,8 +1063,8 @@ func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 // role's: every role of a workflow pod and the controller is told the same temporary
 // directory, cache home, data home and bun install cache — the four directly under the issue's
 // scratch on its volume — and the same Go build and module cache pair beside the workspaces. A
-// directory per role is what this replaces, by the human's decision of 2026-10-20: disk is cheap,
-// an issue gets the space it needs, and the roles within a pod are not kept from sharing a cache.
+// directory per role is what this replaces: disk is cheap, an issue gets the space it needs, and
+// the roles within a pod are not kept from sharing a cache.
 // Splitting them bought no isolation the pod has anyway — the roles of an issue share the pod,
 // the disk whole, the one checkout they all work in (workspace.Location names the repository
 // and the issue, never a role) and uv's Pythons and cache, and each can

@@ -390,8 +390,8 @@ func agentWakesFor(t *testing.T, subscription *natsgo.Subscription, sessionID st
 	}
 }
 
-// A released Legion role's session loses its record when it stops, while its interest row, which
-// names the listener it registered through, stays until the reaper deletes it 10 to 20 minutes
+// A released Legion role's session loses its record when it stops, while its interest row still
+// names the listener it registered through until the reaper stops or deletes it 10 to 20 minutes
 // later. A copy on its agent subject - a person's answer Dispatch routes to it, say - then takes
 // the path of a session with no record: it waits once for the agent wait, and then this listener
 // reports one wake, which brings the pod back. It is never acknowledged in silence, as a copy
