@@ -118,7 +118,7 @@ if { jq -r -c -L "$LIB" \
       | once_by_key) as $rights_db
    | ($rights_db + $guard_rights | once_by_key) as $rights_db_guard
    | ($rights_db_guard + $admission_code | once_by_key) as $code_base
-   | $fence_write, $admission_code, $csr, $node_client, $table, $guard_rights, $rights_db, $rights_db_guard, $code_base)' \
+   | $fence_write, $admission_code, $node_client, $table, $guard_rights, $rights_db, $rights_db_guard, $code_base)' \
   "$LIB/broker-fence.json" >"$WORK/broker-fence.lines"; } 2>"$WORK/broker-fence.err" && [ -s "$WORK/broker-fence.lines" ]; then
   {
     IFS= read -r FENCE_CONTRACT
@@ -126,7 +126,7 @@ if { jq -r -c -L "$LIB" \
     IFS= read -r FENCE_POLICIES
     IFS= read -r FENCE_WRITE_RIGHTS
     IFS= read -r ADMISSION_CODE_RIGHTS
-    IFS= read -r CSR_RIGHTS
+    # The certificate signing chain's rights stay in the jq, as $csr, which guard-rights.jq adds.
     IFS= read -r NODE_CLIENT_RIGHTS
     IFS= read -r TABLE_JSON
     IFS= read -r GUARD_RIGHTS
@@ -136,7 +136,7 @@ if { jq -r -c -L "$LIB" \
   } <"$WORK/broker-fence.lines"
 else
   startup_status=$?
-  # Today's read of the contract, which stops the run on a contract it cannot read, with its own
+  # The contract's own read, which stops the run on a contract it cannot read, with its own
   # status and error, as the jq above would have.
   jq -r -c '., ([.namespace, .account, .prefix] | @tsv),
   ([.objects[] | select(.kind == "ValidatingAdmissionPolicy") | .name] | join(", ")),
@@ -152,7 +152,7 @@ else
     IFS= read -r FENCE_WRITE_RIGHTS
   } <"$WORK/broker-fence.lines"
   # The contract reads: the merged jq failed in the rights alone, as an environment that kills a
-  # process does it. Stop as those commands did, before any step prints.
+  # process does it. Stop with its error and status, before any step prints.
   cat "$WORK/broker-fence.err" >&2
   exit "$startup_status"
 fi
@@ -272,10 +272,10 @@ fence_live() {
     return 0
   fi
   # One jq holds the list to is_list (IS_LIST_JQ) and reads the fence from it; when it did not run
-  # whole, is_list and the fence's read run alone, so a failure prints as before.
+  # whole, is_list and the fence's read run alone, each printing its own error.
   merged_st=0
   { jq -c -s -L "$LIB" --argjson contract "$FENCE_CONTRACT" \
-    'include "rec"; include "broker-fence"; if '"$IS_LIST_JQ"' then .[0] | ([objs] | fence_read($contract)), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+    'include "rec"; include "broker-fence"; '"$LIST_JQ"'list_merged([objs] | fence_read($contract))' \
     "$WORK/fence-objects.json" >"$WORK/fence-live.json"; } 2>"$WORK/fence-live.err" || merged_st=$?
   if [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/fence-objects.json" "$WORK/fence-live.err" ||
     ! jq -c -L "$LIB" --argjson contract "$FENCE_CONTRACT" 'include "rec"; include "broker-fence"; [objs] | fence_read($contract)' \
@@ -302,7 +302,7 @@ fence_live() {
   # (IS_LIST_JQ) and reads the record; when it did not run whole, is_list and that read run alone.
   merged_st=0
   { jq -r -s -L "$LIB" --arg prefix "$FENCE_PREFIX" --arg account "$FENCE_ACCOUNT" --argjson secrets "$held" \
-    'include "broker-fence"; if '"$IS_LIST_JQ"' then .[0] | (fence_pods($prefix; $account; $secrets)), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+    'include "broker-fence"; '"$LIST_JQ"'list_merged(fence_pods($prefix; $account; $secrets))' \
     "$WORK/fence-pods.json" >"$WORK/fence-pods.rec"; } 2>"$WORK/fence-pods.err" || merged_st=$?
   if { [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/fence-pods.json" "$WORK/fence-pods.err" ||
     ! jq -r -L "$LIB" --arg prefix "$FENCE_PREFIX" --arg account "$FENCE_ACCOUNT" --argjson secrets "$held" \

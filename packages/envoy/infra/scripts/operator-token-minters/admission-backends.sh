@@ -44,7 +44,7 @@ webhook_service() {
   [ -z "$why" ] || unknown "$2" "the webhook $3 calls the Service $4/$5, which $why, whose holders this check cannot read"
 }
 # crd_reads PART PROGRAM: whether the CRDs' list holds what the jq -e test PROGRAM asks: part PART of
-# admission_power's crd_parts when its one jq read it, else jq -e PROGRAM as before, whose error
+# admission_power's crd_parts when its one jq read it, else jq -e PROGRAM run alone, whose error
 # reaches stderr.
 crd_reads() {
   if part_at crd_parts "$1"; then [ "${crd_parts[PART_AT]}" = true ]; else jq -e "$2" "$WORK/crds.json" >/dev/null; fi
@@ -102,14 +102,14 @@ admission_power() {
   kubectl --kubeconfig "$kube" api-resources --namespaced=false -o name >"$WORK/cluster-resources" 2>"$WORK/cluster-resources.err" ||
     unknown "$step" "the API server's discovery of cluster-scoped resources could not be read whole, so a webhook rule on a resource it leaves out is judged as that resource's namespaced name alone: $(first_line "$WORK/cluster-resources.err")"
   # One jq holds the webhooks' list to is_list (IS_LIST_JQ) and runs webhook-backends.jq's text on
-  # it; when it did not run whole, is_list and webhook-backends.jq run alone, so a failure prints as
-  # before.
+  # it; when it did not run whole, is_list and webhook-backends.jq run alone, each printing its own
+  # error.
   merged_st=0
   if ! kubectl --kubeconfig "$kube" get mutatingwebhookconfigurations,validatingwebhookconfigurations -o json >"$WORK/webhooks.json" 2>"$WORK/webhooks.err"; then
     unknown "$step" "the API server refused the list of webhook configurations (it needs list on mutatingwebhookconfigurations and validatingwebhookconfigurations, container.mutatingWebhookConfigurations.list and container.validatingWebhookConfigurations.list on GKE), so no webhook's backend is reviewed: $(first_line "$WORK/webhooks.err")"
   elif { jq -c -s -L "$LIB" --argjson guarded "$guarded" --argjson table "$TABLE_JSON" --rawfile names "$WORK/api-resources" \
       --rawfile cluster_names "$WORK/cluster-resources" \
-      'include "custom"; if '"$IS_LIST_JQ"' then .[0] | ('"$WEBHOOK_BACKENDS_JQ"$'\n''), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+      'include "custom"; '"$LIST_JQ"'list_merged('"$WEBHOOK_BACKENDS_JQ"$'\n'')' \
       "$WORK/webhooks.json" >"$WORK/webhooks.out"; } 2>"$WORK/webhooks.err" || merged_st=$?
     [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/webhooks.json" "$WORK/webhooks.err" ||
       ! jq -c -L "$LIB" --argjson guarded "$guarded" --argjson table "$TABLE_JSON" --rawfile names "$WORK/api-resources" \
@@ -146,7 +146,7 @@ admission_power() {
   # The CRDs' list is read three times below (the policy engines' rights, Backup for GKE, the
   # workload allowlists), each read its own program's text. One jq holds the list to is_list and
   # prints the three as PART_JQ's parts (crd_parts); when it did not run whole, is_list runs alone,
-  # and so does each read whose part failed, at its place, so a failure prints as before.
+  # and so does each read whose part failed, at its place, each printing its own error.
   # shellcheck disable=SC2016 # jq programs, whose $g, $e and $p are jq's
   engines_jq='
       def engine: . as $g | any("kyverno.io", "gatekeeper.sh", "kubewarden.io"; . as $e | $g == $e or ($g | endswith("." + $e)))
@@ -160,10 +160,10 @@ admission_power() {
   crd_parts=() merged_st=0
   if ! kubectl --kubeconfig "$kube" get customresourcedefinitions -o json >"$WORK/crds.json" 2>"$WORK/crds.err"; then
     unknown "$step" "the API server refused the list of custom resource definitions (it needs list on customresourcedefinitions, container.customResourceDefinitions.list on GKE), so a policy engine's cluster-scoped resources are not reviewed: $(first_line "$WORK/crds.err")"
-  elif { jq -r -c -s "$PART_JQ"'
-      if '"$IS_LIST_JQ"' then
-        .[0] | (part('"$engines_jq"'), part('"$backup_jq"'), part('"$allowlists_jq"')), ("" | halt_error('"$MERGED_OK"'))
-      else empty end' "$WORK/crds.json" >"$WORK/crds-parts.out"; } 2>"$WORK/crds.err" || merged_st=$?
+  elif { jq -r -c -s "$PART_JQ$LIST_JQ"'
+      list_merged(
+        part('"$engines_jq"'), part('"$backup_jq"'), part('"$allowlists_jq"')
+      )' "$WORK/crds.json" >"$WORK/crds-parts.out"; } 2>"$WORK/crds.err" || merged_st=$?
     [ "$merged_st" -ne "$MERGED_OK" ] || mapfile -t crd_parts <"$WORK/crds-parts.out"
     ! part_at crd_parts 0 &&
       { ! is_list "$WORK/crds.json" "$WORK/crds.err" || ! jq -c "$engines_jq" "$WORK/crds.json" >"$WORK/engines.json" 2>"$WORK/crds.err"; }; then
@@ -223,7 +223,7 @@ param_rights() {
     | select($p.spec.paramKind != null and $b.spec.paramRef != null)
     | ["\($p.kind) \($p.metadata.name)", $p.spec.paramKind.apiVersion, $p.spec.paramKind.kind,
        ($b.spec.paramRef.namespace // ""), ($b.spec.paramRef.name // "")] | join("\u001f")'
-  { jq -r -s 'if '"$IS_LIST_JQ"' then .[0] | ('"$policies_jq"$'\n''), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+  { jq -r -s "$LIST_JQ"'list_merged('"$policies_jq"$'\n'')' \
     "$WORK/policies.json" >"$WORK/policies.rec"; } 2>"$WORK/policies.err" || merged_st=$?
   if [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/policies.json" "$WORK/policies.err" ||
     ! jq -r "$policies_jq" "$WORK/policies.json" >"$WORK/policies.rec" 2>"$WORK/policies.err"; }; then

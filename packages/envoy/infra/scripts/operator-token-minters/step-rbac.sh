@@ -11,7 +11,7 @@ RBAC_OK=false
 # The ServiceAccounts' list is read three times below (the guarded pairs' token Secrets, each
 # account's record, and uid_map's UID map), each read its own program's text. One jq holds the list
 # to is_list and prints the three as PART_JQ's parts (SA_PARTS); when it did not run whole, is_list
-# runs alone, and so does each read whose part failed, at its place, so a failure prints as before.
+# runs alone, and so does each read whose part failed, at its place, each printing its own error.
 # shellcheck disable=SC2016 # jq programs, whose $p, $ns and $ARGS are jq's
 sa_secrets_jq='.items[] | select(("\(.metadata.namespace)/\(.metadata.name)") as $p | any($ARGS.positional[]; . == $p))
     | .metadata.namespace as $ns | (.secrets // [])[] | [$ns, .name] | @tsv'
@@ -25,10 +25,10 @@ elif ! kube_for "$CLUSTER" "$OPERATOR_LOCATION" "$PROJECT"; then
   unknown "$step" "$KUBE_ERROR"
 elif ! kubectl --kubeconfig "$KUBE" get serviceaccounts --all-namespaces -o json >"$WORK/serviceaccounts.json" 2>"$WORK/serviceaccounts.err"; then
   unknown "$step" "the API server refused the ServiceAccounts' list (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): $(first_line "$WORK/serviceaccounts.err")"
-elif { jq -r -s --arg r "cluster:$CLUSTER" "$PART_JQ$JQ_REC"'
-    if '"$IS_LIST_JQ"' then
-      .[0] | (part('"$sa_secrets_jq"'), part('"$sa_rec_jq"'), part('"$UID_MAP_JQ"')), ("" | halt_error('"$MERGED_OK"'))
-    else empty end' "$WORK/serviceaccounts.json" --args "${GUARDED[@]}" >"$WORK/sa-parts.out"; } 2>"$WORK/serviceaccounts.err" || sa_st=$?
+elif { jq -r -s --arg r "cluster:$CLUSTER" "$PART_JQ$JQ_REC$LIST_JQ"'
+    list_merged(
+      part('"$sa_secrets_jq"'), part('"$sa_rec_jq"'), part('"$UID_MAP_JQ"')
+    )' "$WORK/serviceaccounts.json" --args "${GUARDED[@]}" >"$WORK/sa-parts.out"; } 2>"$WORK/serviceaccounts.err" || sa_st=$?
   [ "$sa_st" -ne "$MERGED_OK" ] && ! is_list "$WORK/serviceaccounts.json" "$WORK/serviceaccounts.err"; then
   unknown "$step" "the API server's list of ServiceAccounts could not be read: $(first_line "$WORK/serviceaccounts.err")"
 else

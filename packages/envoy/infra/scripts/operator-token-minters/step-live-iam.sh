@@ -9,11 +9,9 @@
 # (member_project_iam): the Workload Identity step ran it for each project whose clusters it read,
 # and this runs it for any it has not. --project's holders are the GKE IAM step's. ---
 sort_keys OTHER_PROJECTS
-if [ -n "$SORTED_KEYS" ]; then
-  while IFS= read -r -u 8 other; do
-    member_project_iam "$other"
-  done 8<<<"$SORTED_KEYS"
-fi
+while IFS= read -r -u 8 other && [ -n "$other" ]; do
+  member_project_iam "$other"
+done 8<<<"$SORTED_KEYS"
 
 # --- live: minters of the Google service accounts the RBAC reads name, to a fixed point. ---
 # account_minters CHECK EMAIL STEP [RESIDUAL]: the minters check CHECK of the Google service account
@@ -107,12 +105,10 @@ while :; do
     [ -n "${FOUND_CHECKED[$CLUSTER_ACCOUNT]:-}" ] || accounts[$CLUSTER_ACCOUNT]=1
   done
   sort_keys accounts
-  if [ -n "$SORTED_KEYS" ]; then
-    while IFS= read -r -u 8 email; do
-      FOUND_CHECKED[$email]=1 new=true
-      account_minters "rbac-account:$email" "$email" "live: minters of $email, which an RBAC finding names"
-    done 8<<<"$SORTED_KEYS"
-  fi
+  while IFS= read -r -u 8 email && [ -n "$email" ]; do
+    FOUND_CHECKED[$email]=1 new=true
+    account_minters "rbac-account:$email" "$email" "live: minters of $email, which an RBAC finding names"
+  done 8<<<"$SORTED_KEYS"
   members='{}'
   for entry in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
     tab_read "$entry"; principal="${TAB_FIELDS[0]-}" resource="${TAB_FIELDS[3]-}"
@@ -139,13 +135,11 @@ while :; do
     keep_least accounts "$CLUSTER_ACCOUNT" "$right"
   done
   sort_keys accounts
-  if [ -n "$SORTED_KEYS" ]; then
-    while IFS= read -r -u 8 email; do
-      RESIDUAL_CHECKED[$email]="${accounts[$email]}" new=true
-      account_minters "residual-account:$email" "$email" "live: minters of $email, whose credited grant reaches the broker's pod fence's residual" \
-        "serviceAccount:$email, which can ${accounts[$email]}"
-    done 8<<<"$SORTED_KEYS"
-  fi
+  while IFS= read -r -u 8 email && [ -n "$email" ]; do
+    RESIDUAL_CHECKED[$email]="${accounts[$email]}" new=true
+    account_minters "residual-account:$email" "$email" "live: minters of $email, whose credited grant reaches the broker's pod fence's residual" \
+      "serviceAccount:$email, which can ${accounts[$email]}"
+  done 8<<<"$SORTED_KEYS"
   members='{}'
   for entry in ${RESIDUALS[@]+"${RESIDUALS[@]}"}; do
     tab_read "$entry"; principal="${TAB_FIELDS[0]-}" resource="${TAB_FIELDS[2]-}"
@@ -173,11 +167,9 @@ done
 ancestor_projects=("$PROJECT")
 [ -z "$POOL_PROJECT" ] || [ "$POOL_PROJECT" = "$PROJECT" ] || ancestor_projects+=("$POOL_PROJECT")
 sort_keys OTHER_PROJECTS
-if [ -n "$SORTED_KEYS" ]; then
-  while IFS= read -r other; do
-    [ "$other" = "$POOL_PROJECT" ] || ancestor_projects+=("$other")
-  done <<<"$SORTED_KEYS"
-fi
+while IFS= read -r other && [ -n "$other" ]; do
+  [ "$other" = "$POOL_PROJECT" ] || ancestor_projects+=("$other")
+done <<<"$SORTED_KEYS"
 declare -A ANCESTORS_SEEN=()
 for anc_project in "${ancestor_projects[@]}"; do
   step="live: who can set IAM on the ancestors of project ${anc_project:-?}"

@@ -32,7 +32,7 @@ else
     # join_rights does (CODE_BASE_RIGHTS, the binding rights and, when the declared fence is credited,
     # the fence's writes) and prints each part after a tag, which the loop below splits. When it
     # fails, or the fence it took as credited is not (its digests differ from the contract's), the
-    # separate reads below run as they ran before, so each prints its own error.
+    # separate reads below run, each printing its own error.
     merged_ok=false assume_fence=false render_ok=true binding_built=true
     printf '[%s,%s]\n' "$CODE_BASE_RIGHTS" "$FENCE_WRITE_RIGHTS" >"$WORK/code-bases.json"
     br_prog="$(<"$LIB/binding-rights.jq")"

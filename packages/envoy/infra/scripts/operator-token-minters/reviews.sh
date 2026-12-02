@@ -184,7 +184,7 @@ residual_sa() { keep_sa residual "$1" "$2"; }
 # (keep_least), so a chain's text does not hang on the order the parts were read in.
 declare -A CSR_CREATE_OF=() CSR_APPROVAL_OF=() CSR_SIGNERS_OF=() CSR_WHY_OF=()
 csr_reset() { CSR_CREATE_OF=() CSR_APPROVAL_OF=() CSR_SIGNERS_OF=() CSR_WHY_OF=(); }
-# csr_part PRINCIPAL LABEL REASON: when LABEL is a part of the chain (CSR_RIGHTS: create, an approval
+# csr_part PRINCIPAL LABEL REASON: when LABEL is a part of the chain ($csr: create, an approval
 # write, a signer's approve, each by name or not), records it for PRINCIPAL and returns 0; else 1.
 csr_part() {
   local label="$2" names
@@ -218,14 +218,12 @@ sorted_join() {
 csr_chains() {
   local principal chain
   sort_keys CSR_APPROVAL_OF
-  if [ -n "$SORTED_KEYS" ]; then
-    while IFS= read -r -u 3 principal; do
-      [ -n "${CSR_SIGNERS_OF[$principal]:-}" ] || continue
-      chain="${CSR_CREATE_OF[$principal]:+create certificatesigningrequests, }$(sorted_join ', ' "${CSR_APPROVAL_OF[$principal]}") and approve signers $(sorted_join ' and ' "${CSR_SIGNERS_OF[$principal]}") cluster-wide, so it can have the cluster sign it a client certificate for a user, group or node it names"
-      found_sa "$principal" "$chain"
-      [[ "$principal" == seed:* ]] || finding "$principal" "$chain$1" "$chain" "$2" "$chain" "${CSR_WHY_OF[$principal]:-}"
-    done 3<<<"$SORTED_KEYS"
-  fi
+  while IFS= read -r -u 3 principal && [ -n "$principal" ]; do
+    [ -n "${CSR_SIGNERS_OF[$principal]:-}" ] || continue
+    chain="${CSR_CREATE_OF[$principal]:+create certificatesigningrequests, }$(sorted_join ', ' "${CSR_APPROVAL_OF[$principal]}") and approve signers $(sorted_join ' and ' "${CSR_SIGNERS_OF[$principal]}") cluster-wide, so it can have the cluster sign it a client certificate for a user, group or node it names"
+    found_sa "$principal" "$chain"
+    [[ "$principal" == seed:* ]] || finding "$principal" "$chain$1" "$chain" "$2" "$chain" "${CSR_WHY_OF[$principal]:-}"
+  done 3<<<"$SORTED_KEYS"
   csr_reset
 }
 # judge_grant PRINCIPAL LABEL SUFFIX RESOURCE REASON POLICY RESIDUAL: the verdict on one grant a
@@ -584,13 +582,13 @@ live_named() {
     return 0
   fi
   # One jq holds the list to is_list (IS_LIST_JQ) and reads both witnesses (#5685): "true true" when
-  # the list holds both. Each reads false where jq cannot read an item, as each read alone did, and
+  # the list holds both. Each reads false where jq cannot read an item, as each read alone does, and
   # a jq that fails reads neither. When it did not run whole, is_list and the witnesses' jq run alone.
   witnesses_jq='[(try any(.items[]; .kind == "ClusterRole" and .metadata.name == "cluster-admin"
       and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false),
     (try any(.items[]; .kind == "Role" and .metadata.namespace == "kube-system" and .metadata.name == "extension-apiserver-authentication-reader"
       and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false)] | map(tostring) | join(" ")'
-  { jq -r -s 'if '"$IS_LIST_JQ"' then .[0] | ('"$witnesses_jq"$'\n''), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+  { jq -r -s "$LIST_JQ"'list_merged('"$witnesses_jq"$'\n'')' \
     "$WORK/roles.json" >"$WORK/witnesses"; } 2>"$WORK/named.rec.err" || merged_st=$?
   if [ "$merged_st" -eq "$MERGED_OK" ]; then
     IFS= read -r witnesses <"$WORK/witnesses" || witnesses=""
@@ -662,7 +660,7 @@ bound_subjects() {
       ([.items[] | (.metadata.namespace // "") as $bns | .subjects[]?
       | select(.kind == "User" or .kind == "Group" or .kind == "ServiceAccount")
       | [.kind, (if .kind == "ServiceAccount" then (.namespace // $bns) else "" end), .name]] | unique[] | rec)'
-  { jq -r -s 'if '"$IS_LIST_JQ"' then .[0] | ('"$bound_jq"$'\n''), ("" | halt_error('"$MERGED_OK"')) else empty end' \
+  { jq -r -s "$LIST_JQ"'list_merged('"$bound_jq"$'\n'')' \
     "$WORK/bindings.json" >"$WORK/bindings.rec"; } 2>"$WORK/bindings.err" || merged_st=$?
   if [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/bindings.json" "$WORK/bindings.err" ||
     ! jq -r "$bound_jq" "$WORK/bindings.json" >"$WORK/bindings.rec" 2>"$WORK/bindings.err"; }; then
@@ -831,9 +829,11 @@ binding_rights() {
 # IS_LIST_JQ: is_list's test, of the slurped (-s) answer. A merged jq, one process for several reads
 # of one answer, holds the answer to it first and ends with halt_error(MERGED_OK) once it ran whole:
 # any other exit, 0 for an answer it read as no value included, makes the caller run is_list and
-# each read as its own command at its place, so a failure prints what it printed before.
+# each read as its own command at its place, each printing its own error. LIST_JQ defines that jq's
+# test and end once: list_merged(f) is f on the list's one object, then halt_error(MERGED_OK).
 IS_LIST_JQ='length == 1 and (.[0] | type) == "object" and (.[0].items | type) == "array"'
 MERGED_OK=99
+LIST_JQ='def list_merged(f): if '"$IS_LIST_JQ"' then .[0] | f, ("" | halt_error('"$MERGED_OK"')) else empty end;'
 # PART_JQ: part(f) prints how many values f printed and then each, or `-` when f failed, so one
 # read that fails runs as its own command at its place while the others' parts are used. Each value
 # must print as one line (@tsv, rec, -c), as mapfile reads the parts.

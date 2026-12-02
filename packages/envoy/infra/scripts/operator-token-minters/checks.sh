@@ -177,7 +177,7 @@ role_perms() {
   if ! have gcloud; then
     ROLE_ERROR="gcloud is not on PATH, so the role $1 cannot be described"
   elif ! gcloud iam roles describe "$1" --format=json --quiet >"$WORK/role.json" 2>"$WORK/role.err"; then
-    ROLE_ERROR="gcloud iam roles describe $1 was refused (it needs iam.roles.get for a custom role): $(first_line "$WORK/role.err")"
+    role_refused "$1"
   else
     role_perms_parse "$1"
     return
@@ -187,10 +187,10 @@ role_perms() {
 }
 # role_perms_batch ROLE...: describes each unread ROLE in order with `gcloud iam roles describe`,
 # parses their answers in one jq into each role's ROLE_FILE, and falls back to role_perms_parse for
-# any role the fold cannot answer exactly, so role_perms finds each file or .error already written.
+# any role that jq cannot answer exactly, so role_perms finds each file or .error already written.
 role_perms_batch() {
   have gcloud || return 0
-  local role json err_line i idx=0 plen=0 count batch_st=0
+  local role json i batch_st=0
   local -a ok_roles=() ok_files=() raw_args=() parts=()
   local -A batch_seen=()
   for role in "$@"; do
@@ -200,8 +200,8 @@ role_perms_batch() {
     [ ! -e "$ROLE_FILE.error" ] && [ ! -e "$ROLE_FILE" ] || continue
     json="$WORK/role-batch-${#ok_roles[@]}.json"
     if ! gcloud iam roles describe "$role" --format=json --quiet >"$json" 2>"$WORK/role.err"; then
-      err_line="$(first_line "$WORK/role.err" || true)"
-      printf '%s' "gcloud iam roles describe $role was refused (it needs iam.roles.get for a custom role): $err_line" >"$ROLE_FILE.error"
+      role_refused "$role" || true
+      printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
       continue
     fi
     raw_args+=(--rawfile "r${#ok_roles[@]}" "$json")
@@ -210,35 +210,21 @@ role_perms_batch() {
   done
   [ "${#ok_roles[@]}" -gt 0 ] || return 0
   # shellcheck disable=SC2016 # $n and $ARGS are jq variables
-  { jq -r -n --argjson n "${#ok_roles[@]}" "${raw_args[@]}" '
+  { jq -r -n --argjson n "${#ok_roles[@]}" "${raw_args[@]}" "$PART_JQ"'
       (range($n) | $ARGS.named["r\(.)"]
-        | try (fromjson | [[.includedPermissions[]?] | unique[]]
-            | if all(.[]; type == "string" and (index("\n") | not) and (index("\u0000") | not)) then
-                (length | tostring), .[]
-              else "-" end) catch "-"),
+        | part(fromjson | [.includedPermissions[]?] | unique[]
+            | if type == "string" and (index("\n") | not) and (index("\u0000") | not) then . else error("-") end)),
       ("" | halt_error('"$MERGED_OK"'))' >"$WORK/role-batch.out"; } 2>/dev/null || batch_st=$?
-  if [ "$batch_st" -eq "$MERGED_OK" ]; then
-    mapfile -t parts <"$WORK/role-batch.out"
-    plen="${#parts[@]}"
-  fi
+  [ "$batch_st" -ne "$MERGED_OK" ] || mapfile -t parts <"$WORK/role-batch.out"
   for ((i = 0; i < ${#ok_roles[@]}; i++)); do
     role="${ok_roles[i]}"
     role_file "$role"
-    if [ "$batch_st" -eq "$MERGED_OK" ] && ((idx < plen)); then
-      count="${parts[idx]}"
-      if [[ "$count" =~ ^[0-9]+$ ]] && ((idx + 1 + count <= plen)); then
-        if ((count == 0)); then
-          : >"$ROLE_FILE"
-        else
-          printf '%s\n' "${parts[@]:idx+1:count}" >"$ROLE_FILE"
-        fi
-        idx=$((idx + 1 + count))
-        continue
-      fi
-      idx=$((idx + 1))
+    if part_at parts "$i"; then
+      part_lines parts >"$ROLE_FILE"
+    else
+      cp "${ok_files[i]}" "$WORK/role.json"
+      role_perms_parse "$role" || true
     fi
-    cp "${ok_files[i]}" "$WORK/role.json"
-    role_perms_parse "$role" || true
   done
 }
 # role_listed PERMISSION: whether the role file ROLE_FILE (role_file, role_perms) lists PERMISSION.
@@ -270,3 +256,6 @@ role_granted() {
     ! role_listed "$permission" || GRANTED="${GRANTED:+$GRANTED,}$permission"
   done
 }
+# role_refused ROLE: sets ROLE_ERROR to why `gcloud iam roles describe ROLE` was refused, the first
+# line of its stderr ($WORK/role.err), for role_perms and role_perms_batch alike.
+role_refused() { ROLE_ERROR="gcloud iam roles describe $1 was refused (it needs iam.roles.get for a custom role): $(first_line "$WORK/role.err")"; }

@@ -100,8 +100,8 @@ renders_jq() {
   shift
   if [ "${#RBAC_RENDERS[@]}" -eq 1 ]; then jq "$@" <"${RBAC_RENDERS[0]}" 2>"$err"; else cat -- "${RBAC_RENDERS[@]}" | jq "$@" 2>"$err"; fi
 }
-# renders_merged ERR ARGS...: renders_jq for the one jq that reads the renders for the whole code
-# step (step-code-rbac.sh); when it fails, today's reads run, through renders_jq.
+# renders_merged ERR ARGS...: renders_jq for the code step's one jq (step-code-rbac.sh), a copy so
+# that a site named by its line (a trace, a fault) tells it from renders_jq's, run when it fails.
 renders_merged() {
   local err="$1"
   shift

@@ -89,7 +89,7 @@ ADMISSION_ALWAYS=(mutatingwebhookconfigurations validatingwebhookconfigurations)
 # ADMISSION_CODE_RIGHTS: the admission rights the code step reads, with no cluster's discovery to
 # read: create, update and patch of the two webhook configurations and of the admission policies
 # and their bindings, mutating and validating.
-# Filled together with CSR_RIGHTS, NODE_CLIENT_RIGHTS, TABLE_JSON, GUARD_RIGHTS and RIGHTS_DB by
+# Filled together with NODE_CLIENT_RIGHTS, TABLE_JSON, GUARD_RIGHTS and RIGHTS_DB by
 # broker-fence.sh's startup jq.
 ADMISSION_CODE_RIGHTS=""
 # The certificate signing chain, asked cluster-wide on every cluster of the pool: a certificate
@@ -104,7 +104,7 @@ ADMISSION_CODE_RIGHTS=""
 CSR_CREATE="create certificatesigningrequests.certificates.k8s.io cluster-wide"
 CSR_SIGNER_PREFIX="approve signers.certificates.k8s.io "
 CSR_ANY_SIGNER="${CSR_SIGNER_PREFIX}of any name cluster-wide"
-CSR_RIGHTS=""
+# The chain's rights are the startup jq's $csr (broker-fence.sh), which guard-rights.jq adds.
 # NODE_CLIENT_RIGHTS: on a fleet member that is no GKE cluster, whose kube-controller-manager
 # approves by itself a kubelet's client certificate request from a holder of create on
 # certificatesigningrequests/nodeclient or selfnodeclient, each is asked too.
@@ -265,7 +265,7 @@ TABLE_JSON=""
 # bind clusterroles, patch and update clusterroles, and create, patch and update
 # clusterrolebindings, cluster-wide, and create and get nodes/proxy; bind and escalate roles,
 # patch and update roles, and create, patch and update rolebindings in each guarded namespace
-# (guard-rights.jq); and the certificate signing chain's rights (CSR_RIGHTS), which guard-rights.jq
+# (guard-rights.jq); and the certificate signing chain's rights ($csr), which guard-rights.jq
 # adds after them. The admission rights are each cluster's own (admission_rights), and the writes of
 # a binding or a role in each other namespace that holds a RoleBinding are binding_rights'.
 # GUARDED_LINES: the guarded pairs a line, as `printf '%s\n' "${GUARDED[@]}"` prints them less the

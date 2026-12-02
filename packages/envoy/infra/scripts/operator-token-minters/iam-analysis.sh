@@ -57,8 +57,8 @@ fi
 #
 # Where analyze_batch already made CHECK's call, analyze reads its answer from there, once: a refusal
 # as its own call's would read, else the records the batch's jq gave as that answer's part, or, where
-# that part failed or the jq did not end whole, today's jq on the answer copied to
-# $WORK/analysis.json, so a failure prints what it printed before.
+# that part failed or the jq did not end whole, analysis.jq run alone on the answer copied to
+# $WORK/analysis.json, printing its own error.
 analyze() {
   ANALYZE_ERROR=""
   local answer="${ANALYSIS_ANSWER[$5]-}" answer_part="${ANALYSIS_PART[$5]-}" refused="" first reason
@@ -93,28 +93,28 @@ analyze() {
   fi
 }
 # analyze_batch CHECK...: the Policy Analyzer calls of a step's live_iam checks (live_iam_flush),
-# made first, in order, for each CHECK whose live_iam reaches analyze (no CHECK_MISSING, no scope
-# error, gcloud on PATH and, for signing, the project number), each answer and its stderr in files of
-# its own; then one jq reads every answer gcloud gave with analysis.jq, inside try, and prints each
-# answer's records as a part (PART_JQ, ANALYSIS_PARTS), so each live_iam's analyze finds its call
-# made and its records read. live_iam's judging starts no gcloud and changes nothing a later call
-# asks, so the calls run in the order they did one check at a time. A record holding a line break or
-# a NUL, which a part's line cannot carry, fails its answer's part, and analyze runs today's jq on
-# that answer.
+# made first, in order, for each CHECK whose live_iam reaches analyze (live_iam_unread names no
+# reason it stops before), each answer and its stderr in files of its own; then one jq reads every
+# answer gcloud gave with analysis.jq, inside try, and prints each answer's records as a part
+# (PART_JQ, ANALYSIS_PARTS), so each live_iam's analyze finds its call made and its records read.
+# live_iam's judging starts no gcloud and changes nothing a later call asks, so the calls run in the
+# order one check at a time would make them. A record holding a line break or a NUL, which a part's
+# line cannot carry, fails its answer's part, and analyze runs analysis.jq alone on that answer,
+# printing its own error.
 declare -A ANALYSIS_ANSWER=() ANALYSIS_PART=()
 ANALYSIS_PARTS=()
-# ANALYSIS_JQ: analysis.jq's program after its include line, which analyze_batch's jq holds as a
-# function beside its own include of rec.
+# ANALYSIS_JQ: analysis.jq's text less its include line, which analyze_batch's jq holds as a function
+# beside its own include of rec; read once, with no process.
 IFS= read -r -d '' ANALYSIS_JQ <"$LIB/analysis.jq" || true
-ANALYSIS_JQ=${ANALYSIS_JQ#*'include "rec";'}
+ANALYSIS_JQ="${ANALYSIS_JQ//include \"rec\";/}"
 analyze_batch() {
   local check n=0 answered=0 batch_st=0
   local -a raw_args=()
   ANALYSIS_ANSWER=() ANALYSIS_PART=() ANALYSIS_PARTS=()
-  have gcloud || return 0
   for check in "$@"; do
-    [ -z "${CHECK_MISSING[$check]:-}" ] && [ -z "${CHECK_SCOPE_ERROR[$check]-$SCOPE_ERROR}" ] || continue
-    [ "$check" != signing ] || [ -n "$PROJECT_NUMBER" ] || continue
+    # A check live_iam stops before analyze makes no call.
+    live_iam_unread "$check"
+    [ -z "$LIVE_IAM_UNREAD" ] || continue
     ANALYSIS_ANSWER[$check]="$WORK/analysis-$n"
     if gcloud asset analyze-iam-policy "${CHECK_SCOPE_FLAG[$check]-$SCOPE_FLAG}" --full-resource-name="${CHECK_RESOURCE[$check]}" \
       --permissions="${CHECK_PERMS[$check]// /,}" --expand-groups --output-group-edges --expand-roles --analyze-service-account-impersonation \
@@ -152,6 +152,24 @@ live_iam_flush() {
   LIVE_IAM_QUEUE=() LIVE_IAM_NOTES=()
 }
 
+# live_iam_unread CHECK: sets LIVE_IAM_UNREAD to why live_iam stops before analyze for CHECK, the
+# first of its CHECK_MISSING, its scope's error, gcloud not on PATH and, for signing, the project
+# number not read; else "". live_iam prints it as the check's UNKNOWN, and analyze_batch makes no
+# call for it.
+live_iam_unread() {
+  local scope_error="${CHECK_SCOPE_ERROR[$1]-$SCOPE_ERROR}"
+  LIVE_IAM_UNREAD=""
+  if [ -n "${CHECK_MISSING[$1]:-}" ]; then
+    LIVE_IAM_UNREAD="${CHECK_MISSING[$1]}"
+  elif [ -n "$scope_error" ]; then
+    LIVE_IAM_UNREAD="$scope_error"
+  elif ! have gcloud; then
+    LIVE_IAM_UNREAD="gcloud is not on PATH"
+  elif [ "$1" = signing ] && [ -z "$PROJECT_NUMBER" ]; then
+    LIVE_IAM_UNREAD="the project number, which the key's resource name holds, is unknown: $PROJECT_NUMBER_ERROR"
+  fi
+}
+
 # live_iam CHECK [PASS_NOTE]: the check's analysis, each holder judged (iam_verdict): a finding, or,
 # for a check of CHECK_RESIDUAL, an ALLOWANCE naming the holder's chain to the account and the
 # fence's residual (iam_holder).
@@ -162,23 +180,12 @@ live_iam() {
   fi
   local check="$1" step="${CHECK_STEP[$1]}" resource="${CHECK_RESOURCE[$1]}" witness_member="${CHECK_WITNESS[$1]:-}"
   local holders what identity role attached perms how designed hattached text chains=0 allowances beside
-  if [ -n "${CHECK_MISSING[$check]:-}" ]; then
-    unknown "$step" "${CHECK_MISSING[$check]}"
+  live_iam_unread "$check"
+  if [ -n "$LIVE_IAM_UNREAD" ]; then
+    unknown "$step" "$LIVE_IAM_UNREAD"
     return
   fi
-  local scope="${CHECK_SCOPE[$check]-$SCOPE}" scope_flag="${CHECK_SCOPE_FLAG[$check]-$SCOPE_FLAG}" scope_error="${CHECK_SCOPE_ERROR[$check]-$SCOPE_ERROR}"
-  if [ -n "$scope_error" ]; then
-    unknown "$step" "$scope_error"
-    return
-  fi
-  if ! have gcloud; then
-    unknown "$step" "gcloud is not on PATH"
-    return
-  fi
-  if [ "$check" = signing ] && [ -z "$PROJECT_NUMBER" ]; then
-    unknown "$step" "the project number, which the key's resource name holds, is unknown: $PROJECT_NUMBER_ERROR"
-    return
-  fi
+  local scope="${CHECK_SCOPE[$check]-$SCOPE}" scope_flag="${CHECK_SCOPE_FLAG[$check]-$SCOPE_FLAG}"
   if ! analyze "$resource" "${CHECK_PERMS[$check]// /,}" "$scope_flag" "$scope" "$check"; then
     unknown "$step" "$ANALYZE_ERROR"
     return

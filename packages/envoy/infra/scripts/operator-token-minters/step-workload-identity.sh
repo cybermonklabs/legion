@@ -48,10 +48,10 @@ read_other_cluster() {
   # program's text. One jq holds the list to is_list and prints the two as PART_JQ's parts; when it
   # did not run whole, is_list runs alone, and so does each read whose part failed, at its place.
   sa_rec_jq='.items[] | [.metadata.namespace, .metadata.name] | rec'
-  { jq -r -s --arg r "$principal" "$PART_JQ$JQ_REC"'
-    if '"$IS_LIST_JQ"' then
-      .[0] | (part('"$UID_MAP_JQ"'), part('"$sa_rec_jq"')), ("" | halt_error('"$MERGED_OK"'))
-    else empty end' "$WORK/serviceaccounts.json" >"$WORK/sa-parts.out"; } 2>"$WORK/serviceaccounts.err" || sa_st=$?
+  { jq -r -s --arg r "$principal" "$PART_JQ$JQ_REC$LIST_JQ"'
+    list_merged(
+      part('"$UID_MAP_JQ"'), part('"$sa_rec_jq"')
+    )' "$WORK/serviceaccounts.json" >"$WORK/sa-parts.out"; } 2>"$WORK/serviceaccounts.err" || sa_st=$?
   if [ "$sa_st" -eq "$MERGED_OK" ]; then
     mapfile -t sa_parts <"$WORK/sa-parts.out"
   elif ! is_list "$WORK/serviceaccounts.json" "$WORK/serviceaccounts.err"; then
@@ -227,7 +227,7 @@ hub_list() {
     fi
     # One jq prints the page compact and then its next page token, each its own program's text. A
     # page that is not one object, or a token that is not null, false or a string with no line break
-    # or NUL (which $(...) would change), runs the two reads alone, so each prints as before.
+    # or NUL (which $(...) would change), runs the two reads alone, each printing its own error.
     merged_st=0
     { jq -r -c -s 'if length == 1 then .[0]
         | if type == "object" and (.nextPageToken == null or .nextPageToken == false

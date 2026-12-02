@@ -9,7 +9,7 @@ if ! have agent-secrets; then
 elif agent-secrets secret show "$SECRET" --json >"$WORK/secret.json" 2>"$WORK/secret.err"; then
   # One jq reads the answer's shape and both tags, each its own program's text. When the answer is
   # not one value, or a tag would not print as one line that $(...) keeps whole (a string with a line
-  # break or a NUL, an array or an object), the three reads run alone, so each prints as before.
+  # break or a NUL, an array or an object), the three reads run alone, each printing its own error.
   admin_st=0
   { jq -r -s 'def one_line: type as $t | $t == "null" or $t == "boolean" or $t == "number"
       or ($t == "string" and (index("\n") | not) and (index("\u0000") | not));

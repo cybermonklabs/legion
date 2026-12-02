@@ -36,7 +36,7 @@ if [ -n "$BROKER_WORKLOAD" ]; then
   broker_list="the list of ServiceAccounts named $broker_name in $broker_namespace"
   # The answer's verdict. One jq holds the list to is_list (IS_LIST_JQ) and prints the verdict; when
   # it did not run whole, or the verdict holds a NUL, which $(...) drops with a warning, is_list and
-  # the verdict's jq run alone, so a failure prints as before.
+  # the verdict's jq run alone, each printing its own error.
   # shellcheck disable=SC2016 # a jq program, whose $ns, $n and $match are jq's
   broker_jq='
       [.items[] | select(.kind == "ServiceAccount" and .metadata.namespace == $ns and .metadata.name == $n)] as $match
@@ -64,7 +64,7 @@ if [ -n "$BROKER_WORKLOAD" ]; then
     if [ "$broker_st" -eq "$MERGED_OK" ]; then
       # The verdict as $(...) gives it, its trailing line breaks dropped.
       IFS= read -r -d '' broker_answer <"$WORK/broker-sa.ans" || true
-      while [[ "$broker_answer" == *$'\n' ]]; do broker_answer="${broker_answer%$'\n'}"; done
+      broker_answer="${broker_answer%"${broker_answer##*[!$'\n']}"}"
     fi
     case "$broker_answer" in
       "uid "*) BROKER_UID="${broker_answer#uid }" ;;
