@@ -248,14 +248,24 @@ func goingTaggedNames(v any, tag string) map[string]bool {
 
 // goingCarries reports whether request carries every item of value where its route reads it: as
 // the value of a placeholder of its path, under a query key the route reads (its declaration's
-// Shape.Params, and session, which every route reads), or in a field of the body its route reads
-// (its declaration's Shape.Request).
+// Shape.Params, or the Query of a /api/v2 row file's row mounted at /api/v1 too, and session,
+// which every route reads), or in a field of the body its route reads (its declaration's
+// Shape.Request, or that row's Body).
 func goingCarries(request goingServedRequest, value any) bool {
-	declaration, _ := declaredRoute(request.route)
+	declaration, declared := declaredRoute(request.route)
 	shape := declaration.Shape
 	keys := goingTaggedNames(shape.Params, "query")
-	keys["session"] = true
 	fields := goingTaggedNames(shape.Request, "json")
+	if !declared {
+		for _, route := range (&server{}).routes() {
+			if route.Method+" "+route.Pattern == request.route {
+				keys = goingTaggedNames(route.Query, "query")
+				fields = goingTaggedNames(route.Body.Type, "json")
+				break
+			}
+		}
+	}
+	keys["session"] = true
 	var body map[string]any
 	_ = json.Unmarshal(request.body, &body)
 	carried := func(text string) bool {
