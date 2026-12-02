@@ -217,9 +217,10 @@ create table public.backlink_count_reports (
 -- it first runs it, so a branch another trigger takes is never planned against tables it lacks.
 -- The mark's two lists, the issues and the node pairs, are each read in a pass of their own over
 -- the changed rows. An update's marked rows are the old and the new rows of each value of the
--- counted columns whose number of rows the update changed, found by one sort of the two sides
--- partitioned by those columns: null-safe, and with no join of the two sides, whose
--- `is not distinct from` could not be hashed.
+-- counted columns whose number of rows the update changed, found as `except all` both ways over
+-- those columns, or, for an item's blocks, whose names also read the block's node, by one sort of
+-- the two sides partitioned by them: null-safe either way, and with no join of the two sides,
+-- whose `is not distinct from` could not be hashed.
 create function public.backlink_mark_artifacts() returns trigger
 language plpgsql as $$
 begin
@@ -235,11 +236,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.id, s.issue_key, s.ref_key
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.id, w.issue_key, w.ref_key) as moved
-              from (select 1 as side, o.id, o.issue_key, o.ref_key from old_rows o
-                    union all select -1 as side, n.id, n.issue_key, n.ref_key from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.id, o.issue_key, o.ref_key from old_rows o
+        except all select n.id, n.issue_key, n.ref_key from new_rows n)
+      union all (select n.id, n.issue_key, n.ref_key from new_rows n
+        except all select o.id, o.issue_key, o.ref_key from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -283,11 +283,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.ask_id, s.block_id, s.from_node, s.to_id, s.to_kind
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.ask_id, w.block_id, w.from_node, w.to_id, w.to_kind) as moved
-              from (select 1 as side, o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o
-                    union all select -1 as side, n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o
+        except all select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n)
+      union all (select n.ask_id, n.block_id, n.from_node, n.to_id, n.to_kind from new_rows n
+        except all select o.ask_id, o.block_id, o.from_node, o.to_id, o.to_kind from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -373,11 +372,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.artifact_id, s.from_node, s.kind, s.node_address, s.node_kind, s.to_id, s.to_kind, s.to_types
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.artifact_id, w.from_node, w.kind, w.node_address, w.node_kind, w.to_id, w.to_kind, w.to_types) as moved
-              from (select 1 as side, o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o
-                    union all select -1 as side, n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o
+        except all select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n)
+      union all (select n.artifact_id, n.from_node, n.kind, n.node_address, n.node_kind, n.to_id, n.to_kind, n.to_types from new_rows n
+        except all select o.artifact_id, o.from_node, o.kind, o.node_address, o.node_kind, o.to_id, o.to_kind, o.to_types from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -421,11 +419,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.block_id, s.comment_id, s.from_node, s.to_id, s.to_kind
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.block_id, w.comment_id, w.from_node, w.to_id, w.to_kind) as moved
-              from (select 1 as side, o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o
-                    union all select -1 as side, n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o
+        except all select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n)
+      union all (select n.block_id, n.comment_id, n.from_node, n.to_id, n.to_kind from new_rows n
+        except all select o.block_id, o.comment_id, o.from_node, o.to_id, o.to_kind from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -509,11 +506,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.node_id, s.type
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.node_id, w.type) as moved
-              from (select 1 as side, o.node_id, o.type from old_rows o
-                    union all select -1 as side, n.node_id, n.type from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.node_id, o.type from old_rows o
+        except all select n.node_id, n.type from new_rows n)
+      union all (select n.node_id, n.type from new_rows n
+        except all select o.node_id, o.type from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select '{}'::text[] as issues,
@@ -553,11 +549,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.attributes, s.id, s.kind, s.made_by, s.state, s.visibility
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.attributes, w.id, w.kind, w.made_by, w.state, w.visibility) as moved
-              from (select 1 as side, o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o
-                    union all select -1 as side, n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o
+        except all select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n)
+      union all (select n.attributes, n.id, n.kind, n.made_by, n.state, n.visibility from new_rows n
+        except all select o.attributes, o.id, o.kind, o.made_by, o.state, o.visibility from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -601,11 +596,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.asserted, s.from_id, s.from_kind, s.kind, s.seq, s.to_id, s.to_kind
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.asserted, w.from_id, w.from_kind, w.kind, w.seq, w.to_id, w.to_kind) as moved
-              from (select 1 as side, o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o
-                    union all select -1 as side, n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o
+        except all select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n)
+      union all (select n.asserted, n.from_id, n.from_kind, n.kind, n.seq, n.to_id, n.to_kind from new_rows n
+        except all select o.asserted, o.from_id, o.from_kind, o.kind, o.seq, o.to_id, o.to_kind from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -649,11 +643,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.issue_key, s.kind, s.target_key
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.issue_key, w.kind, w.target_key) as moved
-              from (select 1 as side, o.issue_key, o.kind, o.target_key from old_rows o
-                    union all select -1 as side, n.issue_key, n.kind, n.target_key from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.issue_key, o.kind, o.target_key from old_rows o
+        except all select n.issue_key, n.kind, n.target_key from new_rows n)
+      union all (select n.issue_key, n.kind, n.target_key from new_rows n
+        except all select o.issue_key, o.kind, o.target_key from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -697,11 +690,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.key, s.parent_key
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.key, w.parent_key) as moved
-              from (select 1 as side, o.key, o.parent_key from old_rows o
-                    union all select -1 as side, n.key, n.parent_key from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.key, o.parent_key from old_rows o
+        except all select n.key, n.parent_key from new_rows n)
+      union all (select n.key, n.parent_key from new_rows n
+        except all select o.key, o.parent_key from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -745,11 +737,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.block_id, s.from_node, s.message_id, s.to_id, s.to_kind
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.block_id, w.from_node, w.message_id, w.to_id, w.to_kind) as moved
-              from (select 1 as side, o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o
-                    union all select -1 as side, n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o
+        except all select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n)
+      union all (select n.block_id, n.from_node, n.message_id, n.to_id, n.to_kind from new_rows n
+        except all select o.block_id, o.from_node, o.message_id, o.to_id, o.to_kind from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
@@ -835,11 +826,10 @@ begin
                         where n.id is not null) p) as nodes) m
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   elsif tg_op = 'UPDATE' then
-    with moved as (select s.from_id, s.from_kind, s.kind, s.to_id, s.to_kind
-        from (select w.*, pg_catalog.sum(w.side) over (partition by w.from_id, w.from_kind, w.kind, w.to_id, w.to_kind) as moved
-              from (select 1 as side, o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o
-                    union all select -1 as side, n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n) w) s
-        where s.moved <> 0)
+    with moved as ((select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o
+        except all select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n)
+      union all (select n.from_id, n.from_kind, n.kind, n.to_id, n.to_kind from new_rows n
+        except all select o.from_id, o.from_kind, o.kind, o.to_id, o.to_kind from old_rows o))
     insert into public.backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'update', m.issues, m.nodes
     from (select array(select distinct n.issue collate "C"
