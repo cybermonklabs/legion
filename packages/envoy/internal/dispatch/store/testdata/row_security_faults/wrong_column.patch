@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261128165630_row_security_issue_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261128165630_row_security_issue_rows.up.sql
+index 17a7bce1a023..5d8c313e62ce 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261128165630_row_security_issue_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261128165630_row_security_issue_rows.up.sql
+@@ -77,10 +77,10 @@ alter table public.check_results enable row level security;
+ create policy viewer on public.check_results for all to public
+ 	using ((select not dispatch_request_role())
+ 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
+-		or dispatch_issue_visible(check_results.issue_key))
++		or dispatch_issue_visible(check_results.check_issue_key))
+ 	with check ((select not dispatch_request_role())
+ 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
+-		or dispatch_issue_visible(check_results.issue_key));
++		or dispatch_issue_visible(check_results.check_issue_key));
+ 
+ alter table public.write_suggestions enable row level security;
+ create policy viewer on public.write_suggestions for all to public

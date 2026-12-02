@@ -143,6 +143,9 @@ type rlsServerConfig struct {
 	answerer Answerer
 	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
 	oidc ServiceTokenVerifier
+	// clock is Deps.Clock, the server's now; nil is the real clock. The metamorphic run gives the
+	// servers it compares one fake standing at one moment, so no answer differs by when it was read.
+	clock clock.Clock
 }
 
 // rlsServer is one test server and what it was built of.
@@ -228,7 +231,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.StreamHeartbeat = config.streamHeartbeat
 	input.AgentStream = config.agentStream
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
-	input.Answerer, input.OIDC = config.answerer, config.oidc
+	input.Answerer, input.OIDC, input.Clock = config.answerer, config.oidc, config.clock
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
 	if config.broker != nil {
 		input.BrokerTokens = rlsBrokerVerifier(t, database, config.broker)
@@ -396,14 +399,18 @@ func makeRLSPrivate(t *testing.T, database *store.Store, broker *events.Broker, 
 // written while every project is public, then the access lists, then HUSH and VEIL made private.
 func newRLSWorld(t *testing.T) *rlsWorld {
 	t.Helper()
-	database := storetest.Open(t)
+	return newRLSWorldOn(t, storetest.Open(t), ciphertokentest.NewStubBroker(t), newBrokerCaller(t),
+		&fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}})
+}
+
+// newRLSWorldOn is newRLSWorld on database, with the stub broker, the caller and the embedder a
+// test that outlives the world's server holds: the row-security metamorphic run builds the world
+// into a template and serves its copies with servers of their own
+// (TestAHiddenProjectChangesNoAnswerOfAReadRoute).
+func newRLSWorldOn(t *testing.T, database *store.Store, broker *ciphertokentest.StubBroker, caller *brokerCaller, embedder *fakeEmbedder) *rlsWorld {
+	t.Helper()
 	seedRLSPeople(t, database)
-	world := &rlsWorld{
-		broker:   ciphertokentest.NewStubBroker(t),
-		caller:   newBrokerCaller(t),
-		embedder: &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}},
-		content:  map[string]rlsContent{},
-	}
+	world := &rlsWorld{broker: broker, caller: caller, embedder: embedder, content: map[string]rlsContent{}}
 	world.rlsServer = newRLSServer(t, database, rlsServerConfig{embedder: world.embedder, broker: world.broker})
 	for _, project := range []string{rlsOpen, rlsHush, rlsVeil, rlsList} {
 		world.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
@@ -441,7 +448,19 @@ func newRLSWorld(t *testing.T) *rlsWorld {
 // of the project's own write them.
 func (w *rlsWorld) seedContent(t *testing.T, project string) rlsContent {
 	t.Helper()
-	word := rlsWord[project]
+	return w.seedContentWith(t, project, rlsWord[project], rlsPriorityName[project], "", false)
+}
+
+// seedContentWith is seedContent for a project whose word the caller gives, and whose issue
+// advances the priority advances names, an existing one, where it names one, and else a new
+// priority named priorityName: a project rlsWord and rlsPriorityName do not name, such as the
+// metamorphic run's hidden one, whose rows are its project's alone. With brokered, the session's
+// remark is written under a broker token of rlsOwner's that proves the session and lists the
+// project, rather than under the deployment's shared token: in a deployment that holds a private
+// project the shared token's session remark on a public issue is answered 404 (INFRA-7193's
+// report), and the metamorphic run writes its hidden project into such a deployment.
+func (w *rlsWorld) seedContentWith(t *testing.T, project, word, priorityName, advances string, brokered bool) rlsContent {
+	t.Helper()
 	content := rlsContent{project: project, word: word, session: "ses_" + word + "0001"}
 	issue := createdIssue(t, "file "+project+"'s issue", w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": project, "title": fmt.Sprintf("The %s %s issue", word, rlsCommonWord), "spec": fmt.Sprintf("# Spec\n\nThe %s %s spec.\n", word, rlsCommonWord), "force": true,
@@ -453,9 +472,17 @@ func (w *rlsWorld) seedContent(t *testing.T, project string) rlsContent {
 		"body": fmt.Sprintf("Alice's %s %s reply.", word, rlsCommonWord), "reply_to": content.bobComment,
 	}, rlsOwner).ID
 	content.bobDoomed = createThreadComment(t, w.handler, issue.Key, map[string]any{"body": fmt.Sprintf("Bob's %s %s aside.", word, rlsCommonWord)}, rlsMember).ID
-	sessionComment := sessionRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body": fmt.Sprintf("The session's %s %s remark.", word, rlsCommonWord), "actor": map[string]any{"kind": "session", "id": content.session},
-	})
+	remark := fmt.Sprintf("The session's %s %s remark.", word, rlsCommonWord)
+	var sessionComment *httptest.ResponseRecorder
+	if brokered {
+		answer := personScopedTokenAnswer(w.caller.jkt)
+		answer.Person, answer.Session, answer.Projects = rlsOwner, content.session, []string{project}
+		sessionComment = w.presenting(t, w.brokerToken(answer), http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": remark})
+	} else {
+		sessionComment = sessionRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body": remark, "actor": map[string]any{"kind": "session", "id": content.session},
+		})
+	}
 	if sessionComment.Code != http.StatusCreated {
 		t.Fatalf("comment on %s as %s: status=%d body=%s", issue.Key, content.session, sessionComment.Code, sessionComment.Body.String())
 	}
@@ -468,15 +495,22 @@ func (w *rlsWorld) seedContent(t *testing.T, project string) rlsContent {
 		"body": fmt.Sprintf("A %s %s message.", word, rlsCommonWord),
 	}, http.StatusCreated)).ID
 	content.guide = uploadDocument(t, w.handler, "/api/v1/projects/"+project, "guide.md", fmt.Sprintf("# Guide\n\nThe %s %s guide.\n", word, rlsCommonWord)).Artifact.ID
-	content.priority = createTestPriority(t, w.handler, map[string]any{
-		"id": rlsPriorityName[project] + "-" + rlsCommonWord, "title": fmt.Sprintf("The %s %s priority", rlsPriorityName[project], rlsCommonWord),
-		"description": "What the issue advances.", "owner": rlsOwner,
-	}, rlsOwner).ID
+	content.priority = advances
+	if content.priority == "" {
+		content.priority = createTestPriority(t, w.handler, map[string]any{
+			"id": priorityName + "-" + rlsCommonWord, "title": fmt.Sprintf("The %s %s priority", priorityName, rlsCommonWord),
+			"description": "What the issue advances.", "owner": rlsOwner,
+		}, rlsOwner).ID
+	}
 	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{content.priority}}, http.StatusOK)
-	// Bob's own state of the session's conversation, which an upsert of his reaches later.
-	w.asOK(t, rlsMember, http.MethodPut, "/api/v1/me/agents/"+content.session+"/state", map[string]any{
-		"cleared_before": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano),
-	}, http.StatusOK)
+	// Bob's own state of the session's conversation, which an upsert of his reaches later. A
+	// brokered session is alice's, whose content bob does not read while she sees a private
+	// project he does not (access.SessionContentClause), so he holds no state of it.
+	if !brokered {
+		w.asOK(t, rlsMember, http.MethodPut, "/api/v1/me/agents/"+content.session+"/state", map[string]any{
+			"cleared_before": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano),
+		}, http.StatusOK)
+	}
 	return content
 }
 
