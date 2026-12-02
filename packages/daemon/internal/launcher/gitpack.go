@@ -255,7 +255,11 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 		// whatever it started can outlive the init: every process left in the init's user
 		// namespace, or in one nested under it, is killed before git's end and the files the pack
 		// left are read.
-		unswept = sweepUserNamespace(user)
+		sweep := sweepUserNamespace
+		if s.sweepNamespace != nil {
+			sweep = s.sweepNamespace
+		}
+		unswept = sweep(user)
 		_ = user.Close()
 	}
 	// The init, the only holder of the write end beside this copy (git never inherits it,

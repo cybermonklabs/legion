@@ -123,19 +123,21 @@ const gitLockFirstPassBound = 30 * time.Second
 // gave the sweep its workspace, and held in ws. log is the launcher's own log line,
 // roleLog.linef, which carries no role prefix: the sweep belongs to no role.
 //
-// git, start, launch, cover, microVM, firstBound, expire and beforeLeftovers are the pack's
-// (gitpack.go): the program it runs, "git" from the launcher's PATH, where a test puts a stand-in;
-// the start it runs through, the launcher's pid guard's, so PID 1's reaper leaves its exit to its
-// own wait, which no default stands in for (newGitLockSweep); the command line of the init git
-// runs under in namespaces of its own (packLaunch, which a test replaces with its re-entrant
-// helper) and the cover those namespaces are built over, the launcher's one cover of its roles
-// (roleCoverFor), which no default stands in for either; whether the pod runs in a GKE Sandbox
-// microVM, the launcher's own Config.MicroVM (serveGitLockSweep), which decides the init's
+// git, start, launch, cover, microVM, firstBound, expire, beforeLeftovers and sweepNamespace are
+// the pack's (gitpack.go): the program it runs, "git" from the launcher's PATH, where a test puts a
+// stand-in; the start it runs through, the launcher's pid guard's, so PID 1's reaper leaves its
+// exit to its own wait, which no default stands in for (newGitLockSweep); the command line of the
+// init git runs under in namespaces of its own (packLaunch, which a test replaces with its
+// re-entrant helper) and the cover those namespaces are built over, the launcher's one cover of
+// its roles (roleCoverFor), which no default stands in for either; whether the pod runs in a GKE
+// Sandbox microVM, the launcher's own Config.MicroVM (serveGitLockSweep), which decides the init's
 // namespaces and how its processes are ended as it decides a role-init's; the bound of the
 // launcher's first pass, which a test shortens (every other pack's is gitPackBound, which a test
 // ends through expire); the clock that ends each bound, context.WithTimeout unless a test ends it
-// at a fact of its own; and what the cleanup after a pack a signal ended runs right before it
-// reads which files that pack left, nothing unless a test holds that read to a fact of its own.
+// at a fact of its own; what the cleanup after a pack a signal ended runs right before it reads
+// which files that pack left, nothing unless a test holds that read to a fact of its own; and the
+// end of every process a microVM pack's init left in its user namespace, sweepUserNamespace unless
+// a test turns it off to see a process it would have ended.
 // packFailed and packSame are what the pack remembers from one pass to the next: the pack of the
 // pass before did not succeed, so this one packs whatever the count; and the pack before left the
 // count as it was, whose line was written.
@@ -168,6 +170,11 @@ type gitLockSweep struct {
 	// runs nothing. Only a test sets it, to hold that read until a fact of the test's own run, such
 	// as a role's git holding the packed-refs.lock the stopped pack let go, which no load can move.
 	beforeLeftovers func()
+	// sweepNamespace ends every process left in a microVM pack's init's user namespace, or in one
+	// nested under it, once the init has ended (gitLockSweep.pack): nil is sweepUserNamespace.
+	// Only a test sets it, to turn that sweep off and see the process it would have ended still
+	// running after the pass returned.
+	sweepNamespace func(user *os.File) error
 
 	// fromWorkDir says the launcher's own working directory gave the sweep its workspace. It is
 	// settled before the launcher serves any role and never written again, so learn reads it

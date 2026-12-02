@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1012,44 +1013,148 @@ func TestRefPackStoppedByTheContainersEndCleansUpInThatPass(t *testing.T) {
 // cloned with no PID namespace of its own and told --microvm, so the init checks that it runs in
 // the one-uid user namespace the launcher's clone makes rather than that it is PID 1
 // (requireLaunched), and keeps the container's /proc (containEveryRoleCover), through which git's
-// nested user namespace is mapped. The case runs in a stage of its own PID namespace
-// (inMicroVMStage), the container's that the init shares, whose PID 1 stands for the launcher, and
-// the real git packs the loose refs under refs/jj.
+// nested user namespace is mapped. Each of the case's three rows runs in a stage of its own PID
+// namespace (inMicroVMStage), the container's that the init shares, whose PID 1 stands for the
+// launcher, over a clone and a sweep of its own; each stage is a process of its own, so the rows
+// run beside each other.
 //
-// Then the pack's git is a stand-in that ignores SIGTERM, starts a process in a session of its
-// own, leaves the files a git ended mid-pack leaves while it holds packed-refs.new open, as git
-// does while it writes that file, and waits to be stopped. Its bound stops it: the init passes the
-// SIGTERM on, and the SIGKILL a grace later ends the init alone, since the stand-in runs in a
-// process group of its own and nothing ends with an init that has no PID namespace of its own.
-// The launcher's sweep of the init's user namespace (sweepUserNamespace) ends the stand-in and its
-// process before the pass returns, the pack's line reads git's unreported end as the SIGKILL the
-// sweep sent (packEnd), and the cleanup, which runs after the sweep, finds packed-refs.new held by
-// no process and removes it with the two other files the stand-in left.
+// In the first row the real git packs the loose refs under refs/jj.
+//
+// In the second the pack's git is a stand-in (stopMicroVMStandIn) that first tries to read each of
+// the two markers writePackMarkers writes, one under the cover's roles directory and one under the
+// volume's reviews directory, and to write a file beside each, and writes what it managed to a
+// report of its own, since the pack's line quotes what git printed only where git exited. It then
+// ignores SIGTERM, starts a process in a session of its own, leaves the files a git ended mid-pack
+// leaves while it holds packed-refs.new open, as git does while it writes that file, and waits to
+// be stopped. Its bound stops it: the init passes the SIGTERM on, and the SIGKILL a grace later
+// ends the init alone, since the stand-in runs in a process group of its own and nothing ends with
+// an init that has no PID namespace of its own. The launcher's sweep of the init's user namespace
+// (sweepUserNamespace) ends the stand-in and its process before the pass returns, the pack's line
+// reads git's unreported end as the SIGKILL the sweep sent (packEnd), and the cleanup, which runs
+// after the sweep, finds packed-refs.new held by no process and removes it with the two other files
+// the stand-in left. The stand-in found neither marker and wrote beside neither, and the directory
+// of each is unchanged afterwards: the init's covers hold in a microVM pod as they do in a gVisor
+// one (TestRefPackReadsNoFileOfARole).
+//
+// The third row is the second's control: the same stand-in, with no marker to read, under a sweep
+// whose end of the processes left in the init's user namespace is turned off (sweepNamespace). The
+// process the stand-in started is still running once the pass has returned, so what ends it in the
+// second row is that sweep, and neither the stop's SIGKILL to the init's group nor the init's end.
 func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
 	t.Parallel()
-	if !inMicroVMStage(t) {
-		return
-	}
 	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Fatalf("this row's stand-in starts a process in a session of its own with setsid, which the worker image and CI both install: %v", err)
+		t.Fatalf("this case's stand-in starts a process in a session of its own with setsid, which the worker image and CI both install: %v", err)
 	}
-	c := newPackClone(t)
-	c.writeRefs(keepRefs("k", 10)...)
-	before := c.listing()
-	log := &lockedBuffer{}
-	// The stage's own /proc, which shows the stage's processes alone: a stand-in still running
-	// when the cleanup reads it holds packed-refs.new open there.
-	s := c.sweep(log, "/proc")
-	s.microVM = true
-	s.pass(context.Background(), true)
-	c.requireLoose(log, 0)
-	c.requireListing(log, before)
-	requireLineStarting(t, log, packedLine(s, 10, 0))
+	// Each row's sweep reads its stage's own /proc, which shows the stage's processes alone: a
+	// stand-in still running when the cleanup reads it holds packed-refs.new open there.
+	t.Run("the real git packs the loose refs", func(t *testing.T) {
+		t.Parallel()
+		if !inMicroVMStage(t) {
+			return
+		}
+		c := newPackClone(t)
+		c.writeRefs(keepRefs("k", 10)...)
+		before := c.listing()
+		log := &lockedBuffer{}
+		s := c.sweep(log, "/proc")
+		s.microVM = true
+		s.pass(context.Background(), true)
+		c.requireLoose(log, 0)
+		c.requireListing(log, before)
+		requireLineStarting(t, log, packedLine(s, 10, 0))
+	})
+	t.Run("the sweep ends what git started, and git reads no covered file", func(t *testing.T) {
+		t.Parallel()
+		if !inMicroVMStage(t) {
+			return
+		}
+		c := newPackClone(t)
+		markers := writePackMarkers(t, c)
+		report := filepath.Join(namespaceScratch(t, ""), "report")
+		before := make([]map[string]fixturegit.Entry, len(markers))
+		var probe strings.Builder
+		for i, marker := range markers {
+			dir := filepath.Dir(marker.path)
+			before[i] = fixturegit.Snapshot(t, dir)
+			fmt.Fprintf(&probe, "if out=$(cat %s 2>&1); then echo \"read-%s-ok: $out\"; else echo \"read-%s-missing: $out\"; fi >> %s\n",
+				shellprefix.Literal(marker.path), marker.name, marker.name, shellprefix.Literal(report))
+			fmt.Fprintf(&probe, "if printf 'planted\\n' > %s 2>/dev/null; then echo \"wrote-%s\" >> %s; fi\n",
+				shellprefix.Literal(filepath.Join(dir, "planted")), marker.name, shellprefix.Literal(report))
+		}
+		c.writeRefs(keepRefs("l", 64)...)
+		log := &lockedBuffer{}
+		s := c.sweep(log, "/proc")
+		s.microVM = true
+		self, started := stopMicroVMStandIn(t, s, probe.String())
+		// The markers first: the stand-in tried them before it made its files, and where the sweep
+		// fails to end it the rest of the row stops at the first file the cleanup kept.
+		reported, err := os.ReadFile(report)
+		if err != nil {
+			t.Fatalf("the stand-in wrote no report (%v), so this row tried no marker; the log:\n%s", err, log.String())
+		}
+		for i, marker := range markers {
+			if !strings.Contains(string(reported), "read-"+marker.name+"-missing: ") {
+				t.Errorf("the stand-in over %s (%s) did not report finding nothing there; its report:\n%s", marker.name, marker.path, reported)
+			}
+			for _, forbidden := range []string{"read-" + marker.name + "-ok", "wrote-" + marker.name, marker.line} {
+				if strings.Contains(string(reported), forbidden) {
+					t.Errorf("the stand-in's report holds %q for %s; its report:\n%s", forbidden, marker.path, reported)
+				}
+			}
+			fixturegit.RequireUnchanged(t, "the stand-in over "+marker.name, filepath.Dir(marker.path), before[i])
+		}
+		requireLine(t, log, stoppedLine(s, gitPackBound, "signal: killed"))
+		for _, file := range []string{self, started} {
+			pid := standInPid(t, log, file)
+			// The stage is PID 1 of the PID namespace both were orphaned into and reaps nothing, so
+			// an ended process stays as a zombie.
+			if state, _, _, ok := statStateParentAndGroup("/proc", pid); ok && state != "Z" && state != "X" {
+				t.Errorf("the process %d of the pack's stand-in git (%s) is still %s after the pass returned, want it ended by the launcher's sweep of the init's user namespace; the log:\n%s",
+					pid, filepath.Base(file), state, log.String())
+			}
+		}
+		for _, path := range c.leftFiles() {
+			requireRemoved(t, log, path)
+		}
+	})
+	t.Run("with the sweep turned off, git's process outlives the init", func(t *testing.T) {
+		t.Parallel()
+		if !inMicroVMStage(t) {
+			return
+		}
+		c := newPackClone(t)
+		c.writeRefs(keepRefs("l", 64)...)
+		log := &lockedBuffer{}
+		s := c.sweep(log, "/proc")
+		s.microVM = true
+		s.sweepNamespace = func(*os.File) error { return nil }
+		self, started := stopMicroVMStandIn(t, s, "")
+		selfPid, startedPid := standInPid(t, log, self), standInPid(t, log, started)
+		// With the sweep turned off nothing ends either process before the stage ends, so the row
+		// does once it has read them.
+		t.Cleanup(func() {
+			_ = syscall.Kill(selfPid, syscall.SIGKILL)
+			_ = syscall.Kill(startedPid, syscall.SIGKILL)
+		})
+		if state, _, _, ok := statStateParentAndGroup("/proc", startedPid); !ok || state == "Z" || state == "X" {
+			t.Fatalf("the process %d the pack's stand-in git started is %q (in /proc: %v) after the pass returned with the sweep of the init's user namespace turned off, want it still running, so that the other row's end of it is that sweep's; the log:\n%s",
+				startedPid, state, ok, log.String())
+		}
+	})
+}
 
-	c.writeRefs(keepRefs("l", 64)...)
+// stopMicroVMStandIn runs one clock pass of s, a microVM pod's sweep, whose git is a stand-in that
+// writes its own pid to self, runs probe, ignores SIGTERM, starts a process in a session of its
+// own and writes that process's pid to started, then leaves the files a git ended mid-pack leaves
+// (leaveFiles) while it holds packed-refs.new open, as git does while it writes that file, and
+// waits to be stopped. The pack's bound ends once the stand-in has made its files, and the two pid
+// files are answered once the pass has returned.
+func stopMicroVMStandIn(t *testing.T, s *gitLockSweep, probe string) (self, started string) {
+	t.Helper()
 	dir := namespaceScratch(t, "")
-	self, started, ready := filepath.Join(dir, "self"), filepath.Join(dir, "started"), filepath.Join(dir, "ready")
-	s.git = standInGit(t, "trap '' TERM\nprintf '%s\\n' \"$$\" > "+shellprefix.Literal(self)+"\n"+
+	self, started = filepath.Join(dir, "self"), filepath.Join(dir, "started")
+	ready := filepath.Join(dir, "ready")
+	s.git = standInGit(t, "trap '' TERM\nprintf '%s\\n' \"$$\" > "+shellprefix.Literal(self)+"\n"+probe+
 		"setsid sleep 300 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' \"$!\" > "+shellprefix.Literal(started)+"\n"+
 		"exec 3>> .git/packed-refs.new\n"+leaveFiles(ready)+waitForever)
 	bound := newStandInBound()
@@ -1058,26 +1163,21 @@ func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
 	awaitFile(t, ready)
 	bound.end()
 	p.wait(t)
-	requireLine(t, log, stoppedLine(s, gitPackBound, "signal: killed"))
-	for _, file := range []string{self, started} {
-		body, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatalf("the stand-in wrote no pid to %s (%v), so this row started nothing to end; the log:\n%s", file, err, log.String())
-		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
-		if err != nil {
-			t.Fatalf("the stand-in wrote %q to %s, want a pid: %v", body, file, err)
-		}
-		// The stage is PID 1 of the PID namespace both were orphaned into and reaps nothing, so
-		// an ended process stays as a zombie.
-		if state, _, _, ok := statStateParentAndGroup("/proc", pid); ok && state != "Z" && state != "X" {
-			t.Errorf("the process %d of the pack's stand-in git (%s) is still %s after the pass returned, want it ended by the launcher's sweep of the init's user namespace; the log:\n%s",
-				pid, filepath.Base(file), state, log.String())
-		}
+	return self, started
+}
+
+// standInPid is the pid a stand-in wrote to file, failing the row where it wrote none.
+func standInPid(t *testing.T, log *lockedBuffer, file string) int {
+	t.Helper()
+	body, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("the stand-in wrote no pid to %s (%v); the log:\n%s", file, err, log.String())
 	}
-	for _, path := range c.leftFiles() {
-		requireRemoved(t, log, path)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil {
+		t.Fatalf("the stand-in wrote %q to %s, want a pid: %v", body, file, err)
 	}
+	return pid
 }
 
 // A pack that could not start is a pack that did not succeed: one line, packFailed, and the next
@@ -1693,16 +1793,23 @@ type packMarker struct {
 // newMarkedPackClone is a pack clone with 64 loose refs at its commit and its objects split
 // (splitObjects), a 65th loose ref at its loose commit, so every path of the inventory's axis that
 // names an object file names one the clone holds, an empty packed-refs.new at the top of its git
-// directory that no process holds, and two markers — one under the cover's roles directory, as a
-// role's private file is, and one under the volume's reviews directory, in a review clone's .git —
-// each holding one line no other file holds. Each marker is read back outside the namespace first,
-// so a marker the row cannot read fails it there.
+// directory that no process holds, and the two markers writePackMarkers writes.
 func newMarkedPackClone(t *testing.T) (*packClone, []packMarker) {
 	t.Helper()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 64)...)
 	c.splitObjects()
 	c.lock("packed-refs.new", "", 0)
+	return c, writePackMarkers(t, c)
+}
+
+// writePackMarkers writes two markers for c and answers them: one under the cover's roles
+// directory, as a role's private file is, and one under the volume's reviews directory
+// (workspace.ReviewRootOf), in a review clone's .git, each holding one line no other file holds.
+// Each marker is read back outside the pack's namespace first, so a marker the row cannot read
+// fails it there.
+func writePackMarkers(t *testing.T, c *packClone) []packMarker {
+	t.Helper()
 	reviews, err := workspace.ReviewRootOf(c.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -1731,7 +1838,7 @@ func newMarkedPackClone(t *testing.T) (*packClone, []packMarker) {
 			t.Fatalf("the %s marker %s reads %q (%v), want its line", marker.name, marker.path, body, err)
 		}
 	}
-	return c, markers
+	return markers
 }
 
 // recordingSaidGit is recordingRealGit that keeps all the real git printed, on both its streams, in
