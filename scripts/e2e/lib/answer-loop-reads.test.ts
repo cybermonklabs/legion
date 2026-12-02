@@ -1751,12 +1751,13 @@ describe("the stopped agents' conversations", () => {
   ]) {
     test(`pre-change reviewer bring-up ${name}`, () => {
       const files = ["", ...[1, 2, 3].map((id) => join(dir, `reviewer-${signedAt}-${id}.jsonl`))];
-      for (const id of [1, 2, 3]) {
+      for (const [id, file] of files.entries()) {
+        if (id === 0) continue;
         if (id === signedAt) {
-          cpSync(conversations.reviewer, files[id]);
+          cpSync(conversations.reviewer, file);
         } else {
           writeFileSync(
-            files[id],
+            file,
             '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"SBOM-ZINC-512"}]}}\n'
           );
         }
