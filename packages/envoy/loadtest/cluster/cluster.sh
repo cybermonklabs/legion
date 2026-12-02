@@ -2115,7 +2115,11 @@ copy_run() {
     delete_dispatch_rank
   fi
 
-  # Step 3: the multiply, on the copy, with -multiple and -private-projects, resumable.
+  # Step 3: the multiply, on the copy, with -multiple and -private-projects, resumable. The copy's
+  # Dispatch is at zero first: a resume after a failed step 4 or 5 finds it scaled up, and the
+  # multiply's writers take no owner lock, since no server may serve the copy while they run
+  # (api's item_writer_census_test.go, copyScratchException).
+  scale_to dispatch 0
   note "copy: multiplying the copy by $multiple (loadgen copy -multiple $multiple -private-projects $private)"
   # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
   script=$(printf '# copy-multiply\n%s\n/work/loadgen copy %s -prod-address %s -instance-prefix %s -recovery-point %s -multiple %s -private-projects %s -out %s -copy-id %s\n' \

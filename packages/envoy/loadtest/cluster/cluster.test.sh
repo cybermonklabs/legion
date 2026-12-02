@@ -5983,9 +5983,14 @@ run_cluster copy --namespace "$ns" "${copy_args[@]}"
 [ -f "$fake/rank-clone-done" ] || fail "the first copy left no clone-ranking marker in the step directory"
 [ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 1 ] || fail "the first copy did not start the multiply once"
 # copy --resume does not rank the clone again (its ranking is in the step directory) and runs the
-# multiply again, which now passes, so steps 4 and 5 run.
+# multiply again, which now passes, so steps 4 and 5 run. Before that multiply it scales the copy's
+# Dispatch to 0, as a resume after a failed step 4 or 5 finds it scaled up.
+kubectl_lines=$(wc -l <"$fake/kubectl.log")
 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
 ((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
+first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE 'scale deployment dispatch --replicas [0-9]+' | head -n 1)
+[ "$first_scale" = "scale deployment dispatch --replicas 0" ] ||
+  fail "copy --resume's first scale of the copy's Dispatch is '$first_scale', not to 0 before the multiply"
 grep -qF "step 2 is skipped" "$tmp/out" || fail "copy --resume did not skip the clone's ranking: $(cat "$tmp/out")"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "copy --resume ranked the clone again: $(cat "$fake/rank-clone-runs")"
 [ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 2 ] || fail "copy --resume did not run the multiply again"
