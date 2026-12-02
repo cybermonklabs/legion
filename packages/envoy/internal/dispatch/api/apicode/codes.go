@@ -562,8 +562,9 @@ var (
 	// ParentTooDeep is a parent that would put an issue more links below its root than the cap
 	// (refuseParentTooDeep), which /api/v1 answered under the parent loop's code.
 	ParentTooDeep = renamed("PARENT_INPUT", http.StatusConflict, "PARENT_TOO_DEEP")
-	// DependencyCycle is a blocked_by or parent link that would make an issue wait on itself, or
-	// a dependency graph deeper than the walk that looks for one (assertNoWaitPath).
+	// DependencyCycle is a blocked_by or parent link that would make an issue wait on itself, a
+	// dependency graph deeper than the walk that looks for one (assertNoWaitPath), or a walk that
+	// reads more issue trees than a write may lock (dependencyTreeLimit).
 	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE")
 	// DependencyContended is a write that could not stabilize its tree locks in three rounds.
 	DependencyContended = both("DEPENDENCY_CONTENDED", http.StatusServiceUnavailable)

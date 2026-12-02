@@ -34,7 +34,7 @@ type dependencyEdge struct{ issue, target string }
 // Beside an earlier build, a writer takes the earlier protocol's locks before the tree locks.
 // Each write is either applied or refused as a cycle: none deadlocks or commits the ring.
 // A caller whose credential names one project links a target of another project as a caller
-// whose credential names none does (INFRA-4799), and a link to an issue that does not exist is
+// whose credential names none does, and a link to an issue that does not exist is
 // refused it as it is refused every caller.
 func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	t.Parallel()

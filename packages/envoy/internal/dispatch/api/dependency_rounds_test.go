@@ -93,7 +93,9 @@ func TestEachDependencyWriteHoldsTheTreeLocksItsTableRowNames(t *testing.T) {
 			}
 			var got, want []dependencyHeldLock
 			var gate bool
+			held := map[string]bool{}
 			for _, lock := range heldLocksAtPark(t, rig, wait.pid) {
+				held[lock.name] = true
 				switch {
 				case strings.HasPrefix(lock.name, "tree ("):
 					got = append(got, lock)
@@ -101,6 +103,16 @@ func TestEachDependencyWriteHoldsTheTreeLocksItsTableRowNames(t *testing.T) {
 					gate = lock.mode == "ShareLock"
 				case strings.HasPrefix(lock.name, "dispatch-issue-dependencies"):
 					t.Errorf("tree-only write holds an earlier protocol lock: %v", lock)
+				}
+			}
+			// A create takes its project's owner lock and rank lock after its tree locks, so a
+			// create parked holding both has passed the step where tree locks would be taken: no
+			// tree lock at the barrier is the create's own answer, not a park before that step.
+			if write.method == http.MethodPost {
+				for _, name := range []string{"owner (" + store.ProjectOwner("ALPHA").LockKey() + ")", "issue-rank (ALPHA)"} {
+					if !held[name] {
+						t.Errorf("the create parked without %s, so it may have parked before its tree locks", name)
+					}
 				}
 			}
 			for _, role := range row.exclusive {

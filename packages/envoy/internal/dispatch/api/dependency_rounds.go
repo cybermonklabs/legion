@@ -88,7 +88,7 @@ type dependencyVerdicts struct {
 // the arrival gate. Beside a live or arriving earlier process it takes that protocol's
 // locks first, before any root can be read or tree locked. It then runs the tree rounds.
 // Its reads are plain and its locks advisory, so none of this step assigns the
-// transaction an id (INFRA-636).
+// transaction an id.
 func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, change dependencyChange) (dependencyVerdicts, error) {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, change.blockers, change.newParent)
 	if err != nil {
