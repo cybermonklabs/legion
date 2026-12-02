@@ -1,6 +1,6 @@
-//go:build farm
-
 package legionbench
+
+// legion: tool - R8's measurement of the board's reads of the stored facts at root R14's size (dispatch://INFRA-5577, check k14): the median time of each of the two statements the board ran, under its generic plan, and its plan, which may read no rows of issues the read does not answer, with a control the plan check must refuse, for a person who changes the board's facts read or the indexes it reads through; run with r8.sh on the build farm through r8.yaml, which builds this package's test binary and, at this head's arm, runs it with -test.run '^$' -test.bench '^BenchmarkFarmBoardFactsRead$' -test.benchtime=1x
 
 import (
 	"encoding/json"
@@ -22,11 +22,11 @@ import (
 // the read of the closed rows) under its generic plan, over boardReadRuns EXPLAIN ANALYZE runs,
 // and the two medians' sum, as api's TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget
 // measures them at the test rig's size; and their plans, of which no arm may scan rows of issues
-// the reads do not answer. It runs in the R8 Job only, built with the farm tag, against the Job's
-// database:
+// the reads do not answer. It runs in the R8 Job only, at this head's arm (r8.sh), against the
+// Job's database:
 //
 //	LEGIONBENCH_DATABASE_URL=<url> LEGIONBENCH_FACTS_READ=<drive's facts-read.json> \
-//	  go test -tags farm -run '^TestFarmBoardFactsRead$' -v ./internal/dispatch/legion/legionbench
+//	  go test -count=1 -v -run '^$' -bench '^BenchmarkFarmBoardFactsRead$' -benchtime 1x ./internal/dispatch/legion/legionbench
 
 // boardReadRuns is how many times the read runs under its generic plan, of which the median is
 // taken: the board's read-path test's boardReadRuns.
@@ -80,14 +80,14 @@ func (n planNode) outline(depth int, lines *[]string) {
 	}
 }
 
-func TestFarmBoardFactsRead(t *testing.T) {
+func BenchmarkFarmBoardFactsRead(b *testing.B) {
 	url, path := os.Getenv("LEGIONBENCH_DATABASE_URL"), os.Getenv("LEGIONBENCH_FACTS_READ")
 	if url == "" || path == "" {
-		t.Fatal("set LEGIONBENCH_DATABASE_URL to the R8 Job's database and LEGIONBENCH_FACTS_READ to the drive's facts-read.json")
+		b.Fatal("set LEGIONBENCH_DATABASE_URL to the R8 Job's database and LEGIONBENCH_FACTS_READ to the drive's facts-read.json")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read the board's facts reads: %v", err)
+		b.Fatalf("read the board's facts reads: %v", err)
 	}
 	type captured struct {
 		SQL    string   `json:"sql"`
@@ -98,23 +98,23 @@ func TestFarmBoardFactsRead(t *testing.T) {
 		Closed captured `json:"closed"`
 	}
 	if err := json.Unmarshal(data, &reads); err != nil {
-		t.Fatalf("decode %s: %v", path, err)
+		b.Fatalf("decode %s: %v", path, err)
 	}
 	if len(reads.Open.Params) != 1 || reads.Open.SQL == "" || len(reads.Closed.Params) != 3 || reads.Closed.SQL == "" {
-		t.Fatalf("%s holds reads of %d and %d parameters, want the read of the open rows' project and the read of the closed rows' project, keys and roots",
+		b.Fatalf("%s holds reads of %d and %d parameters, want the read of the open rows' project and the read of the closed rows' project, keys and roots",
 			path, len(reads.Open.Params), len(reads.Closed.Params))
 	}
 	if reads.Open.Params[0] != reads.Closed.Params[0] {
-		t.Fatalf("%s holds reads of two projects, %s and %s", path, reads.Open.Params[0], reads.Closed.Params[0])
+		b.Fatalf("%s holds reads of two projects, %s and %s", path, reads.Open.Params[0], reads.Closed.Params[0])
 	}
-	ctx := t.Context()
+	ctx := b.Context()
 	database, err := store.Open(ctx, url)
 	if err != nil {
-		t.Fatalf("open the database: %v", err)
+		b.Fatalf("open the database: %v", err)
 	}
 	defer database.Pool.Close()
 	if _, err := database.Pool.Exec(ctx, `analyze issue_facts`); err != nil {
-		t.Fatalf("analyze issue_facts: %v", err)
+		b.Fatalf("analyze issue_facts: %v", err)
 	}
 	project, keys, roots := reads.Closed.Params[0], reads.Closed.Params[1]+"::text[]", reads.Closed.Params[2]+"::text[]"
 	var rows int64
@@ -126,11 +126,11 @@ func TestFarmBoardFactsRead(t *testing.T) {
 		       (select count(*) from issue_facts where project_key = %[1]s and issue_key = any(%[2]s)),
 		       cardinality(%[2]s), cardinality(%[3]s)`, project, keys, roots)).
 		Scan(&rows, &sets.open, &sets.trees, &sets.cards, &sets.keys, &sets.roots); err != nil {
-		t.Fatalf("count the stored rows the reads name: %v", err)
+		b.Fatalf("count the stored rows the reads name: %v", err)
 	}
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("acquire a connection for the generic plans: %v", err)
+		b.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
 	statements := []struct {
@@ -144,10 +144,10 @@ func TestFarmBoardFactsRead(t *testing.T) {
 		{name: "closed", sql: reads.Closed.SQL, types: []string{"text", "text[]", "text[]"}, literals: []string{project, keys, roots}},
 	}
 	generic := func(name, statement string, types, literals []string) planNode {
-		plan := explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement, types, literals, legionfacts.BoardReadSettings)
+		plan := explaintest.AnalyzedGenericPlan(b, ctx, connection, name, statement, types, literals, legionfacts.BoardReadSettings)
 		var root planNode
 		if err := json.Unmarshal(plan, &root); err != nil {
-			t.Fatalf("decode the plan: %v", err)
+			b.Fatalf("decode the plan: %v", err)
 		}
 		return root
 	}
@@ -191,15 +191,15 @@ func TestFarmBoardFactsRead(t *testing.T) {
 	wide := strings.Replace(closed.sql, "root_key = any($3)", "root_key || '' = any($3)", 1)
 	if wide == closed.sql {
 		fmt.Println("FAIL r8 facts_read control: the closed rows' read holds no `root_key = any($3)`, so the widened read was not built")
-		t.Fail()
+		b.Fail()
 	} else if caught := checkArms(generic("board_facts_read_wide", wide, closed.types, closed.literals), sets, false); len(caught) == 0 {
 		fmt.Println("FAIL r8 facts_read control: the plan check passed a read whose trees' arm reads past the trees it names")
-		t.Fail()
+		b.Fail()
 	} else {
 		fmt.Printf("RESULT r8 facts_read control caught=%q\n", caught)
 	}
 	if len(failures) > 0 {
-		t.Fail()
+		b.Fail()
 	}
 }
 

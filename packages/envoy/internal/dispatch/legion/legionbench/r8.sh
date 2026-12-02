@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# legion: tool - R8's measurement of a `legion` view's pushes, recomputes and first payload at INFRA's size, `main`'s tip against this head, and of the board's reads of the stored facts, for a person who changes the legion view's delivery or the board's facts read and holds this head to R8's bounds; run with r8.yaml, which runs this script on the build farm (its header says how to submit it)
+#
 # R8's Job (dispatch://INFRA-5577, check k14; spec Design, "How R8 is measured"), whole, in one pod:
 # a Postgres 18 of its own, then `main`'s tip and then this head, one after the other. For each
 # build it builds the server stamped with its commit, migrates a database of its own by booting the
@@ -11,9 +13,10 @@
 # starts, and no other path reads a daemon. The drive first waits for that read and, at this head,
 # for the Legion facts consumer to read INFRA whole, for 20 minutes at the most; then it judges each
 # facts change's push and the board's body, and takes the board's facts read, whose plan and median
-# time TestFarmBoardFactsRead measures. Last, legionbench compare holds this head's median recompute
-# to twice main's. With R8_PROFILE=1 each arm's server also records a CPU profile of the drive's
-# window, which shows where its recomputes spend their time. r8.yaml runs it on the build farm.
+# time BenchmarkFarmBoardFactsRead measures. Last, legionbench compare holds this head's median
+# recompute to twice main's. With R8_PROFILE=1 each arm's server also records a CPU profile of the
+# drive's window, which shows where its recomputes spend their time. r8.yaml runs it on the build
+# farm.
 #
 # Every measurement prints a RESULT line and every miss a FAIL line; the script exits 1 when any
 # step failed. A CPU profile judges nothing: one that could not be taken is a MARK line, and the
@@ -131,7 +134,7 @@ pg_log=$work/pglog/postgres.json
 # requires of github.com/nats-io/nats-server/v2, the server the Go tests run in process.
 cd "$source_dir/packages/envoy"
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
-go test -c -tags farm -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
+go test -c -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
 nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' go.mod)
 if [ -z "$nats_version" ]; then
   echo "FAIL r8 packages/envoy/go.mod requires no github.com/nats-io/nats-server/v2, so no NATS server is built"
@@ -328,7 +331,8 @@ arm_steps() {
   fi
   if [ "$facts" = 1 ] && [ -s "$work/out/facts-read.json" ]; then
     LEGIONBENCH_DATABASE_URL="$url" LEGIONBENCH_FACTS_READ="$work/out/facts-read.json" \
-      "$work/bin/legionbench.test" -test.run '^TestFarmBoardFactsRead$' -test.v -test.count=1 || rc=1
+      "$work/bin/legionbench.test" -test.run '^$' -test.bench '^BenchmarkFarmBoardFactsRead$' -test.benchtime=1x \
+      -test.v -test.count=1 || rc=1
   fi
   return "$rc"
 }

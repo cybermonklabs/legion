@@ -1,6 +1,6 @@
-//go:build farm
-
 package legionbench
+
+// legion: tool - R7's measurement of the change log's lock (dispatch://INFRA-5577, check k27): each hold of it by the delivery intake's writers and the drain, and each wait for it, beside the server's first whole read of INFRA's facts and for LEGIONBENCH_AFTER after it, at the stated load, one and a half times it, and the sleep control, for a person who changes the change log's lock, its drain or the delivery intake and holds them to R7's bounds on the build farm; run with r7.sh on the build farm through r7.yaml, which builds this package's test binary and runs it once an arm with -test.run '^$' -test.bench '^BenchmarkFarmChangeLockHolds$' -test.benchtime=1x
 
 import (
 	"context"
@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestFarmChangeLockHolds is R7's measurement of the change log's lock (k27; spec Design, "How
-// R7's hold is measured"). It runs in the R7 Job only (r7.sh), built with the farm tag, against a
+// BenchmarkFarmChangeLockHolds is R7's measurement of the change log's lock (k27; spec Design,
+// "How R7's hold is measured"). It runs in the R7 Job only, once an arm (r7.sh), against a
 // database legionbench loaded at INFRA's size with -first-read: no issue_facts row and no build in
 // issue_facts_computed. It starts the server built at this head on that database, which reads
 // INFRA's facts whole, about 10,920 rows whose changes the triggers put in the outbox and the drain
@@ -70,46 +70,46 @@ import (
 // 150 ms after it takes the lock and before its transaction commits). The sleep arm is judged as a
 // control: its drain must miss R7's hold bound, a p99 hold above 100 ms, while it still takes the
 // lock at least 40 times, so the miss is the hold's alone. That miss is a RESULT line and passes
-// the test; a drain held within the bound, or taken fewer than 40 times, is a FAIL line, since the
+// the run; a drain held within the bound, or taken fewer than 40 times, is a FAIL line, since the
 // measurement then cannot see the hold it bounds. Every measurement prints a RESULT line and every
-// miss a FAIL line, which fails the test.
-func TestFarmChangeLockHolds(t *testing.T) {
-	o := farmOptionsFromEnv(t)
-	ctx := t.Context()
+// miss a FAIL line, which fails the run.
+func BenchmarkFarmChangeLockHolds(b *testing.B) {
+	o := farmOptionsFromEnv(b)
+	ctx := b.Context()
 	setup, err := store.Open(ctx, o.database)
 	if err != nil {
-		t.Fatalf("open the database: %v", err)
+		b.Fatalf("open the database: %v", err)
 	}
 	defer setup.Pool.Close()
-	r := &farmReport{t: t, prefix: "r7 arm=" + o.arm}
+	r := &farmReport{t: b, prefix: "r7 arm=" + o.arm}
 	r.result("gate=%s rate=%g after=%s server=%s", o.gate, o.rate, o.after, o.server)
 
 	// The read's precondition: the server that boots reads INFRA whole.
 	var rows, computed int64
 	if err := setup.Pool.QueryRow(ctx, `select (select count(*) from issue_facts), (select count(*) from issue_facts_computed)`).
 		Scan(&rows, &computed); err != nil {
-		t.Fatalf("read the facts' precondition: %v", err)
+		b.Fatalf("read the facts' precondition: %v", err)
 	}
 	if rows != 0 || computed != 0 {
 		r.fail("issue_facts holds %d rows and issue_facts_computed %d: the server would make no first whole read", rows, computed)
-		t.FailNow()
+		b.FailNow()
 	}
 
 	plan, err := planFarmDrive(ctx, r, setup.Pool, o)
 	if err != nil {
-		t.Fatalf("plan the intake drive: %v", err)
+		b.Fatalf("plan the intake drive: %v", err)
 	}
 	defer plan.removeUnshipped(r, setup.Pool)
 	writers := map[string]*farmWriter{}
 	for _, name := range []string{"run", "run-jobs", "deployed", "session-group"} {
-		writers[name] = newFarmWriter(t, ctx, o.database, name)
+		writers[name] = newFarmWriter(b, ctx, o.database, name)
 	}
 	var startSeq int64
 	if err := setup.Pool.QueryRow(ctx, `select coalesce(max(seq), 0) from delivery_changes`).Scan(&startSeq); err != nil {
-		t.Fatalf("read the change log's head: %v", err)
+		b.Fatalf("read the change log's head: %v", err)
 	}
-	stopHolds := storetest.SampleAdvisoryHolds(t, setup.Pool, changeLockClass, changeLockObject)
-	stopWaits := sampleLockWaits(t, setup.Pool, changeLockClass, changeLockObject)
+	stopHolds := storetest.SampleAdvisoryHolds(b, setup.Pool, changeLockClass, changeLockObject)
+	stopWaits := sampleLockWaits(b, setup.Pool, changeLockClass, changeLockObject)
 
 	driveCtx, stopDrive := context.WithCancel(ctx)
 	var drivers sync.WaitGroup
@@ -120,7 +120,7 @@ func TestFarmChangeLockHolds(t *testing.T) {
 	if err != nil {
 		stopDrive()
 		drivers.Wait()
-		t.Fatalf("start the server: %v", err)
+		b.Fatalf("start the server: %v", err)
 	}
 	defer server.stop()
 	build, err := server.waitHealthy(ctx, 15*time.Minute)
@@ -149,7 +149,7 @@ func TestFarmChangeLockHolds(t *testing.T) {
 	if err := setup.Pool.QueryRow(ctx, `
 		select count(distinct xmin::text) from delivery_changes
 		where seq > $1 and kind in ('issue_facts', 'issue_filings')`, startSeq).Scan(&drainTakes); err != nil {
-		t.Fatalf("count the drain's transactions: %v", err)
+		b.Fatalf("count the drain's transactions: %v", err)
 	}
 	judgeFarmHolds(r, o, writers, holds, waits, drainTakes)
 }
@@ -169,9 +169,9 @@ type farmOptions struct {
 	after, readTimeout                time.Duration
 }
 
-// farmOptionsFromEnv reads the run's environment, failing the test where a variable it needs is
+// farmOptionsFromEnv reads the run's environment, failing the run where a variable it needs is
 // unset rather than skipping it: a measurement that ran nothing is no evidence.
-func farmOptionsFromEnv(t *testing.T) farmOptions {
+func farmOptionsFromEnv(t testing.TB) farmOptions {
 	t.Helper()
 	o := farmOptions{
 		database: os.Getenv("LEGIONBENCH_DATABASE_URL"), server: os.Getenv("LEGIONBENCH_SERVER"),
@@ -203,9 +203,9 @@ func farmOptionsFromEnv(t *testing.T) farmOptions {
 	return o
 }
 
-// farmReport prints the run's RESULT and FAIL lines; a FAIL line fails the test.
+// farmReport prints the run's RESULT and FAIL lines; a FAIL line fails the run.
 type farmReport struct {
-	t      *testing.T
+	t      testing.TB
 	prefix string
 	mu     sync.Mutex
 }
@@ -235,7 +235,7 @@ type farmWriter struct {
 }
 
 // newFarmWriter opens a pool for one writer, named for it, which records each backend it connects.
-func newFarmWriter(t *testing.T, ctx context.Context, url, name string) *farmWriter {
+func newFarmWriter(t testing.TB, ctx context.Context, url, name string) *farmWriter {
 	t.Helper()
 	writer := &farmWriter{name: name, backends: map[uint32]bool{}}
 	config, err := pgxpool.ParseConfig(url)
@@ -556,7 +556,7 @@ type lockWait struct {
 // stop, which ends the reading and answers each wait once, with the longest wait a sample saw. A
 // wait shorter than a sample's interval may be seen by none; the caller counts such a statement's
 // wait as none.
-func sampleLockWaits(t *testing.T, pool *store.Pool, key1, key2 int32) (stop func() []lockWait) {
+func sampleLockWaits(t testing.TB, pool *store.Pool, key1, key2 int32) (stop func() []lockWait) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
