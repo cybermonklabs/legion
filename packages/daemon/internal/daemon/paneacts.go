@@ -15,18 +15,42 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// paneActs is every act this daemon makes on a workspace of its own host: a provision, a
-// removal, the read of why a workspace needs provisioning, the reviewer's own clone of an issue,
-// the clone credential fix-up of each boot, and the warm-up of a provisioned workspace's
-// codegraph index.
+// workspaceActs is every act the outbox makes on a workspace of this daemon's host: a provision,
+// the reviewer's own clone of an issue, the removal of each, the read of why a workspace needs
+// provisioning, and the warm-up of a provisioned workspace's codegraph index. The daemon's own
+// are paneActs, built once at boot and handed to newOutbox; a test that builds the outbox by hand
+// puts a stand-in of its own in their place.
+type workspaceActs interface {
+	Provision(ctx context.Context, request workspace.Request, token func() (string, error)) (workspace.Workspace, error)
+	ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin) error
+	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error
+	RemoveReview(ctx context.Context, dir string) error
+	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
+	WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error
+}
+
+// reviewOrigin is the way to GitHub a review clone's act is handed for the fetch of a head the
+// shared clone lacks: URL is the repository that head is fetched from, and Token mints the token
+// the fetch presents, called when the fetch runs and not before. The act writes that token to a
+// one-shot credential under the directory it makes a provision's in (paneActs.credentialDir).
+// The zero reviewOrigin names no way to origin, and a head the shared clone lacks is then refused
+// rather than fetched.
+type reviewOrigin struct {
+	URL   string
+	Token func() (string, error)
+}
+
+// paneActs is every act this daemon makes on a workspace of its own host: the outbox's
+// (workspaceActs) and the clone credential fix-up of each boot.
 //
 // Where the deployment names no pane user, each runs in the daemon's own process, exactly as it
 // always has. Where it names one, the clones and the workspaces belong to that user and the
-// daemon may not write them, so each act runs in `legion worker-shim host` as that user (D13 of
-// the plan of dispatch://INFRA-3930) and the daemon answers the helper's questions while it runs:
-// the repository's store lock, the place it bounds checkouts by and the GitHub App token stay the
-// daemon's, and the token travels on the one pipe between them, never in the helper's argv or its
-// environment.
+// daemon may not write them, so each act runs in `legion worker-shim host` as that user and the
+// daemon answers the helper's questions while it runs: the repository's store lock, the place it
+// bounds checkouts by and the GitHub App token stay the daemon's, and the token travels on the
+// one pipe between them, never in the helper's argv or its environment. The directories above a
+// clone, a workspace and a reviewer's own clone stay the daemon's to make, which each provision
+// makes before the helper runs (ensureLayout).
 type paneActs struct {
 	// pane is the Unix user the panes run as, whose switch every act runs through, and nil
 	// without a pane user, which is every act in this process.
@@ -49,7 +73,7 @@ func newPaneActs(pane *paneuser.Deployment, tools map[string]string, path string
 // runner is how an act made in this process runs git and jj: the tools boot resolved, on the PATH
 // boot read, so that a program one of them starts for itself — git's own git-remote-https — is
 // found where boot looked and not wherever this process's PATH points at the moment. Acts that
-// name no PATH, which is every outbox a test builds by hand, run them on this process's own.
+// name no PATH, as the acts a test builds with newPaneActs may, run them on this process's own.
 func (a paneActs) runner() workspace.Runner {
 	if a.path == "" {
 		return workspace.NewRunner(workspace.CommandTimeout, a.tools)
@@ -68,36 +92,40 @@ func (a paneActs) credentialDir(stateDir string) string {
 	return paneuser.CredentialsDir(stateDir)
 }
 
-// Provision makes or brings up to date the workspace request names (workspace.Provision). Under a
-// pane user the helper runs it and asks for the store lock, a checkout place and the GitHub token
-// as it needs them; the token comes from the request's own source, which is the daemon's
-// (workspace.GitHubSource), and a request that names another kind of source mints nothing, so the
-// provision fails there rather than reach GitHub as nobody.
+// Provision makes or brings up to date the workspace request names (workspace.Provision), once
+// it has made the directories above its clone and its workspace (ensureLayout). token mints the
+// GitHub App token the provision presents to GitHub, called when the provision opens GitHub,
+// under the store lock, and not before; the act writes it to a one-shot credential under the
+// directory it decides (credentialDir), so request's Source is the act's to make, a source over
+// the two (workspace.FromGitHub). Under a pane user the helper runs the provision, told that
+// directory, and asks for the store lock, a checkout place and the token as it needs them.
 //
 // The workspace a provision makes stands where the request's own state directory, repository and
 // issue put it (workspace.Location), which the daemon locates here and the helper locates there:
 // the act answers that workspace or it is refused, so the directory the daemon hands its caller,
 // and starts panes in, is one it named itself and never one a helper chose.
-func (a paneActs) Provision(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-	if a.pane == nil {
-		return workspace.Provision(ctx, a.runner(), request)
-	}
+func (a paneActs) Provision(ctx context.Context, request workspace.Request, token func() (string, error)) (workspace.Workspace, error) {
 	located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
 	if err != nil {
 		return workspace.Workspace{}, err
+	}
+	if err := ensureLayout(located, a.pane.Modes()); err != nil {
+		return workspace.Workspace{}, err
+	}
+	if a.pane == nil {
+		request.Source = workspace.FromGitHub(token, a.credentialDir(request.StateDir))
+		return workspace.Provision(ctx, a.runner(), request)
 	}
 	located.DefaultBranch = request.DefaultBranch
 	asked := paneuser.WorkspaceRequest{
 		Act: paneuser.ActProvision, Tools: a.tools,
 		StateDir: request.StateDir, Repo: request.Repo.String(), Issue: request.Issue,
 		DefaultBranch: request.DefaultBranch, CredentialHelper: request.CredentialHelper,
+		CredentialDir: a.credentialDir(request.StateDir),
 	}
 	answers := PaneAnswers{
-		Store: request.StoreLock, Slot: request.CheckoutSlot, Log: request.Log,
+		Store: request.StoreLock, Slot: request.CheckoutSlot, Token: token, Log: request.Log,
 		Step: workspace.StepsOf(request.Steps).Begin, Located: WorkspaceAt(located),
-	}
-	if source, ok := request.Source.(workspace.GitHubSource); ok {
-		asked.CredentialDir, answers.Token = source.Credentials(), source.Mint()
 	}
 	if _, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers); err != nil {
 		return workspace.Workspace{}, err
@@ -106,14 +134,21 @@ func (a paneActs) Provision(ctx context.Context, request workspace.Request) (wor
 }
 
 // ProvisionReview makes the reviewer's own clone request names, or brings the one there to the
-// head under review (workspace.ProvisionReviewClone). Under a pane user the shared clone it is
-// made from and the clone it makes are that user's, so the helper runs it and asks for the store
-// lock, a checkout place and — for the fetch of a head only origin holds — the GitHub token, as
-// a provision does; the token comes from the request's own way to origin
-// (workspace.OriginWithToken), and a request that names another kind of origin mints nothing, so
-// such a fetch fails there rather than reach GitHub as nobody.
-func (a paneActs) ProvisionReview(ctx context.Context, request workspace.ReviewRequest) error {
+// head under review (workspace.ProvisionReviewClone), once it has made the directories above it
+// (ensureReviewLayout). A head the shared clone lacks is fetched by way of origin, its token
+// written to a one-shot credential under the directory a provision under stateDir makes its own
+// in (credentialDir), so request's Origin is the act's to make, an origin over the two
+// (workspace.OriginWithToken). Under a pane user the shared clone it is made from and the clone
+// it makes are that user's, so the helper runs it and asks for the store lock, a checkout place
+// and — for the fetch of a head only origin holds — the token, as a provision does.
+func (a paneActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin) error {
+	if err := ensureReviewLayout(request.Dir, a.pane.Modes()); err != nil {
+		return err
+	}
 	if a.pane == nil {
+		if origin.URL != "" {
+			request.Origin = workspace.OriginWithToken(origin.URL, origin.Token, a.credentialDir(stateDir))
+		}
 		return workspace.ProvisionReviewClone(ctx, a.runner(), request)
 	}
 	asked := paneuser.WorkspaceRequest{
@@ -123,11 +158,54 @@ func (a paneActs) ProvisionReview(ctx context.Context, request workspace.ReviewR
 		Review:    request.Dir, Head: request.Head,
 	}
 	answers := PaneAnswers{Store: request.StoreLock, Slot: request.CheckoutSlot, Log: request.Log}
-	if !request.Origin.IsZero() {
-		asked.OriginURL, asked.CredentialDir, answers.Token = request.Origin.URL, request.Origin.Credentials(), request.Origin.Mint()
+	if origin.URL != "" {
+		asked.OriginURL, asked.CredentialDir, answers.Token = origin.URL, a.credentialDir(stateDir), origin.Token
 	}
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
 	return err
+}
+
+// ensureLayout makes the directories above located's clone and workspace — `workspaces/<owner>/`,
+// `workspaces/<owner>/<repo>/` and `repos/github.com/<owner>/` — and ensureReviewLayout those
+// above the issue's reviewer clone — `reviews/<owner>/` and `reviews/<owner>/<repo>/`
+// (workspace.ReviewLocation) — with the mode and group every directory a pane writes in gets
+// (paneuser.Modes.SharedDir), leaving one that is already there as it is. The roots above them
+// are the boot's (paneuser.PrepareStateDir); these name a repository, so each is made when its
+// first issue is provisioned or first reviewed. They are the daemon's to make, at the mode and
+// group both users share, before the helper runs: the helper makes its own clone, workspace or
+// review clone under them as the pane user, and a layout directory that user made first would
+// belong to it alone.
+//
+// Those roots are directories the pane user writes, so a pane may put a symlink of its own
+// where one of these stood. Under a pane user each is made with a mkdir under a descriptor of
+// the directory above it, opened following no symlink at any step (paneuser.Modes.MadeDir), so
+// a symlink at an element is refused, naming the path, and no directory of the daemon's own is
+// made where it leads: the provision fails with that error and deletes nothing. One that is
+// already there, a symlink among them, is left alone and takes neither group nor mode — an
+// operator may have widened it on purpose, and one the workspace helper made as the pane user
+// is not the daemon's to take over.
+//
+// Without a pane user they are made as every provision before this release made them, 0700 and
+// nobody else's, and neither mode nor group of one that stands is changed.
+func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {
+	return madeLayout(modes, filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone))
+}
+
+func ensureReviewLayout(review string, modes paneuser.Modes) error {
+	return madeLayout(modes, filepath.Dir(filepath.Dir(review)), filepath.Dir(review))
+}
+
+// madeLayout makes each of dirs, in the order given, giving the ones it made the mode and group
+// a directory the pane user writes in takes and leaving the ones that stand as they are
+// (paneuser.Modes.MadeDir). The order matters: a directory is made under the one above it, which
+// the row before it made.
+func madeLayout(modes paneuser.Modes, dirs ...string) error {
+	for _, dir := range dirs {
+		if _, err := modes.MadeDir(dir, modes.SharedDir()); err != nil {
+			return fmt.Errorf("make the workspace layout directory %s: %w", dir, err)
+		}
+	}
+	return nil
 }
 
 // Remove takes the workspace off this host (workspace.Remove), holding store for every step on
@@ -235,7 +313,7 @@ type PaneAnswers struct {
 	Store sync.Locker
 	Slot  func(ctx context.Context) (release func(), err error)
 	// Token mints the GitHub App token the act presents to GitHub, read when the act asks for it
-	// and not before (workspace.GitHubSource.Mint).
+	// and not before (paneActs.Provision's token, a reviewOrigin's Token).
 	Token func() (string, error)
 	// Log takes each line the act logged and Step the name of each step it began, which the
 	// daemon hands to the request's own Log and Steps.

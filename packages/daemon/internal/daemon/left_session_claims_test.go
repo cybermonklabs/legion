@@ -392,9 +392,9 @@ func newLeftRig(t *testing.T) *leftRig {
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", project: "legion",
 		records: records, supervisor: sup, dispatch: client, notices: &outboxPublisher{}, handlers: handlers,
 		tokens: outboxTokens{}, stateDir: t.TempDir(), now: clock.Now, trees: st, githubAPI: newBranchGitHub(t, rt, branchExists).url,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
-		}}
+		}}}
 	// The routes as the daemon wires them: the operator's `legion claims`, the controller's agent
 	// door, and the record route a role's read_record reads, over the daemon's own state source.
 	r.api = api.NewServer("127.0.0.1", 8437, api.Options{

@@ -85,9 +85,9 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 			// The outbox reads the clock to lease rows; a minute on runs every row the ready
 			// queued in the same pass. The two times the bound is read from are the supervisor's.
 			now: func() time.Time { return time.Now().Add(time.Minute) },
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-			},
+			}},
 		},
 	}
 	rig.token = mustClaimToken(t, issue.Key, claim.RoleTester)

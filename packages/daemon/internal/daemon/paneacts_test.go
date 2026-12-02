@@ -60,8 +60,10 @@ func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch) *p
 }
 
 // paneUserRig is what one row of the inventory drives: a state directory with a shared clone and
-// an issue's workspace in it, the recording git, jj and Oh My Pi the daemon would run itself, and
-// the switch every act must go through instead.
+// an issue's workspace in it, and the layout above the issue's reviewer clone, standing as earlier
+// provisions left them (an act leaves a layout directory that stands as it is, ensureLayout); the
+// recording git, jj and Oh My Pi the daemon would run itself; and the switch every act must go
+// through instead.
 type paneUserRig struct {
 	host      *paneUserSwitch
 	pane      *paneuser.Deployment
@@ -96,7 +98,11 @@ func newPaneUserRig(t *testing.T) *paneUserRig {
 		t.Fatal(err)
 	}
 	rig.workspace = located
-	for _, dir := range []string{located.Dir, filepath.Join(located.Clone, ".git")} {
+	review, err := workspace.ReviewLocation(stateDir, acmeWidgets, "DEMO-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{located.Dir, filepath.Join(located.Clone, ".git"), filepath.Dir(review)} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +117,7 @@ func newPaneUserRig(t *testing.T) *paneUserRig {
 	return rig
 }
 
-// outbox is the outbox the production closures of a daemon under a pane user are built in, and
+// outbox is the outbox of a daemon under a pane user, holding the acts newOutbox is given, and
 // outboxOf the same one of a daemon whose acts are the ones given: a deployment with no pane
 // user hands newPaneActs no pane user, and every act of it runs in this process.
 func (r *paneUserRig) outbox(t *testing.T) *outbox {
@@ -165,22 +171,22 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	t.Run("the outbox provisions a workspace", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		_, _ = rig.outbox(t).provision(ctx, workspace.Request{
+		_, _ = rig.outbox(t).acts.Provision(ctx, workspace.Request{
 			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
-		})
+		}, nil)
 		rig.held(t, "workspace")
 	})
 
 	t.Run("the outbox provisions the reviewer's own clone", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		_ = rig.outbox(t).provisionReview(ctx, rig.reviewRequest(t))
+		_ = rig.outbox(t).acts.ProvisionReview(ctx, rig.stateDir, rig.reviewRequest(t), reviewOrigin{})
 		rig.held(t, "workspace")
 
 		// The same act of a deployment that names no pane user runs in this process, where it
 		// always has: the git it clones the shared clone with is the one this rig records.
 		here := newPaneUserRig(t)
-		_ = here.outboxOf(t, newPaneActs(nil, here.tools, "")).provisionReview(ctx, here.reviewRequest(t))
+		_ = here.outboxOf(t, newPaneActs(nil, here.tools, "")).acts.ProvisionReview(ctx, here.stateDir, here.reviewRequest(t), reviewOrigin{})
 		if ran, err := os.ReadFile(here.ran); err != nil || !strings.Contains(string(ran), "git") {
 			t.Errorf("the review clone of a daemon with no pane user ran %q, %v in this process; want the git it is cloned with", ran, err)
 		}
@@ -238,7 +244,7 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	t.Run("the outbox removes a workspace", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		_ = rig.outbox(t).remove(ctx, rig.workspace, &sync.Mutex{})
+		_ = rig.outbox(t).acts.Remove(ctx, rig.workspace, &sync.Mutex{})
 		rig.held(t, "workspace")
 	})
 

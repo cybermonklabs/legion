@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -179,36 +177,11 @@ type outbox struct {
 	// backoff it makes due — sets it short through overrides.outboxSweep (attach), so the row runs
 	// at the next sweep rather than up to outboxLease of the wall clock later.
 	sweepEvery time.Duration
-	// The four acts on a workspace of this daemon's host, each made through the pane acts
-	// (newOutbox, paneActs): in this process where the deployment names no pane user, and in that
-	// user's own helper where it names one. A test that builds the outbox by hand puts its own
-	// stand-in in each it drives.
-	provision func(context.Context, workspace.Request) (workspace.Workspace, error)
-	// remove removes a workspace from the daemon's host, handed its repository's store lock, which
-	// it holds for every step on the shared clone and lets go before it deletes the workspace's
-	// files (workspace.Remove).
-	remove func(context.Context, workspace.Workspace, sync.Locker) error
-	// needsProvision is why a workspace needs a provision before a launch works in it, or ""
-	// where it needs none (workspace.Unprovisioned, unprovisioned). Its three reads — the
-	// directory, the checkout and the marker — are one act, because under a pane user every one
-	// of them belongs to that user.
-	needsProvision func(context.Context, workspace.Workspace) (string, error)
-	// provisionReview makes a reviewer's own clone on the daemon's host, handed the shared clone's
-	// store lock and the checkout places (workspace.ProvisionReviewClone): ensureReviewClone.
-	// Under a pane user the clone it is made from and the clone it makes are that user's, so the
-	// whole of it runs in that user's helper (paneActs.ProvisionReview).
-	provisionReview func(context.Context, workspace.ReviewRequest) error
-	// acts is how each of the four is made, where a provision's one-shot GitHub credential is
-	// made (paneActs.credentialDir) and how a provisioned workspace's codegraph index is warmed.
-	// The zero value, which a test that builds the outbox by hand holds, is a daemon with no
-	// pane user.
-	acts paneActs
-	// paneModes is the mode and group every directory the layout above a clone or a workspace is
-	// made with (paneuser.ModesFor of runtime.tmux.pane_user), which the daemon makes before each
-	// act of the pane user's helper (ensureLayout). Set by attach after newOutbox; the zero Modes
-	// is a deployment with no pane user, under which those directories keep the owner-only mode
-	// they have always had.
-	paneModes paneuser.Modes
+	// acts makes every act on a workspace of this daemon's host (workspaceActs): in this process
+	// where the deployment names no pane user, and in that user's own helper where it names one
+	// (paneActs). newOutbox is given the daemon's own; a test that builds the outbox by hand puts
+	// a stand-in of its own here.
+	acts workspaceActs
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
 	// on each repository's shared clone but for the checkouts — the clone's `jj git fetch`, its
@@ -340,9 +313,8 @@ type outboxTrees interface {
 //
 // acts is how every act on a workspace of this host is made — in this process where the
 // deployment names no pane user, and in that user's own helper where it names one — over the git
-// and jj boot resolved (newPaneActs, daemonTools), so each of the three acts below names acts
-// alone.
-func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, acts paneActs, controllerLaunched bool, log *slog.Logger) *outbox {
+// and jj boot resolved (newPaneActs, daemonTools).
+func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, acts workspaceActs, controllerLaunched bool, log *slog.Logger) *outbox {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -351,24 +323,6 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		handlers: handlers, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
 		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories,
 		log: log, now: time.Now, clock: supervise.RealClock{}, acts: acts,
-		// The codegraph warm-up runs here, never in provisionWorkspace: every outbox test injects
-		// its own `provision`, so only this production closure starts codegraph.
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisioned, err := acts.Provision(ctx, request)
-			if err != nil {
-				return workspace.Workspace{}, err
-			}
-			// A warm-up that could not be started fails no provision: the launch this provision
-			// serves needs the workspace, and an agent whose index was not built reads the
-			// source instead, as it does on a host with no codegraph at all.
-			if err := acts.WarmCodegraphIndex(ctx, request.StateDir, provisioned.Dir); err != nil {
-				log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", "workspace", provisioned.Dir, "error", err)
-			}
-			return provisioned, nil
-		},
-		remove:          acts.Remove,
-		needsProvision:  acts.Unprovisioned,
-		provisionReview: acts.ProvisionReview,
 	}
 }
 
@@ -4984,10 +4938,10 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 // shared clone lacks is fetched from GitHub, at the repository the issue's record names, straight
 // into a review clone made for it, with the implement App's read lease of the owner GitHub holds
 // the repository under now, minted only when that fetch runs, under the store lock, as
-// provisionIn mints its own (workspace.OriginWithToken), into the directory a provision makes
-// its own one-shot credential in, which under a pane user is that user's (paneActs.credentialDir);
-// nothing of the shared clone's configuration is read by that fetch. What the clone logs, a stale
-// lock it removed or a clone it made again, is a warning.
+// provisionIn mints its own (reviewOrigin): the acts write it to a one-shot credential where they
+// make a provision's (paneActs.ProvisionReview), and nothing of the shared clone's configuration
+// is read by that fetch. What the clone logs, a stale lock it removed or a clone it made again,
+// is a warning.
 func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch, head string) error {
 	if r.podsProvision() {
 		return nil
@@ -5017,19 +4971,11 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	defer issue.Unlock()
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
-	// The directories above the review clone are the daemon's to make, at the mode and group
-	// both users share, as those above a clone and a workspace are: the helper that makes the
-	// clone makes it under them as the pane user, and a layout directory that user made first
-	// would belong to it alone (decision D14 of dispatch://INFRA-3930).
-	if err := ensureReviewLayout(dir, r.paneModes); err != nil {
-		return fmt.Errorf("provision the review clone of %s: %w", key, err)
-	}
-	if err := r.provisionReview(ctx, workspace.ReviewRequest{
+	if err := r.acts.ProvisionReview(ctx, r.stateDir, workspace.ReviewRequest{
 		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
-		Origin:    workspace.OriginWithToken(workspace.GitHubURL(repo), mint, r.acts.credentialDir(r.stateDir)),
 		StoreLock: store, CheckoutSlot: r.provisions.slot,
 		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
-	}); err != nil {
+	}, reviewOrigin{URL: workspace.GitHubURL(repo), Token: mint}); err != nil {
 		return fmt.Errorf("provision the review clone of %s: %w", key, err)
 	}
 	return nil
@@ -5042,11 +4988,11 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 // provision then removes before the pane starts, as an issue pod's provision at each pod start
 // removes it.
 //
-// The three reads are one act (needsProvision, workspace.Unprovisioned): under a pane user the
-// workspace and its jj repository belong to that user, which the daemon may not read, so the
-// whole of the read runs there and answers this one word.
+// The three reads are one act (paneActs.Unprovisioned, workspace.Unprovisioned): under a pane
+// user the workspace and its jj repository belong to that user, which the daemon may not read,
+// so the whole of the read runs there and answers this one word.
 func (r *outbox) unprovisioned(ctx context.Context, key string, working workspace.Workspace) (string, error) {
-	found, err := r.needsProvision(ctx, working)
+	found, err := r.acts.Unprovisioned(ctx, working)
 	if err != nil {
 		return "", fmt.Errorf("read whether the workspace of %s needs a provision: %w", key, err)
 	}
@@ -5084,7 +5030,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 		return errors.New("supervise executor has no GitHub App token manager")
 	}
 	// The token is minted when the provision opens GitHub, under the repository's store lock
-	// (workspace.FromGitHub), never here: a provision may wait on that lock behind its
+	// (paneActs.Provision), never here: a provision may wait on that lock behind its
 	// repository's whole queue, longer than a cached token has left to live. Its owner is the one
 	// GitHub holds the repository under now (serving), since a configured rename's transfer moved
 	// the repository onto that owner's installation; the address below stays the repository the
@@ -5105,61 +5051,20 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	}
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
-	// The directories above the clone and the workspace are the daemon's to make, at the mode
-	// and group both users share: the helper that provisions makes its own clone and workspace
-	// under them as the pane user, and a layout directory that user made first would belong to
-	// it alone (decision D14 of dispatch://INFRA-3930).
-	if err := ensureLayout(located, r.paneModes); err != nil {
-		return fmt.Errorf("provision workspace for %s: %w", key, err)
-	}
-	if _, err := r.provision(ctx, workspace.Request{
+	provisioned, err := r.acts.Provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
-		Source:       workspace.FromGitHub(mint, r.acts.credentialDir(r.stateDir)),
 		Log:          func(line string) { r.log.Warn("provisioning: "+line, "issue", key) },
 		StoreLock:    store,
 		CheckoutSlot: r.provisions.slot,
-	}); err != nil {
+	}, mint)
+	if err != nil {
 		return fmt.Errorf("provision workspace for %s: %w", key, err)
 	}
-	return nil
-}
-
-// ensureLayout makes the directories above located's clone and workspace — `workspaces/<owner>/`,
-// `workspaces/<owner>/<repo>/` and `repos/github.com/<owner>/` — and ensureReviewLayout those
-// above the issue's reviewer clone — `reviews/<owner>/` and `reviews/<owner>/<repo>/`
-// (workspace.ReviewLocation) — with the mode and group every directory a pane writes in gets
-// (paneuser.Modes.SharedDir), leaving one that is already there as it is. The roots above them
-// are the boot's (paneuser.PrepareStateDir); these name a repository, so each is made when its
-// first issue is provisioned or first reviewed.
-//
-// Those roots are directories the pane user writes, so a pane may put a symlink of its own
-// where one of these stood. Under a pane user each is made with a mkdir under a descriptor of
-// the directory above it, opened following no symlink at any step (paneuser.Modes.MadeDir), so
-// a symlink at an element is refused, naming the path, and no directory of the daemon's own is
-// made where it leads: the provision fails with that error and deletes nothing. One that is
-// already there, a symlink among them, is left alone and takes neither group nor mode — an
-// operator may have widened it on purpose, and one the workspace helper made as the pane user
-// is not the daemon's to take over.
-//
-// Without a pane user they are made as every provision before this release made them, 0700 and
-// nobody else's, and neither mode nor group of one that stands is changed.
-func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {
-	return madeLayout(modes, filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone))
-}
-
-func ensureReviewLayout(review string, modes paneuser.Modes) error {
-	return madeLayout(modes, filepath.Dir(filepath.Dir(review)), filepath.Dir(review))
-}
-
-// madeLayout makes each of dirs, in the order given, giving the ones it made the mode and group
-// a directory the pane user writes in takes and leaving the ones that stand as they are
-// (paneuser.Modes.MadeDir). The order matters: a directory is made under the one above it, which
-// the row before it made.
-func madeLayout(modes paneuser.Modes, dirs ...string) error {
-	for _, dir := range dirs {
-		if _, err := modes.MadeDir(dir, modes.SharedDir()); err != nil {
-			return fmt.Errorf("make the workspace layout directory %s: %w", dir, err)
-		}
+	// A warm-up that could not be started fails no provision: the launch this provision serves
+	// needs the workspace, and an agent whose index was not built reads the source instead, as it
+	// does on a host with no codegraph at all.
+	if err := r.acts.WarmCodegraphIndex(ctx, r.stateDir, provisioned.Dir); err != nil {
+		r.log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", "workspace", provisioned.Dir, "error", err)
 	}
 	return nil
 }
@@ -6258,15 +6163,13 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	defer issueTurn.Unlock()
 	store, releaseStore := r.provisions.stores.take(working.Clone)
 	defer releaseStore()
-	if err := r.remove(ctx, working, store); err != nil {
+	if err := r.acts.Remove(ctx, working, store); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}
 	// The reviewer's own clone goes with the workspace, under the same turn: it is the issue's,
 	// and a reviewer relaunched after this provisions it again (ensureReviewClone). Under a pane
 	// user the clone and every file below it are that user's, so the removal runs in that user's
-	// helper as the workspace's does (paneActs.RemoveReview), which the acts decide: it is asked
-	// of them directly, as the provision's credential directory is, since a daemon with no pane
-	// user removes it here, where it always has.
+	// helper as the workspace's does (paneActs.RemoveReview).
 	review, err := workspace.ReviewLocation(r.stateDir, repo, row.Issue)
 	if err != nil {
 		return fmt.Errorf("locate the review clone of %s: %w", row.Issue, err)

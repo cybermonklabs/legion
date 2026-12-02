@@ -1056,10 +1056,12 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
 			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
 			handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
+			acts: outboxActs{
+				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
+				},
+				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		}
 		run := func(what string) {
 			t.Helper()

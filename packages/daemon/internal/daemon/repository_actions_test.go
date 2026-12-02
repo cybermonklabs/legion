@@ -92,13 +92,15 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	var removed []string
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: roleTokens{}, project: "legion",
 		stateDir: stateDir, githubAPI: github.url,
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisioned = append(provisioned, request.Issue+" "+request.Repo.String()+"@"+request.DefaultBranch)
-			return workspace.Workspace{Dir: t.TempDir()}, nil
-		},
-		remove: func(_ context.Context, working workspace.Workspace, _ sync.Locker) error {
-			removed = append(removed, working.Dir)
-			return nil
+		acts: outboxActs{
+			provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+				provisioned = append(provisioned, request.Issue+" "+request.Repo.String()+"@"+request.DefaultBranch)
+				return workspace.Workspace{Dir: t.TempDir()}, nil
+			},
+			remove: func(_ context.Context, working workspace.Workspace, _ sync.Locker) error {
+				removed = append(removed, working.Dir)
+				return nil
+			},
 		},
 	}
 

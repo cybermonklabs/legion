@@ -39,8 +39,10 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			names: func(located workspace.Workspace, _ string) string { return located.Clone },
 		},
 		{
-			name:  "a workspace the daemon owns",
-			make:  func(t *testing.T, located workspace.Workspace, _ string) { makeDir(t, filepath.Join(located.Dir, ".jj")) },
+			name: "a workspace the daemon owns",
+			make: func(t *testing.T, located workspace.Workspace, _ string) {
+				makeDir(t, filepath.Join(located.Dir, ".jj"))
+			},
 			names: func(located workspace.Workspace, _ string) string { return located.Dir },
 		},
 		{

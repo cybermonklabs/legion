@@ -40,7 +40,7 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 		_, err := acts.Provision(ctx, workspace.Request{
 			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
 			Steps: workspace.NewStepsReportedTo(func(name string) { began = append(began, name) }),
-		})
+		}, nil)
 		if err == nil || !strings.Contains(err.Error(), "step") {
 			t.Errorf("the provision answered %v, want a refusal of the step line", err)
 		}
@@ -57,7 +57,7 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 		}}), rig.tools, "")
 		made, err := acts.Provision(ctx, workspace.Request{
 			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
-		})
+		}, nil)
 		if err == nil {
 			t.Errorf("the provision answered the workspace %s, want a refusal of the done line: the daemon acts on no path a helper named", made.Dir)
 		}

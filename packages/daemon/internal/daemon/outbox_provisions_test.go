@@ -63,7 +63,7 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 	var locksMu sync.Mutex
 	r := &outbox{
 		stateDir: t.TempDir(), tokens: outboxTokens{}, log: quietLogger(),
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			locksMu.Lock()
 			locks[request.Issue] = request.StoreLock
 			locksMu.Unlock()
@@ -78,7 +78,7 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 			}
 			storeStep(t, request, &inStore, &worst)
 			return workspace.Workspace{}, nil
-		},
+		}},
 	}
 	repo := ghrepo.MustParse("acme/widgets")
 	var wg sync.WaitGroup
@@ -101,10 +101,10 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 
 	// Another repository's clone is another store: its provision is handed another lock.
 	var other sync.Locker
-	r.provision = func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+	r.acts = outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 		other = request.StoreLock
 		return workspace.Workspace{}, nil
-	}
+	}}
 	if err := r.provisionIn(context.Background(), "GADGETS-1", ghrepo.MustParse("acme/gadgets"), "main", false); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 	release := make(chan struct{})
 	r := &outbox{
 		stateDir: t.TempDir(), tokens: outboxTokens{}, log: quietLogger(),
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
 			if request.CheckoutSlot == nil {
 				return workspace.Workspace{}, fmt.Errorf("the provision of %s was handed no checkout place to wait for", request.Issue)
 			}
@@ -136,7 +136,7 @@ func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 			}
 			<-release
 			return workspace.Workspace{}, nil
-		},
+		}},
 	}
 	repo := ghrepo.MustParse("acme/widgets")
 	var wg sync.WaitGroup
@@ -174,7 +174,7 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 	hold := make(chan struct{})
 	r := &outbox{
 		stateDir: t.TempDir(), tokens: outboxTokens{}, log: quietLogger(),
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
 			if request.StoreLock == nil || request.CheckoutSlot == nil {
 				return workspace.Workspace{}, fmt.Errorf("the provision of %s was handed store lock %v and a checkout place %t, want both", request.Issue, request.StoreLock, request.CheckoutSlot != nil)
 			}
@@ -195,7 +195,7 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 			}
 			done()
 			return workspace.Workspace{}, nil
-		},
+		}},
 	}
 	var wg sync.WaitGroup
 	for i := range provisionConcurrency + 1 {
@@ -234,26 +234,28 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 	repo := ghrepo.MustParse("acme/widgets")
 	r := &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisions.Add(1)
-			time.Sleep(50 * time.Millisecond)
-			located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
-			if err != nil {
-				return workspace.Workspace{}, err
-			}
-			// The stand-in leaves the workspace's .jj, as a registration does, with no checkout
-			// marker in it.
-			return located, os.MkdirAll(filepath.Join(located.Dir, ".jj"), 0o700)
-		},
-		// The stand-in provision leaves the workspace there and checked out, so the second
-		// launch's state read finds nothing to provision.
-		needsProvision: func(_ context.Context, working workspace.Workspace) (string, error) {
-			if _, err := os.Stat(working.Dir); errors.Is(err, os.ErrNotExist) {
-				return "missing", nil
-			} else if err != nil {
-				return "", err
-			}
-			return "", nil
+		acts: outboxActs{
+			provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+				provisions.Add(1)
+				time.Sleep(50 * time.Millisecond)
+				located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
+				if err != nil {
+					return workspace.Workspace{}, err
+				}
+				// The stand-in leaves the workspace's .jj, as a registration does, with no checkout
+				// marker in it.
+				return located, os.MkdirAll(filepath.Join(located.Dir, ".jj"), 0o700)
+			},
+			// The stand-in provision leaves the workspace there and checked out, so the second
+			// launch's state read finds nothing to provision.
+			unprovisioned: func(_ context.Context, working workspace.Workspace) (string, error) {
+				if _, err := os.Stat(working.Dir); errors.Is(err, os.ErrNotExist) {
+					return "missing", nil
+				} else if err != nil {
+					return "", err
+				}
+				return "", nil
+			},
 		},
 	}
 	var wg sync.WaitGroup
@@ -296,33 +298,35 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	r = &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
 		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisions++
-			// The registration makes the workspace's directory and its .jj, with no checkout marker
-			// in it; the checkout writes its files.
-			if err := os.MkdirAll(filepath.Join(located.Dir, ".jj"), 0o700); err != nil {
-				return workspace.Workspace{}, err
-			}
-			if provisions == 1 {
-				return workspace.Workspace{}, fmt.Errorf("check out workspace %s: %w", located.Dir, checkoutFailed)
-			}
-			checkedOut = true
-			return located, nil
-		},
-		needsProvision: func(_ context.Context, working workspace.Workspace) (string, error) {
-			if working != located {
-				t.Errorf("read the state of %#v, want the issue's workspace %#v", working, located)
-			}
-			turn, release := r.provisions.issues.take(located.Dir)
-			defer release()
-			if turn.TryLock() {
-				turn.Unlock()
-				t.Error("the launch read the workspace's state outside its issue's turn")
-			}
-			if !checkedOut {
-				return "not checked out", nil
-			}
-			return "", nil
+		acts: outboxActs{
+			provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+				provisions++
+				// The registration makes the workspace's directory and its .jj, with no checkout marker
+				// in it; the checkout writes its files.
+				if err := os.MkdirAll(filepath.Join(located.Dir, ".jj"), 0o700); err != nil {
+					return workspace.Workspace{}, err
+				}
+				if provisions == 1 {
+					return workspace.Workspace{}, fmt.Errorf("check out workspace %s: %w", located.Dir, checkoutFailed)
+				}
+				checkedOut = true
+				return located, nil
+			},
+			unprovisioned: func(_ context.Context, working workspace.Workspace) (string, error) {
+				if working != located {
+					t.Errorf("read the state of %#v, want the issue's workspace %#v", working, located)
+				}
+				turn, release := r.provisions.issues.take(located.Dir)
+				defer release()
+				if turn.TryLock() {
+					turn.Unlock()
+					t.Error("the launch read the workspace's state outside its issue's turn")
+				}
+				if !checkedOut {
+					return "not checked out", nil
+				}
+				return "", nil
+			},
 		},
 	}
 	// The issue's first provision, a new claim's, registers the workspace and fails to check it out.
@@ -375,12 +379,14 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	r := &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
 		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisions++
-			return workspace.Provision(ctx, run, request)
-		},
-		needsProvision: func(ctx context.Context, working workspace.Workspace) (string, error) {
-			return workspace.Unprovisioned(ctx, run, working)
+		acts: outboxActs{
+			provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
+				provisions++
+				return workspace.Provision(ctx, run, request)
+			},
+			unprovisioned: func(ctx context.Context, working workspace.Workspace) (string, error) {
+				return workspace.Unprovisioned(ctx, run, working)
+			},
 		},
 	}
 	ctx := context.Background()

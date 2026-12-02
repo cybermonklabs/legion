@@ -41,7 +41,7 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 	r = &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
 		supervisor: &supervisor{deps: supervise.Deps{Runtime: rt, RefreshGate: supervise.NewRefreshGate(0)}},
-		provisionReview: func(_ context.Context, request workspace.ReviewRequest) error {
+		acts: outboxActs{provisionReview: func(_ context.Context, request workspace.ReviewRequest) error {
 			made = append(made, request)
 			turn, release := r.provisions.issues.take(located.Dir)
 			defer release()
@@ -62,7 +62,7 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 				t.Error("the review clone was handed no checkout places")
 			}
 			return refuse
-		},
+		}},
 	}
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	if err := r.ensureReviewClone(context.Background(), "S1-2", repo, "release/v7.1", head); err != nil {
@@ -113,7 +113,11 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, project: "legion", log: quietLogger(),
 		stateDir: t.TempDir(),
-		remove:   func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+		// The review clone is removed as a daemon with no pane user removes it, in this process.
+		acts: outboxActs{
+			remove:       func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
+			removeReview: paneActs{}.RemoveReview,
+		},
 	}
 	review, err := workspace.ReviewLocation(runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)
 	if err != nil {

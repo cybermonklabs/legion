@@ -115,9 +115,9 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 			log: quietLogger(), pool: pool, dispatchProject: adoptionProject, records: records, supervisor: sup,
 			handlers: []intake.Handler{engine, admission}, trees: st, tokens: outboxTokens{}, project: "legion",
 			stateDir: t.TempDir(), now: time.Now,
-			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
-			},
+			}},
 		},
 	}
 }
