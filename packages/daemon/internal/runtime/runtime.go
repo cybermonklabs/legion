@@ -133,13 +133,15 @@ type Runtime interface {
 	// one: it answers nothing for a claim with no process, which records no place at all, and
 	// nothing for the project controller's own pod, which has no issue workspace and nothing to
 	// push. The daemon opens an update round only where a reason is of a kind that breaks
-	// (DriftReasons.Breaks): the round asks each role of that place to do the steps of its update
-	// message (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the
+	// (DriftReasons.Breaks), or of the kind a start waits on, a role the place was built without
+	// whose start or claim needs it (DriftKind.StartWaits, DriftReasons.OpensRound): the round asks
+	// each role of that place to do the steps of its update message (supervise.UpdateTask) and
+	// answer (api's claims/ready-for-update), and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
 	// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
 	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted. A place whose drift is only of kinds that drain keeps working as it is,
-	// however long, until a release of it.
+	// suspension excepted. A place whose drift is only of kinds that drain, and that no start waits
+	// on, keeps working as it is, however long, until a release of it.
 	//
 	// ErrPodGone is the place the locator records not being there, or being ended for something
 	// other than this round's own replacement, which is neither drift nor a failure to ask:
@@ -204,16 +206,17 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 // started.
 var ErrSessionStore = errors.New("the session store could not be asked")
 
-// ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot give its role a
-// Dispatch credential: under dispatch_token_broker a launch carries no Dispatch token, and its role
-// trades its pod's exchange identity for one of its own, but this pod was built before that
-// identity and dispatch_token_transition_file, the shared token such a pod's launch carries
-// instead, is not set. Only the pod's update round, which replaces it with a pod that carries the
-// identity, cures it, and a launch never replaces a pod a round covers (the sandbox runtime's
-// relaunch). It is not the claim's own failure: the caller charges nothing and starts again every
-// minute until the pod it finds carries the identity (supervise's startWaitsForPodRound). Nothing
-// of the pod was touched and nothing was started. The Sandbox runtime refuses with an
-// AwaitingPodRound, which names the pod the launch waits on.
+// ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
+// until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
+// sandbox runtime's relaunch). There are two such pods. Under dispatch_token_broker a launch
+// carries no Dispatch token, and its role trades its pod's exchange identity for one of its own,
+// but this pod was built before that identity and dispatch_token_transition_file, the shared token
+// such a pod's launch carries instead, is not set. Or the pod was built before the deployment
+// defined the launch's role (AwaitsPodUpdate, ErrAwaitsPodUpdate). It is not the claim's own
+// failure: the caller charges nothing and starts again every minute until the pod it finds can run
+// the role (supervise's startWaitsForPodRound). Nothing of the pod was touched and nothing was
+// started. The Sandbox runtime refuses with an AwaitingPodRound, which names the pod the launch
+// waits on.
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 
 // AwaitingPodRound is ErrAwaitingPodRound with the pod it is about: Pod is the live pod the
@@ -263,14 +266,17 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // the enrollment, the session store, the two gh layouts from before contract 152, a recorded shape
 // that cannot be read, a pod below the floor, and a pod built from a repository the issue's record
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
-// R3 of #3712). The daemon opens an update round over a pod only for such a kind, at once. A round
+// R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
+// one kind a start waits on, a role the pod was built without whose start or claim waits for the
+// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
-// supervise.Claim.UpdateReasons), with every marked reason first, so the string opens on the mark
-// exactly where one of its reasons does (Breaks). Such a round replaces its pod whatever the read
-// of its workspace finds, and tells the issue's architect what it took. Every other round — the
-// project's controller's request, or a round an older daemon opened that a sweep has not read yet
-// — is one the pod's roles can keep working under, and a read that finds work, or that cannot be
-// made, keeps that pod.
+// supervise.Claim.UpdateReasons), with every marked reason
+// first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
+// whose reasons open on the mark replaces its pod whatever the read of its workspace finds, and
+// tells the issue's architect what it took. Every other round — the project's controller's
+// request, a round only a waiting start opened, or a round an older daemon opened that a sweep has
+// not read yet — is one the pod's roles can keep working under, and a read that finds work, or that
+// cannot be made, keeps that pod.
 const BreakingDrift = "[breaks the pod] "
 
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
@@ -447,14 +453,52 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// ErrAwaitsPodUpdate is a launch of a role into its issue's live pod that was built before the
+// deployment defined that role: the pod has no launcher, Secret or volume of the role, and a
+// launch that replaced it would end every role in it and delete the issue's disk with everything
+// a role did not push. The launch writes nothing and answers this; the pod's update round, which
+// asks each role in it to push first and replaces the pod only once its read of the workspace finds
+// nothing that origin does not hold, or its release replaces it, and the role starts in the new
+// pod (IssuePodRoles). A runtime refuses such a launch with AwaitsPodUpdate, which is also an
+// AwaitingPodRound naming the pod.
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built before this role, and only its update round or its release replaces it")
+
+// AwaitsPodUpdate is a runtime's refusal of a launch of role into the issue's live pod, which was
+// built before the deployment defined role: an error that is ErrAwaitsPodUpdate, and also an
+// AwaitingPodRound whose Pod is pod, the locator a process of the launch's claim in that pod would
+// have had. The AwaitingPodRound's Reason names the pod, the issue and the role alone, since
+// ErrAwaitsPodUpdate's sentence before it says why the launch waits. A launch with no start row
+// to wait on reaches the runtime this way — a resume, a retry, the boot's launch of an unfinished
+// claim — and the supervisor then charges nothing, tries again every minute and keeps the pod on
+// the claim (supervise's startWaitsForPodRound), so the daemon reads the pod's drift through that
+// claim for its own role, a reason of DriftRoles, and opens the pod's update round as it does for
+// a start that waits on its row. Charged as a launch failure, the claim would spend its launch
+// budget on a pod a round can repair, record no pod, and open no round.
+func AwaitsPodUpdate(pod Locator, issue string, role claim.Role) error {
+	uid := ""
+	if pod.Sandbox != nil {
+		uid = pod.Sandbox.PodUID
+	}
+	return fmt.Errorf("%w: %w", ErrAwaitsPodUpdate, &AwaitingPodRound{
+		Pod:    pod,
+		Reason: fmt.Sprintf("the pod %s of %s, for the role %s", uid, issue, role),
+	})
+}
+
+// IssuePodRoles answers whether the issue's Sandbox holds a live pod whose launcher was built
+// without role, and that pod's uid. A runtime with no pods (tmux) does not implement it.
+type IssuePodRoles interface {
+	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
+}
+
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
 // as PodDrift reads it of a claim's pod: one reason per facet with its kind, nil when nothing
 // differs, and ErrPodGone where the Sandbox holds no pod podUID or none at all. roles are the
-// roles whose own facets are read (a role's overlays and its gh directories are its own). It
-// exists beside PodDrift for an update round whose claims record no pod (internal/daemon's
-// podlessRound): a round still open at a daemon's boot ends with no replacement where its pod's
-// drift only drains, and such a round has no claim to ask PodDrift through. A runtime whose
-// processes run in no pod implements nothing here.
+// roles the pod is read for, and a role the pod was built without adds a reason of the kind
+// DriftRoles. It exists beside PodDrift for an update round whose claims record no pod
+// (internal/daemon's podlessRound): a round still open at a daemon's boot ends with no replacement
+// where its pod's drift only drains, and such a round has no claim to ask PodDrift through. A
+// runtime whose processes run in no pod implements nothing here.
 type IssuePodDriftReader interface {
 	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
 }

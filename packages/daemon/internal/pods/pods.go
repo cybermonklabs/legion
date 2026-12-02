@@ -205,6 +205,11 @@ type IdleRoot struct {
 	Answered       bool
 }
 
+// StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
+// because the issue's pod was built before the deployment defined its role (the outbox's
+// roleWaitsForItsPod), and operators read it there.
+const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
+
 // StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
 // expressions of the issue's key and of its run's generation: the role of the plan_steps row at
 // the place of the run's task where that place is a step (plan_tasks.running_kind 'step'),
