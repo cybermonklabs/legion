@@ -13,14 +13,21 @@ import "sync/atomic"
 // shown voids no stored rendering. A build that shared one number between them would read every
 // stored tree again for a change to the markdown writer alone.
 //
-// DisplayVersion (display.go) is not this: it is one of the two display *modes* a text can be
-// read in, DisplayLatest being the other, and the mode a tree was read in is part of that tree's
-// key beside this version. This constant numbers the parser; that one names a reading.
+// DisplayVersion (display.go) is not this: it is one of the three display *modes* a text can be
+// read in, DisplayLatest and DisplayBody being the others, and the mode a tree was read in is part
+// of that tree's key beside this version. This constant numbers the parser; that one names a
+// reading.
 //
 // The golden testdata/display-tree-version.json holds this number beside a hash of the display
-// corpus's trees in both modes, and TestDisplayTreeVersionGoldenHoldsTheCorpus refuses a change
-// to that hash that leaves the number alone.
-const DisplayTreeVersion = 6
+// corpus's trees in every mode and of a corpus of bodies in DisplayBody, and
+// TestDisplayTreeVersionGoldenHoldsTheCorpus refuses a change to that hash that leaves the number
+// alone.
+//
+// A new display mode raises it too, even where no reading in the modes before it changed: the
+// background fill (texttreefill) runs one pass per version, and only a version's first pass reads
+// every stored text, so the raise is what gives the texts stored before the mode their trees in
+// it.
+const DisplayTreeVersion = 7
 
 // displayTreeVersionNow is the version this process keys a stored tree by. It is a variable
 // seeded from the constant rather than the constant itself because a test has to stand the
@@ -33,9 +40,6 @@ var displayTreeVersionNow = func() *atomic.Int64 {
 	return version
 }()
 
-// DisplayTreeVersionNow is the version every store of a tree, and every lookup of one, keys by:
-// DisplayTreeVersion, unless a test is standing this process at another
-// (SetDisplayTreeVersionForTest).
 func DisplayTreeVersionNow() int { return int(displayTreeVersionNow.Load()) }
 
 // SetDisplayTreeVersionForTest stands this process at version, the way a deploy of a build with a

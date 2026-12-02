@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -943,23 +944,34 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 	return s.info(ctx, name)
 }
 
-// consumerGrantProbe is the session whose consumer ProbeConsumerCalls reads: an id no session
-// registers under, so a server that lets the read through answers that no such consumer exists.
-const consumerGrantProbe = "envoy-consumer-grant-probe"
-
-// ProbeConsumerCalls asks the server whether the connection's NATS user may make the session
-// consumers' calls, by one CONSUMER.INFO of a consumer no session has (consumerGrantProbe): nil
-// when the server answered, found or not; its refusal under the user's grant, which wraps
-// ErrConsumerNotGranted and ErrPublishDenied; or the read's own failure. Dispatch's user and a
-// host's hold none of these calls (natsgrant.Dispatch, natsgrant.Host), so this is how a listener
-// running as either learns it from the server rather than from its own name. A takeover pass's
-// first read of a record is the same call on the previous holder's consumer
-// (Client.SessionReadFloor), so the listener asks this before it runs any pass.
+// ProbeConsumerCalls checks the session consumer grant with one CONSUMER.LIST request. The
+// server clamps the offset to the consumer count, so it need not collect any consumer details.
+// The session consumer grant gives CONSUMER.LIST and CONSUMER.INFO together
+// (natsgrant.sessionConsumerCalls), so LIST probes the INFO permission Client.SessionReadFloor needs.
+// Dispatch and host users hold none of these calls (natsgrant.Dispatch, natsgrant.Host). A
+// grant refusal wraps ErrConsumerNotGranted and ErrPublishDenied, just as a consumer read does.
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
-	if _, err := s.Info(ctx, consumerGrantProbe); err != nil && !errors.Is(err, ErrSessionConsumerNotFound) {
-		return err
+	_, err := s.listConsumerPage(ctx, math.MaxInt32)
+	return err
+}
+
+type consumerListPage struct {
+	Total     int                       `json:"total"`
+	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Error     *jetstream.APIError       `json:"error"`
+}
+
+func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
+	var page consumerListPage
+	if err := s.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
+		Offset int `json:"offset"`
+	}{offset}, &page); err != nil {
+		return consumerListPage{}, err
 	}
-	return nil
+	if page.Error != nil {
+		return consumerListPage{}, fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
+	}
+	return page, nil
 }
 
 // ListSessionConsumers reads every session consumer the stream holds, by session id, with the
@@ -969,18 +981,9 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
 	listed := map[string]*jetstream.ConsumerInfo{}
 	for offset := 0; ; {
-		var page struct {
-			Total     int                       `json:"total"`
-			Consumers []*jetstream.ConsumerInfo `json:"consumers"`
-			Error     *jetstream.APIError       `json:"error"`
-		}
-		if err := s.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
-			Offset int `json:"offset"`
-		}{offset}, &page); err != nil {
+		page, err := s.listConsumerPage(ctx, offset)
+		if err != nil {
 			return nil, err
-		}
-		if page.Error != nil {
-			return nil, fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
 		}
 		for _, info := range page.Consumers {
 			if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
