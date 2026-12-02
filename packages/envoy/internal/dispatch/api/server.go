@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -51,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -292,12 +294,16 @@ type Deps struct {
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
-	// streamGoingAnswer), and the time each access-log line records (accesslog.HandlerOn), which a
-	// test hands AnswersLatency's clock too. This clock also runs the keyed run bound
-	// (keyedHandlerLimit), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
-	// and the slow-write hook's delay (waitSlowWrite). It runs the related-item check's meaning
-	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record and
-	// retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
+	// streamGoingAnswer), the moment each agent-state cutoff is judged against
+	// (parseAgentStateCutoff refuses a cutoff that stands more than agentStateCutoffSkew ahead of
+	// this clock's reading) and the time each access-log line records (accesslog.HandlerOn), which
+	// a test hands AnswersLatency's clock too. A test that hands the server a fake standing at
+	// another moment than the wall clock therefore sends its marks from that fake. This clock also
+	// runs the keyed run bound (keyedHandlerLimit), the ticker for lease renewals
+	// (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay (waitSlowWrite).
+	// It runs the related-item check's meaning deadline (relatedMeaningAllowance) and
+	// cross-project grace (crossProjectGrace), its record and retry bounds (relatedRecordTimeout,
+	// relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
@@ -575,9 +581,29 @@ type server struct {
 	// cannot rebuild the hash of a guessed query. A server register did not build has none and
 	// hashes under the empty key, which only a test's server does.
 	searchLogKey []byte
+	// searchPipeline is the version of the search pipeline this process runs
+	// (searchPipelineVersion over searchPipelineInputsOf its Deps), which each search's record
+	// names: register computes it once, since every input is fixed for the process's life. A
+	// server register did not build has none, and its records name "", which only a test's server
+	// does.
+	searchPipeline string
+	// searchRecordFailures counts the search records that could not be stored
+	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
+	searchRecordFailures *metrics.Counter
+	// beforeSearchAskStates runs on a route search's request once runSearch has answered, just
+	// before the route reads its hits' ask states (attachAskStates, searchAnswer), and its error
+	// stands in for that read failing; nil, which every server the deployment builds leaves it,
+	// runs nothing. Only a test sets it: it is how a case fails a search after runSearch answered,
+	// to read that the search's record names that failure and the handler's whole time.
+	beforeSearchAskStates func(ctx context.Context) error
+	// meaningSlots bounds the meaning work this process runs at once; the first call of
+	// meaningSearchSlots makes it.
+	meaningSlots     meaningSlots
+	meaningSlotsOnce sync.Once
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
-	// results route reads of GitHub for the life of the process (spec_results.go).
-	specReads specResultReads
+	// results route (spec_results.go) reads of GitHub for the life of the process
+	// (specresults.Reads).
+	specReads specresults.Reads
 	// going is the action catalogue GET /api/v1/going/catalogue serves, and goingV2 the one GET
 	// /api/v2/going-actions serves: the dispatch tools that write, each held to the rows of its
 	// own version of the table this server mounts (going_catalogue.go).
@@ -597,10 +623,10 @@ type server struct {
 	// (newFailingAdviceHandler, and the check's bound tests), so a case's outcome is its own choice
 	// rather than its machine's speed.
 	suggestionTimeout time.Duration
-	// beforeCrossProjectRead runs at the head of relatedOtherProjects, before it reads, and its
-	// error stands in for the read failing. Only a test sets it: it is how a case holds that one
-	// leg of the related-item check past its grace, or makes it fail, while every other leg runs
-	// as it runs in production.
+	// beforeCrossProjectRead runs in relatedOtherProjects once the leg holds its slot, before it
+	// reads, and its error stands in for the read failing. Only a test sets it: it is how a case
+	// holds that one leg of the related-item check past its grace, holding its slot as a read
+	// still running does, or makes it fail, while every other leg runs as it runs in production.
 	beforeCrossProjectRead func(ctx context.Context) error
 	// beforeCommentCommit runs on a comment write's own request, once the comment, its node and
 	// every event it appended are written and before its transaction commits, with those events;
@@ -649,6 +675,20 @@ type server struct {
 	// moment the dismissal queues never ends a correct run however long a loaded machine takes over
 	// those steps (INFRA-3904).
 	inboxStatementBound time.Duration
+	// claimWalkStatement replaces legionManagedStatusSQL as the statement the claim's
+	// Legion-managed walk runs (claimLegionManagedStatus); empty, which every server the
+	// deployment builds leaves it, runs legionManagedStatusSQL. Only a test sets it
+	// (testServerOptions' claimWalkStatement): it stands a statement Postgres refuses, or one that
+	// hangs, in for the walk on that test's own server, so the test runs beside the others rather
+	// than swapping a statement every server reads.
+	claimWalkStatement string
+	// claimWalkBound overrides the statement_timeout the claim's Legion-managed walk runs under
+	// (boundClaimWalk); zero, which every server the deployment builds leaves it, means
+	// claimWalkTimeout. Only a test sets it (testServerOptions' claimWalkBound): a case that reads
+	// the walk's answer gives it a bound past any run, so whether a loaded machine met 500 ms is
+	// not what it measures, and a case whose walk hangs gives it a short one, which the hanging
+	// statement never finishes inside.
+	claimWalkBound time.Duration
 	// beforeDuplicateRead runs at the head of the near-copy gate's read, inside its bound, and its
 	// error stands in for the read failing. Only a test sets it: it is how a case holds the read
 	// until the bound ends it, so the bound and nothing else decides that case.
@@ -1040,6 +1080,88 @@ func (b *backgroundWork) wait() {
 	}
 }
 
+const meaningSearchLimit = 4
+const searchBusyRetryAfterSeconds = 1
+
+// meaningSlots bounds concurrent query embeddings and meaning statements. Interactive
+// searches take a shared slot or receive a refusal. The question answerer waits for a
+// shared slot within its deadline. Related checks also need one of the relatedWork places,
+// so those checks cannot occupy the final shared slot.
+type meaningSlots struct {
+	shared      *semaphore.Weighted
+	relatedWork *semaphore.Weighted
+}
+
+// meaningSearchSlots is the process's one meaningSlots, which every route and direct server
+// caller shares; the first call makes it.
+func (s *server) meaningSearchSlots() meaningSlots {
+	s.meaningSlotsOnce.Do(func() {
+		s.meaningSlots = meaningSlots{
+			shared:      semaphore.NewWeighted(meaningSearchLimit),
+			relatedWork: semaphore.NewWeighted(meaningSearchLimit - 1),
+		}
+	})
+	return s.meaningSlots
+}
+
+// admitInteractive refuses an interactive search if it cannot take a shared slot at once.
+func (s meaningSlots) admitInteractive() *apiError {
+	if s.shared.TryAcquire(1) {
+		return nil
+	}
+	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
+	refusal.retryAfter = searchBusyRetryAfterSeconds
+	return refusal
+}
+
+// waitForAnswerer gives the question answerer a shared slot within its own deadline.
+func (s meaningSlots) waitForAnswerer(ctx context.Context) error {
+	return s.shared.Acquire(ctx, 1)
+}
+
+// release returns a shared slot held by the caller.
+func (s meaningSlots) release() {
+	s.shared.Release(1)
+}
+
+// errMeaningSlotWait distinguishes a related read that never took a slot from a read
+// that started and failed or ran out of time.
+var errMeaningSlotWait = errors.New("wait for a meaning-search slot")
+
+// relatedMeaningSlot is a single goroutine's hold on the two places a related read needs.
+// The caller can defer release once, then release and take again between reads.
+type relatedMeaningSlot struct {
+	slots meaningSlots
+	held  bool
+}
+
+// take reserves a related place and a shared slot unless the hold already has both.
+// If the context ends before both are available, take leaves neither held.
+func (h *relatedMeaningSlot) take(ctx context.Context) error {
+	if h.held {
+		return nil
+	}
+	if err := h.slots.relatedWork.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
+	}
+	if err := h.slots.shared.Acquire(ctx, 1); err != nil {
+		h.slots.relatedWork.Release(1)
+		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
+	}
+	h.held = true
+	return nil
+}
+
+// release gives back the place and the slot the hold has, if it has them.
+func (h *relatedMeaningSlot) release() {
+	if !h.held {
+		return
+	}
+	h.held = false
+	h.slots.release()
+	h.slots.relatedWork.Release(1)
+}
+
 // register is Register, answering the server it mounted, whose delivery hub and event stream
 // relay a test waits out before its database closes. It is also called with an empty Deps, as
 // TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound does, so it must stay cheap and must
@@ -1059,6 +1181,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.searchLogKey)
+	// Every input of the search pipeline's version is fixed for the process's life, so it is
+	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
+	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
@@ -1070,6 +1195,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
+	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)

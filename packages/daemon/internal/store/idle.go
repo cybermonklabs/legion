@@ -677,14 +677,29 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // architect nor makes a later launcher decline of the same pod tell again. A told pod the runtime
 // could not name takes the uid of the first decline that names one. A failed read that tells moves
 // the row's role to the architect and its declined_at to the read's moment, the telling's own.
+//
+// A Kept decline whose role is the controller (claim.RoleController) is the keep of a held pod that
+// a launch waits on (internal/daemon's recordPodKept), and its message is the controller's
+// update-stalled notice. Whether the controller was told is read apart from whether the architect
+// was: such a decline tells unless told_pod names its pod and the row's role is the controller and
+// its reason is this decline's. So a silent keep or the architect's notice of the same pod keeps no
+// controller notice back, a read whose result changes (a failed read, then one that finds work)
+// tells again, and a read that finds what the controller was last told tells nothing. Nor does the
+// controller's notice keep the architect's back: a Kept decline of any other role reads a row whose
+// role is the controller as one that told the architect nothing. A row whose role is the
+// controller is therefore a row whose told pod the controller was told of, which internal/daemon's
+// podHolds.keptForWaitingLaunch reads before it opens no round over the pod.
 func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	const startedRow = `(select coalesce(max(last_start_row), 0) from claims where project = $1 and issue = $2)`
-	// told is a Kept decline whose pod the architect was already told of (told_pod).
+	// told is a Kept decline whose pod the architect was already told of (told_pod), or, for the
+	// controller's decline, whose pod and reason the controller was already told of.
 	var told bool
 	if decline.Kept {
 		err := tx.QueryRow(ctx, `select told_pod is not null and (told_pod = $3 or told_pod = '' or $3 = '')
+			and case when $4 then role = $5 and reason = $6 else role <> $5 end
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.PodUID).Scan(&told)
+			project, issue, decline.PodUID, decline.Role == claim.RoleController, string(claim.RoleController),
+			decline.Reason).Scan(&told)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
 		}
@@ -978,16 +993,19 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the declined release of %s: %w", issue, err)
 	}
-	// The pause's two facts, read by the view's project token as readOpenPauseByToken reads a
-	// pause (which says why): project_pauses and the pod holds carry its Dispatch key, which
-	// project, the token (claim.ProjectToken), lowercases for every key project_pauses admits.
+	// The pause's three facts, read by the view's project token as readOpenPauseByToken reads a
+	// pause (which says why): whether the project is paused, whether a hold stands on the pod, and
+	// whether the pod is unused (unusedPausePod). project_pauses and the pod holds carry the
+	// pause's Dispatch key, which project, the token (claim.ProjectToken), lowercases for every key
+	// project_pauses admits.
 	// The view is read under treelifecycle.Serialize, which the pause's own transaction takes
 	// too, so a release is marked either before a pause or not at all (ReleaseIdleIssue,
 	// decision 12 of dispatch://INFRA-3759).
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null),
-		exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null)`,
-		project, issue).Scan(&view.Paused, &view.PauseHeld); err != nil {
+		exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null),
+		`+unusedPausePod("$1", "$2")+``,
+		project, issue).Scan(&view.Paused, &view.PauseHeld, &view.PauseUnused); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read whether a pause holds %s: %w", issue, err)
 	}
 	holding, err := openPodHold(ctx, tx, project, issue)
