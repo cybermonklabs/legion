@@ -631,7 +631,9 @@ function belowWhatStays(element: HTMLElement, below: number): void {
  * (`STICKY_ROW_ACTS`), and of the box itself, so the focus is never hidden under either (R25,
  * WCAG 2.2's 2.4.11). A focused row taller than the room stands with its start at the band and
  * its end under the box, and the browser scrolls a focused control only until it is inside the
- * window, so it leaves one that the line or the box covers where it is.
+ * window, so it leaves one that the line or the box covers where it is. The scroll moves the box
+ * that carries the row (`moveTheScroll`), the page, rather than a box inside the row that scrolls
+ * the control, which would leave its own view under the line or the box.
  *
  * A control the row draws before the line must end above the place the line is held at: the
  * box's top less the line's own height. A row that fits the room draws each of them above that
@@ -671,7 +673,7 @@ function clearOfHeldActs(row: HTMLElement, control: HTMLElement): void {
   const box = control.getBoundingClientRect();
   if (box.bottom <= ceiling) return;
   const top = Math.min(box.bottom - ceiling + CLEARANCE, box.top - px(published.scrollPaddingTop));
-  if (top > 0) window.scrollBy({ top });
+  if (top > 0) moveTheScroll(row, top);
 }
 
 /** The kinds of node the page draws no tag for: what somebody said, which is the conversation's

@@ -10,6 +10,7 @@ import {
 import { useLocation, useNavigationType } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { putTheBoxAt } from "../../doc/readers-place";
 import { focusOnDocument } from "../../shell/roving";
 import { DocumentsList } from "../DocumentsList";
 import { returnFocusOf } from "../document-address";
@@ -478,17 +479,18 @@ export function ViewStage({
 /**
  * Puts the page at its top, 0 px, with no smooth scroll, as a view or Documents' list is first
  * drawn, where `opens` (part N's R1: "a cold load of a view's address, or a press that turns a
- * view on, scrolls the page 0 px"). It runs in the commit that draws it, after what it holds has
- * laid itself out and before the browser paints. The window kept the place of what the stage drew
- * before: Conversation scrolled 900 px down left Spec 784 px down at 390 px, as far down as the
- * shorter view let the page stand. The outline records no place for it, since it records only
- * while it is drawn (`stage-landing.tsx`'s `useOutlinePlace`), so Conversation keeps its own on a
- * round trip. `opens` is read as the stage is first drawn alone.
+ * view on, scrolls the page 0 px"). The scroll `putTheBoxAt` writes sets no `behavior`, and none
+ * of the page's styles sets `scroll-behavior`, so it is instant. It runs in the commit that draws
+ * it, after what it holds has laid itself out and before the browser paints. The window kept the
+ * place of what the stage drew before: Conversation scrolled 900 px down left Spec 784 px down at
+ * 390 px, as far down as the shorter view let the page stand. The outline records no place for
+ * it, since it records only while it is drawn (`stage-landing.tsx`'s `useOutlinePlace`), so
+ * Conversation keeps its own on a round trip. `opens` is read as the stage is first drawn alone.
  */
 function useOpensAtTop(opens: boolean): void {
   const atTop = useRef(opens);
   useLayoutEffect(() => {
-    if (atTop.current) window.scrollTo({ behavior: "instant", top: 0 });
+    if (atTop.current) putTheBoxAt(null, 0);
   }, []);
 }
 

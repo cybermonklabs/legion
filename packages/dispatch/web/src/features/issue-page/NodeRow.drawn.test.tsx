@@ -3451,12 +3451,10 @@ test("a control that takes the keyboard focus under the held line of acts or the
   try {
     // The link's last 30 px stand under the held line, which starts 36 px above the box.
     const covered = draw([floor - 30, 24]);
-    expect(scrolledFor(covered, "words"), "a link under the held line").toEqual([
-      [{ top: 30 + 8 }],
-    ]);
+    expect(scrolledFor(covered, "words"), "a link under the held line").toEqual([[0, 30 + 8]]);
     expect(scrolledFor(covered, "acts"), "a control of the held line itself").toEqual([]);
     expect(scrolledFor(covered, "under"), "a link after the line, under the box").toEqual([
-      [{ top: 56 + 8 }],
+      [0, 56 + 8],
     ]);
     expect(scrolledFor(covered, "editor"), "a control in the row's editor box").toEqual([]);
     expect(scrolledFor(covered, "row"), "the row itself").toEqual([]);
@@ -3468,8 +3466,8 @@ test("a control that takes the keyboard focus under the held line of acts or the
     sizes.resize();
     const placedAgain: unknown[][] = scrollBy.mock.calls;
     expect(placedAgain, "the row placed again as it grew").toEqual([
-      [{ top: 59 - 8 }],
-      [{ top: 30 + 8 }],
+      [0, 59 - 8],
+      [0, 30 + 8],
     ]);
 
     // A press inside the row is held: a scroll would move what the pointer went down on.
@@ -3488,7 +3486,7 @@ test("a control that takes the keyboard focus under the held line of acts or the
     // A block that starts 9 px below the band and ends under the box is taller than the room:
     // it is scrolled to the band and no further.
     const tall = draw([60, floor + 100 - 60]);
-    expect(scrolledFor(tall, "words"), "a block taller than the room").toEqual([[{ top: 9 }]]);
+    expect(scrolledFor(tall, "words"), "a block taller than the room").toEqual([[0, 9]]);
     tall.unmount();
   } finally {
     scrollBy.mockRestore();

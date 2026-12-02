@@ -13,6 +13,7 @@ import { Navigate, useLocation, useNavigationType } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import { useAddressedItem } from "../artifacts/ArtifactDocument";
+import { putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH, useWholeRouteRead } from "../refs/reference-target";
 import { firstHighlightTerm } from "../search/search-model";
@@ -555,7 +556,10 @@ export function useStepsAddress(route: IssueRoute): void {
  * the address the chip was pressed at (`document-address.ts`' `escapeWayBack`), the outline's last
  * place. A new address that names a node, a link to it, puts nothing back: it lands by its own
  * rules (`slots/body.tsx`). A scroll the browser makes as a shorter view clamps the page lands
- * after that view is drawn, so it is never the outline's.
+ * after that view is drawn, so it is never the outline's. The box that scrolls the outline is the
+ * page, whose scroll the window hears, so the place is read and put back against the page:
+ * `whereTheReaderIs(null)` and `putTheBoxAt(null, …)`, which records the scroll that puts it
+ * back as the page's own.
  */
 function useOutlinePlace(drawn: boolean, namesNode: boolean): void {
   const { pathname, search } = useLocation();
@@ -570,8 +574,9 @@ function useOutlinePlace(drawn: boolean, namesNode: boolean): void {
     const record = () => {
       const { address, drawn, following } = now.current;
       if (!drawn) return;
-      places.current.set(following, window.scrollY);
-      last.current = { address, top: window.scrollY };
+      const top = whereTheReaderIs(null);
+      places.current.set(following, top);
+      last.current = { address, top };
     };
     window.addEventListener("scroll", record, { passive: true });
     return () => window.removeEventListener("scroll", record);
@@ -586,6 +591,6 @@ function useOutlinePlace(drawn: boolean, namesNode: boolean): void {
         ? last.current.top
         : undefined;
     const top = returned ?? outline;
-    if (top !== undefined) window.scrollTo({ top });
+    if (top !== undefined) putTheBoxAt(null, top);
   }, [address, drawn, following, move, namesNode]);
 }
