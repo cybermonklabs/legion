@@ -97,10 +97,10 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // a TLS tunnel it cannot read, and no proxy a CA vouches for is the caller's to name. The one
 // exception is a directory whose token is the secrets broker's placeholder, inside an
 // `agent-secrets` command: only the airlock swaps that placeholder for the real token, so gh keeps
-// the airlock's proxy and the airlock's bundle (SSL_CERT_FILE), by which it verifies the airlock
-// (ghChildKeeps). A gh directory whose files route gh's requests by host, or name an alias of
-// `help`, is refused (ghConfigShape). An editor gh starts is a program that fails (ghNoEditor), and
-// gh's telemetry is off.
+// the airlock's proxy and the airlock's bundle (SSL_CERT_FILE and GIT_SSL_CAINFO), by which it and
+// the git it starts verify the airlock (ghChildKeeps). A gh directory whose files route gh's
+// requests by host, or name an alias of `help`, is refused (ghConfigShape). An editor gh starts is
+// a program that fails (ghNoEditor), and gh's telemetry is off.
 //
 // The git gh runs itself (a clone, a fetch of a fork's parent, `pr checkout`) authenticates
 // through the credential helper gh names after its own executable, GH_PATH: runGh sets it to the

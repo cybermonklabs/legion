@@ -535,12 +535,14 @@ func TokenOf(environ []string) TokenSource {
 //     certificate, which an authority of agent-secrets' own signs, whose bundle agent-secrets names
 //     in SSL_CERT_FILE. gh and curl each verify the airlock with SSL_CERT_FILE alone (measured
 //     through a real airlock: curl 8.14.1 on OpenSSL 3.5.9 and gh were answered with it, and failed
-//     verifying the airlock without it), so no other trust store is kept. ALL_PROXY and all_proxy
-//     are kept, as for the caller's own token: with the airlock in an https proxy variable, curl
-//     reads ALL_PROXY for no https URL, and gh never reads it, so it routes none of these programs'
-//     requests. Where no proxy variable names the airlock, a placeholder keeps what every other
-//     directory token keeps: there is no airlock to reach, and SSL_CERT_FILE then names no
-//     airlock's bundle.
+//     verifying the airlock without it). GIT_SSL_CAINFO, which agent-secrets sets to the same
+//     bundle, is kept too, for the git that gh starts (gh repo clone, gh pr checkout): git 2.47.3
+//     on libcurl-gnutls failed verifying the airlock with SSL_CERT_FILE alone, and reached GitHub
+//     with GIT_SSL_CAINFO; no other trust store is kept. ALL_PROXY and all_proxy are kept, as for
+//     the caller's own token: with the airlock in an https proxy variable, curl reads ALL_PROXY for
+//     no https URL, and gh never reads it, so it routes none of these programs' requests. Where no
+//     proxy variable names the airlock, a placeholder keeps what every other directory token
+//     keeps: there is no airlock to reach, and SSL_CERT_FILE then names no airlock's bundle.
 //   - For the caller's own token everything the first paragraph names is kept, the airlock's
 //     proxy included, and no trust store. The token is the caller's, and under `agent-secrets
 //     GH_TOKEN` it is the airlock's placeholder, which only the airlock swaps for the real token;
@@ -560,7 +562,7 @@ func TokenChildKeeps(environ []string, source TokenSource, token string) func(na
 	return func(name, val string) bool {
 		switch {
 		case placeholder:
-			return tokenChildNames[name] || name == "SSL_CERT_FILE"
+			return tokenChildNames[name] || name == "SSL_CERT_FILE" || name == "GIT_SSL_CAINFO"
 		case !tokenChildNames[name]:
 			return false
 		case !airlocked:
