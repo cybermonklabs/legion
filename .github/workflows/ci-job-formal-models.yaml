@@ -77,10 +77,11 @@ jobs:
             args+=(--changed-since "$base")
           fi
           models=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")
-          # A colon ends the model ID so one model can't restore another model's corpus.
+          # A colon ends the model ID so one model can't restore another model's corpus. The
+          # corpus is the model's, whichever of its legs runs the fuzz targets.
           models=$(jq -c --arg prefix "$FUZZ_KEY_PREFIX" '
             map(if .fuzz then
-              .fuzz_cache_prefix = ($prefix + .id + ":")
+              .fuzz_cache_prefix = ($prefix + .model + ":")
             else . end)
           ' <<< "$models")
           # GitHub's expressions compare strings case-insensitively.
@@ -176,7 +177,8 @@ jobs:
           restore-keys: ${{ matrix.model.fuzz_cache_prefix }}
       - name: Run the formal models
         env:
-          MODEL_ID: ${{ matrix.model.id }}
+          MODEL_ID: ${{ matrix.model.model }}
+          MODEL_LEG: ${{ matrix.model.leg }}
           MODELS_DEPTH: ${{ inputs.depth }}
           MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools
           MODELS_JAVA: ${{ matrix.model.java && '1' || '0' }}
@@ -184,7 +186,10 @@ jobs:
           DISPATCH_TEST_DATABASE_URL: ${{ matrix.model.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/go-test-events"
-          "$RUNNER_TEMP/models" run "$MODEL_ID" --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/go-test-events/formal-models.jsonl" --summary "$GITHUB_STEP_SUMMARY"
+          # why: .github/ci-notes/ci.md#what-formal-models-runs
+          leg=()
+          if [[ -n "$MODEL_LEG" ]]; then leg=(--leg "$MODEL_LEG"); fi
+          "$RUNNER_TEMP/models" run "$MODEL_ID" "${leg[@]}" --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/go-test-events/formal-models.jsonl" --summary "$GITHUB_STEP_SUMMARY"
       - name: Save the Go fuzz corpus
         if: always() && needs.formal-models.outputs.save-fuzz-corpus == 'true' && steps.fuzz-restore.outputs.cache-primary-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
