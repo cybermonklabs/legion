@@ -1942,6 +1942,37 @@ type Machine struct {
 	// LastAnswer), nil before any. It is apart from mu, so a read never waits on a decision, and it
 	// is memory only, as steppedAt is.
 	answer atomic.Pointer[sessionAnswer]
+	// Take state that does not survive this machine. Durable state lives on claim and its delivery.
+	taking           *taking
+	rewrite          valueRewrite
+	valueUnwritten   bool
+	valueWrittenAt   time.Time
+	valueUndeleted   valueDelete
+	seenFromStore    bool
+	unseenListed     bool
+	firstFor         firstWait
+	secondFor        time.Time
+	awaitsAct        bool
+	finishOwed       bool
+	finishAtAct      bool
+	restoredTake     bool
+	restoredHandoff  bool
+	admittedByAnswer bool
+	connSeen         connView
+	closedAt         time.Time
+	helloAsked       bool
+	turnUnseen       bool
+	turns            turnCount
+	turnsTask        uint64
+	askTurn          bool
+	askedAt          time.Time
+	askTrigger       string
+	heldStop         bool
+	heldStopBy       SuspendSource
+	heldReplacement  func(context.Context) (ProcessEnd, error)
+	handoff          *handoffGuard
+	reportedAhead    aheadReport
+	ladderOwed       *TurnOutcome
 	// sessionFrom is the first launch of the claim's current session: the launch that spawned it
 	// (spawn), which every later resume continues. The fence takes an answer of any launch from it
 	// to the claim's generation as the session's own and drops an answer of an earlier launch, which
@@ -2515,6 +2546,7 @@ func (m *Machine) build(c Claim) {
 	m.wake, m.pluginRelaunch = nil, nil
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
+	m.resetTakeBuild()
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -3829,6 +3861,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return true, nil
 	case RequestReady:
 		return m.fenceRequest("ready", ev.Generation, ev.Session)
+	case RequestTaskSeen:
+		return m.fenceRequest("task_seen", ev.Generation, ev.Session)
+	case RequestTake:
+		return m.fenceRequest("take", ev.Generation, ev.Session)
 	case RequestExit:
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
@@ -3857,7 +3893,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 // about the task that replaced it.
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry:
+	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry, TimerTake, TimerTurnStart, TimerFinish, TimerReport:
 		return true
 	default:
 		return false
@@ -6606,6 +6642,16 @@ func claimOf(ev Event) claim.Token {
 	case StreamToolStep:
 		return ev.Claim
 	case StreamAnswered:
+		return ev.Claim
+	case StreamTurnAnswered:
+		return ev.Claim
+	case RequestTake:
+		return ev.Claim
+	case RequestTaskSeen:
+		return ev.Claim
+	case TakeAdopted:
+		return ev.Claim
+	case TaskValueRead:
 		return ev.Claim
 	case StreamPromptResult:
 		return ev.Claim

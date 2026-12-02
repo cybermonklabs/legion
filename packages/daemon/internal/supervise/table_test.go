@@ -157,6 +157,11 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"StreamTurnAnswered":   {StreamTurnAnswered{}},
+		"RequestTake":          {RequestTake{}},
+		"RequestTaskSeen":      {RequestTaskSeen{}},
+		"TakeAdopted":          {TakeAdopted{}},
+		"TaskValueRead":        {TaskValueRead{}},
 	}
 	for _, kind := range timers {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -317,6 +322,8 @@ func fenced(ev Event, c Claim) Event {
 	case StreamAnswered:
 		// The stream stamps an answer with the generation of the launch whose connection read it.
 		return StreamAnswered{Claim: c.Token, Model: "anthropic/claude-sonnet-4-5", Generation: c.Generation}
+	case StreamTurnAnswered:
+		return StreamTurnAnswered{Claim: c.Token}
 	case StreamLateRefusal:
 		return StreamLateRefusal{Claim: c.Token, DeliveryID: c.Pending.ID, Error: "busy"}
 	case PromptAcked:
@@ -347,6 +354,14 @@ func fenced(ev Event, c Claim) Event {
 		return RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, SessionFile: sessionFile}
 	case RequestReady:
 		return RequestReady{Claim: c.Token, Generation: c.Generation, Session: session}
+	case RequestTake:
+		return RequestTake{Claim: c.Token, Generation: c.Generation, Session: c.Session}
+	case RequestTaskSeen:
+		return RequestTaskSeen{Claim: c.Token, Generation: c.Generation, Session: c.Session}
+	case TakeAdopted:
+		return TakeAdopted{Claim: c.Token, Generation: c.Generation}
+	case TaskValueRead:
+		return TaskValueRead{Claim: c.Token}
 	case RequestSuspend:
 		return RequestSuspend{Claim: c.Token, By: SuspendedByOperator}
 	case RequestResume:
@@ -493,6 +508,8 @@ func wantsRefusal(ev Event) bool {
 	case RequestSpawn, RequestRegister, RequestReady, RequestSuspend, RequestResume, RequestStop,
 		RequestRetry, RequestAskedRetry, RequestForgetSession, RequestDeliver, RequestExit, RequestCompact,
 		RequestTurnOutcome, PodUpdateSignalled:
+		return true
+	case RequestTake, RequestTaskSeen:
 		return true
 	}
 	return false

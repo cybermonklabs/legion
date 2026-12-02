@@ -357,6 +357,13 @@ type sentences struct{ abandoned, ended bool }
 // Sentences marks which of the abandoned-session and ended-work records a take told.
 type Sentences struct{ Abandoned, Ended bool }
 
+// taken reports whether the pending task has an accepted take.
+func (d Delivery) taken() bool { return d.Number != 0 && !d.ConfirmedAt.IsZero() }
+
+func (d Delivery) awaitsStart() bool { return d.taken() && !d.TurnStarted }
+
+func (d Delivery) startRecorded() bool { return d.taken() && d.TurnStarted }
+
 // message is the prompt a delivery is sent as, and which of the claim's two untold records it
 // tells (sentences): its task, behind the sentences the claim's state gives it that say what
 // became of the agent's earlier work, and then the provider's. In order:

@@ -31,6 +31,7 @@ type RuntimeObservation struct{ Observation runtime.Observation }
 type StreamHello struct {
 	Claim        claim.Token
 	Generation   uint64
+	BacklogWhole bool
 	AgentSecrets *AgentSecretsIdentity
 }
 
@@ -43,6 +44,15 @@ type StreamTurnStart struct {
 
 // StreamTurnEnd is the agent's turn ending.
 type StreamTurnEnd struct{ Claim claim.Token }
+
+// StreamTurnAnswered reports the turn state the agent returned on its connection.
+type StreamTurnAnswered struct {
+	Claim     claim.Token
+	Streaming bool
+	Ask       string
+}
+
+func (StreamTurnAnswered) isEvent() {}
 
 // IssueTurnEnded is a turn ending on another claim of this claim's issue, posted by the daemon to
 // every other claim of the issue once that turn's own machine has recorded its end. The roles of
@@ -181,7 +191,11 @@ const (
 	// process whose agent never registered, or registered and never said it was ready, is retired.
 	TimerRegistration TimerKind = "registration"
 	// TimerTurn is the wait for the turn an outstanding prompt, acknowledged or held, should start.
-	TimerTurn TimerKind = "turn"
+	TimerTurn      TimerKind = "turn"
+	TimerFinish    TimerKind = "finish"
+	TimerTake      TimerKind = "take"
+	TimerTurnStart TimerKind = "turn_start"
+	TimerReport    TimerKind = "report"
 	// TimerProbe is the re-probe of an uncertain process.
 	TimerProbe TimerKind = "probe"
 	// TimerSuspend is the held suspension's timer (holdSuspension): the stop timeout of its wait for
@@ -840,6 +854,8 @@ type RequestDeliver struct {
 	Task  string
 	ID    string
 	Phase phase.Phase
+	// Origin names the source that queued the task.
+	Origin string
 	// Generation is the issue generation the task belongs to, and is what a completion reported
 	// for it is attributed to. An operator's own task names none.
 	Generation uint64
@@ -940,14 +956,26 @@ type RequestExit struct {
 // that generation, which belongs in its own place in the order the run is derived in, and the
 // secret the route authenticates is the current registration's either way.
 type RequestTurnOutcome struct {
-	Claim      claim.Token
-	Generation uint64
-	Sequence   uint64
-	Refused    bool
-	Message    string
-	HTTPStatus int
-	Unprompted bool
-	Code       string
+	Claim         claim.Token
+	Generation    uint64
+	Sequence      uint64
+	Refused       bool
+	Message       string
+	HTTPStatus    int
+	Unprompted    bool
+	Code          string
+	Task          uint64
+	Held          uint64
+	ProviderError *ProviderError
+}
+
+// ProviderError is the provider failure a producer reports for its turn.
+type ProviderError struct {
+	Provider  string
+	Model     string
+	Retryable bool
+	Message   string
+	Status    int
 }
 
 // RequestCompact takes the claim for a compaction of its Oh My Pi session, which is what a claim
@@ -1048,6 +1076,10 @@ const (
 	// The end of the window after a refused claim write, when a decision in it left a write owed
 	// (armWindowEnd).
 	onWindowEndTimer eventKind = timerPrefix + eventKind(TimerWindowEnd)
+	onFinishTimer    eventKind = timerPrefix + eventKind(TimerFinish)
+	onTakeTimer      eventKind = timerPrefix + eventKind(TimerTake)
+	onTurnStartTimer eventKind = timerPrefix + eventKind(TimerTurnStart)
+	onReportTimer    eventKind = timerPrefix + eventKind(TimerReport)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -1066,6 +1098,11 @@ const (
 	onExit          eventKind = "request_exit"
 	onTurnOutcome   eventKind = "request_turn_outcome"
 	onCompact       eventKind = "request_compact"
+	onTurnAnswered  eventKind = "stream_turn_answered"
+	onTaskSeen      eventKind = "request_task_seen"
+	onTake          eventKind = "request_take"
+	onTakeAdopted   eventKind = "take_adopted"
+	onTaskValueRead eventKind = "task_value_read"
 
 	onCompactEnded eventKind = "compact_ended"
 
@@ -1102,6 +1139,8 @@ func kindOf(ev Event) eventKind {
 		return onToolStep
 	case StreamAnswered:
 		return onAnswered
+	case StreamTurnAnswered:
+		return onTurnAnswered
 	case StreamPromptResult:
 		return onPromptResult
 	case StreamClosed:
@@ -1136,6 +1175,14 @@ func kindOf(ev Event) eventKind {
 		return onRegister
 	case RequestReady:
 		return onReady
+	case RequestTaskSeen:
+		return onTaskSeen
+	case RequestTake:
+		return onTake
+	case TakeAdopted:
+		return onTakeAdopted
+	case TaskValueRead:
+		return onTaskValueRead
 	case RequestSuspend:
 		return onSuspend
 	case RequestResume:
@@ -1183,6 +1230,10 @@ func requestName(ev Event) (string, bool) {
 		return "register", true
 	case RequestReady:
 		return "ready", true
+	case RequestTaskSeen:
+		return "task_seen", true
+	case RequestTake:
+		return "take", true
 	case RequestSuspend:
 		return "suspend", true
 	case RequestResume, RequestRuleResume:
@@ -1324,6 +1375,27 @@ func fillTable(t *builder) {
 	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
+	t.row(onTurnAnswered, "the agent answered the reconnect turn-state request",
+		turnAnswered, []ClaimState{StateWorking, StateIdle, StateLaunching, StateFailed, StateSuspended}, StateReady, StateIdle, StateWorking)
+	t.ignore(onTurnAnswered, "no registered, ready agent's turn is being asked about", unready...)
+	t.ignore(onTurnAnswered, noProcess, gone...)
+
+	t.row(onTaskSeen, "record the revision of the value the worker saw", taskSeen, nil, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.ignore(onTaskSeen, notRegistered, unregistered...)
+	t.ignore(onTaskSeen, noProcess, gone...)
+
+	t.row(onTake, "answer the worker's take from the record", take, nil, prompted...)
+	t.row(onTake, "refuse a take in a turn unless the restored claim was waiting for the turn's end", takeInTurn,
+		[]ClaimState{StateIdle}, StateWorking)
+	t.row(onTake, "refuse a take before the worker is ready", takeNotReady, nil, StateLaunching, StateShimConnected, StateRegistered)
+	t.ignore(onTake, "no process of this claim can take a task", processless...)
+
+	t.row(onTaskValueRead, "reconcile the task value with the pending row", valueRead, nil, slices.Concat(live, processless)...)
+	t.row(onTakeAdopted, "the adoption finished: accept or refuse the pending take", adopted,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
+	t.row(onTakeAdopted, "the claim moved during adoption: refuse the take", adoptedTooLate, nil,
+		slices.Concat(unready, gone, []ClaimState{StateWorking})...)
+
 	// The prompt's own outcome, from the send's goroutine.
 	t.row(onAcked, "the prompt was acknowledged: wait for its turn, or, for a task a turn has already confirmed, only record the prompt (takeAck)", acked, nil, prompted...)
 	t.row(onAcked, "a turn already confirmed the delivery: the prompt is still outstanding until its result (under a compaction, the plain acknowledgement)", ackedInTurn, nil, StateWorking)
@@ -1400,6 +1472,22 @@ func fillTable(t *builder) {
 	t.ignore(onTurnTimer, "the turn started", StateWorking)
 	t.ignore(onTurnTimer, noSend, unready...)
 	t.ignore(onTurnTimer, noSend, gone...)
+
+	t.row(onTakeTimer, "write an unseen value again or charge a worker that saw it and did not ask for it", takeBoundOver,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateReady, StateIdle, StateWorking)
+	t.ignore(onTakeTimer, "no ready process waits on a value", slices.Concat(unready, gone)...)
+
+	t.row(onTurnStartTimer, "charge a take whose turn did not start and take it back", turnStartBoundOver,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
+	t.ignore(onTurnStartTimer, "a turn is running or no ready process awaits a turn", slices.Concat(unready, gone, []ClaimState{StateWorking})...)
+
+	t.row(onFinishTimer, "retry the owed finish of a task", finishAtTurnsEnd,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateReady, StateIdle, StateWorking)
+	t.ignore(onFinishTimer, "no ready process owes a task's finish", slices.Concat(unready, gone)...)
+
+	t.row(onReportTimer, "take back the task whose report did not arrive and run what waited for it", reportBoundOver,
+		[]ClaimState{StateLaunching, StateSuspended, StateFailed}, StateReady, StateIdle, StateWorking)
+	t.ignore(onReportTimer, "no ready process owes a take's turn report", slices.Concat(unready, gone)...)
 
 	// The ladder's wait after a turn that ended in a provider error. It is armed only where such
 	// a turn can end — a claim working its task, or one whose turn already ended — and is dropped

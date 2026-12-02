@@ -229,7 +229,7 @@ func TestOutcomeSourceHoldsThePolicyAtItsSites(t *testing.T) {
 
 // chargeFunctions are the functions that charge a budget. Each asks Charges itself, and
 // relaunchAfterFailure counts through chargeLaunch and writes no counter of its own.
-var chargeFunctions = []string{"chargePrompt", "chargeDeath", "relaunchAfterFailure", "chargeLaunch"}
+var chargeFunctions = []string{"chargePrompt", "chargeDeath", "relaunchAfterFailure", "chargeLaunch", "chargeTake"}
 
 // budgetResets are the functions besides the charge functions that may write a budget counter, and
 // each may write one only back down: to zero, or to the answer of Budgets.OneAttemptLeft, which
@@ -242,6 +242,9 @@ var budgetResets = map[string]string{
 	"retirePending":   "the task's retirement resets the deaths charged against it, in the same write (Budgets, Deaths)",
 	"retry":           "an operator's retry of a failed claim starts every budget again from nothing, or with one attempt left of each budget the failure spent (RequestRetry, Budgets.OneAttemptLeft)",
 	"RetireLookTask":  "a recorded production check report proves the role read its look's task and resets the prompt failures and the prompt retirements (Budgets, PromptFailures and PromptRetires)",
+
+	"resetPromptBudgets": "the start of a taken task's turn resets the prompt failures and retirements",
+	"retireTask":         "the retirement of a taken task clears the deaths charged against it",
 }
 
 // The packages this test reads, by import path.
