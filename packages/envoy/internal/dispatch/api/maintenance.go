@@ -28,9 +28,11 @@ const maintenanceLease = "suggestion-outcomes"
 // RunMaintenanceSweep deletes every Idempotency-Key past its window (sweepRequestKeys) and every
 // spent DPoP proof past its acceptance window (store.DPoPProofs.Sweep), ends every answer run
 // past its window that stored no terminal event and deletes every run past its TTL
-// (sweepGoingRequests), and then sends every delivery a process that died left owed
-// (resumeDeliveries, the server's resumeOwedDeliveries). resumeDeliveries is nil where nothing
-// delivers. It stops when ctx is done.
+// (sweepGoingRequests), sends every delivery a process that died left owed
+// (resumeDeliveries, the server's resumeOwedDeliveries), and then runs one pass of the
+// check-result retention (retainCheckResults, the server's, results_retention.go).
+// resumeDeliveries is nil where nothing delivers, and retainCheckResults where no server is
+// registered. It stops when ctx is done.
 //
 // It is a timer and not a woken loop (duty.RunWoken), the shape every other sweep of this server
 // took, because no commit announces any of its work: a key and a proof record pass their windows
@@ -38,7 +40,8 @@ const maintenanceLease = "suggestion-outcomes"
 // because the process that claimed it died, which commits nothing for a notification to carry.
 // They share one loop rather than taking one each: a loop of its own would need a lease
 // connection of its own (store.LeasePoolSize, whose headroom is zero) for statements that cost
-// milliseconds.
+// milliseconds. The check-result retention has no commit to wake it either: a result becomes
+// deletable as a week passes after its issues closed.
 //
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's
@@ -51,28 +54,34 @@ const maintenanceLease = "suggestion-outcomes"
 // logged and the others still run.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	resumeDeliveries func(context.Context) error,
+	resumeDeliveries func(context.Context) error, retainCheckResults func(context.Context, *slog.Logger) error,
 ) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries)
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries, retainCheckResults)
 }
 
 // runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
 // moves a fake to the next tick rather than shortening the interval.
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	resumeDeliveries func(context.Context) error,
+	resumeDeliveries func(context.Context) error, retainCheckResults func(context.Context, *slog.Logger) error,
 ) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		maintenancePass(ctx, pool, resumeDeliveries)
+		maintenancePass(ctx, pool, resumeDeliveries, retainCheckResults)
 	})
 }
 
 // maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
 // each tick: the Idempotency-Key sweep, the DPoP proof sweep and the answer run sweep, in that
-// order, then the owed deliveries' resume where resumeDeliveries is not nil. Each sweep's failure
-// is logged and the next still runs. A test triggers one pass by calling it, rather than running
-// the loop on an interval shortened to bring a tick sooner.
-func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
+// order, then the owed deliveries' resume where resumeDeliveries is not nil, and last the
+// check-result retention where retainCheckResults is not nil, logging to the default logger. The
+// retention comes last because it reads GitHub and deletes in batches, so a slow or failed pass of
+// it delays none of the others. Each sweep's failure is logged and the next still runs. A test
+// triggers one pass by calling it, rather than running the loop on an interval shortened to bring
+// a tick sooner.
+func maintenancePass(
+	ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error,
+	retainCheckResults func(context.Context, *slog.Logger) error,
+) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
@@ -82,10 +91,14 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
 	}
-	if resumeDeliveries == nil {
-		return
+	if resumeDeliveries != nil {
+		if err := resumeDeliveries(ctx); err != nil {
+			slog.Warn("dispatch: delivery sweep failed", "error", err)
+		}
 	}
-	if err := resumeDeliveries(ctx); err != nil {
-		slog.Warn("dispatch: delivery sweep failed", "error", err)
+	if retainCheckResults != nil {
+		if err := retainCheckResults(ctx, slog.Default()); err != nil {
+			slog.Warn("dispatch: check result retention failed", "error", err)
+		}
 	}
 }

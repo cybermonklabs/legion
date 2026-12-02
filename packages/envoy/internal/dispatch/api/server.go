@@ -692,6 +692,29 @@ type server struct {
 	// just before the try's bound begins, so a test may block in it to hold the start of a lookup
 	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost does).
 	mentionLookupBound func(target string) time.Duration
+	// retractionBeforeLock runs in a retraction between its first read of the result and the
+	// check issue's owner lock (retractCheckResultAs); nil, which every server the deployment
+	// builds leaves it, runs nothing. Only a test sets it, to hold a retraction there while the
+	// check-result retention deletes the result under that lock, so the order of the two is the
+	// test's choice rather than a race (TestARetractionRacingTheRetentionAnswersEitherRetractedOrNotFound).
+	retractionBeforeLock func()
+	// retentionBatch, retentionHeldIssues, retentionFreshIssues, retentionPairs and
+	// retentionRepositories override the bounds of one pass of the check-result retention
+	// (retentionBatch and its siblings, results_retention.go); zero, which every server the
+	// deployment builds leaves them, means the constants. Only a test sets them, so a row that
+	// proves what a full batch, a full held budget or a full read budget leaves to the next pass
+	// seeds a few rows rather than a thousand.
+	retentionBatch, retentionHeldIssues, retentionFreshIssues, retentionPairs, retentionRepositories int
+	// retentionDeletesMergedHeads makes the check-result retention take a result at a merged
+	// pull request's head as at no head, which its rule never does. Only a test sets it: it is
+	// the negative control of the test that an old merged head still answers its result
+	// (TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore).
+	retentionDeletesMergedHeads bool
+	// retentionBeforeCommit runs in the check-result retention's transaction just before its
+	// commit, and its error stands in for the transaction failing; nil, which every server the
+	// deployment builds leaves it, runs nothing. Only a test sets it, to show that a pass whose
+	// transaction fails deletes, holds, moves and logs nothing.
+	retentionBeforeCommit func(context.Context, pgx.Tx) error
 	// processLiveWindow overrides the live window the CI reconcile passes routes judge a pass's
 	// process by (ciPassLiveWindow); zero, which every server the deployment builds leaves it,
 	// means processes.LiveWindow. Only a test sets it (testServerOptions' processLiveWindow): a
@@ -926,8 +949,8 @@ type RouteMux interface {
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
-	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage}
+	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, RetainCheckResults: s.retainCheckResults,
+		EventHead: s.eventFeedHead, EventHorizon: s.horizon, PostSystemMessage: s.postSystemMessage}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
@@ -939,6 +962,11 @@ type Background struct {
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
 	// runs it (RunMaintenanceSweep).
 	ResumeDeliveries func(context.Context) error
+	// RetainCheckResults is one pass of the check-result retention (retainCheckResults,
+	// results_retention.go), logging to the logger it is given: the superseded results of done
+	// issues a week after both their issues closed are deleted, and every result at an open or
+	// merged pull request's head is kept. The maintenance loop runs it last (RunMaintenanceSweep).
+	RetainCheckResults func(context.Context, *slog.Logger) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
