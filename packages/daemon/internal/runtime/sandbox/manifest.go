@@ -282,8 +282,8 @@ type launch struct {
 	// Delivered to the agent as a file in the start command's Files, never as an argv string.
 	prompt   string
 	cacheURL string
-	// Sorted owner or <owner>/<repo> directories of the pod's gh bundle; gitHubDefault is the owner
-	// whose directory is every agent's GH_CONFIG_DIR.
+	// Sorted owner directories of the pod's gh bundle; gitHubDefault is the owner whose directory
+	// is every agent's GH_CONFIG_DIR.
 	gitHubDirs    []string
 	gitHubDefault string
 	gh            string
@@ -311,8 +311,8 @@ type keptPod struct {
 	// Unit arms missing from carried; the role is still told the arm's files that the pod holds.
 	notCarried     []string
 	overlaysRecord overlayRecordState
-	// Empty when the pod was built without a store so the role is not pointed at an unreadable DSN
-	// file.
+	// StoreVolume when the pod was built without a database store, so its role is told neither
+	// session variable rather than a URL file it cannot read.
 	store   ompsessions.StoreKind
 	checker string
 	// recorded is whether the pod records a checker at all; a pod that records none was built
@@ -609,6 +609,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if secrets == nil {
 		secrets = map[string]string{}
 	}
+	// A providers secret is the providers mount's file, which providersPointers points its _FILE at
+	// whatever the spec carries, so the spec's own value is not a launch secret.
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
@@ -1283,13 +1285,12 @@ func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 	}, xdgEnvironment()...)
 }
 
-// ProvisionBound satisfies runtime.Runtime: workspace.FetchBudget plus workspace.CloneTimeout plus
-// workspace.CheckoutTimeout, each the real bound of one step whose duration follows the
-// repository's size. The stream from the repository cache is the one part of the fill outside
-// those bounds: it ends when it falls below the low-speed bound rather than on any clock, so a
-// stream that keeps receiving runs on into the slack this bound holds over what its fill actually
-// waited and checked. The sum counts no term for the commands that keep CommandTimeout: what covers
-// them is the boot timeout past the sum, so the sum is no worst case.
+// ProvisionBound satisfies runtime.Runtime: the sum of the bounds of the provisioning steps whose
+// duration follows the repository's size. The stream from the repository cache is the one part of
+// the fill outside those bounds: it ends when it falls below the low-speed bound rather than on any
+// clock, so a stream that keeps receiving runs on into the slack this bound holds over what its
+// fill actually waited and checked. The sum counts no term for the commands that keep
+// CommandTimeout: what covers them is the boot timeout past the sum, so the sum is no worst case.
 func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }
@@ -1488,7 +1489,7 @@ type handedAddress struct{ name, value string }
 // The broker is set only where enrolled, so the record of a generation in a pod that carries no
 // enrollment says what it was handed, which is no broker at all. The stream is fixed for the pod's
 // life, so a pod a daemon created under another stream dials it until the pod is replaced; the
-// other five are fixed for the generation's life, and the Sandbox records them per role so a daemon
+// others are fixed for the generation's life, and the Sandbox records them per role so a daemon
 // restarted under other addresses can tell.
 func (r *Runtime) handedAddresses(enrolled bool) []handedAddress {
 	brokerURL := ""
