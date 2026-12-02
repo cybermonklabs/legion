@@ -143,13 +143,14 @@ func execAll(t *testing.T, store *Store, statements ...string) {
 }
 
 // The migration adds the phase verifying and the records the close of an issue on its checks
-// reads, and moves no row: every issue the upgrade finds, in each phase the release before writes
-// and done, keeps its phase, its status and its generation. After it a write of verifying is taken,
-// and before it refused, and a hold from verifying is refused after it as before, since no role
-// works the phase. Each production check it finds reads generation 0, which binds no generation,
-// and relook 0. Each issue reads its tree's generation as its own generation, none of the wait's
-// columns, no merge snapshot and no start of its working copy at its branch
-// (branch_started_generation 0). A delivery it finds starts no working copy anywhere.
+// reads, and moves no row: on a database of every migration below 20261201223437, every issue the
+// upgrade finds, one in each phase but verifying, keeps its phase, its status and its generation.
+// After it a write of verifying is taken, and before it refused, and a hold from verifying is
+// refused after it as before, since no role works the phase. Each production check it finds reads
+// generation 0, which binds no generation, and relook 0. Each issue reads its tree's generation as
+// its own generation, none of the wait's columns, no merge snapshot and no start of its working
+// copy at its branch (branch_started_generation 0). A delivery it finds starts no working copy
+// anywhere.
 //
 // The negative control is the migration without verifying in issues_phase_check: the write of
 // verifying after it is refused, and this test fails at it.
@@ -279,8 +280,8 @@ func TestAReleaseLeavesEachClosedIssueClosed(t *testing.T) {
 // A delivery's design-news item at a root's new generation counts after the migration. A daemon of
 // the release before re-admits the root, which raises its generation and leaves tree_generation as
 // it was, and a delivery rendered then names the root's new generation. design_news_credits reads
-// generation, since this migration leaves the functions as the release before defines them, so the
-// item counts.
+// generation, since this migration leaves the functions as the migrations below it define them, so
+// the item counts.
 func TestADesignNewsItemAtARootsNewGenerationCounts(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -483,25 +484,24 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	})
 }
 
-// A database the release before this one migrated, upgraded with this release, ends at the schema
-// a fresh database of this release holds: each column, constraint, function, index and version
-// recorded. This migration and the two above it (merged_new_work and branch_refusals) are the
-// versions the release before lacks, and all three stand above every migration that release
-// carries, so the upgrade applies them last, in version order, as a fresh database does. Were it
-// below a migration of the release before that writes one of the same objects, the fresh database
-// would end at that release's text and the upgraded one at this migration's, and the two lines are
-// what this test prints.
+// A database of every migration below 20261201223437, upgraded with this release, ends at the
+// schema a fresh database of this release holds: each column, constraint, function, index and
+// version recorded. This migration and the two above it (merged_new_work and branch_refusals) are
+// the versions that database lacks, and all three stand above every other embedded migration, so
+// the upgrade applies them last, in version order, as a fresh database does. Were it below another
+// migration that writes one of the same objects, the fresh database would end at that migration's
+// text and the upgraded one at this migration's, and the two lines are what this test prints.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
 	upgraded := emptyStore(t)
-	migrateAllBut(t, upgraded, releaseBeforeLacks...)
+	migrateAllBut(t, upgraded, aboveEveryOther...)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
-		t.Fatalf("upgrade the database the release before migrated: %v", err)
+		t.Fatalf("upgrade the database of every migration below 20261201223437: %v", err)
 	}
 	if got, want := schemaShape(t, upgraded), schemaShape(t, fresh); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the database the release before migrated, upgraded, is not a fresh database of this release:\nit holds besides: %q\nit lacks: %q", extra, missing)
+		t.Fatalf("the database of every migration below 20261201223437, upgraded, is not a fresh database of this release:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 }
 
@@ -541,7 +541,7 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateAllBut(t, store, releaseBeforeLacks...)
+			migrateAllBut(t, store, aboveEveryOther...)
 			if tc.waiting {
 				if err := queueRowOfKind(store, "retro_bound"); err != nil {
 					t.Fatalf("queue the waiting retro_bound row: %v", err)

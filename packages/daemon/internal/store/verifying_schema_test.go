@@ -42,9 +42,9 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and upgraded as it
 // does them, and on one more: a database with every migration but
 // 20261201223437_done_by_checks, 20261201223438_merged_new_work and
-// 20261201223439_branch_refusals. That is the shape of a database the release before migrated,
-// since that release has none of the three, so the upgrade applies all three after its lists, as a
-// fresh database does.
+// 20261201223439_branch_refusals, which is every migration below 20261201223437. All three stand
+// above every other migration, so the upgrade applies them after every other list, as a fresh
+// database does.
 // The merged-new-work migration's 20261201223438 is the last migration that writes
 // outbox_kind_check: it stands above the done-by-checks 20261201223437, the controller
 // publication's 20261201022639, the removal of the merge holds' 20261129041016, the run retros'
@@ -52,9 +52,9 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // 20261122154643, the design news's 20261119203047 and 20261119003157, which write it too.
 // So its list is the last word on every shape: it must name every kind 20261201022639 names,
 // project_controller_publish among them, plus close_read, close_wait_publish and merge_read, and
-// it must not name merge_holds_changed. Both versions stand in thisRelease, since a database the
-// release before migrated runs each of them after that release's lists, which leave out the three
-// kinds.
+// it must not name merge_holds_changed. Both versions stand in thisRelease, so the case of a
+// database of every migration outside thisRelease runs each of them after every list outside it,
+// and those lists leave out the three kinds.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -74,12 +74,12 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a fresh database", func(migrations.Migration) bool { return false }},
 		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
 		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		{"a database the release before migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
+		{"a database of every migration outside thisRelease", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
 		}},
 		{"a database with every migration but done_by_checks, merged_new_work and branch_refusals", func(m migrations.Migration) bool {
-			return !slices.Contains(releaseBeforeLacks, m.Version)
+			return !slices.Contains(aboveEveryOther, m.Version)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
