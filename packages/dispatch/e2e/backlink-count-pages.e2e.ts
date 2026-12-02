@@ -504,14 +504,21 @@ test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) 
 
 test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) => {
   await assertProjectViewport(page, testInfo);
-  const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
 
   // Seed one unread reply on PRIMARY_ISSUE from bob so the Inbox opens its thread body for alice.
+  // The comment is the issue's own, which its count holds, so the count is read once the worker
+  // has stored it.
   await createComment(
     PRIMARY_ISSUE,
     { body: `Inbox thread check for ${PRIMARY_ISSUE} (@alice).` },
     { login: "bob" }
   );
+  const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
+  await expect
+    .poll(async () => (await readStoredCounts([PRIMARY_ISSUE]))[PRIMARY_ISSUE]?.count, {
+      timeout: 30_000,
+    })
+    .toBe(expectedCount);
 
   const reads = watchApiRequests(page);
 
