@@ -104,6 +104,10 @@ const LEDGER_MIGRATION: Array<[string, string]> = [
     "A rollback of a store that the release that runs a closed issue's retro after its close migrated",
     "20261126164240_run_retros",
   ],
+  [
+    "A rollback of a store that the release that closes an issue when its checks pass migrated",
+    "20261201223437_done_by_checks",
+  ],
 ];
 
 /** The sections the split of 2026-11-30 moved, whose headings the guide keeps. */
