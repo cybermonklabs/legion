@@ -73,9 +73,14 @@ func TestSearchIndexesAPathologicalBodyInBoundedTime(t *testing.T) {
 // search_text changes no lexeme of ordinary text, and none of a pathological body it breaks: a
 // run split at an underscore gives the words the parser read between the underscores anyway.
 //
-// The corpus is a fixed copy of four Markdown files from packages/envoy at db272fbb: the smallest
-// set by total size that gives every PostgreSQL token type found in the module's 294 Markdown files
-// at that commit. Editing documentation elsewhere changes no input of this test.
+// The corpus is a fixed copy of five Markdown files from packages/envoy at db272fbb. It is the
+// smallest set by total size that covers every PostgreSQL token type found in the module's 294
+// Markdown files under both C and C.UTF-8 ctype.
+//
+// The parser classifies characters by the database's ctype. A C database reads non-ASCII
+// punctuation such as — and … as letters, so only C yields hword and hword_part in this corpus.
+// The test requires the 21 token types both locales yield. Editing documentation elsewhere
+// changes no input of this test.
 func TestSearchTextKeepsEveryLexeme(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -119,7 +124,7 @@ func TestSearchTextKeepsEveryLexeme(t *testing.T) {
 
 	want := []string{
 		"asciihword", "asciiword", "blank", "email", "entity", "file", "float", "host",
-		"hword", "hword_asciipart", "hword_numpart", "hword_part", "int", "numhword",
+		"hword_asciipart", "hword_numpart", "int", "numhword",
 		"numword", "protocol", "sfloat", "tag", "uint", "url", "url_path", "version", "word",
 	}
 	var missing []string
