@@ -201,12 +201,14 @@ func StartWith(t testing.TB, opts Options) *Stack {
 		services: services, schema: schema}
 	// The auth service's hold view reads the broker's tables and shares the first broker process's
 	// floor of the row with its routes, as cmd/cipherd wires one process (holdrecordtest's
-	// HoldView); with the hold read off it reads nothing.
+	// HoldView); with the hold read off it reads nothing. Its broker is one a hold runs beside, whose
+	// BROKER_NATS_STREAMS_OPERATOR_MADE is on: it answers every client but the operator without a
+	// stream create, update, delete or restore.
 	var hold *natscallout.HoldView
 	if !opts.NoHoldRead {
 		hold = broker.HoldView(false)
 	}
-	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Hold: hold})
+	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Hold: hold, StreamsOperatorMade: true})
 
 	s.Records = broker.Client(t)
 	if err := s.Records.Bootstrap(context.Background()); err != nil {

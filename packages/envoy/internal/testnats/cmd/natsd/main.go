@@ -17,11 +17,11 @@
 // each copied bucket with its own KV create, the rest with EnsureStreams) once it accepts
 // connections, as an admin user of its own that only this process holds: the configuration names
 // the admin's public key, made at each start, and its seed never leaves this process's memory. The
-// auth service answers no client but the operator with a stream create or update
-// (natsgrant.ForCallout), and the dev stack's listener and Dispatch run beside it with
-// ENVOY_STREAMS_OPERATOR_MADE=1 and only read their streams, so the streams exist before any of
-// them connects, as the operator's update makes them in a deployment. The admin's connection
-// closes once they are made.
+// dev stack's brokers answer no client but the operator with a stream create or update
+// (BROKER_NATS_STREAMS_OPERATOR_MADE=true, natsgrant.ForCallout), and its listener and Dispatch run
+// beside them with ENVOY_STREAMS_OPERATOR_MADE=1 and only read their streams, so the streams exist
+// before any of them connects, as the operator's update makes them in a deployment. The admin's
+// connection closes once they are made.
 //
 // It is a test fixture, not a product. Nothing deployed runs it: it listens on loopback only, has
 // no users but the callout's and its own admin's, keeps its JetStream store wherever the caller says and never cleans

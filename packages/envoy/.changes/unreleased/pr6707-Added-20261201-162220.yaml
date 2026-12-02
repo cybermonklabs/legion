@@ -12,7 +12,9 @@ body: |-
   (`create`, `recreate`, `backup`, `restore --from`) and `envoy-infra streams update|census`
   change the hub's protected streams only inside a hold of their workflow, and every word
   refuses a `--nats` URL it cannot read before any dial. With `BROKER_NATS_HOLD_READ` false,
-  the broker reads no hold row and answers `released`, so a release changes no decision.
+  the broker reads no hold row and answers `released`, and with `BROKER_NATS_STREAMS_OPERATOR_MADE`
+  false it answers every client its kind's grant whole, stream calls included, so with both off a
+  release changes no decision.
 time: 2026-12-01T16:22:20Z
 custom:
     Issue: pr6707

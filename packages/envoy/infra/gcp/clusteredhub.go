@@ -138,7 +138,8 @@ type ClusteredNatsHubArgs struct {
 	// natsMemory: their defaults and the least maxFileStoreGb and natsMemory may be (hubSizing).
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
 	// Whether the hub's streams are the operator's to make, as they are beside the NATS auth
-	// service, which answers no client but the operator with a stream create or update: true
+	// service once its broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, when it answers no
+	// client but the operator with a stream create or update: true
 	// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, so its start reads its streams
 	// and makes none, and the operator's `envoy-infra streams update` makes them; and beside
 	// authCallout it renders every static user but the auth service's without a stream create,

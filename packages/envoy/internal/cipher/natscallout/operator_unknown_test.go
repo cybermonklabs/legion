@@ -119,9 +119,10 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 	}
 }
 
-// tE3Deps are the decision tests' broker answers, for the services tE3Rows names.
+// tE3Deps are the decision tests' broker answers, for the services tE3Rows names, on a broker whose
+// BROKER_NATS_STREAMS_OPERATOR_MADE is on, as those tests' answers are.
 func tE3Deps(now time.Time, a *session) Deps {
-	return Deps{Introspect: introspector(a), ServiceToken: serviceTokens(map[string]platformToken{
+	return Deps{Introspect: introspector(a), StreamsOperatorMade: true, ServiceToken: serviceTokens(map[string]platformToken{
 		"dispatch-token":  {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
 		"listener-token":  {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 		"daemon-token":    {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},

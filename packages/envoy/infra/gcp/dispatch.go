@@ -596,8 +596,9 @@ type DispatchArgs struct {
 	// the largest. Unset renders nothing and both binaries set no limit, so a deployed stream keeps
 	// the one it has (bus.ParseStreamMaxBytes).
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
-	// StreamsOperatorMade is whether Dispatch runs beside the NATS auth service, which answers no
-	// client but the operator with a stream create or update: true renders
+	// StreamsOperatorMade is whether Dispatch runs beside the NATS auth service whose broker sets
+	// BROKER_NATS_STREAMS_OPERATOR_MADE true, so it answers no client but the operator with a
+	// stream create or update: true renders
 	// ENVOY_STREAMS_OPERATOR_MADE=1 on the same two containers, so each start reads its streams and
 	// makes none, and the operator's `envoy-infra streams update` makes them. Unset or false
 	// renders nothing, as before. The deployment's apply sets it together with the callout.

@@ -82,7 +82,9 @@ func requireNoGrantSourcesTheNotificationStream(t *testing.T, start func(testnat
 		"measure-token":  {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 	}
 	a := newSession(t, "ses_a", 15*time.Minute)
-	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens)}
+	// The service is a broker's whose BROKER_NATS_STREAMS_OPERATOR_MADE is on: it answers every
+	// connection without a stream create, update, delete or restore.
+	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	// unnarrowed answers the measurement job with the grant it held before it configured no
 	// stream, every other connection as the service does: the control row's answer.
 	unnarrowed := func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {

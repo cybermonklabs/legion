@@ -1,9 +1,11 @@
 kind: Added
 body: |-
   No client but the operator can make, change or remove a JetStream stream behind the NATS auth
-  service. The service answers every session and every service but the operator without a stream
-  create, update, delete or restore (`natsgrant.ForCallout`), and, once a hub's `streamsOperatorMade`
-  input is true, `core.Authorization` renders every static user beside its callout the same way. A
+  service once its broker's new `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` (default `false`;
+  `true`, `false` or unset, and any other value refuses the start). The service then answers every
+  session and every service but the operator without a stream create, update, delete or restore
+  (`natsgrant.ForCallout`), and, once a hub's `streamsOperatorMade` input is true,
+  `core.Authorization` renders every static user beside its callout the same way. A
   wider entry such as `$JS.API.>` stays, with a `deny` of each of those calls. A program started
   with `ENVOY_STREAMS_OPERATOR_MADE=1` reads its streams
   and buckets and makes, raises or reconciles none. It runs no keeper and leaves the session bucket's
@@ -21,8 +23,12 @@ body: |-
   `gcp:ClusteredNatsHub` and `gcp:Dispatch` take `streamsOperatorMade`, default `false`, which
   renders the variable on their listener and Dispatch containers, and on the clustered hub beside
   `authCallout` narrows its static users. The dev stack's `--callout` mode makes its streams as
-  natsd's own admin user. Without a callout, or with `streamsOperatorMade` unset, every static user
-  renders as before.
+  natsd's own admin user, and its brokers set `BROKER_NATS_STREAMS_OPERATOR_MADE=true`. Without a
+  callout, or with `streamsOperatorMade` unset, every static user renders as before, and with
+  `BROKER_NATS_STREAMS_OPERATOR_MADE` unset the auth service answers every client its kind's grant
+  whole, as before. Set it `true` only once every program beside the auth service starts with
+  `ENVOY_STREAMS_OPERATOR_MADE=1`, since a program that makes its own streams is then refused the
+  creates its start sends.
 time: 2026-11-21T02:35:03Z
 custom:
     Issue: pr6707

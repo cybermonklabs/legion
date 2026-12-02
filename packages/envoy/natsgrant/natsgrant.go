@@ -968,13 +968,14 @@ var streamConfigurationCalls = []string{
 // stream) is dropped; an entry that reaches one of them and other subjects too (a wildcard such as
 // $JS.API.> or >) stays, and each call it reaches is added to the publish deny list, which
 // nats-server applies after the allow list. internal/cipher/natscallout answers every connection
-// but the operator's through it, and infra/core renders every static user beside a callout through
-// it once the hub's streamsOperatorMade input is true (core.Authorization.StreamsOperatorMade), so
-// no client but the operator can make, change or remove a stream: a create or an update carries a
-// configuration of the caller's choosing, and a source or a republish in it reads every stream of
-// the account, since nats-server checks a republish destination only against the stream's own
-// subjects. Every stream is made at deploy time by the operator instead (envoy-infra streams), and
-// a start beside the auth service reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
+// but the operator's through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and
+// infra/core renders every static user beside a callout through it once the hub's
+// streamsOperatorMade input is true (core.Authorization.StreamsOperatorMade), so no client but the
+// operator can make, change or remove a stream: a create or an update carries a configuration of
+// the caller's choosing, and a source or a republish in it reads every stream of the account, since
+// nats-server checks a republish destination only against the stream's own subjects. Every stream
+// is made at deploy time by the operator instead (envoy-infra streams), and a start beside the auth
+// service reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
 //
 // A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
 // its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
@@ -982,7 +983,8 @@ var streamConfigurationCalls = []string{
 // grant of this package holds a wildcard that reaches one of the calls, so none of them is answered
 // with a deny. The static sets stay as they are: a hub that runs no auth service renders them, and
 // so does a hub beside one whose streamsOperatorMade input is unset, and the programs of either
-// make their own streams.
+// make their own streams. An auth service whose BROKER_NATS_STREAMS_OPERATOR_MADE is false answers
+// each grant whole too.
 func ForCallout(p Permissions) Permissions {
 	var publish []string
 	if p.Publish != nil {
@@ -1011,7 +1013,8 @@ func ForCallout(p Permissions) Permissions {
 
 // streamConfigurationCallTokens are streamConfigurationCalls split into their tokens, in the same
 // order, once for every ForCallout: the auth service answers every connection but the operator's
-// through it, so each entry of a grant is split once and weighed against these.
+// through it while its BROKER_NATS_STREAMS_OPERATOR_MADE is true, so each entry of a grant is split
+// once and weighed against these.
 var streamConfigurationCallTokens = func() [][]string {
 	tokens := make([][]string, len(streamConfigurationCalls))
 	for index, call := range streamConfigurationCalls {

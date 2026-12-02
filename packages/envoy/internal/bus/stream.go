@@ -1425,8 +1425,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 
 // ErrStreamNotMade is a stream or a bucket a start beside the auth service
 // (StreamsOperatorMadeEnvVar) found missing: such a start makes no stream, since the auth service
-// answers no client but the operator with a stream create (natsgrant.ForCallout), and the
-// operator makes it at deploy time. The error wrapping it names the stream.
+// whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true answers no client but the operator with
+// a stream create (natsgrant.ForCallout), and the operator makes it at deploy time. The error
+// wrapping it names the stream.
 var ErrStreamNotMade = errors.New("the operator makes every stream: run envoy-infra streams update")
 
 // streamNotMade is the error of a start beside the auth service that found stream missing: it

@@ -68,10 +68,11 @@ type ListenerConfig struct {
 	AgentSecretsAudience string
 	PublicURL            string
 	// StreamsOperatorMade is bus.StreamsOperatorMadeEnvVar: true renders
-	// ENVOY_STREAMS_OPERATOR_MADE=1, for a listener beside the NATS auth service, which answers no
-	// client but the operator with a stream create or update, so the listener's start reads its
-	// streams and makes none (the operator's envoy-infra streams update makes them). False leaves
-	// the variable unset, and the listener makes and reconciles its streams as before.
+	// ENVOY_STREAMS_OPERATOR_MADE=1, for a listener beside the NATS auth service, which, once its
+	// broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, answers no client but the operator with a
+	// stream create or update, so the listener's start reads its streams and makes none (the
+	// operator's envoy-infra streams update makes them). False leaves the variable unset, and the
+	// listener makes and reconciles its streams as before.
 	StreamsOperatorMade bool
 	// ConsumerNames is how the listener names the JetStream consumers it creates,
 	// EnvConsumerNames: "fixed" or "fresh". "" leaves the variable unset, and the listener then

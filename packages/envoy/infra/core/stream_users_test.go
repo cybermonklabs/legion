@@ -114,11 +114,12 @@ func operatorMade() core.Authorization {
 }
 
 // Beside a callout, once the hub's streamsOperatorMade input is true, no rendered static user can
-// make, change or remove a stream: the auth service answers no client but the operator with one
-// (natsgrant.ForCallout), and a static user beside it is narrowed the same way, so the callout
-// golden's placeholder users and a hub's users built from natsgrant's sets each render no stream
-// create, update, delete or restore, every other entry kept. Control: renderedPublish narrowing no
-// user; the first assertion fails naming example-dispatch's $JS.API.>.
+// make, change or remove a stream: the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE
+// is true answers no client but the operator with one (natsgrant.ForCallout), and a static user
+// beside it is narrowed the same way, so the callout golden's placeholder users and a hub's users
+// built from natsgrant's sets each render no stream create, update, delete or restore, every other
+// entry kept. Control: renderedPublish narrowing no user; the first assertion fails naming
+// example-dispatch's $JS.API.>.
 func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 	text, err := operatorMade().Render(hubHeader)
 	require.NoError(t, err)

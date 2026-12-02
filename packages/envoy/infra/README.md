@@ -294,7 +294,7 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on; the `core` `natslive` tests run the rendered authorization on `nats:2.15.3-alpine` (`testnats.HubImage`) as well. Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
-| `streamsOperatorMade` | `false` | For a hub behind the NATS auth service, which answers no client but the operator with a stream create or update: `true` renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the session listener, whose start then reads its streams and makes none, and `envoy-infra streams update` makes them ([`envoy-infra streams`](#envoy-infra-streams)); and beside `authCallout` it renders every static user but the auth service's without a stream create, update, delete or restore ([NATS authorization](#nats-authorization)). Refused with neither a session listener nor `authCallout`, where nothing takes it. `false` or unset renders nothing, and every static user with the rules it holds, callout or not: the render it always had. The deployment sets it together with `authCallout`. |
+| `streamsOperatorMade` | `false` | For a hub behind the NATS auth service, which, once its broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, answers no client but the operator with a stream create or update: `true` renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the session listener, whose start then reads its streams and makes none, and `envoy-infra streams update` makes them ([`envoy-infra streams`](#envoy-infra-streams)); and beside `authCallout` it renders every static user but the auth service's without a stream create, update, delete or restore ([NATS authorization](#nats-authorization)). Refused with neither a session listener nor `authCallout`, where nothing takes it. `false` or unset renders nothing, and every static user with the rules it holds, callout or not: the render it always had. The deployment sets it together with `authCallout`. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
@@ -1767,9 +1767,10 @@ stream keeping the one it has. Both are independent of `natsInCluster`: a hub ou
 this cluster can be clustered too.
 
 `streamsOperatorMade`, `false` by default, renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the same two
-containers, for a hub behind the NATS auth service, which answers no client but the operator with
-a stream create or update: each start then reads `ENVOY_NOTIFICATIONS` and its buckets and makes or
-raises none, and `envoy-infra streams update` makes them
+containers, for a hub behind the NATS auth service, which, once its broker's
+`BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, answers no client but the operator with a stream
+create or update: each start then reads `ENVOY_NOTIFICATIONS` and its buckets and makes or raises
+none, and `envoy-infra streams update` makes them
 ([`envoy-infra streams`](#envoy-infra-streams)). Unset or `false` renders nothing. The deployment
 sets it together with the hub's callout.
 
@@ -4179,12 +4180,14 @@ on a clustered hub), and does nothing else:
 
 ## `envoy-infra streams`
 
-Behind the NATS auth service no client but the operator may make or change a stream: the service
-answers every other connection without a stream create, update, delete or restore
-(`natsgrant.ForCallout`), and a create or an update would carry a configuration of the caller's
-choosing, whose source or republish reads every stream of the account. Every stream Envoy declares
-is therefore made at deploy time, by the operator, and every program beside the auth service
-starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missing stream is
+Behind the NATS auth service whose broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, no
+client but the operator may make or change a stream: the service answers every other connection
+without a stream create, update, delete or restore (`natsgrant.ForCallout`), and a create or an
+update would carry a configuration of the caller's choosing, whose source or republish reads every
+stream of the account. With the setting `false`, its default, the service answers every client its
+kind's grant whole, as it did before the narrowing existed. Every stream Envoy declares is
+therefore made at deploy time, by the operator, and every program beside the auth service starts
+with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missing stream is
 named, with `envoy-infra streams update`: a listener's start stops there, and Dispatch, which
 connects in the background, fails its reconnect hook, which its client runs again
 ([the deploy README](../deploy/README.md)). A missing copied bucket is `envoy-infra buckets
@@ -4265,11 +4268,17 @@ deployment reads them. It prints one line per failure and unknown read, then `CL
 listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by
 `envoy-infra streams update`, or are removed: beside a callout, once that input is true, those users
 are rendered without their stream creates (see [NATS authorization](#nats-authorization)), so a
-start that would make a stream is refused. With the input unset a hub beside a callout renders
-every static user with the rules it holds, as it did before the narrowing existed, so a release
-that carries the narrowing changes no hub's users. `gcp:ClusteredNatsHub` and `gcp:Dispatch`
-render the setting with `streamsOperatorMade`, and only `gcp:ClusteredNatsHub`'s narrows a hub's
-static users.
+start that would make a stream is refused. In the same way no program that makes its own streams
+moves to a token beside the auth service before it starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, and
+the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is set `true` only after every program beside the
+auth service starts so: from then the auth service answers every client but the operator without a
+stream create, update, delete or restore, so a start that would make a stream is refused there
+too. With the input unset a hub beside a callout renders every static user with the rules it
+holds, and with the broker's setting `false` the auth service answers every client its kind's grant
+whole, each as before the narrowing existed, so with both off a release that carries the narrowing
+changes no hub's users and no decision of the auth service. `gcp:ClusteredNatsHub` and
+`gcp:Dispatch` render `ENVOY_STREAMS_OPERATOR_MADE=1` with `streamsOperatorMade`, and only
+`gcp:ClusteredNatsHub`'s narrows a hub's static users.
 
 ## The listener's sender limit
 

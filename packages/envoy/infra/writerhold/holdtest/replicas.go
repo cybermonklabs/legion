@@ -72,7 +72,7 @@ type Reading struct {
 func (s *Stack) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 	t.Helper()
 	r := &Replica{Registry: metrics.New()}
-	deps := natscallout.Deps{ServiceToken: s.tokens.verify, Metrics: natscallout.NewMetrics(r.Registry), Now: cfg.Now}
+	deps := natscallout.Deps{ServiceToken: s.tokens.verify, Metrics: natscallout.NewMetrics(r.Registry), Now: cfg.Now, StreamsOperatorMade: true}
 	if !cfg.NoHoldRead {
 		poolConfig := s.Broker.Pool.Config()
 		r.Postgres = testnats.StartProxy(t, "tcp://"+net.JoinHostPort(poolConfig.ConnConfig.Host, strconv.Itoa(int(poolConfig.ConnConfig.Port))))
