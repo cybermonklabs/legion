@@ -85,11 +85,48 @@ const KeptAnswerTTL = time.Hour
 
 // RelayedReadBound is how long a member-kind read made for a route Dispatch's server relays may
 // run: Dispatch waits 5 seconds for the broker's whole answer (internal/dispatch/cipher's
-// defaultTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
+// CallTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
 // own could outlast the call it is made for, and the route would answer nobody rather than the
 // rows it lists without the read, the refusal, or the revoke that goes ahead. A caller bounds its
 // read with it (context.WithTimeout), and takes a read it cut short as one Dispatch did not answer.
 const RelayedReadBound = 2 * time.Second
+
+// ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of
+// internal/cipher/wire: ReleaseDeadline, RelayedDeadline, OAuthDeadline), when what the request
+// does after the read needs time of its own: the answer kept while Dispatch cannot be asked, and
+// the step that rests on it, a transaction most often. It ends limit after now, or reserve before
+// ctx's own deadline, whichever comes first (ReadDeadline): a zero limit ends it at the reserve
+// alone, and a ctx with no deadline gets the limit alone, or is answered as it is for a zero limit.
+// A ctx with no more time left than reserve is answered a context that has already ended, so the
+// read answers at once. A read it ends is one Dispatch did not answer (Unanswered), which a Client
+// given a Keeper answers from what it kept, as it does during an outage, and the request goes on
+// with reserve left. The caller calls the CancelFunc once the read returns. The token exchange's
+// reads run under it (internal/cipher/oauth's exchangeReadLimit and exchangeReadReserve, whose
+// doc says why their values fit its route's bound).
+func ReadContext(ctx context.Context, limit, reserve time.Duration) (context.Context, context.CancelFunc) {
+	deadline, ok := ReadDeadline(ctx, limit, reserve)
+	if !ok {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+// ReadDeadline is when ReadContext's context for ctx, limit and reserve ends, and false for a ctx
+// with no deadline and a zero limit, which ReadContext answers as it is. A wait bounded by a
+// deadline it is given rather than by its context, a key-set read under oidc.WithKeysDeadline,
+// reads it here, so it ends when a read of Dispatch under the same limit and reserve would.
+func ReadDeadline(ctx context.Context, limit, reserve time.Duration) (time.Time, bool) {
+	var deadline time.Time
+	if limit > 0 {
+		deadline = time.Now().Add(limit)
+	}
+	if bound, ok := ctx.Deadline(); ok {
+		if last := bound.Add(-reserve); deadline.IsZero() || last.Before(deadline) {
+			deadline = last
+		}
+	}
+	return deadline, !deadline.IsZero()
+}
 
 // requestTimeout bounds one call to Dispatch, the dial included.
 const requestTimeout = 10 * time.Second

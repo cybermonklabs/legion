@@ -108,7 +108,7 @@ The shadows read `schema_migrations`, and some statements name `public.events`, 
 Ten indexes on `events` serve the shadows' reads.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
 `events_repo_project` (`20261120140005`) serves no read in this release.
-The index stays because this release adds no migration.
+The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
 `internal/dispatch/store/README.md` lists the indexes and the reads they serve.
 
 The store opens two pools on one login.
@@ -127,3 +127,7 @@ The readers of the settings (`dispatch_viewer_sees()` and the others) fail close
 `internal/pgmigrate`'s census admits `enable row level security`, `create policy` and `alter view … set (security_invoker = …)` as catalog-only statements, and a bounded write into a table with row security that the migrating login owns and does not force.
 `internal/dispatch/asof`'s shadows read each table's present rows under row security, and each row's events at a cut through functions that run as their owner, keyed by that row.
 `cmd/dispatch/README.md` ("Database migrations") and `internal/dispatch/store/README.md` give the rules.
+
+Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` with no default and no check (catalog-only `ALTER TABLE`, `select 0` census), leaving earlier builds able to read and write the schema unchanged.
+`issuesShadow` (`asof/shadows_issues.go`) answers `(s.payload->>'due_date')::date as due_date` in the table's column order, with no `asof.AbsentFields` entry.
+Payloads written before the field existed, and payloads the previous release writes while it serves the migrated database (during the roll or after a rollback, `TestThePreviousBuildKeepsADueDateItDoesNotKnow`), carry no `due_date`, so a read at a cut after such an event answers null even where the issue's row holds a day, as it does for `repo`.
