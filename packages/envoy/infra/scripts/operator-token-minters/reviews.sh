@@ -366,8 +366,17 @@ follow_becomes() {
     [ -s "$WORK/become.tsv" ] || return 0
     rights="$(jq -R -s -c -L "$LIB" --argjson table "$TABLE_JSON" --rawfile names "$WORK/api-resources" -f "$LIB/become-rights.jq" "$WORK/become.tsv")"
     targets_of=() targets_why=()
-    while IFS=$'\t' read -r label targets; do targets_of[$label]="$targets"; done < <(jq -r '.[] | [.label, (.targets | join(" "))] | @tsv' <<<"$rights")
-    while IFS=$'\t' read -r why targets; do targets_why[$why]="$targets"; done < <(jq -r '.[] | [.why, (.targets | join(" "))] | @tsv' <<<"$rights")
+    if { jq -r '(.[] | [.label, .why, (.targets | join(" "))] | @tsv), "DONE"' <<<"$rights" >"$WORK/become-tables.tsv"; } 2>/dev/null &&
+      [ -s "$WORK/become-tables.tsv" ]; then
+      while IFS=$'\t' read -r label why targets; do
+        [ "$label" != DONE ] || break
+        targets_of[$label]="$targets"
+        targets_why[$why]="$targets"
+      done <"$WORK/become-tables.tsv"
+    else
+      while IFS=$'\t' read -r label targets; do targets_of[$label]="$targets"; done < <(jq -r '.[] | [.label, (.targets | join(" "))] | @tsv' <<<"$rights")
+      while IFS=$'\t' read -r why targets; do targets_why[$why]="$targets"; done < <(jq -r '.[] | [.why, (.targets | join(" "))] | @tsv' <<<"$rights")
+    fi
     if ! review "$kube" "$WORK/principals.rec" "$rights" "$fence"; then
       unknown "$step" "$REVIEW_ERROR"
       return 0
@@ -467,7 +476,7 @@ member_keys() {
   jq -r --arg r "$2" 'to_entries[] | (.key | split("|")) as $k
     | if ($k | length) == 1 then [$k[0], .value] elif $k[0] == $r then [$k[1], .value] else empty end | @tsv' <<<"$1"
 }
-# custom_rights KUBECONFIG STYLE: sets CUSTOM_RIGHTS, the JSON array, as rights_json writes rights,
+# custom_rights KUBECONFIG STYLE: sets CUSTOM_RIGHTS, the JSON array, as RIGHTS_DB holds rights,
 # of create, update and patch on each custom resource the API server's discovery lists as namespaced
 # and creatable, in each guarded pair's namespace: a custom resource's controller may make a pod
 # from it (an agent sandbox does), so create on one there is the same path as create pods, and a
@@ -493,7 +502,7 @@ custom_rights() {
   fi
   [ -z "$CUSTOM_ERROR" ]
 }
-# admission_rights KUBECONFIG: sets ADMISSION_RIGHTS, the JSON array, as rights_json writes rights,
+# admission_rights KUBECONFIG: sets ADMISSION_RIGHTS, the JSON array, as RIGHTS_DB holds rights,
 # of create, update and patch, cluster-wide, of each resource of admissionregistration.k8s.io the
 # API server's discovery lists, and of ADMISSION_ALWAYS whatever it lists (rights.sh says why).
 # Returns 1 with ADMISSION_ERROR when the discovery could not be read, or lists either of
@@ -533,7 +542,7 @@ admission_rights() {
 }
 # named_grants RIGHTS OUT [FENCE]: code-rbac.jq's read of the cluster's live bindings and roles
 # ($WORK/bindings.json and $WORK/roles.json) for the rules that limit a right of RIGHTS (a JSON array,
-# as rights_json writes rights) by name alone, its records to OUT and its errors to OUT.err, each
+# as RIGHTS_DB holds rights) by name alone, its records to OUT and its errors to OUT.err, each
 # grant with the fence's verdict on its right under FENCE (the cluster's credited fence, as review
 # takes it). RIGHTS reaches jq through a file, never its command line, as review's do.
 named_grants() {

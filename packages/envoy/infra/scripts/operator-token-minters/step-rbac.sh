@@ -21,14 +21,12 @@ elif ! is_list "$WORK/serviceaccounts.json" "$WORK/serviceaccounts.err"; then
 else
   mark
   # Every guarded pair's rights and the other clusters' guard rights, each right once: where both
-  # list one, the full list's label stays; and the custom resources' and the admission resources'
-  # rights, from this cluster's discovery. RIGHTS_DB and GUARD_RIGHTS are joined before the
-  # discovery is read, so a value of either that join_rights refuses stops the run there. The
-  # discovery's rights are joined once, after admission_power: custom_rights and admission_rights
-  # hold theirs to one array, so of the three only POWER_RIGHTS can be refused, and nothing before
-  # that join reads rights.
-  rights_db
-  join_rights rights "$RIGHTS_DB" "$GUARD_RIGHTS"
+  # list one, the full list's label stays (RIGHTS_DB_GUARD, which the startup jq of broker-fence.sh
+  # joins from the check's own values, so no join here can refuse it); and the custom resources' and
+  # the admission resources' rights, from this cluster's discovery. The discovery's rights are joined
+  # once, after admission_power: custom_rights and admission_rights hold theirs to one array, so of
+  # the three only POWER_RIGHTS can be refused, and nothing before that join reads rights.
+  rights="$RIGHTS_DB_GUARD"
   custom_rights "$KUBE" plain || unknown "$step" "$CUSTOM_ERROR"
   admission_rights "$KUBE" || unknown "$step" "$ADMISSION_ERROR"
   # Admission power outside the admission objects: webhook backends, policy engines' resources and

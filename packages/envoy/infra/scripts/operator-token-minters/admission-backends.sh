@@ -39,7 +39,7 @@ webhook_service() {
   fi
   [ -z "$why" ] || unknown "$2" "the webhook $3 calls the Service $4/$5, which $why, whose holders this check cannot read"
 }
-# admission_power KUBECONFIG STEP [operator]: sets POWER_RIGHTS, the JSON array, as rights_json writes
+# admission_power KUBECONFIG STEP [operator]: sets POWER_RIGHTS, the JSON array, as RIGHTS_DB holds
 # rights, of the writes that give admission power beside the admission objects' own on the cluster,
 # and prints UNKNOWN on STEP for what it cannot read. Each list it reads (the webhook configurations,
 # the CRDs, the workload allowlists, the admission policies and their bindings) and each webhook's
