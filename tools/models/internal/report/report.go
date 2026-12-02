@@ -26,9 +26,13 @@ type Row struct {
 	AwaitingTLC            bool // A simulation pass that needs an exhaustive result.
 	Backend, Bounds, Seed  string
 	Elapsed                *time.Duration
+	Go                     *GoTime // A go test command's build and test run, within Elapsed.
 	Fault, Family          string
 	Shard, Shards          int
 }
+
+// GoTime splits a go test command's time: compiling and linking the test binary, then running it.
+type GoTime struct{ Build, Run time.Duration }
 
 func (r Row) Line() string {
 	subject := r.Model
@@ -45,10 +49,7 @@ func (r Row) Line() string {
 	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Searched {
 		completed = "yes"
 	}
-	timing := ""
-	if r.Elapsed != nil {
-		timing = fmt.Sprintf("; time=%.1fs", r.Elapsed.Seconds())
-	}
+	timing := r.measurements()
 	bounds, seed := r.Bounds, r.Seed
 	if bounds == "" {
 		bounds = "none"
@@ -59,9 +60,44 @@ func (r Row) Line() string {
 	return fmt.Sprintf("%s %s %s: %s [backend=%s; bounds=%s; seed=%s; completed=%s%s]", r.Verdict.Status, subject, r.Stage, r.Verdict.Detail, r.Backend, bounds, seed, completed, timing)
 }
 
+func (r Row) measurements() string {
+	text := ""
+	if explored := r.Verdict.Exploration.Label(); explored != "" {
+		text = "; " + explored
+	}
+	if r.Elapsed != nil {
+		text += fmt.Sprintf("; time=%.1fs", r.Elapsed.Seconds())
+	}
+	if r.Go != nil {
+		text += fmt.Sprintf("; build=%.1fs; run=%.1fs", r.Go.Build.Seconds(), r.Go.Run.Seconds())
+	}
+	return text
+}
+
+// Span is when a stage or a check ran on the wall clock. A zero span was not measured.
+type Span struct{ Start, End time.Time }
+
+// Usage is what one check used beside its checker time: when it ran; the CPU time of the checker
+// processes it started (user and system, each process with the children it waited for); the part
+// of its time an exhaustive check spent transpiling its entry to TLA+; and for a go test its build
+// and test run. A nil field was not measured.
+type Usage struct {
+	At             Span
+	CPU, Transpile *time.Duration
+	Go             *GoTime
+}
+
+// Timing is one check's checker time and what it used.
 type Timing struct {
 	Label   string
 	Elapsed time.Duration
+	Usage
+}
+
+// Stage is when one of a model's stages ran, from its start to its end.
+type Stage struct {
+	Name string
+	At   Span
 }
 
 // WallTime measures the checks against their model's limit, without tool installation.
@@ -72,10 +108,14 @@ type WallTime struct {
 }
 
 type Run struct {
-	Models      []selection.Model
-	Rows        []Row
-	Timings     map[string][]Timing
-	WallTimes   map[string]WallTime
+	Models    []selection.Model
+	Rows      []Row
+	Timings   map[string][]Timing
+	WallTimes map[string]WallTime
+	// When each model's checks began, and when each of its stages ran: the summary gives each
+	// stage's and each check's start and end from the model's beginning.
+	Began       map[string]time.Time
+	Stages      map[string][]Stage
 	GoEvents    []string
 	Interrupted bool
 }
@@ -88,7 +128,8 @@ func (r *Run) Record(stdout io.Writer, row Row) {
 	r.Rows = append(r.Rows, row)
 }
 
-func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration) {
+// Time records a check that ran a checker; a check with no elapsed time ran none.
+func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration, used Usage) {
 	if elapsed == nil {
 		return
 	}
@@ -98,24 +139,11 @@ func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration) {
 	if r.Timings == nil {
 		r.Timings = map[string][]Timing{}
 	}
-	r.Timings[model] = append(r.Timings[model], Timing{stage, *elapsed})
-}
-
-func DecidingStages(p manifest.Property) []string {
-	switch {
-	case p.GoTest != "":
-		return []string{"go-tests", "fuzz"}
-	case p.Theorem != "":
-		return []string{"axioms"}
-	case p.Temporal:
-		return []string{"exhaustive"}
-	default:
-		return []string{"simulate", "exhaustive"}
-	}
+	r.Timings[model] = append(r.Timings[model], Timing{stage, *elapsed, used})
 }
 
 func decided(rows []Row, prop manifest.Property) bool {
-	stages := DecidingStages(prop)
+	stages := prop.DecidingStages()
 	return slices.ContainsFunc(rows, func(row Row) bool {
 		return row.Fault == "" && (row.Verdict.Status == verdict.Fail ||
 			(row.Verdict.Status == verdict.Pass && !row.AwaitingTLC && slices.Contains(stages, row.Stage)))
@@ -255,7 +283,8 @@ func (r Run) events(yield func(event) bool) {
 		if bad {
 			label, action = "FAIL", "fail"
 		}
-		seconds := fmt.Sprintf("%.3f", r.total(model.ID).Seconds())
+		elapsed, _, _ := r.total(model.ID)
+		seconds := fmt.Sprintf("%.3f", elapsed.Seconds())
 		if !yield(pkg.output(fmt.Sprintf("%s\t%s\t%ss\n", label, pkg.Package, seconds), bad)) || !yield(pkg.end(action, seconds)) {
 			return
 		}
@@ -288,12 +317,41 @@ func (r Run) Write(path string) (err error) {
 	return buf.Flush()
 }
 
-func (r Run) total(model string) time.Duration {
-	var total time.Duration
+func (r Run) total(model string) (elapsed, cpu time.Duration, measured bool) {
 	for _, check := range r.Timings[model] {
-		total += check.Elapsed
+		elapsed += check.Elapsed
+		if check.CPU != nil {
+			cpu, measured = cpu+*check.CPU, true
+		}
 	}
-	return total
+	return elapsed, cpu, measured
+}
+
+// usage gives a check's CPU, transpile and go test times, or nothing when none was measured.
+func usage(check Timing) string {
+	var parts []string
+	if check.CPU != nil {
+		parts = append(parts, fmt.Sprintf("cpu %.1fs", check.CPU.Seconds()))
+	}
+	if check.Transpile != nil {
+		parts = append(parts, fmt.Sprintf("transpile %.1fs", check.Transpile.Seconds()))
+	}
+	if check.Go != nil {
+		parts = append(parts, fmt.Sprintf("build %.1fs, run %.1fs", check.Go.Build.Seconds(), check.Go.Run.Seconds()))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
+}
+
+// when gives a span from the model's beginning, or nothing when either was not measured.
+func (r Run) when(model string, at Span) string {
+	began, ok := r.Began[model]
+	if !ok || at.Start.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf(", +%.1fs to +%.1fs (%.1fs wall)", at.Start.Sub(began).Seconds(), at.End.Sub(began).Seconds(), at.End.Sub(at.Start).Seconds())
 }
 
 func (r Run) Summary() string {
@@ -303,7 +361,11 @@ func (r Run) Summary() string {
 	for _, model := range r.Models {
 		checks, wall := r.Timings[model.ID], r.WallTimes[model.ID]
 		if len(checks) > 0 || wall.Limit != "" {
-			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time", model.ID, r.total(model.ID).Seconds())
+			elapsed, cpu, measured := r.total(model.ID)
+			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time", model.ID, elapsed.Seconds())
+			if measured {
+				fmt.Fprintf(&out, ", %.1fs checker CPU", cpu.Seconds())
+			}
 			if wall.Limit != "" {
 				fmt.Fprintf(&out, " (%.1fs wall time, %s limit %s", wall.Elapsed.Seconds(), wall.Depth, wall.Limit)
 				if wall.OverLimit {
@@ -312,8 +374,11 @@ func (r Run) Summary() string {
 				out.WriteByte(')')
 			}
 			out.WriteString(".\n")
+			for _, stage := range r.Stages[model.ID] {
+				fmt.Fprintf(&out, "  - stage %s%s\n", stage.Name, r.when(model.ID, stage.At))
+			}
 			for _, check := range checks {
-				fmt.Fprintf(&out, "  - %s: %.1fs\n", check.Label, check.Elapsed.Seconds())
+				fmt.Fprintf(&out, "  - %s: %.1fs%s%s\n", check.Label, check.Elapsed.Seconds(), usage(check), r.when(model.ID, check.At))
 			}
 		}
 		for _, prop := range model.Properties {
@@ -326,10 +391,10 @@ func (r Run) Summary() string {
 	}
 	allPass := true
 	for _, row := range r.Rows {
-		if row.Verdict.Status == verdict.Deferred || (row.Verdict.Status == verdict.Pass && row.Family == "") {
+		if row.Verdict.Unit == "" && (row.Verdict.Status == verdict.Deferred || row.Verdict.Status == verdict.Pass && row.Family == "") {
 			continue
 		}
-		allPass = allPass && row.Verdict.Status == verdict.Pass
+		allPass = allPass && (row.Verdict.Status == verdict.Pass || row.Verdict.Status == verdict.Deferred)
 		name := "`" + row.Model + "`"
 		if row.Property != "" {
 			name += " / " + props[subject{row.Model, row.Property}]
@@ -340,7 +405,7 @@ func (r Run) Summary() string {
 		if row.Family != "" {
 			name += fmt.Sprintf(" / family `%s` shard %d/%d", row.Family, row.Shard, row.Shards)
 		}
-		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail)
+		fmt.Fprintf(&out, "- %s (%s): **%s** — %s%s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail, row.measurements())
 	}
 	grouped := r.group()
 	for _, model := range r.Models {
