@@ -86,7 +86,7 @@ func TestDerivedReadForCreatedTargetUsesNearestExistingDirectory(t *testing.T) {
 	f.write("packages/example/README.md", "")
 	target := "packages/example/new/subdir/file"
 	f.write(fixturePatch, fmt.Sprintf("--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+new\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-new\n+updated\n", target, target, target))
-	paths, err := patchPaths(filepath.Join(f.root, fixturePatch))
+	paths, err := PatchPaths(filepath.Join(f.root, fixturePatch))
 	if err != nil || !paths[target] {
 		t.Fatalf("created target: %v, %v", paths, err)
 	}
@@ -94,6 +94,21 @@ func TestDerivedReadForCreatedTargetUsesNearestExistingDirectory(t *testing.T) {
 	found := readGlobs(t, f.root)
 	if !slices.Contains(found, validationRead{"packages/example/**", "fixture", "fault patch target"}) || slices.ContainsFunc(found, func(r validationRead) bool { return r.glob == target }) {
 		t.Fatalf("reads: %v", found)
+	}
+}
+
+func TestFamilyShardTemplateAddsNoCIRead(t *testing.T) {
+	f := newFixture(t)
+	in := familyInput()
+	in["path"] = "uncommitted/shard_{shard}.qnt"
+	in["generate"] = []string{"generators/fake", "{shard}"}
+	f.write("generators/fake", "generator")
+	f.model["inputs"] = []fields{in}
+	f.valid(1)
+	reads := readGlobs(t, f.root)
+	if slices.ContainsFunc(reads, func(r validationRead) bool { return r.glob == "**" || strings.HasPrefix(r.glob, "uncommitted") }) ||
+		!slices.Contains(reads, validationRead{"generators/fake", "fixture", "generator program"}) {
+		t.Fatalf("reads: %v", reads)
 	}
 }
 
@@ -216,6 +231,18 @@ func TestDerivedReadsUseNearestSafeDirectoryAndDropCoveredPaths(t *testing.T) {
 	}
 }
 
+// tlcRunCount groups the runs of tlcRuns by kind, which only this test needs.
+func tlcRunCount(config, depth object, props []property, faults []fault, stages []string) map[string]int {
+	counts := make(map[string]int, len(tlcKinds))
+	for _, k := range tlcKinds {
+		counts[k] = 0
+	}
+	for _, run := range tlcRuns(config, depth, props, faults, stages) {
+		counts[run.kind]++
+	}
+	return counts
+}
+
 func TestRunCountAndBudgetDependOnStagesAndEntry(t *testing.T) {
 	o := func(items fields) object {
 		t.Helper()
@@ -228,12 +255,13 @@ func TestRunCountAndBudgetDependOnStagesAndEntry(t *testing.T) {
 	config := o(fields{"main": "model.qnt", "module": "example"})
 	props := []property{{name: "first", kind: "hold"}, {name: "second", kind: "hold"}, {name: "broken", kind: "violate"}, {name: "always", kind: "hold", temporal: true},
 		{name: "never", kind: "violate", temporal: true}, {name: "reached", kind: "witness"}, {name: "goOnly", kind: "hold", goTest: true}}
-	faults := []fault{{"always"}, {"always"}, {"first"}, {"reached"}, {"goOnly"}}
-	bounds := o(fields{"timeout": "11s", "timeouts": o(fields{"hold": "2s", "temporal": "5s", "witness": "7s", "fault": "3s"})})
+	faults := []fault{{violates: "always"}, {violates: "always"}, {violates: "first"}, {violates: "reached"}, {violates: "goOnly"}}
+	// A transpile of the entry, and one for each fault's patched tree, at the transpile bound.
+	bounds := o(fields{"timeout": "11s", "timeouts": o(fields{"hold": "2s", "temporal": "5s", "witness": "7s", "fault": "3s", "transpile": "4s"})})
 	depth := o(fields{"exhaustive": bounds, "simulate": o(fields{"main": "./model.qnt"})})
-	backed := map[string]int{"hold": 1, "violate": 0, "temporal": 2, "witness": 0, "fault": 3}
-	unbacked := map[string]int{"hold": 1, "violate": 1, "temporal": 2, "witness": 1, "fault": 4}
-	empty := map[string]int{"hold": 0, "violate": 0, "temporal": 0, "witness": 0, "fault": 0}
+	backed := map[string]int{"hold": 1, "violate": 0, "temporal": 2, "witness": 0, "fault": 3, "transpile": 4}
+	unbacked := map[string]int{"hold": 1, "violate": 1, "temporal": 2, "witness": 1, "fault": 4, "transpile": 5}
+	empty := map[string]int{"hold": 0, "violate": 0, "temporal": 0, "witness": 0, "fault": 0, "transpile": 0}
 	check := func(d object, stages []string, want map[string]int, seconds int64) {
 		t.Helper()
 		if got := tlcRunCount(config, d, props, faults, stages); !maps.Equal(got, want) {
@@ -243,10 +271,10 @@ func TestRunCountAndBudgetDependOnStagesAndEntry(t *testing.T) {
 			t.Errorf("budget=%s, want %ds", got, seconds)
 		}
 	}
-	check(depth, searchStages, backed, 21)
-	check(depth, []string{"exhaustive"}, unbacked, 42)
+	check(depth, searchStages, backed, 21+4*4)
+	check(depth, []string{"exhaustive"}, unbacked, 42+5*4)
 	for _, override := range []object{o(fields{"main": "other.qnt"}), o(fields{"module": "other"})} {
-		check(o(fields{"exhaustive": bounds, "simulate": override}), searchStages, unbacked, 42)
+		check(o(fields{"exhaustive": bounds, "simulate": override}), searchStages, unbacked, 42+5*4)
 	}
 	check(depth, []string{"simulate"}, empty, 0)
 	check(o(fields{"simulate": newObject()}), searchStages, empty, 0)
