@@ -172,11 +172,12 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			// that could not match either: the right end, which decided nothing here, is the same
 			// for each. The run is deleted and its replacements inserted in one call each, which
 			// writes what replacing them one at a time wrote - each replacement lands before the
-			// run's first deleted child. ygo's Delete and Insert each walk the fragment from its
-			// start to the index they are given (leftChildAt, deleteChildRange), so each run costs
-			// a walk to its index: a document whose replaced children stand apart, every other
-			// block changing type, costs a walk per replaced child, as it did before runs were
-			// batched.
+			// run's first deleted child. ygo's Delete and Insert find the child at the index they
+			// are given from the fragment's nearest search marker (crdt/yxml.go leftChildAt and
+			// deleteChildRange, in the pinned fork), which the calls for the run before this one
+			// left there, so each run costs its distance from that run: a document whose replaced
+			// children stand apart, every other block changing type, costs work in proportion to
+			// its blocks.
 			run := 1
 			for left+run < len(ychildren)-right && left+run < len(pchildren)-right && !sameKind(ychildren[left+run], pchildren[left+run]) {
 				run++

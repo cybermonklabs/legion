@@ -492,21 +492,21 @@ func readsAndWritesLinearly(head, shape, tail string, full int, uncounted string
 // its blocks from a growthStep-th of them to all of them (growsLinearly), and each write goes into
 // a document of its own, built and seeded before the count starts.
 //
-// Replaced blocks that stand apart are not linear. ygo's Delete and Insert walk the fragment from
-// its start to the index each is given (crdt/yxml.go leftChildAt, deleteChildRange, in the pinned
-// fork), and a replaced block between two kept ones is a run of its own, so a document whose every
-// other block changes type costs a walk per replaced block, as it did before
-// runs were batched. That shape is held to ygo's own walks instead: the statements Update executes
-// are no more than alternatingAllowance times those of a Delete and an Insert at each replaced
-// index on the same document, and the bytes it allocates grow less than linearSlack times as fast
-// as its blocks (countGrowthVerdict). On one machine at a load of 105 to 121, back to back, it took
-// 134 ms and 5.83 s of CPU at 4,096 and 16,384 blocks (2.1 and 1.6 times ygo's walks), the Update
-// before sjawhar/legion#1892 112 ms and 5.65 s (1.6 and 1.6 times); the write that typed its batch
-// from the live fragment's children, walking the whole fragment once more per replaced block, took
-// 936 ms at 4,096 (12.7 times). Counted, Update executes 1.0 to 1.2 times the statements of ygo's
-// walks, and 1.4 to 1.5 times them with that walk put back, since a walk executes few statements
-// for each child; the slice of every child it allocates for each replaced block grows its bytes
-// with the square of the blocks too.
+// Replaced blocks that stand apart are linear too. A replaced block between two kept ones is a run
+// of its own, and ygo's Delete and Insert find the child at the index each is given from the
+// fragment's nearest search marker (crdt/yxml.go leftChildAt, deleteChildRange, in the pinned
+// fork), which the run before left there, so each run costs its distance from that run; the growth
+// row "replacing every other heading with a paragraph" holds it. Before the fork kept markers for
+// an XML type's children, each call walked the fragment from its start: on one machine at a load
+// of 105 to 121, back to back, replacing every other block took 134 ms and 5.83 s of CPU at 4,096
+// and 16,384 blocks. The shape is also held to ygo's own calls: the statements Update executes are
+// no more than alternatingAllowance times those of a Delete and an Insert at each replaced index on
+// the same document, and the bytes it allocates grow less than linearSlack times as fast as its
+// blocks (countGrowthVerdict). Counted, Update executed 1.0 to 1.2 times the statements of ygo's
+// walks from the start, and 1.4 to 1.5 times them with a write that typed its batch from the live
+// fragment's children, walking the whole fragment once more per replaced block (936 ms at 4,096,
+// 12.7 times); the slice of every child that write allocated for each replaced block grew its
+// bytes with the square of the blocks too.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	t.Parallel()
 	growEachLinearly(t, updateRows())
@@ -548,6 +548,7 @@ func updateRows() []linearRow {
 		{"seeding paragraphs", "", "a\n\n", updateSeedTarget},
 		{"seeding a quote of rules", "", "> ***\n", updateShapeTarget},
 		{"replacing headings with paragraphs", "#\n", "a\n\n", updateShapeTarget},
+		{"replacing every other heading with a paragraph", "#\n\na\n\n", "a\n\na\n\n", updateShapeTarget},
 		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n", updateShapeTarget},
 	} {
 		rows = append(rows, linearRow{test.name, test.target / len(test.to) * len(test.to), "", func(size int) func() (string, error) {
@@ -576,8 +577,9 @@ func updateRows() []linearRow {
 // alternatingUpdateRow and alternatingWalksRow are the two writes TestUpdateIsLinearInTheBlockCount
 // compares where every other block is replaced, each of a document of headings and paragraphs in
 // turn, the size being its blocks: Update writing a tree of as many paragraphs, and ygo's own
-// Delete and Insert at each index Update replaces. Every heading is a run of its own, between two
-// paragraphs Update keeps.
+// Delete and Insert at each index Update replaces, of the very paragraph Update writes there
+// (createTypeFromElementNode), so the two write the same content and differ only in Update's own
+// work. Every heading is a run of its own, between two paragraphs Update keeps.
 var (
 	alternatingUpdateRow = linearRow{"replacing every other block: Update", 0, "", func(blocks int) func() (string, error) {
 		doc, fragment, err := alternatingDocument(blocks)
@@ -595,14 +597,23 @@ var (
 		if err != nil {
 			return failedInput(err)
 		}
+		paragraph, err := ParseRendering("a\n")
+		if err != nil {
+			return failedInput(err)
+		}
 		return func() (string, error) {
-			doc.Transact(func(txn *crdt.Transaction) {
+			err := doc.TransactE(func(txn *crdt.Transaction) error {
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
-					fragment.InsertElement(txn, index, crdt.NewYXmlElement("paragraph"))
+					element, err := createTypeFromElementNode(txn, paragraph.Children[0])
+					if err != nil {
+						return err
+					}
+					fragment.Insert(txn, index, element)
 				}
+				return nil
 			})
-			return fmt.Sprintf("replaced %d blocks", (blocks+1)/2), nil
+			return fmt.Sprintf("replaced %d blocks", (blocks+1)/2), err
 		}
 	}}
 )
@@ -641,13 +652,18 @@ func failedInput(err error) func() (string, error) {
 	return func() (string, error) { return "", fmt.Errorf("building the input: %w", err) }
 }
 
-// alternatingAllowance is how many times the statements of ygo's own index walks replacing every
-// other block Update's may be (TestUpdateIsLinearInTheBlockCount). Update's work beside the walks
-// - building each block and comparing the trees - grows linearly while the walks grow
-// quadratically, so the ratio falls as the document grows: 1.0 to 1.2 at the sizes the test counts,
-// and 1.4 to 1.5 with the walk of the live fragment once more per replaced block put back. A count
-// moves with no load, so the allowance sits between the two.
-const alternatingAllowance = 1.25
+// alternatingAllowance is how many times the statements of ygo's own Delete and Insert replacing
+// every other block, each inserting the very paragraph Update writes there (alternatingWalksRow),
+// Update's may be (TestUpdateIsLinearInTheBlockCount). With the pinned fork's child search markers
+// both grow linearly, so the ratio is Update's own work for each block - comparing each kept block
+// and aligning the runs - and does not move with the blocks: at the head that pinned
+// cybermonklabs/ygo v1.55.1-legion.8 it was 1.41 at 512 blocks and 1.40 at 4,096. A count moves with
+// no load, so 1.6 leaves room only for a small change of that work, and a walk of the live fragment
+// once more per replaced block, which grows with the blocks, is far past it: at that head, with the
+// walk put back (a Children() call before each run's Delete), the ratio was 6.01 at 512 blocks and
+// 37.73 at 4,096. The bound was 1.25 while ygo's walk from the first child made up most of both
+// counts, and the walks row inserted an empty paragraph, where Update inserts one that holds text.
+const alternatingAllowance = 1.6
 
 // writeUpdate writes tree into fragment in one transaction of doc.
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
