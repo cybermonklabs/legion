@@ -249,6 +249,24 @@ export async function openBoard(page: Page, lanes: boolean): Promise<void> {
   await expect(hide).toBeVisible();
 }
 
+/** The tail both drops below end with: the parent `parent`'s card dragged onto `backlog`, Move
+ *  them with it, which puts the chosen change out, and Escape once the question says Saving…,
+ *  which closes it while that change is still held at the route. */
+async function dropIntoBacklogLeftOut(
+  page: Page,
+  parent: string,
+  card: Locator,
+  backlog: Locator
+): Promise<void> {
+  await mouseDrag(page, card, backlog);
+  const shelving = question(page, parent, "backlog");
+  await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+  await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+  // Escape closes the question while the change is out, and the change goes on.
+  await page.keyboard.press("Escape");
+  await expect(shelving).toHaveCount(0);
+}
+
 /** The lane drop `laneDropLeftOut` leaves a row at, once its question has closed. */
 interface LaneDropLeftOut {
   readonly card: Locator;
@@ -296,13 +314,7 @@ export async function laneDropLeftOut(
   const p0Backlog = page
     .getByRole("region", { name: "P0 lane" })
     .getByRole("region", { name: "Backlog", exact: true });
-  await mouseDrag(page, card, p0Backlog);
-  const shelving = question(page, parent, "backlog");
-  await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-  await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-  // Escape closes the question while the change is out, and the change goes on.
-  await page.keyboard.press("Escape");
-  await expect(shelving).toHaveCount(0);
+  await dropIntoBacklogLeftOut(page, parent, card, p0Backlog);
   return { card, cell, change, p0Backlog, patches, quiet, tree };
 }
 
@@ -344,18 +356,13 @@ export async function boardDropLeftOut<Watched>(
   const change = await holdChosenChange(page, parent);
   const watched = await watch({ lone, tree });
   await openBoard(page, false);
-  await mouseDrag(
+  await dropIntoBacklogLeftOut(
     page,
+    parent,
     page
       .getByRole("region", { name: "In progress", exact: true })
       .getByRole("article", { name: `${parent} ${tree.parent.title}` }),
     page.getByRole("region", { name: "Backlog", exact: true })
   );
-  const shelving = question(page, parent, "backlog");
-  await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-  await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-  // Escape closes the question while the change is out, and the change goes on.
-  await page.keyboard.press("Escape");
-  await expect(shelving).toHaveCount(0);
   return { change, lone, tree, watched };
 }
