@@ -94,6 +94,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
           },
           gap: (notice) => failures.push(notice.message),
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
+          onTaskValue: () => undefined,
         },
         publish: (reply, body) => nats.publish(reply, codec.encode(body)),
         persist: () => true,
