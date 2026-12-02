@@ -46,8 +46,9 @@ const (
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
 // broker token's alone. A person-scoped broker token holds ScopePerson alone
-// (brokerPersonScopes), the approve-only token ScopePerson and ScopeApprove
-// (brokerApproveOnlyScopes), and a Dispatch sign-in's token the ones of ScopePerson and ScopeP0
+// (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
+// ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
+// sign-in's token holds the ones of ScopePerson and ScopeP0
 // its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
 // check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
 // is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
@@ -110,8 +111,8 @@ type Credential struct {
 	// Scopes are the OAuth scopes the credential holds, any of ScopePerson, ScopeApprove and
 	// ScopeP0: a browser holds all three, and a personal token the set its row names, which may be
 	// none. A broker-issued token acting for its person holds ScopePerson alone
-	// (brokerPersonScopes), except an approve-only token, which holds ScopePerson and ScopeApprove
-	// (brokerApproveOnlyScopes), and a Dispatch sign-in's token, which holds the ones of
+	// (brokerPersonScopes), except a confirmed box sign-in or an approve-only token, which hold
+	// ScopePerson and ScopeApprove, and a Dispatch sign-in's token, which holds the ones of
 	// ScopePerson and ScopeP0 its person approved, possibly none (ciphertoken.Caller.Consented);
 	// no other broker-issued token holds ScopeP0. A named broker token (one the secrets broker
 	// scoped to a project) holds ScopeLegionStatus alone where the broker granted it, which the
@@ -145,6 +146,9 @@ type Credential struct {
 	// other (refuseLimitedToken), before anything else the route does. False for every other
 	// credential.
 	ApproveOnly bool
+	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
+	// approve-only proxy token. It cannot create or approve credentials.
+	SignInApprove bool
 	// Cut is the past time a read-only credential reads at (ciphertoken.Caller.Cut), in UTC, and
 	// the zero time for a credential that names no cut. Only a read-only credential carries one.
 	Cut time.Time

@@ -20,7 +20,7 @@ import (
 func unownedIssue() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-310", Tree: "LEGION-310", Found: true,
-		Phase: phase.Implementing, Status: "in_progress", Generation: 4,
+		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 4,
 		Root: pods.IdleRoot{Phase: phase.Implementing, Status: "in_progress", Generation: 4},
 		Claims: []pods.IdleClaim{
 			{
