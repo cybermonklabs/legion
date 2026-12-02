@@ -455,6 +455,8 @@ runtime:
     #     compute_class: example-microvm # the ComputeClass whose nodes run the microVM pods.
     #                                  # Required while type is microvm or canary_issues names an
     #                                  # issue.
+    #     runtime_class: microvm       # the RuntimeClass of every microVM pod. The default is microvm.
+    #     default_memory: 256          # MiB the guest boots with before the pod's limit. The default is 256.
     #     storage_class: example-microvm-disk # the class of a microVM issue pod's workspace volume.
     #                                  # The default is storage_class above. The controller's disk
     #                                  # stays on storage_class in either sandbox.
@@ -472,6 +474,8 @@ runtime:
     #                                  # microVM. The repository cache pods and the image probe
     #                                  # always run in gVisor. In a microVM pod the launcher runs
     #                                  # the guest memory watch in place of memory_guard's guard.
+    #                                  # Name a runtime_class whose fixed overhead leaves room for
+    #                                  # default_memory: docs/kubernetes.md, Pods in microVMs.
     #                                  # While an issue pod runs in a microVM, scheduling must not
     #                                  # name sandbox.gke.io/runtime: the RuntimeClass places the pod.
     #                                  # A change of type moves the controller's pod at its next

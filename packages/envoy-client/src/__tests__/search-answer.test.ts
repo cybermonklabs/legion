@@ -385,3 +385,21 @@ describe("searchAnswer: an edited post's hit", () => {
     ]);
   });
 });
+
+describe("searchAnswer: the id of the search's record", () => {
+  // Dispatch answers a search with the id of its record (search_id), which the command
+  // bar reports an opened hit under. This client reads the members it knows by name and names no
+  // opened hit, so an answer that carries the id reads exactly as one without it, as an answer of
+  // a Dispatch built before the record does.
+  test("an answer that carries search_id reads as one without it", () => {
+    const without = fakeSearchResponse([hit], { took_ms: 9 });
+    const carrying: SearchResponse & { readonly search_id: string } = {
+      ...without,
+      search_id: "0b7f3c1e-5d2a-4c8e-9f61-2a4b6c8d0e1f",
+    };
+
+    expect(searchAnswer(carrying, "astrolabe", undefined, "http://dispatch.test")).toEqual(
+      searchAnswer(without, "astrolabe", undefined, "http://dispatch.test")
+    );
+  });
+});
