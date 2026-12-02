@@ -95,7 +95,7 @@ func TestConversationFrameOriginsAreRefusedAtBoot(t *testing.T) {
 		{"a former address's host name at another port", map[string]string{"DISPATCH_FORMER_ORIGINS": "https://old.example.test", "DISPATCH_CONVERSATION_FRAME_ORIGINS": "https://old.example.test:9443"},
 			"DISPATCH_CONVERSATION_FRAME_ORIGINS entry 1 of 1: its host name old.example.test is DISPATCH_FORMER_ORIGINS entry 1's"},
 		{"a proof origin's host name", map[string]string{"DISPATCH_PROOF_ORIGINS": "https://proof.example.test", "DISPATCH_CONVERSATION_FRAME_ORIGINS": "https://proof.example.test"},
-			"DISPATCH_CONVERSATION_FRAME_ORIGINS entry 1 of 1: its host name proof.example.test is DISPATCH_PROOF_ORIGINS entry 1's"},
+			"DISPATCH_CONVERSATION_FRAME_ORIGINS entry 1 of 1: its host name proof.example.test is that of the proof origin https://proof.example.test"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
