@@ -39,10 +39,10 @@ import (
 // loose object, a pack index and the multi-pack-index), and the paths the operations open
 // themselves (its doc comment says how); each path gets each of its redirects
 // (fixturegit.GitPath.Redirects): a symlink to a directory outside at a directory, a symlink to a
-// file outside and a fifo at a file, a commondir naming a directory outside, a configuration
-// naming the reftable store with reftable linked outside, a fifo at config.worktree under the
-// configuration that has git read it, an include.path naming a fifo outside, an
-// objects/info/alternates naming an object directory outside whose info/alternates or
+// file outside and a fifo at a file, each at config.worktree under the configuration that has git
+// read it (fixturegit.GitPath.Configure), a commondir naming a directory outside, a configuration
+// naming the reftable store with reftable linked outside, an include.path naming a fifo outside,
+// an objects/info/alternates naming an object directory outside whose info/alternates or
 // multi-pack-index is a fifo, and a packed-refs.lock or a keep ref's lock held open by the test's
 // process under a configuration that has git wait for it without end.
 //

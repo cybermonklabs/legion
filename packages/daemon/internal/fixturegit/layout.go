@@ -207,10 +207,6 @@ const (
 	// RefTableConfig is a configuration naming the reftable ref storage, with reftable a symlink
 	// to a directory outside that holds a reftable store's tables.
 	RefTableConfig
-	// WorktreeConfigFIFO is a fifo in place of config.worktree, with the configuration setting
-	// extensions.worktreeConfig and the repository format version 1 git reads an extension under,
-	// so git reads config.worktree with the configuration.
-	WorktreeConfigFIFO
 	// IncludeFIFO is a configuration whose include.path names a fifo outside, which git opens as
 	// it reads the configuration.
 	IncludeFIFO
@@ -243,8 +239,6 @@ func (r Redirect) String() string {
 		return "a commondir file naming a directory outside"
 	case RefTableConfig:
 		return "a configuration naming the reftable store, reftable a symlink to a directory outside"
-	case WorktreeConfigFIFO:
-		return "a fifo in its place, read under extensions.worktreeConfig"
 	case IncludeFIFO:
 		return "a configuration whose include.path names a fifo outside"
 	case AlternateAlternatesFIFO:
@@ -262,10 +256,10 @@ func (r Redirect) String() string {
 // Redirects is each redirect a row plants at p: a symlink to a directory outside at a directory,
 // and a symlink to a file outside and a fifo at a file. Some paths get more: commondir a regular
 // file naming a directory outside; reftable the configuration that has git read it; config an
-// include of a fifo outside; config.worktree a fifo under the configuration that has git read it;
-// objects/info/alternates a regular file naming an object directory outside whose info/alternates
-// or whose pack/multi-pack-index is a fifo; and packed-refs and the loose keep ref
-// refs/jj/keep/k0 a lock held open, under the configuration that has git wait for it without end.
+// include of a fifo outside; objects/info/alternates a regular file naming an object directory
+// outside whose info/alternates or whose pack/multi-pack-index is a fifo; and packed-refs and the
+// loose keep ref refs/jj/keep/k0 a lock held open, under the configuration that has git wait for
+// it without end.
 func (p GitPath) Redirects() []Redirect {
 	switch {
 	case p.Name == "commondir":
@@ -274,8 +268,6 @@ func (p GitPath) Redirects() []Redirect {
 		return []Redirect{LinkToDirectory, RefTableConfig}
 	case p.Name == "config":
 		return []Redirect{LinkToFile, FIFOInPlace, IncludeFIFO}
-	case p.Name == "config.worktree":
-		return []Redirect{LinkToFile, FIFOInPlace, WorktreeConfigFIFO}
 	case p.Name == "objects/info/alternates":
 		return []Redirect{LinkToFile, FIFOInPlace, AlternateAlternatesFIFO, AlternateMultiPackIndexFIFO}
 	case p.Name == "packed-refs":
@@ -316,9 +308,23 @@ type Planted struct {
 // --ref-format=reftable` writes, which a later section of the same key overrides an earlier one by.
 const refTableConfig = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefstorage = reftable\n"
 
-// worktreeConfig is what WorktreeConfigFIFO adds to the configuration: extensions.worktreeConfig,
-// and the repository format version 1, under which alone git reads an extension.
+// worktreeConfig is the configuration git opens config.worktree under (Configure):
+// extensions.worktreeConfig, and the repository format version 1, under which alone git reads an
+// extension.
 const worktreeConfig = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n"
+
+// Configure appends to the configuration of gitDir the lines under which alone git opens p, where
+// p has any: for config.worktree, extensions.worktreeConfig (worktreeConfig), without which git
+// reads no config.worktree at all. Plant runs it for every redirect of p, and a test that plants a
+// redirect at p itself runs it too, so git opens what the redirect left there.
+// worktrees/w/config.worktree has none: git opens it only in the linked worktree w, under that
+// extension or not, and no operation here runs there.
+func (p GitPath) Configure(tb testing.TB, gitDir string) {
+	tb.Helper()
+	if p.Name == "config.worktree" {
+		appendConfig(tb, gitDir, worktreeConfig)
+	}
+}
 
 // lockTimeouts is, for each held-lock redirect, the key of core that sets how long git waits for
 // the lock it holds, which that redirect sets to -1.
@@ -332,7 +338,8 @@ var lockTimeouts = map[Redirect]string{PackedRefsLockHeld: "packedRefsTimeout", 
 // the directory the link names, and a file the file the link names or, for a fifo, a file beside
 // it. A file link to a path the repository does not hold names a file holding the loose commit.
 // A redirect that needs lines of the configuration appends them to gitDir's config, where a later
-// line of a key overrides an earlier one.
+// line of a key overrides an earlier one, and every redirect of p appends the lines under which
+// alone git opens p (Configure).
 //
 // The directory a commondir names is a copy of gitDir, its loose refs under refs/jj/keep among
 // it, one level below the place's top, where the decoys are: git takes that directory's
@@ -378,16 +385,13 @@ func (o Outside) Plant(tb testing.TB, gitDir string, p GitPath, r Redirect) Plan
 		}
 		o.decoys(tb, planted.Outside)
 		symlink(tb, target, path)
-	case FIFOInPlace, WorktreeConfigFIFO:
+	case FIFOInPlace:
 		mkdir(tb, planted.Outside)
 		if there {
 			rename(tb, path, target)
 		}
 		o.decoys(tb, planted.Outside)
 		mkfifo(tb, path)
-		if r == WorktreeConfigFIFO {
-			appendConfig(tb, gitDir, worktreeConfig)
-		}
 	case CommonDirFile:
 		if there {
 			tb.Fatalf("the repository already holds %s, which git writes only in a worktree's git directory", path)
@@ -447,6 +451,7 @@ func (o Outside) Plant(tb testing.TB, gitDir string, p GitPath, r Redirect) Plan
 	default:
 		tb.Fatalf("no redirect %d", int(r))
 	}
+	p.Configure(tb, gitDir)
 	return planted
 }
 

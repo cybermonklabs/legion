@@ -55,12 +55,12 @@ func TestChangesNamesEachRemovalChangeAndCreation(t *testing.T) {
 // the decoys; a commondir names a copy of the git directory below the place's top, with no decoy
 // at its own top; the reftable configuration has the configuration name the reftable store and
 // reftable link to a directory of real tables, more than one, so a pack has a stack to compact;
-// config.worktree's fifo comes with the configuration that has git read it; an include names a
-// fifo outside; an alternate names a copy of the objects outside, its info/alternates or its
-// multi-pack-index a fifo; and a held lock is a file this process holds open beside the file it
-// locks, with the configuration's timeout for it -1. The repository's objects are split
-// (SplitObjects), so the loose-object directory and the loose object are the loose commit's and
-// the pack index and the multi-pack-index are files git wrote.
+// config.worktree's link and fifo each come with the configuration that has git read it; an
+// include names a fifo outside; an alternate names a copy of the objects outside, its
+// info/alternates or its multi-pack-index a fifo; and a held lock is a file this process holds
+// open beside the file it locks, with the configuration's timeout for it -1. The repository's
+// objects are split (SplitObjects), so the loose-object directory and the loose object are the
+// loose commit's and the pack index and the multi-pack-index are files git wrote.
 func TestPlantLeavesEachRedirect(t *testing.T) {
 	t.Parallel()
 	repository := filepath.Join(t.TempDir(), "repository")
@@ -213,7 +213,11 @@ func TestPlantLeavesEachRedirect(t *testing.T) {
 			fifo(t, planted.FIFO)
 			configEnds(t, gitDir, "[include]\n\tpath = \""+planted.FIFO+"\"\n")
 		}},
-		{"config.worktree", WorktreeConfigFIFO, func(t *testing.T, gitDir string, planted Planted) {
+		{"config.worktree", LinkToFile, func(t *testing.T, gitDir string, planted Planted) {
+			linksTo(t, planted.Path, filepath.Join(planted.Outside, "target"))
+			configEnds(t, gitDir, worktreeConfig)
+		}},
+		{"config.worktree", FIFOInPlace, func(t *testing.T, gitDir string, planted Planted) {
 			fifo(t, planted.Path)
 			configEnds(t, gitDir, worktreeConfig)
 		}},
