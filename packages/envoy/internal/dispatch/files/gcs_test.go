@@ -3,15 +3,28 @@ package files_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"google.golang.org/api/option"
 )
 
 // gcsStore serves a fake bucket and opens the store over it with files.NewGCS, the constructor a
@@ -34,6 +47,271 @@ func writes(requests []string) []string {
 		}
 	}
 	return posts
+}
+
+func TestGCSUploadsABodyOverSixteenMiBInOneMultipartRequest(t *testing.T) {
+	t.Parallel()
+	store, fake := gcsStore(t, testBucket)
+	body := bytes.Repeat([]byte("x"), 17<<20)
+	sha := files.SHA256(body)
+	if err := store.Put(t.Context(), sha, "text/plain", body); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	// The fake only accepts a POST with uploadType=multipart.
+	if posts := writes(fake.Requests()); len(posts) != 1 {
+		t.Fatalf("Put sent %d POSTs, want one: %q", len(posts), posts)
+	}
+	if _, stored, held := fake.Object(files.Key(sha)); !held || !bytes.Equal(stored, body) {
+		t.Fatalf("the bucket holds %d bytes, want %d identical bytes", len(stored), len(body))
+	}
+}
+
+const gcsTestToken = "dispatch-test-token"
+
+// gcsTestCredentials gives ADC a local service account and records its token assertions.
+func gcsTestCredentials(t *testing.T) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var assertions []string
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertion := r.FormValue("assertion")
+		mu.Lock()
+		assertions = append(assertions, assertion)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": gcsTestToken, "token_type": "Bearer", "expires_in": 3600})
+	}))
+	t.Cleanup(tokenServer.Close)
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	credential, err := json.Marshal(map[string]string{
+		"type":         "service_account",
+		"client_email": "dispatch-test@example.invalid",
+		"private_key":  string(keyPEM),
+		"token_uri":    tokenServer.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "adc.json")
+	if err := os.WriteFile(path, credential, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+	t.Setenv("CLOUDSDK_CONFIG", t.TempDir())
+	t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(assertions)
+	}
+}
+
+func gcsAssertionScope(t *testing.T, assertion string) string {
+	t.Helper()
+	parts := strings.Split(assertion, ".")
+	if len(parts) != 3 {
+		t.Fatal("token request did not carry a JWT assertion")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatal(err)
+	}
+	return claims.Scope
+}
+
+func TestGCSKeepsItsCredentialRule(t *testing.T) {
+	// Not parallel: t.Setenv changes the whole process's credential and emulator settings.
+	var emulatorRequests atomic.Int32
+	emulator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		emulatorRequests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(emulator.Close)
+	for _, row := range []struct{ name, emulatorHost string }{
+		{"no emulator", ""},
+		{"emulator set", emulator.URL},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Setenv("STORAGE_EMULATOR_HOST", row.emulatorHost)
+			assertions := gcsTestCredentials(t)
+			fake := filestest.ServeGCS(t, testBucket)
+			endpoint := option.WithEndpoint(fake.Endpoint())
+
+			store, err := files.NewGCS(t.Context(), testBucket, endpoint)
+			if err != nil {
+				t.Fatalf("NewGCS: %v", err)
+			}
+			if exchanges, requests := len(assertions()), len(fake.Requests()); exchanges != 0 || requests != 0 {
+				t.Fatalf("NewGCS made %d token exchanges and %d bucket requests, want neither", exchanges, requests)
+			}
+			if got := emulatorRequests.Load(); got != 0 {
+				t.Fatalf("NewGCS reached the emulator %d times, want zero", got)
+			}
+			for call := 1; call <= 2; call++ {
+				if err := store.Healthy(t.Context()); err != nil {
+					t.Fatalf("Healthy call %d: %v", call, err)
+				}
+				if got := len(assertions()); got != 1 {
+					t.Fatalf("after Healthy call %d: %d token exchanges, want one", call, got)
+				}
+				want := slices.Repeat([]string{"Bearer " + gcsTestToken}, call)
+				if got := fake.Authorizations(); !slices.Equal(got, want) {
+					t.Fatalf("after Healthy call %d: Authorization headers %q, want %q", call, got, want)
+				}
+			}
+			const wantScope = "https://www.googleapis.com/auth/devstorage.read_write"
+			if got := gcsAssertionScope(t, assertions()[0]); got != wantScope {
+				t.Errorf("token request's scope = %q, want %q", got, wantScope)
+			}
+
+			path := filepath.Join(t.TempDir(), "not-a-credential")
+			if err := os.WriteFile(path, []byte("not a credential"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+			if store, err := files.NewGCS(t.Context(), testBucket, endpoint); err == nil {
+				t.Errorf("NewGCS with an invalid credential file answered %T, want an error", store)
+			}
+			if exchanges, requests := len(assertions()), len(fake.Requests()); exchanges != 1 || requests != 2 {
+				t.Errorf("the invalid credential file changed the totals to %d token exchanges and %d bucket requests", exchanges, requests)
+			}
+			if got := emulatorRequests.Load(); got != 0 {
+				t.Errorf("the emulator got %d requests, want zero", got)
+			}
+		})
+	}
+}
+
+func TestNewGCSRefusesAMalformedEmulatorHost(t *testing.T) {
+	// Not parallel: t.Setenv changes the whole process's credential and emulator settings.
+	const malformedHost = "http://%"
+	t.Setenv("STORAGE_EMULATOR_HOST", malformedHost)
+	assertions := gcsTestCredentials(t)
+	fake := filestest.ServeGCS(t, testBucket)
+
+	store, err := files.NewGCS(t.Context(), testBucket, option.WithEndpoint(fake.Endpoint()))
+	var parseErr *url.Error
+	if store != nil || !errors.As(err, &parseErr) || parseErr.Op != "parse" || parseErr.URL != malformedHost {
+		t.Errorf("NewGCS = (%v, %v), want a parse error for %q and no store", store, err, malformedHost)
+	}
+	if exchanges, requests := len(assertions()), len(fake.Requests()); exchanges != 0 || requests != 0 {
+		t.Errorf("NewGCS made %d token exchanges and %d bucket requests, want neither", exchanges, requests)
+	}
+}
+
+func TestGCSReadsCloudStoragesOwn404s(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, fixture, contentType string
+		media, missingBucket       bool
+	}{
+		{"Get missing object", "object-media.txt", "text/html; charset=UTF-8", true, false},
+		{"Get missing bucket", "bucket-media.txt", "text/html; charset=UTF-8", true, true},
+		{"Healthy missing object", "object-metadata.json", "application/json; charset=UTF-8", false, false},
+		{"Healthy missing bucket", "bucket-metadata.json", "application/json; charset=UTF-8", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := os.ReadFile(filepath.Join("filestest", "testdata", row.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sha := strings.Repeat("ab", 32)
+			key, alt := files.Key(strings.Repeat("0", 64)), "json"
+			if row.media {
+				key, alt = files.Key(sha), "media"
+			}
+			path := "/storage/v1/b/" + testBucket + "/o/" + key
+			replay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != path || r.URL.Query().Get("alt") != alt {
+					t.Errorf("request = %s %s, want GET %s with alt=%s", r.Method, r.URL, path, alt)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", row.contentType)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write(body)
+			}))
+			t.Cleanup(replay.Close)
+			store, err := files.NewGCS(t.Context(), testBucket, option.WithEndpoint(replay.URL+"/storage/v1/"), option.WithoutAuthentication())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.media {
+				object, getErr := store.Get(t.Context(), sha)
+				if object != nil {
+					_ = object.Body.Close()
+					t.Fatal("Get returned a body for a 404")
+				}
+				err = getErr
+			} else {
+				err = store.Healthy(t.Context())
+			}
+			switch {
+			case row.missingBucket:
+				if err == nil || errors.Is(err, files.ErrNotFound) || !strings.Contains(err.Error(), "bucket does not exist") {
+					t.Fatalf("missing bucket: %v, want a bucket failure, not ErrNotFound", err)
+				}
+			case row.media:
+				if !errors.Is(err, files.ErrNotFound) {
+					t.Fatalf("Get of a missing object: %v, want ErrNotFound", err)
+				}
+			default:
+				if err != nil {
+					t.Fatalf("Healthy with a missing object: %v, want nil", err)
+				}
+			}
+		})
+	}
+}
+
+func TestGCSRetriesATransientAnswerWithinItsBound(t *testing.T) {
+	t.Parallel()
+	body := []byte("the bytes")
+	sha := files.SHA256(body)
+	for _, row := range []struct {
+		name, bucket, wantError string
+		prepare                 func(*filestest.GCS)
+		reads, uploads          int
+	}{
+		{"503", testBucket, "", func(f *filestest.GCS) { f.FailNext(http.StatusServiceUnavailable) }, 2, 1},
+		{"403", testBucket, "storage.objects.get", func(f *filestest.GCS) { f.Grant() }, 1, 0},
+		{"missing bucket 404", "no-such-bucket", "bucket does not exist", nil, 1, 0},
+		{"412", testBucket, "", func(f *filestest.GCS) { f.RaceNextUpload("text/plain", []byte("other bytes")) }, 1, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			store, fake := gcsStore(t, row.bucket)
+			if row.prepare != nil {
+				row.prepare(fake)
+			}
+			err := store.Put(t.Context(), sha, "text/plain", body)
+			if row.wantError == "" {
+				if err != nil {
+					t.Errorf("Put: %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), row.wantError) || errors.Is(err, files.ErrNotFound) {
+				t.Errorf("Put: %v, want a failure containing %q, not ErrNotFound", err, row.wantError)
+			}
+			read := "GET /storage/v1/b/" + row.bucket + "/o/" + files.Key(sha)
+			upload := "POST /upload/storage/v1/b/" + row.bucket + "/o"
+			want := append(slices.Repeat([]string{read}, row.reads), slices.Repeat([]string{upload}, row.uploads)...)
+			if got := fake.Requests(); !slices.Equal(got, want) {
+				t.Errorf("requests = %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 // The store needs storage.objects.create and storage.objects.get and nothing more: the whole

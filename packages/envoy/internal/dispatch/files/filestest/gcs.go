@@ -29,11 +29,13 @@ import (
 // metadata, each matching the body, so a store that stopped sending any of them fails here rather
 // than in production.
 type GCS struct {
-	mu       sync.Mutex
-	url      string
-	bucket   string
-	objects  map[string]memoryObject
-	requests []string
+	mu            sync.Mutex
+	url           string
+	bucket        string
+	objects       map[string]memoryObject
+	requests      []string
+	authorization []string
+	failNext      int
 	// granted is the set of permissions the caller holds on the bucket; nil holds every one.
 	granted map[string]bool
 	// racer, when set, is stored under the next upload's name just before that upload is
@@ -52,9 +54,14 @@ func ServeGCS(t testing.TB, bucket string) *GCS {
 	return fake
 }
 
+// Endpoint is the bucket's JSON API endpoint, without credential options.
+func (f *GCS) Endpoint() string {
+	return f.url + "/storage/v1/"
+}
+
 // ClientOptions point the JSON API client at this bucket's server, with no credential.
 func (f *GCS) ClientOptions() []option.ClientOption {
-	return []option.ClientOption{option.WithEndpoint(f.url + "/storage/v1/"), option.WithoutAuthentication()}
+	return []option.ClientOption{option.WithEndpoint(f.Endpoint()), option.WithoutAuthentication()}
 }
 
 // Grant limits the caller's permissions on the bucket to permissions
@@ -67,6 +74,13 @@ func (f *GCS) Grant(permissions ...string) {
 	for _, permission := range permissions {
 		f.granted[permission] = true
 	}
+}
+
+// FailNext makes the next request answer status once, without handling the request.
+func (f *GCS) FailNext(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNext = status
 }
 
 // Object is what the bucket holds under key.
@@ -100,12 +114,25 @@ func (f *GCS) Requests() []string {
 	return append([]string(nil), f.requests...)
 }
 
+// Authorizations is the Authorization header of each request, in Requests order.
+func (f *GCS) Authorizations() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.authorization...)
+}
+
 func (f *GCS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	f.authorization = append(f.authorization, r.Header.Get("Authorization"))
 	query := r.URL.Query()
 	media := query.Get("alt") == "media"
+	if status := f.failNext; status != 0 {
+		f.failNext = 0
+		writeGCSError(w, media, status, "backendError", http.StatusText(status))
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/storage/v1/b/"):
 		bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/storage/v1/b/"), "/o/")
