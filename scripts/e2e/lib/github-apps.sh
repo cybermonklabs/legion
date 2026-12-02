@@ -53,12 +53,19 @@
 # and the write permission the role's work needs. No key that command prints enters this shell or
 # an argv: it passes from the command's stdout to an owner-only file of a directory its caller
 # names and removes at teardown.
+# The other route, --proxy OWNER/REPO, writes the block for a run whose broker serves no review
+# App, as in a Legion issue pod. claude-backend-tmux.sh takes it when no review App key command is
+# given: both roles act as the implement App, the block sets one_app_for_both_roles, and each
+# role's token_command prints a release whose token is the placeholder of a nested
+# `agent-secrets GITHUB_WRITE` (GITHUB_READ for a read-only request) run narrowed to OWNER/REPO.
+# Only the broker's airlock proxy replaces the placeholder with the App's token, so no process of
+# the run holds a GitHub token or an App key. check_github_apps proves the App inside a proxy run
+# of its own, as the caller's daemon must run inside one. On this route require_app_inputs reads
+# the implement role alone.
 # Each caller that writes a legion.yaml includes $work/github-apps.yaml as it is
 # (`$(<"$work/github-apps.yaml")` in its heredoc), never a copy or an edit, so the block the check
-# proved is the block the daemon loads; Stage 4a, which
-# writes no legion.yaml and acts as the implement App alone, hands its Go harness the same
-# implement_app_id, implement_app_secret and app_token_command the check read. app_key_unsets is
-# the `env` argument list that keeps every App credential variable out of a process the run starts.
+# proved is the block the daemon loads. app_key_unsets is the `env` argument list that keeps
+# every App credential variable out of a process the run starts.
 # It is built when require_app_inputs runs, so a variable a caller exports after that call is not
 # in it.
 
@@ -303,6 +310,49 @@ app_token_command() {
   printf 'P=%s${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" --ttl 12h --reason=legion-live-proof-github-app-token ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"\n' "$1"
 }
 
+# The proxy route's two broker profiles (write_github_apps --proxy), each a proxy profile of the
+# implement App: a write request gets the placeholder of GITHUB_WRITE, and a read-only request the
+# placeholder of GITHUB_READ. agent-secrets puts a placeholder, never a token, in the variable of the
+# profile's name, and points its command's HTTPS_PROXY and CA variables at the broker's airlock
+# proxy, which puts the App's token in place of the placeholder on the --target's calls alone.
+app_proxy_write_profile=GITHUB_WRITE
+app_proxy_read_profile=GITHUB_READ
+# github_apps_proxy is the OWNER/REPO the last write_github_apps --proxy narrowed its block to, and
+# is empty after any other write_github_apps: while it is set, check_github_apps proves the App
+# inside a proxy run of its own.
+github_apps_proxy=
+
+# app_proxy_reason OWNER/REPO prints the reason every proxy run of the lib gives the broker: one
+# sentence with no quote in it, since the token command carries it single-quoted.
+app_proxy_reason() {
+  printf 'a Legion live proof (scripts/e2e) acts as its implement App on %s through the airlock proxy' "$1"
+}
+
+# app_proxy_token_command OWNER/REPO prints the proxy route's token command. For the account OWNER
+# (LEGION_GITHUB_OWNER naming it, in any case, or empty for every installation) it runs a nested
+# agent-secrets run of the write profile, or of the read profile where LEGION_GITHUB_READ_ONLY is
+# set, narrowed to OWNER/REPO, and prints the release
+# {"installations":{"OWNER":{"installation_id":1,"token":<that run's placeholder>,"expires_at":…}}};
+# for any other account it prints {"installations":{}}, no installation, and asks the broker
+# nothing. The daemon reads a release (internal/appauth, parseRelease) for an installation id that
+# is a positive number, a token that is not empty, whatever its form, and an expires_at after now.
+# In token mode the id only counts rate use and finds a stale lease, so a fixed 1 serves, and the
+# App's JWT route to the real one answers 401 through the proxy. The nested grant lasts an hour and
+# the release says it ends in 50 minutes, so the daemon, which renews a lease once fewer than 20
+# minutes remain on it, renews it 30 minutes in, while its grant still holds. A placeholder of a run
+# nested inside the daemon's own proxy run works through that outer run's proxy, also once the
+# nested run has ended, so the daemon runs inside one (the caller's start of it). jq prints the
+# release and reads the placeholder from its own environment, so the placeholder is in no argv, and
+# a run that set none fails naming the profile rather than print a release with no token. The
+# owner and the repository are a GitHub login and a repository name (write_github_apps --proxy
+# holds them to that), so each is one single-quoted word of the command.
+app_proxy_token_command() {
+  local owner=${1%%/*}
+  # shellcheck disable=SC2016 # the expansions are the token command's own, run by its sh
+  printf 'owner=$(printf %%s "$LEGION_GITHUB_OWNER" | tr "[:upper:]" "[:lower:]"); case $owner in "" | %s) ;; *) echo '\''{"installations":{}}'\''; exit 0 ;; esac; P=%s; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=%s; exec agent-secrets "$P" --target '\''%s'\'' --ttl 1h --reason '\''%s'\'' -- jq -cn --arg owner '\''%s'\'' --arg p "$P" '\''{installations: {($owner): {installation_id: 1, token: ($ENV[$p] // error("agent-secrets set no " + $p)), expires_at: (now + 3000 | floor | todate)}}}'\''\n' \
+    "${owner,,}" "$app_proxy_write_profile" "$app_proxy_read_profile" "$1" "$(app_proxy_reason "$1")" "$owner"
+}
+
 # app_token_dir_ok DIR fails unless DIR is a path of letters, digits and `_ . / -` alone, since the
 # path is quoted in the private_key_command field write_github_apps --key-dir writes.
 app_token_dir_ok() {
@@ -489,36 +539,57 @@ app_token_mint_key() {
   return 1
 }
 
-# write_github_apps [--key-dir DIR] ROLE... writes $work/github-apps.yaml, the
-# `github_apps` block of legion.yaml for each ROLE the last require_app_inputs read, or fails
-# naming a role it did not read, before the file is opened. Each role carries its app_id and
+# write_github_apps [--key-dir DIR | --proxy OWNER/REPO] ROLE... writes $work/github-apps.yaml,
+# the `github_apps` block of legion.yaml. It fails before opening the file if the last
+# require_app_inputs did not read the inputs needed for a role. Each role carries its app_id and
 # exactly one credential field, which is what the daemon admits
-# (packages/daemon/internal/config/stage3.go, readGitHubApp): the implement App a token_command,
-# app_token_command's, and the review App a private_key_command that reads the run's own key file,
-# `cat -- 'DIR/review/key.pem'`, in any POSIX sh (busybox's included). The operator's key command
-# is never that field, and the daemon never runs it, so a call that writes the review role names
-# its key directory with --key-dir DIR, or is refused having written nothing. The call runs
-# LEGION_E2E_REVIEW_APP_KEY_COMMAND once, here on the driver, in the caller's own environment,
-# into DIR/review/key.pem (mode 0600, in a directory of mode 0700, through app_token_mint_key).
-# DIR must be a path the caller's cleanup removes unconditionally, on every exit, since the App's private key is
-# in it: not the evidence directory, and not a workspace a failing run keeps for debugging — the
-# rule lib/install-key-file-model-route.sh's own --key-dir states for the same reason. The block
-# names commands, never a token and never a key.
+# (packages/daemon/internal/config/stage3.go, readGitHubApp).
+# Without --proxy, the implement App's token_command uses app_token_command. A call that writes
+# the review role must pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, on
+# the driver in the caller's own environment, into DIR/review/key.pem (mode 0600, in a directory
+# of mode 0700, through app_token_mint_key). The daemon's private_key_command is
+# `cat -- 'DIR/review/key.pem'` in any POSIX sh (busybox's included), not the operator's command.
+# The caller's cleanup must remove DIR unconditionally on every exit, so DIR cannot be in the
+# evidence directory or a workspace a failing run keeps for debugging, as for
+# lib/install-key-file-model-route.sh's --key-dir.
+# With --proxy OWNER/REPO there is no key file, so --key-dir is refused. Every ROLE acts as the
+# implement App, whose inputs the last require_app_inputs must have read. Each role has that
+# App's id and app_proxy_token_command's token_command, which prints a nested agent-secrets run's
+# placeholder narrowed to OWNER/REPO. With both roles written the block sets
+# one_app_for_both_roles: true (stage3.go, readGitHubApps, which refuses two ids under it).
+# OWNER must be a GitHub login and REPO a repository's name, since the command carries both in
+# its shell text. This route sets github_apps_proxy to OWNER/REPO.
+# The block names commands, never a token and never a key.
 write_github_apps() {
   local LC_ALL=C
-  local role id_var key_dir='' field command block="github_apps:"$'\n'
-  if [ "${1-}" = --key-dir ]; then
+  local role id_var key_dir='' proxy='' field command block="github_apps:"$'\n'
+  while [ "${1-}" = --key-dir ] || [ "${1-}" = --proxy ]; do
+    if [ "$1" = --proxy ]; then
+      [ "$#" -ge 2 ] || fail "write_github_apps: --proxy names no repository"
+      [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}$ ]] ||
+        fail "write_github_apps: --proxy $2 is no owner/repository of GitHub's: a login, a slash and a repository's name"
+      proxy=$2
+      shift 2
+      continue
+    fi
+    [ -z "$key_dir" ] || fail "write_github_apps: pass --key-dir only once"
     [ "$#" -ge 2 ] || fail "write_github_apps: $1 names no directory"
     key_dir=$2
     app_token_dir_ok write_github_apps "$key_dir"
     shift 2
-    [ "${1-}" != --key-dir ] || fail "write_github_apps: pass --key-dir only once"
-  fi
+  done
+  [ -z "$proxy" ] || [ -z "$key_dir" ] ||
+    fail "write_github_apps: --proxy takes the route with no key file, so it does not take --key-dir"
   for role in "$@"; do
+    if [ -n "$proxy" ]; then
+      case "$role" in implement | review) ;; *) fail "write_github_apps: no App role '$role'" ;; esac
+      # Every role is the implement App here, so that role's inputs are the ones read.
+      role=implement
+    fi
     [[ " ${github_apps_read[*]} " == *" $role "* ]] ||
       fail "write_github_apps: the $role App's inputs are unread: require_app_inputs $role has not run"
   done
-  if [[ " $* " == *" review "* ]]; then
+  if [ -z "$proxy" ] && [[ " $* " == *" review "* ]]; then
     [ -n "$key_dir" ] ||
       fail "write_github_apps: the review App's key must be resolved into a directory the caller's cleanup removes unconditionally, on every exit: pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, here, in the caller's own environment. The daemon never runs the operator's command: the private_key_command written here is a cat of that file"
     # The key is resolved before a line of the block is written, so a key command that fails leaves
@@ -527,7 +598,12 @@ write_github_apps() {
   fi
   for role in "$@"; do
     id_var=${role}_app_id
-    if [ "$role" = review ]; then
+    if [ -n "$proxy" ]; then
+      # Both roles are the implement App, by its id.
+      id_var=implement_app_id
+      field=token_command
+      command=$(app_proxy_token_command "$proxy")
+    elif [ "$role" = review ]; then
       field=private_key_command
       # The single quotes hold the path to one word: app_token_dir_ok admits no quote in DIR.
       command=$(printf "cat -- '%s/review/key.pem'" "$key_dir")
@@ -539,7 +615,11 @@ write_github_apps() {
     block+=$(printf '  %s:\n    app_id: "%s"\n    %s: %s' "$role" "${!id_var}" "$field" \
       "$(printf '%s' "$command" | jq -Rs .)")$'\n'
   done
+  if [ -n "$proxy" ] && [[ " $* " == *" implement "* && " $* " == *" review "* ]]; then
+    block+="  one_app_for_both_roles: true"$'\n'
+  fi
   printf '%s' "$block" >"$work/github-apps.yaml"
+  github_apps_proxy=$proxy
 }
 
 # app_key_left DIR returns 1 when DIR is still there, and 0 when it is gone. It
@@ -562,7 +642,13 @@ app_key_left() {
 # between what this check proves and what the daemon loads; GraphQL's viewer under an
 # installation's token names the bot, and GET /apps/<slug> must answer the App's id and the write
 # permission the role's work needs (the implement App's contents, the review App's checks), which
-# also refuses the two Apps swapped whole.
+# refuses an App that lacks it. Legion's own two Apps each hold both at write (GitHub's GET
+# /apps/<slug> answered contents and checks at write for legion-implementer and legion-reviewer on
+# 2026-12-01), so the id is what tells those two apart. Under the proxy route (github_apps_proxy,
+# set by write_github_apps --proxy) lib/app-logins.ts runs inside an `agent-secrets` run of the
+# write profile narrowed to that repository, as the caller's daemon runs inside one: the
+# placeholder each token_command's nested run prints works only through such a run's proxy, which
+# Bun's fetch reaches by the run's HTTPS_PROXY and trust variables (measured in a Legion pod: 200).
 # A command that fails, a release GitHub refuses, an answer naming another id or lacking the
 # permission, or a GitHub that never answers fails the check, naming the App by its role and id and
 # never a token. One of those failures has its fix in an input rather than on GitHub: the secrets
@@ -575,8 +661,12 @@ app_key_left() {
 github_app_logins=
 check_github_apps() {
   local roles
+  local -a proxied=()
   roles=$(IFS=, && printf %s "$*")
-  github_app_logins=$(bun "$github_apps_lib/app-logins.ts" --roles "$roles" "$work/github-apps.yaml") ||
+  [ -z "$github_apps_proxy" ] ||
+    proxied=(agent-secrets "$app_proxy_write_profile" --target "$github_apps_proxy" --ttl 1h
+      --reason "$(app_proxy_reason "$github_apps_proxy")" --)
+  github_app_logins=$("${proxied[@]}" bun "$github_apps_lib/app-logins.ts" --roles "$roles" "$work/github-apps.yaml") ||
     fail "lib/app-logins.ts could not prove the Legion role Apps against GitHub from their tokens (its reason is above)"
   note "GET /apps/<slug> answers each App's configured id under its own token: $(jq -c . <<<"$github_app_logins")"
 }

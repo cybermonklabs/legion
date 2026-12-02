@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { firstInstallationToken } from "./app-logins";
 import { ownGroup } from "./own-group";
 import { rowWaitMarginMs, rowWaits } from "./row-waits";
 import {
@@ -32,15 +33,23 @@ import {
 // process (LEGION_ROLE set) it drops the role's own environment before anything else runs
 // (drop_role_environment), and with LEGION_E2E_PROOF_HUMAN_SECRET set its own gh runs the real gh
 // under agent-secrets as the proof human, on its PATH alone (route_proof_human_gh), never on the
-// daemon's, the listener's or Dispatch's. Each row runs the script's own functions, taken by name
+// daemon's, the listener's or Dispatch's. With no LEGION_E2E_REVIEW_APP_KEY_COMMAND its roles reach
+// GitHub by the proxy route (read_role_apps, write_role_apps): both act as the implement App, each
+// role's token_command prints a nested agent-secrets run's placeholder narrowed to the smoke
+// repository, the App proof and the daemon each run inside an agent-secrets run narrowed to it, and
+// each pane's git trusts a copy of the daemon's run's bundle that legion.yaml's pane_env names; with
+// one it takes the key route, as on main; and the notes name each role's App and profile
+// (note_github_route). Before its teardown it writes the agents file its own reading of its step
+// records reads (write_step_models_agents). Each row runs the script's own functions, taken by name
 // (start_postgres, start_nats, stop_rig_services, resolve_claude_code, resolve_omp,
 // drop_role_environment and route_proof_human_gh, with write_legion_config and start_dispatch, which
-// write the run's two DSNs, and start_daemon, start_listener and start_dispatch, which give their
-// service its PATH), or lib/rig.sh's real_bin_path, under its `set -Eeuo pipefail` with lib/rig.sh
-// sourced first, as the script sources it. The PATH holds the host's real programs and this file's
-// stand-ins for docker, legion-testpg, psql, go, npm, claude, mise and agent-secrets, each of which
-// records how it was called; a row leaves a stand-in off PATH to take the script down the way a host
-// without that program takes it.
+// write the run's two DSNs, start_daemon, start_listener and start_dispatch, which give their
+// service its PATH, the route's functions and write_step_models_agents), or lib/rig.sh's
+// real_bin_path, under its `set -Eeuo pipefail` with lib/rig.sh sourced first, as the script sources
+// it; a route's row sources lib/github-apps.sh, or lib/workflow.sh, which sources it, as the script
+// does. The PATH holds the host's real programs and this file's stand-ins for docker, legion-testpg,
+// psql, go, npm, claude, mise, agent-secrets and bun, each of which records how it was called; a row
+// leaves a stand-in off PATH to take the script down the way a host without that program takes it.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const root = join(import.meta.dir, "..", "..", "..");
@@ -59,6 +68,10 @@ const functions = [
   "start_listener",
   "start_dispatch",
   "start_daemon",
+  "read_role_apps",
+  "write_role_apps",
+  "note_github_route",
+  "write_step_models_agents",
 ]
   .map(fn)
   .join("\n");
@@ -81,6 +94,8 @@ const globals = [
     "role_issue",
     "rig_path",
     "proof_human_bin",
+    "github_route",
+    "airlock_bundle",
   ].map(assignment),
   scriptAssignments(join(import.meta.dir, "workflow.sh"))("proof_human_login"),
 ].join("\n");
@@ -119,8 +134,10 @@ const reportedNatsPort = "14222";
 const platform = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 
 // The host's real programs a row's PATH holds: the harness's, lib/rig.sh's, the functions' and the
-// stand-ins'. perl starts each row in a process group of its own (ownGroup). A host without one of
-// them skips every row outside CI, naming it, and fails each under GITHUB_ACTIONS (hostGate).
+// stand-ins'. perl starts each row in a process group of its own (ownGroup). The GitHub route's rows
+// add the programs lib/github-apps.sh's key mint and the proxy route's token command run, and bun,
+// which reads the Oh My Pi profile's settings for the agents file. A host without one of them skips
+// every row outside CI, naming it, and fails each under GITHUB_ACTIONS (hostGate).
 const tools = [
   "bash",
   "sh",
@@ -141,6 +158,14 @@ const tools = [
   "uname",
   "env",
   "timeout",
+  "awk",
+  "head",
+  "tr",
+  "wc",
+  "mv",
+  "rm",
+  "dirname",
+  "bun",
 ];
 const found = new Map(tools.map((name) => [name, hostTool(name)] as const));
 const host = hostGate({ programs: tools });
@@ -156,7 +181,8 @@ const dir = temporaryDirectory("claude-backend-choices-test");
 // a gh that is the program itself (a copy of sleep), each in a directory of its own so a row can
 // leave it out. The proof human's rows add agent-secrets, a gh that is the program itself and says
 // how it was called (nativeGhBin), and a gh that is the program itself in a directory whose path
-// holds a single quote.
+// holds a single quote. The GitHub route's rows add the airlock's agent-secrets (airlockBin) and a
+// bun that stands in for lib/app-logins.ts (proofBunBin).
 const hostBin = join(dir, "host");
 const standIns = join(dir, "stand-ins");
 const dockerBin = join(dir, "docker-bin");
@@ -166,6 +192,16 @@ const realBin = join(dir, "real-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
 const quoteGhBin = join(dir, "quote'gh-bin");
+const airlockBin = join(dir, "airlock-bin");
+const proofBunBin = join(dir, "proof-bun-bin");
+// The daemon a route's row starts in place of the run's legion, which records how it was started,
+// and the legion whose `claims list` the agents file's row reads, which prints STAND_IN_CLAIMS.
+const standInDaemon = join(dir, "stand-in-daemon");
+const claimsLegion = join(dir, "claims-legion");
+// The proxy address the airlock's agent-secrets gives the command it runs. Nothing listens there.
+const airlockProxy = "http://airlock.internal.example:3128";
+/** The placeholder the airlock's agent-secrets puts in the variable of PROFILE. */
+const placeholder = (profile: string) => `agent-secrets-placeholder-${profile}`;
 // Every long-lived stand-in process (legion-testpg's server, the nats-server go runs) runs this
 // copy of sleep, so a row's cleanup knows them by the kernel's record of what they run.
 const server = join(dir, "stand-in-server");
@@ -219,6 +255,8 @@ beforeAll(() => {
     agentSecretsBin,
     nativeGhBin,
     quoteGhBin,
+    airlockBin,
+    proofBunBin,
     pin,
   ]) {
     mkdirSync(made);
@@ -348,6 +386,45 @@ exec "$@"`
 echo "the real gh's viewer"`
   );
   copyFileSync(tool("sleep"), join(quoteGhBin, "gh"));
+  // The airlock's agent-secrets records, one JSON line a run, its arguments and what it gives the
+  // command after `--`: the placeholder `agent-secrets-placeholder-<profile>` in the variable of the
+  // profile its first argument names, the proxy's address in HTTPS_PROXY, and in GIT_SSL_CAINFO a
+  // certificate bundle of the run's own, a file it writes; then it runs that command, by exec, as
+  // the real client does. Its arguments reach jq NUL-delimited on stdin, since jq reads an
+  // argument after `--args` that begins with `-` as an option of its own.
+  standIn(
+    join(airlockBin, "agent-secrets"),
+    `name=$1
+bundle=$(mktemp "$RECORDS/airlock-bundle.XXXXXX")
+printf 'the stand-in airlock bundle of run %s of %s\\n' "$$" "$name" >"$bundle"
+printf '%s\\0' "$@" | jq -cRs --arg name "$name" --arg placeholder "agent-secrets-placeholder-$name" --arg proxy ${airlockProxy} --arg bundle "$bundle" \\
+  '{argv: split("\\u0000")[:-1], env: {($name): $placeholder, HTTPS_PROXY: $proxy, GIT_SSL_CAINFO: $bundle}}' >>"$RECORDS/airlock"
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+shift
+export "$name=agent-secrets-placeholder-$name" HTTPS_PROXY=${airlockProxy} GIT_SSL_CAINFO="$bundle"
+exec "$@"`
+  );
+  // The bun lib/github-apps.sh's check_github_apps runs lib/app-logins.ts with: it records its
+  // arguments and the placeholder and proxy it was given, and answers with STAND_IN_LOGINS.
+  standIn(
+    join(proofBunBin, "bun"),
+    `printf '%s\\n' "$*" >>"$RECORDS/bun"
+jq -cn '{GITHUB_WRITE: env.GITHUB_WRITE, HTTPS_PROXY: env.HTTPS_PROXY}' >>"$RECORDS/bun-env"
+printf '%s\\n' "$STAND_IN_LOGINS"`
+  );
+  // The daemon records its arguments, the placeholder, proxy and bundle it was given, and what the
+  // fixed path STAND_IN_AIRLOCK_COPY held when it started.
+  standIn(
+    standInDaemon,
+    `printf '%s\\n' "$@" >"$RECORDS/legion-argv"
+jq -cn '{GITHUB_WRITE: env.GITHUB_WRITE, HTTPS_PROXY: env.HTTPS_PROXY, GIT_SSL_CAINFO: env.GIT_SSL_CAINFO}' >"$RECORDS/legion-env"
+[ ! -e "$STAND_IN_AIRLOCK_COPY" ] || cp -- "$STAND_IN_AIRLOCK_COPY" "$RECORDS/bundle-at-start"`
+  );
+  standIn(
+    claimsLegion,
+    `printf '%s\\n' "$*" >>"$RECORDS/legion"
+exec cat -- "$STAND_IN_CLAIMS"`
+  );
 });
 
 interface Run {
@@ -443,6 +520,34 @@ await_gone() {
 function records(r: Run, name: string): string[] {
   const file = join(r.run, "records", name);
   return existsSync(file) ? readFileSync(file, "utf8").trimEnd().split("\n") : [];
+}
+
+// One run of the airlock's agent-secrets: its arguments, and what it gave the command it ran.
+interface AirlockRun {
+  argv: string[];
+  env: Record<string, string>;
+}
+// airlockRuns(file) is each run the airlock's agent-secrets recorded in FILE, in order; none when it
+// never ran.
+function airlockRuns(file: string): AirlockRun[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as AirlockRun);
+}
+
+// The parts of the legion.yaml a row's write_legion_config wrote that the route's rows read.
+interface LegionYaml {
+  github_apps?: Record<string, unknown>;
+  runtime?: { tmux?: { pane_env?: Record<string, string> } };
+}
+function legionYaml(r: Run): LegionYaml {
+  return Bun.YAML.parse(readFileSync(join(r.run, "work", "legion.yaml"), "utf8")) as LegionYaml;
+}
+// roleApp(r, role) is github_apps' entry of ROLE in the run's legion.yaml.
+function roleApp(r: Run, role: string): Record<string, unknown> {
+  return (legionYaml(r).github_apps?.[role] ?? {}) as Record<string, unknown>;
 }
 
 // The DSNs the run would write: legion.yaml's postgres_dsn (write_legion_config) and Dispatch's
@@ -1018,6 +1123,465 @@ fact rig_path "$rig_path"`;
         expect(existsSync(join(r.run, "work", "proof-human"))).toBe(false);
         expect(records(r, "agent-secrets")).toEqual([]);
       }
+    },
+    slow
+  );
+});
+
+host.describe(
+  "the run's route to GitHub (read_role_apps, write_role_apps, start_daemon, read_app_logins, note_github_route)",
+  () => {
+    // The review App's key command a key route's row gives, which the run runs once on the driver:
+    // `printf` is the shell's own builtin, so it answers under the row's PATH.
+    const keyRoute = { LEGION_E2E_REVIEW_APP_KEY_COMMAND: "printf %s 'a stand-in review App key'" };
+    // What the stand-in lib/app-logins.ts answers: the proxy route's one App, the key route's two.
+    const oneApp = JSON.stringify({
+      implement: "stand-in-implement[bot]",
+      review: "stand-in-implement[bot]",
+    });
+    const twoApps = JSON.stringify({
+      implement: "stand-in-implement[bot]",
+      review: "stand-in-review[bot]",
+    });
+    const proxyPath = [airlockBin, standIns, hostBin];
+    const proofPath = [proofBunBin, airlockBin, standIns, hostBin];
+    // The route chosen and its block written, as prerequisites does, beside lib/github-apps.sh's
+    // defaults for the two Apps. A row sources lib/github-apps.sh first, or lib/workflow.sh, which
+    // sources it and holds read_app_logins, as the script sources it.
+    const route = `read_role_apps
+write_role_apps
+fact github_route "$github_route"
+fact implement_default "$default_implement_app_id"
+fact review_default "$default_review_app_id"`;
+    const withApps = `. "$root/scripts/e2e/lib/github-apps.sh"\n${route}`;
+    const withWorkflow = `. "$root/scripts/e2e/lib/workflow.sh"\n${route}`;
+    // write_legion_config's other inputs, as dsns gives them, with MODEL_BASE_URL the model base URL.
+    const configInputs = `project=CC1 port_daemon=1 state=$work/state pin=0 port_listener=2 port_nats=3 port_dispatch=4
+pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
+    const writeConfig = `${configInputs}\nwrite_legion_config`;
+    // start_daemon with the keeper and the wait stubbed, as services stubs them, and start_kept
+    // recording the command it is handed after its `--` and running it in the foreground, in place of
+    // held-port.py's exec of it: the command ends at the stand-in daemon, the run's legion here.
+    const startDaemon = `${configInputs}
+realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude daemon_pid=
+route_proof_human_gh
+cp -- "$STAND_IN_DAEMON" "$work/legion"
+export STAND_IN_AIRLOCK_COPY=$airlock_bundle
+keep_port() { :; }
+await_start() { :; }
+start_kept() {
+  shift 4
+  printf '%s\\0' "$@" | jq -cRs 'split("\\u0000")[:-1]' >"$RECORDS/daemon-start"
+  "$@"
+}
+start_daemon
+fact airlock_bundle "$airlock_bundle"`;
+    const daemon = { STAND_IN_DAEMON: standInDaemon };
+    // The command start_kept was handed, and what the stand-in daemon was given.
+    const daemonStart = (r: Run) => JSON.parse(records(r, "daemon-start")[0] ?? "[]") as string[];
+    const daemonEnv = (r: Run) => JSON.parse(records(r, "legion-env")[0] ?? "{}") as unknown;
+    const smoke = "sjawhar/legion-smoke";
+
+    test(
+      "with no review App key command, the proxy route: legion.yaml's github_apps names the implement App for both roles, each with a token_command and no private_key_command, and sets one_app_for_both_roles",
+      () => {
+        const r = run(`${withApps}\n${writeConfig}`, proxyPath);
+        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(r.code).toBe(0);
+        expect(r.facts.get("github_route")).toBe("proxy");
+        const implementApp = r.facts.get("implement_default") ?? "";
+        expect(implementApp).toMatch(/^[1-9]\d*$/);
+        const apps = legionYaml(r).github_apps ?? {};
+        expect(Object.keys(apps).sort()).toEqual(["implement", "one_app_for_both_roles", "review"]);
+        expect(apps.one_app_for_both_roles).toBe(true);
+        for (const role of ["implement", "review"]) {
+          const app = roleApp(r, role);
+          expect(String(app.app_id)).toBe(implementApp);
+          expect(typeof app.token_command).toBe("string");
+          expect(app.private_key_command).toBeUndefined();
+        }
+        // No key was resolved, since the route has none.
+        expect(existsSync(join(r.run, "work", "app-key"))).toBe(false);
+      },
+      slow
+    );
+
+    test(
+      "on the proxy route, each role's token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, and no installation for another account",
+      () => {
+        const r = run(`${withApps}\n${writeConfig}`, proxyPath);
+        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(r.code).toBe(0);
+        let mints = 0;
+        for (const role of ["implement", "review"]) {
+          const command = String(roleApp(r, role).token_command);
+          const field = `github_apps.${role}.token_command`;
+          // The daemon's run of a token command (internal/appauth, runTokenCommand): `sh -c`, stdin
+          // closed, with LEGION_GITHUB_OWNER the owner it mints for (empty for every installation) and
+          // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise.
+          const mint = (owner: string, readOnly: string) => {
+            const kept = join(r.run, `mint-${++mints}`);
+            mkdirSync(kept);
+            const result = Bun.spawnSync([tool("sh"), "-c", command], {
+              env: {
+                PATH: [airlockBin, hostBin].join(":"),
+                RECORDS: kept,
+                LEGION_GITHUB_OWNER: owner,
+                LEGION_GITHUB_READ_ONLY: readOnly,
+              },
+              stdin: "ignore",
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            return {
+              code: result.exitCode,
+              out: result.stdout.toString(),
+              err: result.stderr.toString(),
+              runs: airlockRuns(join(kept, "airlock")),
+            };
+          };
+          const cases: [string, string, string][] = [
+            ["sjawhar", "", "GITHUB_WRITE"],
+            ["sjawhar", "1", "GITHUB_READ"],
+            ["", "", "GITHUB_WRITE"],
+          ];
+          for (const [owner, readOnly, profile] of cases) {
+            const before = Date.now();
+            const minted = mint(owner, readOnly);
+            expect(minted.err).toBe("");
+            expect(minted.code).toBe(0);
+            // One nested run of the profile, narrowed to the smoke repository, for an hour.
+            expect(minted.runs).toHaveLength(1);
+            expect(minted.runs[0]?.argv.slice(0, 5)).toEqual([
+              profile,
+              "--target",
+              smoke,
+              "--ttl",
+              "1h",
+            ]);
+            // The release parses as the daemon reads one: its token is the run's placeholder.
+            expect(firstInstallationToken(minted.out, field, new Date())).toBe(
+              placeholder(profile)
+            );
+            const release = JSON.parse(minted.out) as {
+              installations: Record<string, { installation_id: unknown; expires_at: string }>;
+            };
+            expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
+            const installation = release.installations.sjawhar;
+            const id = installation?.installation_id;
+            expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
+            // It expires in the future, inside the nested run's hour.
+            const expires = Date.parse(installation?.expires_at ?? "");
+            expect(expires).toBeGreaterThan(Date.now());
+            expect(expires).toBeLessThanOrEqual(before + 3_600_000);
+          }
+          const other = mint("another-owner", "");
+          expect(other.code).toBe(0);
+          expect(JSON.parse(other.out)).toEqual({ installations: {} });
+          expect(other.runs).toEqual([]);
+        }
+      },
+      slow
+    );
+
+    test(
+      "on the proxy route, the daemon's start runs legion start inside one agent-secrets run of GITHUB_WRITE narrowed to the smoke repository",
+      () => {
+        const r = run(`${withApps}\n${startDaemon}`, proxyPath, daemon);
+        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(r.code).toBe(0);
+        const work = join(r.run, "work");
+        const start = daemonStart(r);
+        expect(start[0]).toBe("env");
+        const at = start.indexOf("agent-secrets");
+        expect(at).toBeGreaterThan(0);
+        expect(start.slice(at + 1, at + 6)).toEqual([
+          "GITHUB_WRITE",
+          "--target",
+          smoke,
+          "--ttl",
+          "6h",
+        ]);
+        expect(start[at + 6]).toBe("--reason");
+        expect(start[at + 8]).toBe("--");
+        expect(start.slice(-4)).toEqual([
+          join(work, "legion"),
+          "start",
+          "--config",
+          join(work, "legion.yaml"),
+        ]);
+        // That run ran legion start, its placeholder, proxy and bundle in the daemon's environment.
+        const runs = airlockRuns(join(r.run, "records", "airlock"));
+        expect(runs).toHaveLength(1);
+        expect(runs[0]?.argv.slice(0, 3)).toEqual(["GITHUB_WRITE", "--target", smoke]);
+        expect(records(r, "legion-argv")).toEqual(["start", "--config", join(work, "legion.yaml")]);
+        expect(daemonEnv(r)).toEqual({
+          GITHUB_WRITE: placeholder("GITHUB_WRITE"),
+          HTTPS_PROXY: airlockProxy,
+          GIT_SSL_CAINFO: runs[0]?.env.GIT_SSL_CAINFO,
+        });
+      },
+      slow
+    );
+
+    test(
+      "on the proxy route, read_app_logins proves the App with lib/app-logins.ts inside an agent-secrets run of GITHUB_WRITE narrowed to the smoke repository",
+      () => {
+        const r = run(`${withWorkflow}\nread_app_logins`, proofPath, { STAND_IN_LOGINS: oneApp });
+        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(r.code).toBe(0);
+        const proof = [
+          join(realpathSync(import.meta.dir), "app-logins.ts"),
+          "--roles",
+          "implement,review",
+          join(r.run, "work", "github-apps.yaml"),
+        ];
+        const runs = airlockRuns(join(r.run, "records", "airlock"));
+        expect(runs).toHaveLength(1);
+        expect(runs[0]?.argv.slice(0, 5)).toEqual([
+          "GITHUB_WRITE",
+          "--target",
+          smoke,
+          "--ttl",
+          "1h",
+        ]);
+        expect(runs[0]?.argv[5]).toBe("--reason");
+        expect(runs[0]?.argv.slice(7)).toEqual(["--", "bun", ...proof]);
+        // lib/app-logins.ts ran there, with the run's placeholder and proxy, and its logins were read.
+        expect(records(r, "bun")).toEqual([proof.join(" ")]);
+        expect(JSON.parse(records(r, "bun-env")[0] ?? "{}")).toEqual({
+          GITHUB_WRITE: placeholder("GITHUB_WRITE"),
+          HTTPS_PROXY: airlockProxy,
+        });
+        expect(r.out).toContain(
+          "note: the implement App acts on GitHub as stand-in-implement[bot] and the review App as stand-in-implement[bot]"
+        );
+      },
+      slow
+    );
+
+    test(
+      "on the proxy route, legion.yaml's pane_env names GIT_SSL_CAINFO at the fixed path, beside ANTHROPIC_BASE_URL where a model base URL is named, and the daemon's start copies the airlock run's bundle there before legion start",
+      () => {
+        for (const base of ["", "https://gateway.internal.example"]) {
+          const r = run(`${withApps}\n${startDaemon}`, proxyPath, {
+            ...daemon,
+            MODEL_BASE_URL: base,
+          });
+          expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+          expect(r.code).toBe(0);
+          const bundle = join(r.run, "work", "airlock-bundle.pem");
+          expect(r.facts.get("airlock_bundle")).toBe(bundle);
+          expect(legionYaml(r).runtime?.tmux?.pane_env).toEqual(
+            base === ""
+              ? { GIT_SSL_CAINFO: bundle }
+              : { ANTHROPIC_BASE_URL: base, GIT_SSL_CAINFO: bundle }
+          );
+          // The run's own bundle is what legion start found at the fixed path, and what is there.
+          const runs = airlockRuns(join(r.run, "records", "airlock"));
+          const own = readFileSync(runs[0]?.env.GIT_SSL_CAINFO ?? "", "utf8");
+          expect(own).toStartWith("the stand-in airlock bundle of run ");
+          expect(readFileSync(join(r.run, "records", "bundle-at-start"), "utf8")).toBe(own);
+          expect(readFileSync(bundle, "utf8")).toBe(own);
+        }
+      },
+      slow
+    );
+
+    test(
+      "the notes name the App and the profile of each role and of the proof human, on the proxy route in a pod and on the key route on a devbox",
+      () => {
+        const noted = `${withWorkflow}
+read_app_logins
+route_proof_human_gh
+proof_human=$proof_human_login
+note_github_route`;
+        const podPath = [proofBunBin, wrapperBin, nativeGhBin, airlockBin, standIns, hostBin];
+        const routeNote = (r: Run, route: string) =>
+          r.out
+            .split("\n")
+            .filter((line) => line.startsWith(`note: GitHub, on the ${route} route: `));
+        const proxy = run(noted, podPath, {
+          STAND_IN_LOGINS: oneApp,
+          LEGION_E2E_PROOF_HUMAN_SECRET: "PROOF_HUMAN_PROFILE",
+        });
+        expect(proxy.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(proxy.code).toBe(0);
+        const implementApp = proxy.facts.get("implement_default") ?? "";
+        const proxyNote = routeNote(proxy, "proxy");
+        expect(proxyNote).toHaveLength(1);
+        for (const named of [
+          `the implement and the review role both act as stand-in-implement[bot] (app id ${implementApp})`,
+          "the placeholder of the profile GITHUB_WRITE",
+          "that of GITHUB_READ",
+          `each narrowed to ${smoke}`,
+          "the proof human sjawhar-agent[bot] acts through the broker proxy profile PROOF_HUMAN_PROFILE",
+        ]) {
+          expect(proxyNote[0]).toContain(named);
+        }
+        const key = run(noted, podPath, { ...keyRoute, STAND_IN_LOGINS: twoApps });
+        expect(key.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(key.code).toBe(0);
+        const keyNote = routeNote(key, "key");
+        expect(keyNote).toHaveLength(1);
+        for (const named of [
+          `the implement role acts as stand-in-implement[bot] (app id ${key.facts.get("implement_default")})`,
+          "its github-app secret LEGION_IMPLEMENT_APP (LEGION_IMPLEMENT_APP_READ for a read-only request)",
+          `the review role as stand-in-review[bot] (app id ${key.facts.get("review_default")}) through its private key from LEGION_E2E_REVIEW_APP_KEY_COMMAND`,
+          "the proof human sjawhar-agent[bot] acts through the operator's own session's gh",
+        ]) {
+          expect(keyNote[0]).toContain(named);
+        }
+      },
+      slow
+    );
+
+    test(
+      "with a review App key command, the key route as on main: two Apps, the implement App's token_command and the review App's private_key_command, no one_app_for_both_roles, and no agent-secrets run around the daemon or the App proof",
+      () => {
+        const r = run(
+          `${withWorkflow}
+read_app_logins
+fact implement_token_command "$(app_token_command "$implement_app_secret")"
+${startDaemon}`,
+          proofPath,
+          { ...keyRoute, ...daemon, STAND_IN_LOGINS: twoApps }
+        );
+        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(r.code).toBe(0);
+        const work = join(r.run, "work");
+        expect(r.facts.get("github_route")).toBe("key");
+        const apps = legionYaml(r).github_apps ?? {};
+        expect(Object.keys(apps).sort()).toEqual(["implement", "review"]);
+        expect(roleApp(r, "implement")).toEqual({
+          app_id: r.facts.get("implement_default"),
+          token_command: r.facts.get("implement_token_command"),
+        });
+        expect(roleApp(r, "review")).toEqual({
+          app_id: r.facts.get("review_default"),
+          private_key_command: `cat -- '${join(work, "app-key", "review", "key.pem")}'`,
+        });
+        expect(legionYaml(r).runtime).toBeUndefined();
+        // No agent-secrets run wrapped the App proof or the daemon.
+        expect(airlockRuns(join(r.run, "records", "airlock"))).toEqual([]);
+        expect(records(r, "bun")).toEqual([
+          [
+            join(realpathSync(import.meta.dir), "app-logins.ts"),
+            "--roles",
+            "implement,review",
+            join(work, "github-apps.yaml"),
+          ].join(" "),
+        ]);
+        expect(JSON.parse(records(r, "bun-env")[0] ?? "{}")).toEqual({
+          GITHUB_WRITE: null,
+          HTTPS_PROXY: null,
+        });
+        const start = daemonStart(r);
+        expect(start).not.toContain("agent-secrets");
+        expect(start.slice(-4)).toEqual([
+          join(work, "legion"),
+          "start",
+          "--config",
+          join(work, "legion.yaml"),
+        ]);
+        expect(daemonEnv(r)).toEqual({
+          GITHUB_WRITE: null,
+          HTTPS_PROXY: null,
+          GIT_SSL_CAINFO: null,
+        });
+      },
+      slow
+    );
+
+    test(
+      "with no review App key command, an input only the key route reads is refused by name, its value unprinted, before a block is written",
+      () => {
+        const inputs: [string, string][] = [
+          ["LEGION_E2E_REVIEW_APP_ID", "918273645"],
+          ["LEGION_E2E_IMPLEMENT_APP_SECRET", "STAND_IN_KEY_ROUTE_SECRET"],
+          ["LEGION_E2E_REVIEW_APP_SECRET", "STAND_IN_RETIRED_SECRET"],
+        ];
+        for (const [name, value] of inputs) {
+          const r = run(withApps, proxyPath, { [name]: value });
+          expect(r.code).toBe(1);
+          expect(r.err.split("\n").find((line) => line.startsWith("fail: "))).toContain(
+            `${name} is set, and with no LEGION_E2E_REVIEW_APP_KEY_COMMAND the run takes the proxy route`
+          );
+          expect(`${r.out}${r.err}`).not.toContain(value);
+          expect(existsSync(join(r.run, "work", "github-apps.yaml"))).toBe(false);
+        }
+      },
+      slow
+    );
+  }
+);
+
+host.describe("the agents file of the run's own reading (write_step_models_agents)", () => {
+  // A run's claims as the daemon lists them, the implementer's on Claude Code with its settings,
+  // and the run's Oh My Pi profile's settings, each a stand-in; then the agents file written from
+  // them.
+  const agents = `state=$work/state profile_agent=$work/omp-home/.omp/profiles/stand-in/agent
+claude=$state/claude/legion-cc1-cc1-1-implementer
+mkdir -p "$profile_agent" "$claude/projects/cwd" "$work/sessions"
+printf 'modelRoles:\\n  default: anthropic/stand-in-omp-model\\n  task: anthropic/stand-in-omp-model\\n' >"$profile_agent/config.yml"
+jq -n --arg helper "$work/claude-key-command" '{apiKeyHelper: $helper, model: "stand-in-claude-model"}' >"$claude/settings.json"
+printf '{"turn":"of the implementer"}\\n' >"$claude/projects/cwd/ses-implementer.jsonl"
+printf '{"turn":"of the architect"}\\n' >"$work/sessions/architect.jsonl"
+printf '{"turn":"of the tester"}\\n' >"$work/sessions/tester.jsonl"
+jq -n --arg claude "$claude/projects/cwd/ses-implementer.jsonl" --arg architect "$work/sessions/architect.jsonl" --arg tester "$work/sessions/tester.jsonl" '{claims: [
+  {token: "legion-cc1-cc1-1-architect", issue: "CC1-1", role: "architect", sessionFile: $architect},
+  {token: "legion-cc1-cc1-1-planner", issue: "CC1-1", role: "planner", sessionFile: ""},
+  {token: "legion-cc1-cc1-1-implementer", issue: "CC1-1", role: "implementer", sessionFile: $claude},
+  {token: "legion-cc1-cc1-1-tester", issue: "CC1-1", role: "tester", sessionFile: $tester},
+  {token: "legion-cc1-cc1-1-reviewer", issue: "CC1-1", role: "reviewer"}]}' >"$work/claims.json"
+cp -- "$STAND_IN_CLAIMS_LEGION" "$work/legion"
+export STAND_IN_CLAIMS=$work/claims.json
+write_step_models_agents "$evidence/step-models"`;
+
+  test(
+    "names each claim the daemon recorded with a session file by its harness, its transcript's copy and the model the run's settings give it, and keeps a copy of each setting",
+    () => {
+      const r = run(agents, [standIns, hostBin], { STAND_IN_CLAIMS_LEGION: claimsLegion });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const work = join(r.run, "work");
+      const kept = join(r.run, "evidence", "step-models");
+      const omp = "anthropic/stand-in-omp-model";
+      const entry = (token: string, harness: string, setModel: string) => ({
+        harness,
+        transcript: `transcript-${token}.jsonl`,
+        setModel,
+      });
+      // The planner recorded no session file and the reviewer none at all, so neither is named.
+      expect(JSON.parse(readFileSync(join(kept, "agents.json"), "utf8"))).toEqual({
+        "legion-cc1-cc1-1-architect": entry("legion-cc1-cc1-1-architect", "omp", omp),
+        "legion-cc1-cc1-1-implementer": entry(
+          "legion-cc1-cc1-1-implementer",
+          "claude",
+          "anthropic/stand-in-claude-model"
+        ),
+        "legion-cc1-cc1-1-tester": entry("legion-cc1-cc1-1-tester", "omp", omp),
+      });
+      const claude = join(work, "state", "claude", "legion-cc1-cc1-1-implementer");
+      const copies: [string, string][] = [
+        ["transcript-legion-cc1-cc1-1-architect.jsonl", join(work, "sessions", "architect.jsonl")],
+        [
+          "transcript-legion-cc1-cc1-1-implementer.jsonl",
+          join(claude, "projects", "cwd", "ses-implementer.jsonl"),
+        ],
+        ["transcript-legion-cc1-cc1-1-tester.jsonl", join(work, "sessions", "tester.jsonl")],
+        ["settings-legion-cc1-cc1-1-implementer.json", join(claude, "settings.json")],
+        [
+          "omp-config.yml",
+          join(work, "omp-home", ".omp", "profiles", "stand-in", "agent", "config.yml"),
+        ],
+      ];
+      for (const [copy, from] of copies) {
+        expect(readFileSync(join(kept, copy), "utf8")).toBe(readFileSync(from, "utf8"));
+      }
+      expect(records(r, "legion")).toEqual([
+        `claims list --json --config ${work}/legion.yaml --operator-token-file ${work}/operator-token`,
+      ]);
     },
     slow
   );
