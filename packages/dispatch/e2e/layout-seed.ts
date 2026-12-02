@@ -421,17 +421,23 @@ export async function seedLayoutStress({
   if (verification === undefined) {
     throw new Error(`seedLayoutStress: ${issue} has no verification.md to add a check to`);
   }
-  await editArtifact(verification.id, {
-    ops: [
-      {
-        after: "block:c-ready",
-        markdown:
-          `:::check{#c-long-path serves="dispatch://${issue}/artifact/${review.issueArtifactSlug}#b-r2" surface="cli" run="bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
-          "Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::",
-        op: "insert",
-      },
-    ],
-  });
+  // The claim holder's edit opens no delayed human edit notice that can change Details
+  // between the two loads of a comparison.
+  await editArtifact(
+    verification.id,
+    {
+      ops: [
+        {
+          after: "block:c-ready",
+          markdown:
+            `:::check{#c-long-path serves="dispatch://${issue}/artifact/${review.issueArtifactSlug}#b-r2" surface="cli" run="bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
+            "Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::",
+          op: "insert",
+        },
+      ],
+    },
+    sessionActor(stressSession(0))
+  );
 
   // The Conversation tab: an answered ask whose question holds a table of pull requests wider
   // than a phone's column. An ask's card draws its question whole, where a comment's card draws

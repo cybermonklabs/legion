@@ -7808,6 +7808,11 @@ async function seedBand(): Promise<{ readonly large: BandIssue; readonly runs: B
     project: "CORE",
     title: "Twenty runs, each with a large handoff",
   });
+  // Keep all runs on one local day so a day heading cannot appear under the pointer.
+  const now = Date.now();
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const anchor = now - midnight >= 62 * 60_000 ? now : midnight - 60_000;
+  const ago = (minutes: number) => new Date(anchor - minutes * 60_000).toISOString();
   const reported: string[] = [];
   for (let run = 1; run <= 20; run += 1) {
     const handoff = await createHandoff(
@@ -7820,7 +7825,6 @@ async function seedBand(): Promise<{ readonly large: BandIssue; readonly runs: B
       },
       implementer
     );
-    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
     await putStep(runs.key, crypto.randomUUID(), {
       agent: `legion-core-${runs.key.toLowerCase()}-implementer`,
       ended_at: ago(60 - 2 * run),
