@@ -312,7 +312,11 @@ test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ 
       const asks: { id: string }[] = await response.json();
       return Array.isArray(asks) && !asks.some((ask) => ask.id === seed.anchoredAskId);
     });
-    await resolveAsk(seed.anchoredAskId, { kind: "retracted", reason: "No longer needed." }, session);
+    await resolveAsk(
+      seed.anchoredAskId,
+      { kind: "retracted", reason: "No longer needed." },
+      session
+    );
     await inboxAfterRetraction;
     await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
     await expect(row).toBeFocused();
