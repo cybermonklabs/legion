@@ -517,11 +517,15 @@ func heldParentReaders() []heldParentReader {
 			return answers
 		}},
 		{"workflow HeldNotice", func(t *testing.T, h heldParent) any {
-			return HeldNotice(h.issue(t))
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				return HeldNotice(ctx, h.r.engine.store, tx, issue)
+			})
 		}},
 		{"workflow StoppedStepRole, planHold and stopRefusal", func(t *testing.T, h heldParent) any {
-			issue := h.issue(t)
-			return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", StoppedStepRole(issue), planHold(issue, true), stopRefusal(issue, "default"))
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				role, err := StoppedStepRole(ctx, h.r.engine.store, tx, issue)
+				return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", role, planHold(issue, true), stopRefusal(issue, "default")), err
+			})
 		}},
 		{"workflow Stranded: the phase workers whose claims, suspended by an operator, it reports stranded", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
@@ -633,7 +637,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, key, role, record.MergeForwardAsk, ask.Head)
+					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, key, h.pr(t).Number, role, record.MergeForwardAsk, ask.Head)
 					if err != nil {
 						return nil, err
 					}
@@ -666,9 +670,13 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
+				role, err := StoppedStepRole(ctx, h.r.engine.store, tx, *stopped)
+				if err != nil {
+					return nil, err
+				}
 				return fmt.Sprintf("refused %q; %s held %+v, stands at %s, stands in merging %t, retro task holds %t, stopped step %q; notices %v",
 					refusalCode(result), stopped.Phase, *stopped.Hold, record.StandsAt(*stopped), record.StandsIn(*stopped, phase.Merging),
-					record.RetroTaskHolds(*stopped, 1), StoppedStepRole(*stopped), notices), nil
+					record.RetroTaskHolds(*stopped, 1), role, notices), nil
 			})
 		}},
 		{"workflow retryOrEscalate: the architect's retry of the hold and its escalation, and where each leaves the held parent", func(t *testing.T, h heldParent) any {
