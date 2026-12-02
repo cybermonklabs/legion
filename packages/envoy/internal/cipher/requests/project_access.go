@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrProjectAccessUnavailable is a request, release, decision or airlock connection that holds a
@@ -543,38 +544,52 @@ func privateProjects(secrets []SecretProject) []string {
 // JudgeDispatchBound is how long the model judge may wait on Dispatch at one point of a run: its
 // reads before the ask together — the policy check's (JudgePolicy), the project check's
 // (JudgeProject) and the issue read's two GETs, which package judge's Dispatch phase holds under
-// one JudgeDispatch — and, at the decision, the reads its approval makes before its transaction
-// (applyDecisionAttempt). The ask read the reason may cite has a bound of its own of the same
-// length (judge's dispatchBound), on the run's context. A read it cuts short hands the request to
-// its person.
+// one JudgeDispatchOn, on the judge's clock — and, at the decision, the reads its approval makes
+// before its transaction (applyDecisionAttempt). The ask read the reason may cite has a bound of
+// its own of the same length (judge's dispatchBound), on the run's context. A read it cuts short
+// hands the request to its person.
 const JudgeDispatchBound = 5 * time.Second
 
 // JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatch
-// ends that long before its context does, so a read Dispatch is slow to answer fails while there
-// is still time to write the run's request.judged row (judge.Runner.write).
+// ends that long before its context does, and JudgeDispatchOn that long before the run's end, so
+// a read Dispatch is slow to answer fails while there is still time to write the run's
+// request.judged row (judge.Runner.write).
 const JudgeRowReserve = time.Second
 
-// judgeDispatchKey marks a context JudgeDispatch made.
+// judgeDispatchKey marks a context JudgeDispatchOn made.
 type judgeDispatchKey struct{}
 
 // JudgeDispatch is the one bound every read of Dispatch on the model judge's path runs under: ctx,
 // ended JudgeDispatchBound from now or JudgeRowReserve before ctx's own end, whichever comes first,
 // and marked so a test can tell each read of a run made under it (UnderJudgeDispatch) from one that
 // bypassed it. A context it already made is answered as it is, so a read inside the judge's phase
-// shares the phase's bound rather than starting one of its own.
+// shares the phase's bound rather than starting one of its own. It is JudgeDispatchOn on the wall
+// clock, for a run whose end is the deadline ctx reports.
 func JudgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
+	end, _ := ctx.Deadline()
+	return JudgeDispatchOn(ctx, clock.Real(), end)
+}
+
+// JudgeDispatchOn is JudgeDispatch armed on c, for a run that ends at end on c: ctx, ended
+// JudgeDispatchBound from c's now or JudgeRowReserve before end, whichever comes first, and marked
+// as JudgeDispatch marks it; a zero end is a run with no end of its own. A context already under
+// the bound is answered as it is. The run's end is given rather than read from ctx, because a
+// context a clock other than the wall clock made need not report its deadline (a
+// clocktest.Fake's does not); the judge's Dispatch phase is made here, on the judge's clock.
+func JudgeDispatchOn(ctx context.Context, c clock.Clock, end time.Time) (context.Context, context.CancelFunc) {
 	if UnderJudgeDispatch(ctx) {
 		return ctx, func() {}
 	}
-	deadline := time.Now().Add(JudgeDispatchBound)
-	if end, ok := ctx.Deadline(); ok && end.Add(-JudgeRowReserve).Before(deadline) {
+	deadline := c.Now().Add(JudgeDispatchBound)
+	if !end.IsZero() && end.Add(-JudgeRowReserve).Before(deadline) {
 		deadline = end.Add(-JudgeRowReserve)
 	}
-	bounded, cancel := context.WithDeadline(ctx, deadline)
+	bounded, cancel := c.WithDeadline(ctx, deadline)
 	return context.WithValue(bounded, judgeDispatchKey{}, true), cancel
 }
 
-// UnderJudgeDispatch reports whether ctx is one JudgeDispatch made, or derived from one.
+// UnderJudgeDispatch reports whether ctx is one JudgeDispatchOn made, JudgeDispatch's included,
+// or derived from one.
 func UnderJudgeDispatch(ctx context.Context) bool {
 	marked, _ := ctx.Value(judgeDispatchKey{}).(bool)
 	return marked
