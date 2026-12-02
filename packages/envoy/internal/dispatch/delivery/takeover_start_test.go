@@ -6,6 +6,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -298,5 +299,118 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	}
 	if !said {
 		t.Fatalf("the take-over said nothing at ERROR of the start it moved back from past the stream's end: %v", logs())
+	}
+}
+
+// The fresh take-over reads a consumer's floor by the fixed take-over's rule (bus.AckFloor,
+// takeOverStart), row by row, with no server: each row is a current as the jetstream package's
+// ConsumerInfo reports it, which consumernames reads, and the floor freshFloor reads of it. A
+// replace with no start of its own starts at the sequence after that floor (consumernames'
+// saveReplaceStart), and one the hold token gives a start below that sequence starts at the
+// token's (replaceStart), so each row also holds a token one below that sequence, kept, and one
+// at it, left to the floor. Read as the server reports it, the first row's floor of 0 would
+// replace the current with a generation at the stream's first message and hand the new holder the
+// whole retained stream.
+func TestAFreshTakeOverReadsTheFloorByTheFixedTakeOversRule(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		current *jetstream.ConsumerInfo
+		want    uint64
+	}{
+		{
+			// nats-server v2.10.29's fresh consumer: both ack floors 0 until its first ack,
+			// delivered the sequence before its start, nothing awaiting an ack.
+			name: "a current created at 21 that reports no ack floor and was delivered up to 20 has acked up to 20",
+			current: &jetstream.ConsumerInfo{
+				Config:    jetstream.ConsumerConfig{OptStartSeq: 21},
+				Delivered: jetstream.SequenceInfo{Stream: 20},
+			},
+			want: 20,
+		},
+		{
+			name: "a current with nothing awaiting an ack has acked up to the last sequence it delivered, past the ack floor it reports",
+			current: &jetstream.ConsumerInfo{
+				Config:   jetstream.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: jetstream.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: jetstream.SequenceInfo{Stream: 35, Consumer: 15},
+			},
+			want: 35,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if floor := freshFloor(row.current); floor != row.want {
+				t.Errorf("the fresh take-over reads the current's floor as %d, want %d, the fixed take-over's", floor, row.want)
+			}
+			if start := replaceStart(row.want, row.current); start != row.want {
+				t.Errorf("the hold token's start %d, below %d, the sequence after the floor, gives the replace the start %d, want the token's", row.want, row.want+1, start)
+			}
+			if start := replaceStart(row.want+1, row.current); start != 0 {
+				t.Errorf("the hold token's start %d, the sequence after the floor, gives the replace the start %d, want 0, which starts it after the floor", row.want+1, start)
+			}
+		})
+	}
+}
+
+// The fresh check records a current's floor by the fixed check's rule (check), row by row, with
+// no server: each row is a current as nats.go's ConsumerInfo reports it, which checkFresh reads,
+// and the last floor recordLastFloor writes of it (lastFloor): none for a current delivered
+// nothing (deliveredNothing), which teaches nothing beyond the start it was created at, the start
+// the record saves, and otherwise the floor rule's (bus.AckFloor). Read as the server reports it,
+// the first row's floor is 0, and a lost current's safe start (consumernames' lastFloorStart)
+// would then be 1, the stream's first message.
+func TestAFreshCheckRecordsTheFloorRulesFloorAndNoneForACurrentDeliveredNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		current  *natsgo.ConsumerInfo
+		want     uint64
+		recorded bool
+	}{
+		{
+			// nats-server v2.10.29's fresh consumer: both ack floors 0 until its first ack.
+			name: "a current created at 21 that reports no ack floor and was delivered nothing records no floor",
+			current: &natsgo.ConsumerInfo{
+				Config:    natsgo.ConsumerConfig{OptStartSeq: 21},
+				Delivered: natsgo.SequenceInfo{Stream: 20},
+			},
+		},
+		{
+			// nats-server v2.15.1's fresh consumer: delivered and acked up to the sequence before
+			// its start, its own counts 0.
+			name: "a current created at 21 that reports the floor 20 and was delivered nothing records no floor",
+			current: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 21},
+				AckFloor: natsgo.SequenceInfo{Stream: 20}, Delivered: natsgo.SequenceInfo{Stream: 20},
+			},
+		},
+		{
+			// nats-server v2.10.29's consumer before its first ack.
+			name: "a current created at 21 that reports no ack floor and holds its first two deliveries unacked records 20",
+			current: &natsgo.ConsumerInfo{
+				Config:    natsgo.ConsumerConfig{OptStartSeq: 21},
+				Delivered: natsgo.SequenceInfo{Stream: 22, Consumer: 2}, NumAckPending: 2,
+			},
+			want: 20, recorded: true,
+		},
+		{
+			name: "a current with nothing awaiting an ack records the last sequence it delivered, past the ack floor it reports",
+			current: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: natsgo.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: natsgo.SequenceInfo{Stream: 35, Consumer: 15},
+			},
+			want: 35, recorded: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			floor, recorded := lastFloor(row.current)
+			switch {
+			case !row.recorded && recorded:
+				t.Errorf("the check records the last floor %d, want none: the start the record saves stands", floor)
+			case row.recorded && (!recorded || floor != row.want):
+				t.Errorf("the check records the last floor %d (recorded %t), want %d, the fixed check's", floor, recorded, row.want)
+			}
+		})
 	}
 }

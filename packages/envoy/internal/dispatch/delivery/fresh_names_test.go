@@ -925,24 +925,32 @@ func TestAFreshTakeOverAtAFullCapCreatesAfterItsDeleteAtTheSavedFirstMessage(t *
 // A fresh take-over that creates a lost current again saves its start, the current's last floor +
 // 1, moved back to the first message the stream holds when the stream's cut left it past its end,
 // before it creates anything, so the next holder's recover starts there too. The first process
-// creates the durable's first generation on a one-copy stream of 20 messages, acknowledged up to
-// 20, and its check writes that floor as the record's last floor; once it stops, the current is
-// deleted outside the intake and the stream's whole first block is cut, so the last floor + 1, 21,
-// lies past its end, and two messages are stored at 1 and 2. A second process finds the current
-// gone and creates it again (consumernames' missing current), and is killed once it has bound its
-// candidate, before its create: by then the record saves the start 1, and the move is said at
-// ERROR. The stream grows back past 21, and a third process's recover creates the generation at
-// the saved start, so every message stored after the cut reaches it. With 21 saved, that recover
-// would create the generation at 21, within the stream by then, and the messages stored at 1 to 20
-// would never be delivered.
+// creates the durable's first generation on an empty one-copy stream, at its next message, 1, the
+// start the record saves; it is delivered 20 messages and acknowledges them, and its check writes
+// that floor as the record's last floor (a current delivered nothing writes none, lastFloor). Once
+// it stops, the current is deleted outside the intake and the stream's whole first block is cut,
+// so the last floor + 1, 21, lies past its end, and two messages are stored at 1 and 2. A second
+// process finds the current gone and creates it again (consumernames' missing current), and is
+// killed once it has bound its candidate, before its create: by then the record saves the start 1,
+// and the move is said at ERROR. The stream grows back past 21, and a third process's recover
+// creates the generation at the saved start, so every message stored after the cut reaches it.
+// With 21 saved, that recover would create the generation at 21, within the stream by then, and
+// the messages stored at 1 to 20 would never be delivered.
 func TestAFreshCreateOfALostCurrentWhoseStartLiesPastTheStreamsEndSavesItsFirstMessage(t *testing.T) {
 	const before = 20
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			logs := captureIntakeLogs(t)
 			hub, pool := freshRig(t, 0)
-			first, current := firstGenerationAtTheEnd(t, hub, pool, kind, before)
-			// The check writes the current's floor every intakeHoldRenew.
+			first := startDurableProcess(t, hub, pool, kind, freshNames)
+			current := awaitDelivering(t, hub, pool, kind.logical)
+			if saved := selectionRecord(t, pool, kind.logical).Start; saved != 1 {
+				t.Fatalf("control: the record saves the first generation's start %d, want 1, the empty stream's next message, so only the last floor gives a start past the cut's end", saved)
+			}
+			sent := hub.publish(t, kind, before)
+			awaitHandled(t, sent, first)
+			// The check writes the current's floor every intakeHoldRenew, once the current has been
+			// delivered a message.
 			waitFor(t, 20*time.Second, func() bool {
 				floor := selectionRecord(t, pool, kind.logical).LastFloor
 				return floor != nil && floor.Name == current && floor.Floor == before && floor.StreamID != ""
@@ -1044,9 +1052,9 @@ func TestACandidateAdoptedAfterItsStartWasMovedBackHasTheMovesErrorLine(t *testi
 
 // firstGenerationAtTheEnd runs the first process of a row whose start the stream's cut leaves past
 // its end: it creates kind's first generation on a one-copy stream of before messages, and the
-// server reports it acknowledged up to before -- the events durable delivers and acknowledges all
-// of them (DeliverAll), and the jobs and Legion state durables start after them (DeliverNew), which
-// the server reports as a floor of before. It answers the process and the generation.
+// server reports it acknowledged up to before: each of the three durables starts after them
+// (DeliverNew), which the server reports as a floor of before. It answers the process and the
+// generation.
 func firstGenerationAtTheEnd(t *testing.T, hub *freshHub, pool *store.Pool, kind durableKind, before int) (*durableProcess, string) {
 	t.Helper()
 	hub.publish(t, kind, before)

@@ -34,7 +34,8 @@ import (
 // settles an operation another process left open, a take-over replaces the current with a fresh
 // generation at the predecessor's ack floor + 1, saved -- moved back to the stream's first message
 // when it lies past the stream's end -- before anything is created or deleted, and the check
-// writes the current's last ack floor and deletes the retired generations.
+// writes the current's ack floor by the fixed take-over's floor rule (bus.AckFloor) as the
+// record's last floor, none for a current delivered nothing, and deletes the retired generations.
 //
 // Every call is refused until Dispatch's sentinel row, envoy.sentinel/dispatch, says the cutover
 // is done (consumernames.Admit), and a missing table, sentinel or row is a refusal too, never a
@@ -338,7 +339,7 @@ func (d *heldDurable) nameFreshly(store consumernames.Store, connect func(string
 		// takeOverFinishWithin or the hold's loss deadline: the bound a create's candidate is kept
 		// named for once retired.
 		CreateBound: takeOverFinishWithin,
-		Floor:       func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
+		Floor:       freshFloor,
 		StreamID:    fresh.streamID,
 		MissingRecord: func(_ context.Context, logical string) error {
 			return fmt.Errorf("%w: Dispatch's durable %s has no selection row", consumernames.ErrNoRecord, logical)
@@ -354,6 +355,25 @@ func (d *heldDurable) nameFreshly(store consumernames.Store, connect func(string
 	})
 	d.fresh, d.nats = fresh, nil
 	return nil
+}
+
+// freshFloor is consumernames.Config.Floor: the floor rule the fixed take-over reads a durable's
+// floor by (bus.AckFloor, takeOverStart), over the jetstream package's info, which consumernames
+// reads, as consumerPosition reads nats.go's, so both modes read one consumer alike. It reads
+// nats-server v2.10.29's fresh consumer, which reports both ack floors as 0 until its first ack,
+// as acked up to the sequence before its start, and a consumer with nothing awaiting an ack as
+// acked up to the last stream sequence it delivered. Read as the server reports it, a floor of 0
+// would replace the current with a generation at the stream's first message and hand the new
+// holder the whole retained stream. Every start the take-over reads from a current's floor reads
+// it here: a replace's with no start of its own (consumernames' saveReplaceStart), the one a
+// delete records (recordDeleteFloor), and the bound below which the hold token's start is kept
+// (replaceStart).
+func freshFloor(info *jetstream.ConsumerInfo) uint64 {
+	return bus.AckFloor(bus.ConsumerPosition{
+		AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
+		OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,
+		NumAckPending: info.NumAckPending,
+	})
 }
 
 // streamID is the stream's identity (bus.StreamIDMetadataKey), read on the intake's own connection.
@@ -860,11 +880,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 			d.dropCandidates("")
 			return
 		}
-		start := uint64(0)
-		if token := d.recorded.start; token != 0 && sel.Info != nil && token < sel.Info.AckFloor.Stream+1 {
-			start = token
-		}
-		sel, err = f.names.Replace(ctx, sel, start, d.createFresh)
+		sel, err = f.names.Replace(ctx, sel, replaceStart(d.recorded.start, sel.Info), d.createFresh)
 	}
 	if err != nil {
 		d.refused(err)
@@ -937,6 +953,18 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 	d.notifyBound()
 }
 
+// replaceStart is the start takeOverFresh hands Replace for current: the hold token's start, which
+// a fixed take-over or check recorded, where it lies below the sequence after current's floor
+// (freshFloor), and otherwise 0, so Replace starts the generation after that floor, read under its
+// reservation (consumernames' saveReplaceStart). The token is compared with the floor Replace
+// reads, so a token that would redeliver what lies between them is never dropped for a lower floor.
+func replaceStart(token uint64, current *jetstream.ConsumerInfo) uint64 {
+	if token != 0 && current != nil && token < freshFloor(current)+1 {
+		return token
+	}
+	return 0
+}
+
 // natsInfo is the part of a consumernames info boundElsewhere reads.
 func natsInfo(info *jetstream.ConsumerInfo) *natsgo.ConsumerInfo {
 	return &natsgo.ConsumerInfo{Name: info.Name, PushBound: info.PushBound,
@@ -961,14 +989,14 @@ func (d *heldDurable) refused(err error) {
 const freshCurrentLost = "dispatch delivery: the NATS consumer this intake delivered from, the durable's current, is gone; the next take-over creates a fresh generation at start_seq, the saved start, or at the stream's first message if start_seq lies past the stream's end"
 
 // checkFresh is check in the fresh mode: it stops delivering when the current no longer delivers
-// to this intake's subject, writes the current's ack floor as the record's last floor, and deletes
-// the retired generations under the durable's consumer lease. A current that is gone was lost
-// outside a take-over: it says so at ERROR, in the one line it writes for the loss
-// (freshCurrentLost), with start_seq, the saved start the record gives the next generation
-// (consumernames' safe start), which every holder reads from the same store, so unlike the fixed
-// mode's loss (recordLoss) nothing needs writing for the next holder. The next take-over creates
-// the generation at start_seq, or at the first message the stream holds when start_seq lies past
-// the stream's end.
+// to this intake's subject, writes the current's floor as the record's last floor, none for a
+// current delivered nothing (recordLastFloor), and deletes the retired generations under the
+// durable's consumer lease. A current that is gone was lost outside a take-over: it says so at
+// ERROR, in the one line it writes for the loss (freshCurrentLost), with start_seq, the saved start
+// the record gives the next generation (consumernames' safe start), which every holder reads from
+// the same store, so unlike the fixed mode's loss (recordLoss) nothing needs writing for the next
+// holder. The next take-over creates the generation at start_seq, or at the first message the
+// stream holds when start_seq lies past the stream's end.
 func (d *heldDurable) checkFresh(ctx context.Context) {
 	if d.subject == "" {
 		return
@@ -1006,17 +1034,36 @@ func (d *heldDurable) reportLostCurrent(ctx context.Context) {
 	d.tuning.log.Error(freshCurrentLost, "name", d.name, "physical", f.current, "start_seq", start)
 }
 
-// recordLastFloor writes info's ack floor as the record's last floor of the current, with the
-// stream's identity. A failure is logged and changes nothing: the saved start still governs.
+// recordLastFloor writes the current's floor as the record's last floor of it, with the stream's
+// identity, by the fixed check's rule (lastFloor): a current that has been delivered nothing writes
+// none, and the start the record saves gives its safe start. A failure is logged and changes
+// nothing: the saved start still governs.
 func (d *heldDurable) recordLastFloor(ctx context.Context, info *natsgo.ConsumerInfo) {
+	floor, ok := lastFloor(info)
+	if !ok {
+		return
+	}
 	f := d.fresh
 	streamID, err := f.streamID(ctx)
 	if err == nil {
-		err = f.names.RecordLastFloor(ctx, f.logical, f.current, info.AckFloor.Stream, streamID)
+		err = f.names.RecordLastFloor(ctx, f.logical, f.current, floor, streamID)
 	}
 	if err != nil && ctx.Err() == nil {
 		d.tuning.log.Warn("dispatch delivery: record the current's last floor", "name", d.name, "physical", f.current, "error", err)
 	}
+}
+
+// lastFloor is the floor recordLastFloor writes of info, by the fixed check's rule (check): the
+// floor rule's (bus.AckFloor, over consumerPosition), the one the fresh take-over reads
+// (freshFloor), and none, false, for a current that has been delivered nothing (deliveredNothing),
+// which teaches nothing beyond the start it was created at, the one the record saves. On
+// nats-server v2.10.29 such a current reports a floor of 0, which, written, would make a lost
+// current's safe start 1 (consumernames' lastFloorStart), the stream's first message.
+func lastFloor(info *natsgo.ConsumerInfo) (uint64, bool) {
+	if deliveredNothing(info) {
+		return 0, false
+	}
+	return bus.AckFloor(consumerPosition(info)), true
 }
 
 // cleanRetired deletes the record's retired generations the server still holds, under the

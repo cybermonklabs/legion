@@ -88,7 +88,8 @@ func newestConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) n
 // written.
 //
 // A durable with an ack floor starts right after it, the floor the session consumers read
-// (bus.AckFloor, over consumerPosition): the recreated durable redelivers at once every message
+// (bus.AckFloor, over consumerPosition), and the fresh take-over and its check read too
+// (freshFloor, lastFloor): the recreated durable redelivers at once every message
 // the durable had not acknowledged -- what a dead holder had been handed, what a stopped one
 // handed back, what a handler handed back with a delay (intakeDelivery.handBackOwn) -- and skips
 // nothing (TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse, and
@@ -169,7 +170,8 @@ func startsAtTheTip(deployed *natsgo.ConsumerInfo) bool {
 
 // deliveredNothing reports whether, by the durable's own consumer counts, which start at 0 at
 // every create, it has been delivered nothing and acknowledged nothing. Its stream sequences cannot
-// say so: the server reports the sequence before its start for both (takeOverStart).
+// say so: the server reports the sequence before its start for both (takeOverStart). The fixed
+// check (check) and the fresh one (lastFloor) record no floor of such a durable.
 func deliveredNothing(info *natsgo.ConsumerInfo) bool {
 	return info.Delivered.Consumer == 0 && info.AckFloor.Consumer == 0
 }
