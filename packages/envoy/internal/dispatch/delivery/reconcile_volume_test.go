@@ -384,6 +384,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 // that failed once failed the whole pass, which then restarted its 28-day window from the
 // beginning and failed again. GitHub reports a query it gave up on as a 502 or a 504.
 func TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T) {
+	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := since.Add(24 * time.Hour)
 	runs := make([]map[string]any, 0, 25)
@@ -428,6 +429,7 @@ func TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T
 // caller after one ask, whose retry is the next reconcile pass (retryGitHubPage says why); the
 // 429 as a *githubapp.RateLimitError, whose wait the caller keeps.
 func TestListWorkflowRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts(t *testing.T) {
+	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := since.Add(24 * time.Hour)
 	runs := make([]map[string]any, 0, 25)
@@ -501,6 +503,7 @@ func smallRun(id int64, created time.Time) map[string]any {
 // failure: one slow search page failed the whole installation's search, and with no progress kept
 // the next pass restarted the same 28-day window.
 func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T) {
+	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := since.Add(24 * time.Hour)
 
@@ -569,6 +572,7 @@ func searchNode(number int, merged string) map[string]any {
 // requests, past one installation's hourly rate limit -- could never finish one, since each pass
 // restarted it from the beginning.
 func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	// This test is the regular runs/deploy step's: a finished backfill lists nothing, so every
@@ -689,6 +693,7 @@ func countRuns(t *testing.T, ctx context.Context, pool *store.Pool) int {
 // that is removed, or whose repositories move to another, leaves a row keyed by an id no listing
 // answers for again, and nothing else would ever collect it.
 func TestReconcilePrunesProgressOfAnInstallationThatNoLongerExists(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	scope := searchProgressScope(settings)

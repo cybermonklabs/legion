@@ -335,6 +335,7 @@ func TestAnEnvelopeWithNoStateStoresWhatItsActionSays(t *testing.T) {
 // carries none (`coalesce(excluded.checked_at, stored.checked_at)` for a complete write): the guess
 // then stays stamped with the close's read, and no pass reads it.
 func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
+	t.Parallel()
 	intake := newStateIntake(t, movedPageRetries(t))
 	const number = 6465
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
@@ -376,6 +377,7 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 // The negative control is headLaidRules without its `moved` term, so a copy no newer than the row
 // keeps the row's read time whatever head it carries: the older head then stays stamped as read.
 func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
+	t.Parallel()
 	intake := newStateIntake(t, movedPageRetries(t))
 	const number = 6475
 	const at = "2026-11-23T21:10:00Z"
@@ -424,6 +426,7 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 // headWriteKeepsMerge held to an event's copy, under which a stale read over a merge stores the row
 // open.
 func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
+	t.Parallel()
 	intake := newStateIntake(t, movedPageRetries(t))
 	const number, merged = 6485, 6486
 	const at = "2026-11-23T21:20:00Z"
@@ -474,6 +477,7 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 // The negative control is headReadConflict without its `not merged` term: the read then leaves the
 // row unread, and the next pass reads it.
 func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
+	t.Parallel()
 	intake := newStateIntake(t, movedPageRetries(t))
 	const number = 6487
 	const at = "2026-11-23T21:30:00Z"
@@ -507,6 +511,7 @@ func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
 // 20261129203708_pull_request_heads_open_unread leaves every open row unread once
 // (store's TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread): this is the row as it leaves it.
 func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
+	t.Parallel()
 	intake := newStateIntake(t, movedPageRetries(t))
 	const number = 6470
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)

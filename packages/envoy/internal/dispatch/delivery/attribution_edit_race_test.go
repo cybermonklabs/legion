@@ -18,6 +18,7 @@ import (
 // each reads GitHub, after its read of the pull request and before its read of the commits. Each
 // case has a database of its own, so neither rests on the rows the other leaves.
 func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		number  int
@@ -110,6 +111,7 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 // rate-limited write is now an incomplete one, which keeps the row's issue and leaves the row
 // unread, so the reconcile's merged arm reads the edited pull request and the two rows agree.
 func TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread(t *testing.T) {
+	t.Parallel()
 	retries := movedPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)

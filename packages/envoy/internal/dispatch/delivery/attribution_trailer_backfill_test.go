@@ -15,6 +15,7 @@ import (
 // disagreeing for good. The backfill reads such a row from GitHub once more and stores its trailer
 // keys, and the batch then credits it as the head row is credited.
 func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	const number = 501
