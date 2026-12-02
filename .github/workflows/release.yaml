@@ -110,7 +110,9 @@ env:
     packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
     packages/envoy/internal/cipher/exchange/ packages/envoy/internal/cipher/githubname/
-    packages/envoy/internal/cipher/identity/ packages/envoy/internal/cipher/netaddr/
+    packages/envoy/internal/cipher/identity/ packages/envoy/internal/cipher/identity/github/
+    packages/envoy/internal/cipher/identity/google/ packages/envoy/internal/cipher/identity/kubernetes/
+    packages/envoy/internal/cipher/identity/providers/ packages/envoy/internal/cipher/netaddr/
     packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipher/policy/
     packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/proxyrules/
     packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/rulehost/
