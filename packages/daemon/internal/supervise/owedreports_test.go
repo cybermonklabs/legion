@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -368,6 +369,121 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 		if stored := h.store.load(testToken); stored.State != StateIdle {
 			t.Fatalf("the repaired row reads %s, want idle: the repair writes the claim as the machine holds it now", stored.State)
+		}
+	})
+}
+
+type toldTurnEdge struct {
+	start bool
+	at    time.Time
+}
+
+func watchTurnEdges(h *harness) func() []toldTurnEdge {
+	var mu sync.Mutex
+	var seen []toldTurnEdge
+	h.m.OnTurnEdge(func(_ Claim, start bool, at time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, toldTurnEdge{start: start, at: at})
+	})
+	return func() []toldTurnEdge {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+// A turn edge is told only once a claim write carrying it has landed in the store: an edge whose
+// write failed or waited in the writes-wait window stays untold until the repair (or a later claim
+// write) lands carrying it, with start told before end; a refused write that rebuilds over the
+// store's row tells no refused edge and leaves told edges true of what the store holds.
+func TestTurnEdgesAreToldOnlyOnceTheirClaimWriteLands(t *testing.T) {
+	sameEdges := func(got, want []toldTurnEdge) bool {
+		return slices.EqualFunc(got, want, func(a, b toldTurnEdge) bool {
+			return a.start == b.start && a.at.Equal(b.at)
+		})
+	}
+
+	t.Run("owed start and end stay untold until repair lands, start before end", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		edges := watchTurnEdges(h)
+		h.store.fail("PutClaim", brokenConnection())
+
+		h.advance(time.Second)
+		startAt := h.clock.Now()
+		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+			t.Fatal("turn start under broken connection answered nil")
+		}
+		if got := edges(); len(got) != 0 {
+			t.Fatalf("edges told after failed start write = %+v, want none", got)
+		}
+
+		h.advance(time.Second)
+		endAt := h.clock.Now()
+		if err := h.handle(StreamTurnEnd{Claim: testToken}); err == nil {
+			t.Fatal("turn end under broken connection answered nil")
+		}
+		if got := edges(); len(got) != 0 {
+			t.Fatalf("edges told after failed end write = %+v, want none", got)
+		}
+
+		h.store.fail("PutClaim", nil)
+		h.observe(runtime.Alive)
+		want := []toldTurnEdge{{start: true, at: startAt}, {start: false, at: endAt}}
+		if got := edges(); !sameEdges(got, want) {
+			t.Fatalf("edges told after repair = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("turn start in writes-wait window is told only when window-end repair lands", func(t *testing.T) {
+		h, s := refusingHarness(t, queuedClaim())
+		h.reach(StateIdle)
+		edges := watchTurnEdges(h)
+
+		s.refuseCalls("PutClaim")
+		if err := h.m.EntryGiven(h.ctx, 1); err == nil {
+			t.Fatal("EntryGiven under refusal answered nil")
+		}
+		s.refuseWhere(nil)
+
+		h.advance(time.Second)
+		startAt := h.clock.Now()
+		if err := h.handle(StreamTurnStart{Claim: testToken}); !errors.Is(err, errWritesWait) {
+			t.Fatalf("turn start in writes-wait window answered %v, want errWritesWait", err)
+		}
+		if got := edges(); len(got) != 0 {
+			t.Fatalf("edges told while write waited = %+v, want none", got)
+		}
+
+		h.advance(testProbe)
+		want := []toldTurnEdge{{start: true, at: startAt}}
+		if got := edges(); !sameEdges(got, want) {
+			t.Fatalf("edges told after window-end repair = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("refused turn start rebuilds over store row and tells nothing", func(t *testing.T) {
+		h, s := refusingHarness(t, queuedClaim())
+		h.reach(StateIdle)
+		edges := watchTurnEdges(h)
+
+		s.refuseCalls("PutClaim")
+		h.advance(time.Second)
+		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+			t.Fatal("refused turn start answered nil")
+		}
+		if got := edges(); len(got) != 0 {
+			t.Fatalf("edges told after refused turn start = %+v, want none", got)
+		}
+		s.refuseWhere(nil)
+
+		h.advance(testProbe + time.Second)
+		laterStart := h.clock.Now()
+		h.must(StreamTurnStart{Claim: testToken})
+		want := []toldTurnEdge{{start: true, at: laterStart}}
+		if got := edges(); !sameEdges(got, want) {
+			t.Fatalf("edges told after later landing start = %+v, want %+v", got, want)
 		}
 	})
 }

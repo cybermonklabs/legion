@@ -115,7 +115,7 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		m.recorded(ctx, err)
 		return m.writeFailed("AdmitClaim", err)
 	}
-	m.rowState = bound.State
+	m.claimLanded(bound)
 	if len(m.owedStops()) == 0 {
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}

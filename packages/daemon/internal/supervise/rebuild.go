@@ -319,7 +319,16 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
+	untoldStart := !m.storedStart.IsZero() && !m.storedStart.Equal(m.toldStart) && row.LastTurnStart.Equal(m.storedStart)
+	untoldEnd := !m.storedEnd.IsZero() && !m.storedEnd.Equal(m.toldEnd) && row.LastTurnEnd.Equal(m.storedEnd)
+	prevToldStart, prevToldEnd := m.toldStart, m.toldEnd
 	m.build(row)
+	if untoldStart {
+		m.toldStart = prevToldStart
+	}
+	if untoldEnd {
+		m.toldEnd = prevToldEnd
+	}
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

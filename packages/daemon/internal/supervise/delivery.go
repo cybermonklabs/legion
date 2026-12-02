@@ -1985,16 +1985,16 @@ func (m *Machine) retirePending(ctx context.Context) error {
 		m.recorded(ctx, err)
 		return err
 	}
-	m.retirementLanded(ctx, retired.State)
+	m.retirementLanded(ctx, retired)
 	return nil
 }
 
 // retirementLanded is a retirement that landed (Store.RetireDelivery), whose claim write left the
-// row in state: the row holds no delivery now, so no retirement the owed mark held is left to
+// row holding c: the row holds no delivery now, so no retirement the owed mark held is left to
 // make, the claim write the mark owed is made good (settleOwedWrite), and what waits for the
 // claim's record acts (recorded). It is retirePending's end and the repair's (repairRetirement).
-func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
-	m.rowState = state
+func (m *Machine) retirementLanded(ctx context.Context, c Claim) {
+	m.claimLanded(c)
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}

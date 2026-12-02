@@ -370,8 +370,10 @@ var rebuildFields = map[string]string{
 	"unagedSession":          built,
 	"admitted":               built,
 	"stale":                  built,
-	"toldStart":              built + ": the row's turn edges, which the rebuilt claim publishes and no decision tells",
-	"toldEnd":                built + ": the row's turn edges, which the rebuilt claim publishes and no decision tells",
+	"storedStart":            built + ": the row's turn start, as the store holds it",
+	"storedEnd":              built + ": the row's turn end, as the store holds it",
+	"toldStart":              built + ": the row's turn start, which the store holds and no rebuild tells",
+	"toldEnd":                built + ": the row's turn end, which the store holds and no rebuild tells",
 }
 
 // fieldValue is the value of the field numbered i of v, a Machine, unexported as it is.

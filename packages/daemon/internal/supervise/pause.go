@@ -367,7 +367,7 @@ func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err
 	}
-	m.rowState = c.State
+	m.claimLanded(c)
 	m.log.Info(PauseRoleStoppedMessage, "pause", stop.Pause, "launch_owed", stop.LaunchOwed)
 	return nil
 }

@@ -791,3 +791,182 @@ func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
 			return slices.Contains(second.passes, signals.PassDeadline)
 		})
 }
+
+// refusingPutClaimStore wraps a real Postgres store and returns refuse from PutClaim while set, so
+// a test can trigger a refused claim write and open a machine's writes-wait window over real rows.
+type refusingPutClaimStore struct {
+	*store.Store
+	mu     sync.Mutex
+	refuse error
+}
+
+func (s *refusingPutClaimStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+	s.mu.Lock()
+	err := s.refuse
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
+func (s *refusingPutClaimStore) setRefuse(err error) {
+	s.mu.Lock()
+	s.refuse = err
+	s.mu.Unlock()
+}
+
+// A slot holder's turn that starts while the claim's writes wait (the window after a refused claim
+// write and its reread) must not be told to admission until the repair lands the claim write in
+// Postgres: telling it before the write lands makes admission read the holder still idle, leave
+// the idle hold standing, and never hear the edge again when the repair lands, leaving a root below
+// P0 waiting indefinitely. Once the repair lands, the edge is told, the idle hold clears, and the
+// waiting root below P0 starts.
+func TestATurnStartInWritesWaitClearsTheIdleHoldOnlyAtTheRepair(t *testing.T) {
+	t.Parallel()
+	const (
+		holderIssue = "LEGION-310"
+		queuedIssue = "LEGION-311"
+		probeWindow = 5 * time.Second
+	)
+	now := time.Now().UTC().Truncate(time.Minute).Add(20 * time.Second)
+	clk := &waveClock{now: now}
+	r := newSignalRig(t, map[string]float64{signals.Idle: 0.5})
+	r.boot(now.Add(-7*time.Hour), now)
+	r.mu.Lock()
+	r.clock = clk.Now
+	r.mu.Unlock()
+
+	// Seed a slot holder that has been idle for 2 hours (above the 1-hour idle threshold, so the
+	// idle share is 1.0 >= 0.5 and holds admission) and a queued root below P0 waiting for a slot.
+	r.holder(holderIssue, now.Add(-3*time.Hour))
+	holderClaim := r.claimed(holderIssue, supervise.StateIdle, now.Add(-3*time.Hour), now.Add(-2*time.Hour))
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutIssue(ctx, tx, record.Issue{
+			Key: queuedIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: killsProject, Title: queuedIssue, Tree: queuedIssue, Phase: phase.Admitted,
+			Generation: 1, Status: "todo", Rank: "b", Priority: record.P2, HandedOver: true,
+		}); err != nil {
+			return err
+		}
+		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+			Key: queuedIssue, Project: killsProject, Seq: 1,
+			Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string(nil)),
+		})
+	}); err != nil {
+		t.Fatalf("seed the waiting root below P0: %v", err)
+	}
+
+	holdsSlot := func(issue string) bool {
+		t.Helper()
+		var found bool
+		if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			slots, err := record.NewStore().Slots(ctx, tx)
+			if err != nil {
+				return err
+			}
+			for _, slot := range slots {
+				if slot.Issue == issue {
+					found = true
+					return nil
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read slots: %v", err)
+		}
+		return found
+	}
+
+	// Run an admission pass so the idle hold is recorded and keeps the P2 root from starting.
+	r.apply("pause", "resume", intake.ProjectResumed{})
+	if got := r.reading(signals.Idle); !got.Holds || got.Value.Value != 1 {
+		t.Fatalf("idle reading before the turn start = %+v, want value 1 holding admission", got)
+	}
+	if holdsSlot(queuedIssue) {
+		t.Fatalf("the P2 root %s started while the idle hold stood", queuedIssue)
+	}
+
+	st, err := store.Open(context.Background(), r.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	holderClaim.Locator = pluginTestLocator(holderClaim.Token)
+	if err := st.PutClaim(context.Background(), holderClaim); err != nil {
+		t.Fatalf("record the holder's live process: %v", err)
+	}
+	wrapped := &refusingPutClaimStore{Store: st}
+
+	m, err := supervise.NewMachine(context.Background(), supervise.Deps{
+		Store:          wrapped,
+		Clock:          clk,
+		Log:            quietLogger(),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: probeWindow, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.ModelRequestsContract(),
+		RefreshGate:    supervise.NewRefreshGate(0),
+	}, holderClaim)
+	if err != nil {
+		t.Fatalf("build the holder machine: %v", err)
+	}
+	m.OnTurnEdge(r.w.turnEdge)
+
+	// Inject a refused claim write so settleRefusal rereads the idle row from Postgres and opens
+	// the writes-wait window for probeWindow.
+	wrapped.setRefuse(&supervise.RowRefusedError{Rule: supervise.RuleInt4Fit, Err: errors.New("injected refusal")})
+	if err := m.EntryGiven(context.Background(), 1); err == nil {
+		t.Fatal("EntryGiven succeeded under an injected refusal, want refusal to open writes-wait")
+	}
+	wrapped.setRefuse(nil)
+
+	// Inside the writes-wait window, the holder's turn starts. The machine moves to working in
+	// memory, but the claim write is withheld (errWritesWait) and owed.
+	clk.advanceTo(now.Add(time.Second))
+	turnStart := clk.Now()
+	if err := m.Handle(context.Background(), supervise.StreamTurnStart{Claim: holderClaim.Token}); err == nil {
+		t.Fatal("StreamTurnStart inside the writes-wait window answered nil, want withheld write error")
+	}
+	if got := m.Claim(); got.State != supervise.StateWorking || !got.LastTurnStart.Equal(turnStart) {
+		t.Fatalf("machine memory after StreamTurnStart = %s (start %s), want working at %s", got.State, got.LastTurnStart, turnStart)
+	}
+
+	// Before the repair lands, Postgres still holds the claim idle, the idle hold still stands, and
+	// the P2 root has not started.
+	storedBefore, found, err := st.ReadClaim(context.Background(), holderClaim.Token)
+	if err != nil || !found {
+		t.Fatalf("read holder claim before repair: found=%t err=%v", found, err)
+	}
+	if storedBefore.State != supervise.StateIdle {
+		t.Fatalf("store holds holder claim in %s before repair, want idle while writes wait", storedBefore.State)
+	}
+	if got := r.reading(signals.Idle); !got.Holds {
+		t.Fatalf("idle reading before repair = %+v, want it still holding", got)
+	}
+	if holdsSlot(queuedIssue) {
+		t.Fatalf("the P2 root %s started before the repair landed", queuedIssue)
+	}
+
+	// Advance past the writes-wait window so TimerWindowEnd fires and repairs the owed write.
+	// Only now does the claim write land in Postgres, tell the turn start edge to admission, clear
+	// the idle hold, and start the waiting P2 root.
+	clk.advanceTo(now.Add(probeWindow + time.Second))
+
+	storedAfter, found, err := st.ReadClaim(context.Background(), holderClaim.Token)
+	if err != nil || !found {
+		t.Fatalf("read holder claim after repair: found=%t err=%v", found, err)
+	}
+	if storedAfter.State != supervise.StateWorking || !storedAfter.LastTurnStart.Equal(turnStart) {
+		t.Fatalf("store holds holder claim in %s (start %s) after repair, want working at %s", storedAfter.State, storedAfter.LastTurnStart, turnStart)
+	}
+	if got := r.reading(signals.Idle); got.Holds || got.Value.Value != 0 {
+		t.Fatalf("idle reading after repair = %+v, want value 0 and hold cleared", got)
+	}
+	if got := r.writtenHold(signals.Idle); got {
+		t.Fatalf("last committed admission pass still wrote idle holding = true after repair, want false")
+	}
+	if !holdsSlot(queuedIssue) {
+		t.Fatalf("the P2 root %s did not start after the repair cleared the idle hold", queuedIssue)
+	}
+}

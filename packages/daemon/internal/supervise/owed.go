@@ -344,7 +344,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
-		m.retirementLanded(ctx, c.State)
+		m.retirementLanded(ctx, c)
 	case errors.Is(err, ErrNoSuchDelivery):
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
 			"delivery", id, "error", err)

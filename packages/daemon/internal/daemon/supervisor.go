@@ -50,9 +50,9 @@ type supervisor struct {
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
 	// turnEdge is the one callback every machine of this supervisor tells each start and each end
-	// of a turn a decision wrote to its claim, once that decision has ended
+	// of a turn whose claim write landed in the store, once the decision that landed it has ended
 	// (supervise.Machine.OnTurnEdge): the claim, whether the edge is a start, and its moment as the
-	// claim records it. Nil tells nobody.
+	// landed write carried it. Nil tells nobody.
 	turnEdge func(supervise.Claim, bool, time.Time)
 
 	mu      sync.RWMutex
@@ -246,12 +246,12 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 }
 
 // OnTurnEdge applies one turn-edge callback to every current and future machine. It is told each
-// start and each end of a turn any decision of any machine of this supervisor writes to its
-// claim, once: the decision of an event of the claim's feed (add), and as well that of a request
-// handed to Machine.Handle directly — the outbox's delivery, which can start a turn (supervise's
-// sendPending), a route's, a timer's, a send's outcome — each machine telling it after the
-// decision that wrote it has ended (supervise.Machine.OnTurnEdge), so the claim the store holds
-// carries the edge when callback runs. It runs on the goroutine of that decision.
+// start and each end of a turn whose claim write landed in the store, once: the decision of an
+// event of the claim's feed (add), and as well that of a request handed to Machine.Handle directly
+// — the outbox's delivery, which can start a turn (supervise's sendPending), a route's, a timer's,
+// a send's outcome, or the repair of an owed or withheld write — each machine telling it after the
+// decision that landed the write carrying it has ended (supervise.Machine.OnTurnEdge), so the claim
+// the store holds carries the edge when callback runs. It runs on the goroutine of that decision.
 func (s *supervisor) OnTurnEdge(callback func(supervise.Claim, bool, time.Time)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
