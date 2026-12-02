@@ -1,6 +1,7 @@
 // differential.ts - the browser editor's reading for the pmdoc differential (differential.sh).
 //
 //   bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...
+// Put `--` before a path or field name that starts with `-`.
 //
 // Each line of <in.jsonl> is a JSON object with an "id". For every named field holding a string,
 // the fork's headless engine parses that string as markdown, as the browser editor imports a
@@ -15,6 +16,7 @@
 import { closeSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { parseArgs } from "node:util";
 import { setBlockIdGenerator } from "@legion/proof-editor";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
 
@@ -50,11 +52,25 @@ function* lines(path: string): Generator<string> {
   }
 }
 
-const args = process.argv.slice(2);
-const readOnly = args.includes("--read-only");
-const [input, output, ...fields] = args.filter((argument) => argument !== "--read-only");
+const usage = "usage: bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...";
+let positionals: string[];
+let readOnly: boolean;
+try {
+  const parsed = parseArgs({
+    args: process.argv.slice(2),
+    options: { "read-only": { type: "boolean", default: false } },
+    strict: true,
+    allowPositionals: true,
+  });
+  positionals = parsed.positionals;
+  readOnly = parsed.values["read-only"];
+} catch (error) {
+  console.error(`${(error as Error).message}\n${usage}`);
+  process.exit(2);
+}
+const [input, output, ...fields] = positionals;
 if (!input || !output || fields.length === 0) {
-  console.error("usage: bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...");
+  console.error(usage);
   process.exit(2);
 }
 const blockSchema = JSON.parse(

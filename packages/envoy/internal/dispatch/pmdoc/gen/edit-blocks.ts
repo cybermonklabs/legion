@@ -5,16 +5,30 @@
 // keeps untouched nodes), and writes the resulting update's bytes to <out>, never stdout
 // (genResult, update_test.go). The plugin rewrites each node an edit touches with the attributes
 // the editor holds, so each of those carries its schema's defaults into the live document.
+// Put `--` before an output path that starts with `-`.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { Transform } from "prosemirror-transform";
 import { initProseMirrorDoc, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
 
-const [update, out] = process.argv.slice(2);
+const usage = "usage: bun edit-blocks.ts <base64 Yjs update> <out>";
+let positionals: string[];
+try {
+  ({ positionals } = parseArgs({
+    args: process.argv.slice(2),
+    strict: true,
+    allowPositionals: true,
+  }));
+} catch (error) {
+  console.error(`${(error as Error).message}\n${usage}`);
+  process.exit(2);
+}
+const [update, out] = positionals;
 if (!update || !out) {
-  console.error("usage: bun edit-blocks.ts <base64 Yjs update> <out>");
+  console.error(usage);
   process.exit(2);
 }
 const blockSchema = JSON.parse(

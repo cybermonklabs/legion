@@ -2,6 +2,7 @@
 // (differential.sh), the committed evidence for sjawhar/legion#2458.
 //
 //   bun exhaustive-corpus.ts <out.jsonl> <max length> <alphabet...>
+// Put `--` before an alphabet character or output path that starts with `-`.
 //
 // Writes one paragraph document `p <s> q` as an {"id", "md"} line for every string s of one to
 // max length characters over the alphabet, each alphabet argument one character: shorter strings
@@ -10,8 +11,21 @@
 // file is written a chunk of lines at a time, so a long corpus is never held whole. The same
 // arguments write the same file.
 import { closeSync, openSync, writeSync } from "node:fs";
+import { parseArgs } from "node:util";
 
-const [output, maxArgument, ...alphabet] = process.argv.slice(2);
+const usage = "usage: bun exhaustive-corpus.ts <out.jsonl> <max length> <alphabet...>";
+let positionals: string[];
+try {
+  ({ positionals } = parseArgs({
+    args: process.argv.slice(2),
+    strict: true,
+    allowPositionals: true,
+  }));
+} catch (error) {
+  console.error(`${(error as Error).message}\n${usage}`);
+  process.exit(2);
+}
+const [output, maxArgument, ...alphabet] = positionals;
 const max = Number(maxArgument);
 if (
   !output ||
@@ -21,7 +35,7 @@ if (
   alphabet.some((character) => [...character].length !== 1) ||
   new Set(alphabet).size !== alphabet.length
 ) {
-  console.error("usage: bun exhaustive-corpus.ts <out.jsonl> <max length> <alphabet...>");
+  console.error(usage);
   process.exit(2);
 }
 

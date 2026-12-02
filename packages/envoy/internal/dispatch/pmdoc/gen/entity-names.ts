@@ -2,6 +2,7 @@
 // pmdoc test that every one reads in Go as it does in the engine.
 //
 //   bun entity-names.ts <out.txt>
+// Put `--` before an output path that starts with `-`.
 //
 // Writes one name per line, without its `&` and `;`: the keys of the `character-entities` package
 // the engine itself loads, found as the engine finds it - from the editor package through
@@ -10,10 +11,23 @@
 // with, not whichever copy this directory would resolve. The same install writes the same file.
 import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { parseArgs } from "node:util";
 
-const [output] = process.argv.slice(2);
+const usage = "usage: bun entity-names.ts <out.txt>";
+let positionals: string[];
+try {
+  ({ positionals } = parseArgs({
+    args: process.argv.slice(2),
+    strict: true,
+    allowPositionals: true,
+  }));
+} catch (error) {
+  console.error(`${(error as Error).message}\n${usage}`);
+  process.exit(2);
+}
+const [output] = positionals;
 if (!output) {
-  console.error("usage: bun entity-names.ts <out.txt>");
+  console.error(usage);
   process.exit(2);
 }
 

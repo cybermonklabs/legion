@@ -2,6 +2,7 @@
 // differential (differential.sh).
 //
 //   bun reference-corpus.ts <out.jsonl> [count]
+// Put `--` before a positional argument that starts with `-`.
 //
 // Writes count (default 8000) distinct short documents as {"id", "md"} lines, each a text built
 // from a character before it, a backslash escape or character reference, a piece of text, a second
@@ -13,10 +14,23 @@
 // label at its reference and its definition, in a table cell, or before a line ending. The same
 // arguments write the same file.
 import { writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
-const [output, countArgument] = process.argv.slice(2);
+const usage = "usage: bun reference-corpus.ts <out.jsonl> [count]";
+let positionals: string[];
+try {
+  ({ positionals } = parseArgs({
+    args: process.argv.slice(2),
+    strict: true,
+    allowPositionals: true,
+  }));
+} catch (error) {
+  console.error(`${(error as Error).message}\n${usage}`);
+  process.exit(2);
+}
+const [output, countArgument] = positionals;
 if (!output) {
-  console.error("usage: bun reference-corpus.ts <out.jsonl> [count]");
+  console.error(usage);
   process.exit(2);
 }
 const count = Number(countArgument ?? 8000);

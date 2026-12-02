@@ -2,6 +2,7 @@
 // autolinks inside a link label, for the pmdoc differential (differential.sh).
 //
 //   bun leaf-marks-corpus.ts <out.jsonl>
+// Put `--` before an output path that starts with `-`.
 //
 // Writes a fixed, enumerated set of documents as {"id", "md"} lines, deduplicated by their
 // markdown and numbered leaf-0 upwards in output order. It takes no count and no seed and picks
@@ -45,10 +46,23 @@
 // need a line prefix on the second line or cannot hold a line ending at all. No form holds a `|`,
 // so no table cell needs an escape.
 import { writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
-const [output] = process.argv.slice(2);
+const usage = "usage: bun leaf-marks-corpus.ts <out.jsonl>";
+let positionals: string[];
+try {
+  ({ positionals } = parseArgs({
+    args: process.argv.slice(2),
+    strict: true,
+    allowPositionals: true,
+  }));
+} catch (error) {
+  console.error(`${(error as Error).message}\n${usage}`);
+  process.exit(2);
+}
+const [output] = positionals;
 if (!output) {
-  console.error("usage: bun leaf-marks-corpus.ts <out.jsonl>");
+  console.error(usage);
   process.exit(2);
 }
 

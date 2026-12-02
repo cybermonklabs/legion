@@ -1,6 +1,8 @@
 // gen.ts — regenerate testdata/fixtures.json from testdata/corpus/*.md using the fork's headless engine.
+// Run `bun gen.ts [--check]`. With `--check`, compare the fixtures without writing them.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 import { setBlockIdGenerator } from "@legion/proof-editor";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { readDocument } from "@legion/proof-editor/reading";
@@ -10,11 +12,25 @@ import { Transform } from "prosemirror-transform";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 
+const usage = "usage: bun gen.ts [--check]";
+let check: boolean;
+try {
+  const { values } = parseArgs({
+    args: process.argv.slice(2),
+    options: { check: { type: "boolean", default: false } },
+    strict: true,
+    allowPositionals: false,
+  });
+  check = values.check;
+} catch (error) {
+  console.error(`${(error as Error).message}\n${usage}`);
+  process.exit(2);
+}
+
 const here = import.meta.dir;
 const corpus = join(here, "..", "testdata", "corpus");
 const out = join(here, "..", "testdata", "fixtures.json");
 const spliceOut = join(here, "..", "testdata", "splices.json");
-const check = process.argv.includes("--check");
 const blockSchema = JSON.parse(readFileSync(join(here, "..", "schema", "blocks.json"), "utf8"));
 
 // One happy-dom document draws every file's reading: `readDocument` serializes into the document
