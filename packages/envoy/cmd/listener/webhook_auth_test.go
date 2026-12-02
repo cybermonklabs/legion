@@ -50,7 +50,7 @@ func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerO
 	}
 	cfg := &webhook.WebhookConfig{
 		BodyBudget: bodyBudget,
-		GitHub:     &webhook.GitHubWebhook{Secret: webhookTestSecret, MentionTrigger: "@legion", ReviewerAppID: "1"},
+		GitHub:     &webhook.GitHubWebhook{Secret: webhookTestSecret, MentionTrigger: "@legion", VerdictAppID: "1"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookTestSecret},
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
