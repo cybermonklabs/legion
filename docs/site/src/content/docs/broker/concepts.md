@@ -1074,7 +1074,7 @@ A deployment can let a Kubernetes pod work for one person on the terms of that p
 of its own, which `BROKER_SERVICE_LOGINS` names and no `BROKER_SERVICES` or `BROKER_VM_SERVICES`
 entry names. The pod enrolls itself with `agent-secrets enroll --pod --service <its login service>`.
 The login it makes with its own projected token carries the person as its operator, and so does
-its enrollment (`machine.Service.TokenLogin`, `enroll.PersonPodLogin`). A token of the account
+its enrollment (`machine.Service.TokenLogin`, `enroll.Service.PersonPodLogin`). A token of the account
 that is bound to no pod, such as one `kubectl create token` mints, logs in for no person and
 enrolls nothing.
 

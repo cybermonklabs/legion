@@ -454,7 +454,7 @@ func (ts *testServer) requireBoxApprove(t *testing.T, thumbprint string, want bo
 func TestOnlyARelayingCallerReachesTheBoxApproveRoutes(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.APIAccounts[listenerAccount] = ciphertest.Caller(t, listenerCaller)
+		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
 	})
 	opened := ts.openBoxApprove(t, adaBoxOne, false)
 	lookup := "/v1/machine-logins/lookup"

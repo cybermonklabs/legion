@@ -34,6 +34,7 @@ import (
 	brokerapi "github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -57,7 +58,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -130,15 +130,13 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	issuer := oidctest.New(t)
 	issuerKey := contractIssuerKey(t)
 	issuer.Publish(issuerKey)
-	tokenVerifier, err := oidc.New(context.Background(), issuer.URL(), contractTokenAudience)
-	if err != nil {
-		t.Fatalf("oidc.New: %v", err)
-	}
+	subjects := ciphertest.Identities(t)
 	// An enrollment's lease is a window a test needs open for its whole run, and the race job's
 	// 70-minute guard outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
 	enr := &enroll.Service{
-		Store: brokerStore, Lease: pastTheRun, Pod: enroll.K8sPodVerifier{Verifier: tokenVerifier},
+		Store: brokerStore, Lease: pastTheRun, Pod: ciphertest.ClusterPods(t, issuer.URL(), contractTokenAudience),
 		ServiceLogins: map[string]string{contractDaemonAccount: "legion-daemon"},
+		Subjects:      subjects, Policy: subjects.Policy(),
 	}
 	enr.Chain = enroll.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute)
 	reqMachine := &requests.Machine{
@@ -182,10 +180,10 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	dispatchClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	dispatchToken := issuer.Mint(t, issuerKey, dispatchClaims)
 	brokerapi.Register(brokerMux, brokerapi.Deps{
-		PublicURL:     brokerServer.URL,
-		APIAccounts:   map[string]brokerapi.Account{contractDispatchAccount: ciphertest.Caller(t, "dispatch")},
-		AccountTokens: enroll.K8sPodVerifier{Verifier: tokenVerifier},
-		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
+		PublicURL:   brokerServer.URL,
+		APIAccounts: map[identity.Account]brokerapi.Account{ciphertest.ClusterAccount(t, contractDispatchAccount): ciphertest.Caller(t, "dispatch")},
+		Callers:     ciphertest.ClusterCallers(t, issuer.URL(), contractTokenAudience),
+		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,

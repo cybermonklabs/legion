@@ -73,7 +73,7 @@ func PersonSignIns(endUnrecorded bool) oauth.PersonSignIns {
 			EndUnrecorded: endUnrecorded,
 			AskApprove:    in.AskApprove,
 			NewCode:       oauth.NewUserCode,
-		})
+		}, in.CredentialSubject)
 		switch {
 		case errors.Is(err, store.ErrSubjectReplaced):
 			return oauth.SignInState{}, fmt.Errorf("%w: %v", oauth.ErrSignInSubjectReplaced, err)

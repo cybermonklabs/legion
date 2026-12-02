@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -148,8 +149,7 @@ func TestASharedRequestIsListedForTheSessionsOperator(t *testing.T) {
 func TestASharedRequestIsListedForTheFleetsPerson(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
-	m.VMServicesByAccount = map[string]string{fixtureMachineAccount: fixtureService}
-	m.VMPersonsByAccount = map[string]string{fixtureMachineAccount: carol}
+	m.Exchange = fleetPolicy(t, google.GoogleEntry{Account: fixtureMachineAccount, Service: fixtureService, Project: "EXAMPLE", Person: carol})
 	machine, key := newMachineEnrollment(t, m, fixtureService, fixtureMachineSubject, "machine-"+t.Name())
 	req := askShared(t, m, machine, key)
 	requireListedFor(t, m, *req.RecordID, carol, []string{carol, bob}, carol)
@@ -219,7 +219,7 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 			var enrollment string
 			var key *ecdsa.PrivateKey
 			if c.machine {
-				m.VMServicesByAccount = map[string]string{fixtureMachineAccount: fixtureService}
+				m.Exchange = fleetPolicy(t, google.GoogleEntry{Account: fixtureMachineAccount, Service: fixtureService})
 				enrollment, key = newMachineEnrollment(t, m, fixtureService, fixtureMachineSubject, "machine-"+t.Name())
 			} else {
 				enrollment, key = newClaimPod(t, m, c.claim)
@@ -264,8 +264,7 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 func TestTheFirstResponsiblePersonWins(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
-	m.VMServicesByAccount = map[string]string{fixtureMachineAccount: fixtureService}
-	m.VMPersonsByAccount = map[string]string{fixtureMachineAccount: carol}
+	m.Exchange = fleetPolicy(t, google.GoogleEntry{Account: fixtureMachineAccount, Service: fixtureService, Project: "EXAMPLE", Person: carol})
 	service, subject := fixtureService, fixtureMachineSubject
 	session, key := insertEnrollment(t, m.Store, "session", "signin-"+t.Name(), new(alice), &service, &subject)
 	req := askShared(t, m, session, key)
