@@ -52,10 +52,8 @@ const headIssueRepoRead = issueRepoTerms + `
 //
 // Its census counts 0. After it, each default is on its project and on no other project, each
 // issue resolves to the repository it resolved to before, and every row of repo_projects, every
-// column projects had, and every stored event are as they were. The boot's pass then writes the
-// pair's new name in each field that held the old one, and still writes no row of the mapping and
-// appends no event.
-func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWritesTheNewName(t *testing.T) {
+// column projects had, and every stored event are as they were.
+func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, projectsDefaultRepoVersion-1)
@@ -79,13 +77,6 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 			('BETA-3', 'BETA', 3, 'Has none', null, null, '{"kind":"user","id":"alice"}', 'U3'),
 			('GAMMA-1', 'GAMMA', 1, 'Has none', null, null, '{"kind":"user","id":"alice"}', 'U1'),
 			('GAMMA-2', 'GAMMA', 2, 'Owns one', null, 'acme/elsewhere', '{"kind":"user","id":"alice"}', 'U2');
-		insert into issue_external_links (issue_key, url, kind) values
-			('INFRA-1', 'https://github.com/SJawhar/Legion/issues/1955', 'github_issue');
-		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url) values
-			('sjawhar/legion', 7, 'a7', 'merged', 'INFRA-1', 'https://github.com/sjawhar/legion/pull/7');
-		insert into branch_commits (repo, branch, sha, on_branch) values ('sjawhar/legion', 'main', 'c1', true);
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values
-			('INFRA', 'sjawhar/legion', 'main', 1, '{"kind":"user","id":"alice"}');
 		insert into events (project_key, seq, type, actor, payload, notify) values
 			('INFRA', 1, 'settings.repo_project.updated', '{"kind":"user","id":"alice"}',
 				'{"repo":"cybermonklabs/legion","project":"INFRA","is_default":true}', false),
@@ -128,32 +119,5 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 	}
 	if got := readText(t, store, storedEvents); got != events {
 		t.Errorf("the events after %d:\n%s\nwant them as they were:\n%s", projectsDefaultRepoVersion, got, events)
-	}
-
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to the head: %v", err)
-	}
-	pairs, err := ReadRepoRenames(ctx, store.Pool)
-	if err != nil {
-		t.Fatalf("read the pairs: %v", err)
-	}
-	if pass := RewriteRenamedRepositories(ctx, store.Pool, pairs); pass.Pairs != 1 || pass.Failures != 0 || pass.Left != noneLeft {
-		t.Fatalf("the pass = %+v, want one pair, no failure and nothing left", pass)
-	}
-	for query, want := range map[string]string{
-		headIssueRepoRead: "BETA-1=acme/widgets BETA-2=acme/widgets BETA-3=none GAMMA-1=none GAMMA-2=acme/elsewhere " +
-			"INFRA-1=cybermonklabs/legion INFRA-2=cybermonklabs/legion INFRA-3=cybermonklabs/legion INFRA-4=cybermonklabs/legion INFRA-5=sjawhar/dotfiles",
-		`select string_agg(key || '=' || coalesce(repo, 'none'), ' ' order by key) from issues where project_key = 'INFRA'`: "INFRA-1=cybermonklabs/legion INFRA-2=none INFRA-3=none INFRA-4=none INFRA-5=sjawhar/dotfiles",
-		`select url from issue_external_links`:                                                            "https://github.com/cybermonklabs/legion/issues/1955",
-		`select repo || ' ' || url from pull_request_heads`:                                               "cybermonklabs/legion https://github.com/cybermonklabs/legion/pull/7",
-		`select repo from branch_commits`:                                                                 "cybermonklabs/legion",
-		`select repo from architecture_sources`:                                                           "cybermonklabs/legion",
-		`select string_agg(key || '=' || coalesce(default_repo, 'none'), ' ' order by key) from projects`: "BETA=none GAMMA=none INFRA=cybermonklabs/legion",
-		mappingRows:  mapping,
-		storedEvents: events,
-	} {
-		if got := readText(t, store, query); got != want {
-			t.Errorf("after the pass, %s\n= %s\nwant %s", query, got, want)
-		}
 	}
 }

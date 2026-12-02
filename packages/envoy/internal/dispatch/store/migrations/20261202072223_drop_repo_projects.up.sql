@@ -1,0 +1,54 @@
+-- 20261202072223_drop_repo_projects.up.sql
+-- repo_projects (0005) was the repository mapping: the project of each repository, the project's
+-- default repository (0113's is_default) and the new name of a renamed repository
+-- (20261105075455's renamed_to).
+--
+-- dispatch://INFRA-4411: it goes, because dispatch://INFRA-6783's release, legion-envoy-v35.80.0
+-- (merge commit 886c7663), reads it nowhere but at boot. A project's default repository is
+-- projects.default_repo (20261119000230), no route serves the mapping, and a read at a cut reads no
+-- mapping. That release's boot reads the rename pairs from the table only where to_regclass finds
+-- it (store.ReadRepoRenames at 886c7663), so on this schema it reads no pair and serves. That
+-- release kept the table only because it added no migration, and this drop ships in a later
+-- release, as the expand-then-contract rule in cmd/dispatch/README.md ("Database migrations")
+-- requires. A build before 886c7663 reads the table in its mapping routes and in its reads at a
+-- cut, and each of those reads fails on this schema: that is the rollback cost of this contracting
+-- drop, as 0141_drop_broadcast_idempotency_keys has one. 20261202073947 drops the index that served
+-- the mapping's as-of shadow, in a transaction of its own.
+--
+-- Each project's default_repo and every stored settings.repo_project.updated event stay as they
+-- are: the migration reads no row of any table and writes or rewrites none.
+--
+-- No `if exists`: 0005 creates the table, so every database that records that version holds it,
+-- and `if exists` would pass over a schema that is not the one this migration was written for.
+--
+-- `drop table` takes ACCESS EXCLUSIVE on repo_projects, and on projects too, since the table's
+-- foreign key repo_projects_project_fkey (0005) puts its triggers on projects, as 0141 measured of
+-- its own foreign key; it reads no row of either table. Since 20261112004945 dropped
+-- issues_repo_mapped_to_project, no foreign key of another table, no view and no trigger depends on
+-- repo_projects, so the drop with RESTRICT, the default, takes the table with its own indexes,
+-- constraints and TOAST and nothing else. The migration takes no lock on events: a writer locks an
+-- event's owner, a projects row among them, and then appends to events (events.Broker's
+-- lockEventOwner), and an event's insert checks its foreign key to projects after it holds events,
+-- so a migration that held events while it waited for projects, or projects while it waited for
+-- events, could close a cycle with one of the two and fail with 40P01, which
+-- pgmigrate.RetryLockTimeouts does not try again. Here the only other lock is on repo_projects,
+-- which no build since 886c7663 reads in a transaction.
+--
+-- A plain `drop table` - RESTRICT, which is the default, and no cascade - is one of the census's
+-- catalog-only shapes (pgmigrate's catalogOnlyDrop), and a set of lock_timeout is another, so the
+-- census lets the migration through whatever projects has grown to, because the time the
+-- statement holds its lock does not grow with the table.
+--
+-- ACCESS EXCLUSIVE on projects waits for every reader of projects, so the drop sets its own lock
+-- bound, 120 s, which holds on each try: store.Migrate applies a migration through
+-- pgmigrate.RetryLockTimeouts, which tries it again after a lock timeout, up to
+-- pgmigrate.LockTimeoutAttempts (3) times, so the drop waits up to 120 s on each of store.Migrate's
+-- 3 tries. The reasons and the cost are the ones 20261120222733_drop_block_refs_to gives:
+-- Dispatch's shutdown cancels no statement in flight and production sets no server
+-- statement_timeout, so a read of projects that the stopped pod left can still run when the drop
+-- asks for its lock, and under the runner's own bound of 5 s a read that outlasts about 19 s would
+-- make the boot exit and start again; under Recreate nothing serves while the drop waits, and
+-- where two builds serve at once its queued lock holds off the earlier build's reads and writes of
+-- projects for as long as it waits.
+set local lock_timeout = '120s';
+drop table repo_projects;

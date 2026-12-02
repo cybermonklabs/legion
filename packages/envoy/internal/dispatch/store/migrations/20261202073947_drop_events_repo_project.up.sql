@@ -1,0 +1,32 @@
+-- 20261202073947_drop_events_repo_project.up.sql
+-- events_repo_project (20261120140005), `events (created_at)` over settings.repo_project.updated,
+-- was built for the one read that found the repository mappings at a cut, the as-of shadow of the
+-- mapping (asof's repoProjectsShadow). dispatch://INFRA-6783's release, legion-envoy-v35.80.0
+-- (merge commit 886c7663), removed that shadow, and no read of that release or of a later one
+-- names the index's predicate, so it serves nothing and is write cost on each such event. That
+-- release kept it only because it added no migration. dispatch://INFRA-4411 drops it with
+-- repo_projects (20261202072223). A build before 886c7663 reads at a cut through it, and loses only
+-- a plan choice here: its as-of read already fails on the table that 20261202072223 drops.
+--
+-- The drop is a migration of its own, in its own transaction, so that it holds no lock on events
+-- while 20261202072223 waits for projects, and none on projects while it waits for events: a
+-- writer locks an event's owner, a projects row among them, before it appends to events
+-- (events.Broker's lockEventOwner), and an event's insert checks its foreign key to projects after
+-- it holds events, so a transaction that took both tables could close a cycle with one of the two
+-- and fail with 40P01, which pgmigrate.RetryLockTimeouts does not try again.
+--
+-- `drop index` takes ACCESS EXCLUSIVE on events for the instant it unlinks the index, inside the
+-- runner's one transaction; it reads no row of the table and rewrites none. A plain `drop index` -
+-- RESTRICT, which is the default, and no cascade - is one of the census's catalog-only shapes
+-- (pgmigrate's catalogOnlyDrop), and a set of lock_timeout is another, so the census lets the
+-- migration through whatever events has grown to, because the time the statement holds its lock
+-- does not grow with the table.
+--
+-- ACCESS EXCLUSIVE waits for every reader of events, so the drop sets its own lock bound, 120 s,
+-- which holds on each of store.Migrate's 3 tries (pgmigrate.RetryLockTimeouts), for the reasons and
+-- at the cost that 20261120222733_drop_block_refs_to gives: a read of events that the stopped pod
+-- left can still run when the drop asks for its lock, under Recreate nothing serves while the drop
+-- waits, and where two builds serve at once its queued lock holds off the earlier build's reads
+-- and writes of events for as long as it waits.
+set local lock_timeout = '120s';
+drop index events_repo_project;

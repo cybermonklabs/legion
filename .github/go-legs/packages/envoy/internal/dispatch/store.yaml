@@ -270,7 +270,7 @@
   - TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts  # 31.4 s
   - TestTheCensusPairCheckNamesACensusReadingWhatANewMigrationCreates  # 0.5 s
   - TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow  # 17.1 s
-  - TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWritesTheNewName  # 15.0 s
+  - TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepository  # 15.0 s
   - TestTheEmbeddingProjectKeyBatchKeepsItsIndexConditionWhenPlannedWithoutTheCursor  # 16.5 s
   - TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan  # 12.6 s
   - TestTheEmbeddingProjectKeyFillLogsItsStartItsProgressAndItsFinish  # 4.5 s

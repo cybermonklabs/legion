@@ -345,18 +345,12 @@ func (tour *routeTour) nearCopyCheck(t *testing.T) (project, id string) {
 	return project, id
 }
 
-// repository stores a mapping of a repository of its own to a project of its own, as the last
-// release left the rows (#4457), answering the project and the
-// repository's owner/name.
+// repository answers a project of its own and a repository's owner/name of its own, for a step
+// that imports an issue of that repository into that project. An import names its project
+// (dispatch://INFRA-4402), so it needs no row that names the repository.
 func (tour *routeTour) repository(t *testing.T) (project, repo string) {
 	t.Helper()
-	project, repo = tour.project(t), "tour/mapped-"+uuid.NewString()[:8]
-	if _, err := tour.database.Pool.Exec(t.Context(), `
-		insert into repo_projects (repo, project, is_default, created_by) values ($1, $2, false, '{"kind":"user","id":"alice"}')
-	`, repo, project); err != nil {
-		t.Fatalf("store the mapping of %s to %s: %v", repo, project, err)
-	}
-	return project, repo
+	return tour.project(t), "tour/repository-" + uuid.NewString()[:8]
 }
 
 // TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow holds the near-copy

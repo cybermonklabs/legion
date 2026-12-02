@@ -236,11 +236,22 @@ func seedPullRequestSettings(t *testing.T, builds *twoBuilds) {
 // repeat the row can see is a NATS redelivery.
 func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number int, delivery string) uint64 {
 	t.Helper()
-	payload, err := json.Marshal(map[string]string{
+	return publishMergedPullRequestWith(t, js, number, delivery, nil)
+}
+
+// publishMergedPullRequestWith is publishMergedPullRequest with fields put over the payload's own
+// members, by name: a row whose pull request names its issue gives its head branch (head_ref) and
+// its body here (TestAnEarlierBuildServesTheSchemaWithNoMappingTable). With no fields the payload
+// is publishMergedPullRequest's.
+func publishMergedPullRequestWith(t *testing.T, js natsgo.JetStreamContext, number int, delivery string, fields map[string]string) uint64 {
+	t.Helper()
+	members := map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true",
 		"repo": "acme/deploy", "number": strconv.Itoa(number), "author": "octocat",
 		"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", number),
-	})
+	}
+	maps.Copy(members, fields)
+	payload, err := json.Marshal(members)
 	if err != nil {
 		t.Fatalf("encode the payload: %v", err)
 	}

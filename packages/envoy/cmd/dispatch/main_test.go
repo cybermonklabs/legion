@@ -1941,10 +1941,20 @@ func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testi
 	if _, err := database.Pool.Exec(ctx, `
 		alter table asks drop constraint asks_approval_kind_check;
 		delete from schema_migrations where version >= 53;
-		-- The template already applied 0068, which dropped users, and 0111, which dropped
-		-- delivery_settings.production_job_name; a database at 52 still has both.
+		-- The template already applied 0068, which dropped users, 0111, which dropped
+		-- delivery_settings.production_job_name, and 20261202072223, which dropped repo_projects;
+		-- a database at 52 still has all three, and 20261119000230's census reads repo_projects
+		-- as the releases before 20261202072223 left it.
 		create table users (login text primary key);
 		alter table delivery_settings add column production_job_name text;
+		create table repo_projects (
+			repo text primary key,
+			project text not null references projects(key),
+			created_by jsonb not null,
+			created_at timestamptz not null default now(),
+			is_default boolean not null default false,
+			renamed_to text
+		);
 		-- CORE's default assignee has signed in, so 20261116015736's census counts no project
 		-- the owner fill would leave without an owner, and 0053's is the one refusal.
 		insert into people (email) values ('alice');
