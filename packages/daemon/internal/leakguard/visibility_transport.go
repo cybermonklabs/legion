@@ -455,9 +455,10 @@ func (r CurlResponse) Unreached() error {
 	return &transportError{program: "curl", said: fmt.Sprintf("exit %d: %s", r.Exit, said(r.Body(), r.Stderr))}
 }
 
-// TokenSource is whose GitHub token a program carries: one `legion gh` runs gh with, or the
-// guard's curl read. With the token itself, it decides whether the program keeps the secrets
-// broker's airlock proxy and the airlock's bundle (TokenChildKeeps).
+// TokenSource is whose GitHub token a program carries: gh run with cmd/legion's ghChildEnviron
+// (`legion gh`, and the guard's in-process read, ghGuardRead), or the guard's curl read. With the
+// token itself, it decides whether the program keeps the secrets broker's airlock proxy and the
+// airlock's bundle (TokenChildKeeps).
 type TokenSource int
 
 const (
@@ -485,8 +486,9 @@ func TokenOf(environ []string) TokenSource {
 }
 
 // TokenChildKeeps is which entries of environ, each a variable's name and its value, a program
-// that carries token, the GitHub token of source, keeps. Those programs are gh, which `legion gh`
-// runs, and the guard's curl read. It keeps what any program needs to run (PATH, HOME, TMPDIR), the
+// that carries token, the GitHub token of source, keeps. Those programs are gh run with
+// cmd/legion's ghChildEnviron (`legion gh`, and the guard's in-process read, ghGuardRead), and the
+// guard's curl read. It keeps what any program needs to run (PATH, HOME, TMPDIR), the
 // terminal (TERM), the locale and time zone (LANG and the LC_ names, TZ), and the proxy variables
 // in both cases (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY), which the daemon hands a pane or a
 // pod as its route out (runtime/tmux's paneEnvAllowList, the guard's own ls-remote): gh and curl
@@ -534,26 +536,35 @@ func TokenOf(environ []string) TokenSource {
 //     in SSL_CERT_FILE. gh and curl each verify the airlock with SSL_CERT_FILE alone (measured
 //     through a real airlock: curl 8.14.1 on OpenSSL 3.5.9 and gh were answered with it, and failed
 //     verifying the airlock without it), so no other trust store is kept. A placeholder gives a
-//     proxy nothing, but the first paragraph's other reason holds: NamesAirlock reads only the
+//     proxy nothing, but the first paragraph's other reason holds. NamesAirlock reads only the
 //     proxy URL's user name (cipheraddr.NamesAirlockProxy), so a caller that names
 //     http://agent-secrets@<its own proxy> in HTTPS_PROXY and its own CA in SSL_CERT_FILE keeps
-//     both here, and that proxy can answer the guard's visibility read (Guard.Visibility, through
-//     CurlGet), which decides whether a push's target is public. That is accepted. Only a gh
-//     directory whose token opens with cipheraddr.PlaceholderPrefix reaches it, and only a daemon
-//     run inside an `agent-secrets` run, as a test deployment runs one, writes such directories
+//     both here. That proxy can then answer the guard's visibility read, which decides whether a
+//     push's target is public: gh's read first (the guard's GhRead, cmd/legion's ghGuardRead, whose
+//     gh ghChildEnviron runs under this rule), and curl's (CurlGet) where gh's read does not reach
+//     GitHub. The guard keeps a private or internal answer for privateVisibilityBound in
+//     RoleStateBase, keyed by the repository alone, and the kept answer answers every later read of
+//     that repository on that volume before any read is made, whatever the reader's token. In a
+//     pod, the Claude Code test deployment's daemon and panes run as the role that starts them,
+//     with no namespace of their own, so a forged private answer also answers that role's own
+//     guards (`legion gh`, `legion leak-check`) for that bound, and a guard that reads a target as
+//     private scans none of its push (Guard.scanThrough). That is accepted. Only a gh directory
+//     whose token opens with cipheraddr.PlaceholderPrefix reaches it, and only a daemon run inside
+//     an `agent-secrets` run, as a test deployment runs one, writes such directories
 //     (DirectoryToken): every other deployment's token_command prints real installation tokens
-//     (internal/appauth's token mode). The program sends only that placeholder, which GitHub
-//     refuses with 401 unless the airlock swaps it. And the airlock swaps it for an installation
-//     token cut to its grant's target alone (docs/site/src/content/docs/broker/concepts.md: "cut to
-//     the profile's repositories or the target's"), which the Claude Code test deployment's
-//     token_command names as its one smoke repository (scripts/e2e/lib/github-apps.sh,
-//     app_proxy_token_command). So a visibility answer such a proxy forges can let through only a
-//     push that the airlock itself limits to that one repository. ALL_PROXY and all_proxy are kept,
-//     as for the caller's own token: with the airlock in an https proxy variable, curl reads
-//     ALL_PROXY for no https URL, and gh never reads it, so it routes none of these programs'
-//     requests. Where no proxy variable names the airlock, a placeholder keeps what every other
-//     directory token keeps: there is no airlock to reach, and SSL_CERT_FILE then names no
-//     airlock's bundle.
+//     (internal/appauth's token mode). Such a caller also gains nothing it does not have already:
+//     it runs as the user that owns RoleStateBase, and a kept answer is trusted for its owner and
+//     its mode alone (openedPrivateAs, privateToUser), so it can write that answer's file itself.
+//     The program itself sends only the placeholder, which GitHub refuses with 401 unless the
+//     airlock swaps it, and the airlock swaps it for an installation token cut to its grant's
+//     target alone (docs/site/src/content/docs/broker/concepts.md: "cut to the profile's
+//     repositories or the target's"), which the Claude Code test deployment's token_command names
+//     as its one smoke repository (scripts/e2e/lib/github-apps.sh, app_proxy_token_command).
+//     ALL_PROXY and all_proxy are kept, as for the caller's own token: with the airlock in an https
+//     proxy variable, curl reads ALL_PROXY for no https URL, and gh never reads it, so it routes
+//     none of these programs' requests. Where no proxy variable names the airlock, a placeholder
+//     keeps what every other directory token keeps: there is no airlock to reach, and SSL_CERT_FILE
+//     then names no airlock's bundle.
 //   - For the caller's own token everything the first paragraph names is kept, the airlock's
 //     proxy included, and no trust store. The token is the caller's, and under `agent-secrets
 //     GH_TOKEN` it is the airlock's placeholder, which only the airlock swaps for the real token;

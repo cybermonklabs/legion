@@ -122,9 +122,9 @@ var ghChildTestEnviron []string
 // dir is the directory gh is handed (ghChildEnviron's GH_CONFIG_DIR), never the caller's
 // GH_CONFIG_DIR, so the token read is the one gh sends. It is read only where TokenChildKeeps reads
 // a token at all, a directory's token under a proxy variable that names the airlock; anywhere else
-// gh is handed no token, which is no placeholder, and keeps what it would keep with the token. A
-// dir whose hosts.yml cannot be read, or names no token, gives gh no token to send, and keeps what
-// a token that is no placeholder keeps.
+// TokenChildKeeps is handed no token, which is no placeholder, and keeps what it would keep with
+// the token. A dir whose hosts.yml cannot be read, or names no token, gives gh no token to send,
+// and keeps what a token that is no placeholder keeps.
 func ghChildKeeps(environ []string, dir string) func(name, value string) bool {
 	source, token := leakguard.TokenOf(environ), ""
 	if source == leakguard.DirectoryToken && dir != "" && leakguard.NamesAirlock(environ) {
