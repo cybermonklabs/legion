@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -63,26 +64,10 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// withTriggersOff runs fn on one connection whose session_replication_role is replica, the
-// setting a logical-replication apply or a restore runs under: no ordinary trigger fires for what
-// fn writes, the embedding triggers included, exactly as for content written before 0073-0077.
+// The fixture mimics text restored without user triggers. It needs no elevated session role.
 func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 	t.Helper()
-	ctx := context.Background()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection: %v", err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, `set session_replication_role = replica`); err != nil {
-		t.Fatalf("turn triggers off: %v", err)
-	}
-	defer func() {
-		if _, err := conn.Exec(ctx, `reset session_replication_role`); err != nil {
-			t.Fatalf("turn triggers back on: %v", err)
-		}
-	}()
-	fn(conn)
+	withTablesTriggersOff(t, database, []string{"issues", "artifacts", "artifact_versions", "embeddings"}, fn)
 }
 
 // withTableTriggersOff runs fn in one transaction that disables every user trigger of table
@@ -90,22 +75,29 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 // table's triggers, the embedding triggers included, as a restore's or a replication's writes do.
 // No other session sees the triggers off, since the two ALTERs commit with the writes. It needs
 // only ownership of table, which the test login holds over every table of the database
-// storetest.Open makes, where withTriggersOff's session_replication_role needs a superuser or a
-// login granted SET on that parameter, as the pod's test login is
-// (packages/daemon/docker/legion-testpg).
+// storetest.Open makes.
 func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn func(q querier)) {
+	t.Helper()
+	withTablesTriggersOff(t, database, []string{table}, fn)
+}
+
+func withTablesTriggersOff(t *testing.T, database *store.Store, tables []string, fn func(q querier)) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction that turns %s's triggers off: %v", table, err)
+		t.Fatalf("begin the transaction that turns triggers off on %v: %v", tables, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	mustExec(t, tx, "alter table "+table+" disable trigger user")
+	for _, table := range tables {
+		mustExec(t, tx, "alter table "+table+" disable trigger user")
+	}
 	fn(tx)
-	mustExec(t, tx, "alter table "+table+" enable trigger user")
+	for _, table := range tables {
+		mustExec(t, tx, "alter table "+table+" enable trigger user")
+	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the writes to %s with its triggers off: %v", table, err)
+		t.Fatalf("commit the writes to %v with triggers off: %v", tables, err)
 	}
 }
 
@@ -214,7 +206,7 @@ func seedWindowsAgain(t *testing.T, database *store.Store) {
 func drain(t *testing.T, deps Deps) {
 	t.Helper()
 	for range 1000 {
-		succeeded, failed, blocked, throttled, err := ProcessBatch(context.Background(), deps)
+		succeeded, failed, blocked, throttled, err := testBatch(t, context.Background(), deps)
 		if err != nil || failed != 0 || blocked || throttled {
 			t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v", succeeded, failed, blocked, throttled, err)
 		}
@@ -264,7 +256,7 @@ func snapshotRows(t *testing.T, database *store.Store) map[string]rowState {
 
 func cover(t *testing.T, deps Deps) {
 	t.Helper()
-	if err := Cover(context.Background(), deps); err != nil {
+	if err := testCover(t, context.Background(), deps); err != nil {
 		t.Fatalf("Cover: %v", err)
 	}
 }
@@ -282,10 +274,8 @@ func coverage(t *testing.T, database *store.Store, identity string) (items, curr
 // off has no row, and Run's pass at startup and its scan loop give it a vector. The items
 // written beside it hold no window, and the pass adds none: a window is the block index's to
 // write, not the queue's, so no kind but the issue has an item to cover here. The items are
-// written once the counts are filled, under session_replication_role = replica, which fires no
-// counting trigger either, and the counts follow such a write at the counts loop's next recount,
-// not at once: they are read after one recount
-// (CountsDeps.recount). Run's own writes fire their triggers, so the counts follow them at once.
+// restored without triggers, so a recount first accounts for the missing issue. Run's
+// store fires its own triggers and the head counts it as current immediately.
 //
 // The scan loop holds the scan the pass's row earns to its gap on the queue's clock (Deps.Clock),
 // a fake here, which the test moves to each wait the loop arms (scanLoop.until). The row the pass
@@ -318,15 +308,8 @@ func TestRunEmbedsItemsNoTriggerSawWithNoCommand(t *testing.T) {
 	})
 }
 
-// The row the pass adds for an issue that has none carries that issue's project, as the row
-// its trigger would have added does (insertMissingIssues, migration 20261109120000). This
-// insert is the one write of an embeddings row that does not go through an enqueue function,
-// so nothing else would catch it leaving the column null - and a row with a null project_key
-// is returned by no project-scoped meaning search (api/search.go).
-//
-// The issue is written with its trigger on and its row then deleted, which is the state the
-// pass is for - an issue the queue holds no row of - reached without the superuser setting
-// that turns triggers off (withTriggersOff).
+// A repair queues an issue's project key, so the later store is visible to a project search.
+// Delete the kept row to leave a missing fixture for the coverage pass.
 func TestCoverLabelsTheIssueRowItAddsWithTheIssuesProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -336,7 +319,7 @@ func TestCoverLabelsTheIssueRowItAddsWithTheIssuesProject(t *testing.T) {
 
 	var project *string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select project_key from embeddings where kind = 'issue' and id = 'PRJK-1'`).Scan(&project); err != nil {
+		`select project_key from embedding_queue where kind = 'issue' and id = 'PRJK-1'`).Scan(&project); err != nil {
 		t.Fatalf("read the row the pass added for PRJK-1: %v", err)
 	}
 	if project == nil || *project != "PRJK" {
@@ -432,7 +415,7 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 	if err := database.Pool.QueryRow(context.Background(), `
 		select text_snapshot, content_hash, encode(sha256(convert_to('Restored title', 'UTF8')), 'hex'), attempt_count,
 		       confirmed_failures, dead, dead_model, next_attempt_at, pending_since, next_attempt_at <= now(), pending_since >= $1
-		from embeddings where kind = 'issue' and id = 'STLE-1'`, started,
+		from embedding_queue where kind = 'issue' and id = 'STLE-1'`, started,
 	).Scan(&text, &hash, &wantHash, &attempts, &confirmed, &dead, &deadModel, &nextAttempt, &pendingSince, &dueNow, &pendingSinceThePass); err != nil {
 		t.Fatalf("read repaired row: %v", err)
 	}
@@ -571,15 +554,17 @@ func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
 		seedSpec(t, q, "OLDE", "OLDE-1", "What the old issue's spec says")
 	})
 	fillCounts(t, database)
+	// Install the previous release's vector directly: the head refuses to store a stale hash.
 	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'OLDE-1', 'Old title')`)
+	embedRowAs(t, database.Pool, "issue", "OLDE-1", configuredIdentity)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
-	drain(t, deps)
 
 	cover(t, deps)
 	want := "Old title\n\nWhat the old issue's spec says"
-	if text, pending := issueRow(t, database, "OLDE-1"); text != want || !pending {
-		t.Fatalf("after Cover the issue's row holds %q (pending %t), want %q pending", text, pending, want)
+	var text string
+	if err := database.Pool.QueryRow(t.Context(), `select text_snapshot from embedding_queue where kind='issue' and id='OLDE-1'`).Scan(&text); err != nil || text != want {
+		t.Fatalf("after Cover the queue holds %q (%v), want %q pending", text, err, want)
 	}
 	drain(t, deps)
 	if !embeddedTexts(embedder)[want] {
@@ -629,6 +614,9 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 	withTriggersOff(t, database, func(q querier) {
 		mustExec(t, q, `update issues set title = 'Restored title' where key = 'CASW-1'`)
 	})
+	second := storetest.SecondProcess(t, database)
+	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)}))
+	clearFixtureIssueMarks(t, database)
 	claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
 	writer, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -639,15 +627,15 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 		t.Fatalf("live write: %v", err)
 	}
 	if _, err := writer.Exec(ctx, `
-		update embeddings set attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
-		where kind = 'issue' and id = 'CASW-1'`, claimedUntil); err != nil {
+		update embedding_queue q set text_snapshot=e.text_snapshot, content_hash=e.content_hash,
+			attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
+		from embeddings e where (e.kind,e.id)=(q.kind,q.id) and q.kind = 'issue' and q.id = 'CASW-1'`, claimedUntil); err != nil {
 		t.Fatalf("claim the live row: %v", err)
 	}
 
-	second := storetest.SecondProcess(t, database)
 	passDone := make(chan error, 1)
 	go func() {
-		passDone <- Cover(ctx, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)})
+		passDone <- Cover(ctx, deps)
 	}()
 	storetest.WaitForLockWaiters(t, writer, 1)
 	if err := writer.Commit(ctx); err != nil {
@@ -662,7 +650,7 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 	var nextAttempt time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		select text_snapshot, content_hash, encode(sha256(convert_to('Live title', 'UTF8')), 'hex'), attempt_count, confirmed_failures, next_attempt_at
-		from embeddings where kind = 'issue' and id = 'CASW-1'`,
+		from embedding_queue where kind = 'issue' and id = 'CASW-1'`,
 	).Scan(&text, &hash, &liveHash, &attempts, &confirmed, &nextAttempt); err != nil {
 		t.Fatalf("read the row: %v", err)
 	}
@@ -698,9 +686,9 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 	read := func(id string) (hasVector bool, model, embeddedHash *string, attempts int, next, pending time.Time, dueNow, pendingSinceThePass bool) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
-			select embedding is not null, model, embedded_hash, attempt_count, next_attempt_at, pending_since,
-			       next_attempt_at <= now(), pending_since >= $2
-			from embeddings where kind = 'issue' and id = $1`, id, started,
+			select e.embedding is not null, e.model, e.embedded_hash, q.attempt_count, q.next_attempt_at, q.pending_since,
+			       q.next_attempt_at <= now(), q.pending_since >= $2
+			from embeddings e join embedding_queue q using(kind,id) where e.kind = 'issue' and e.id = $1`, id, started,
 		).Scan(&hasVector, &model, &embeddedHash, &attempts, &next, &pending, &dueNow, &pendingSinceThePass); err != nil {
 			t.Fatalf("read %s: %v", id, err)
 		}
@@ -749,7 +737,7 @@ func TestCoverReadmitsARowDeadUnderAnotherIdentityOnce(t *testing.T) {
 	cover(t, deps)
 	read := func(id string) (dead bool, deadModel *string, confirmed, attempts int) {
 		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `select dead, dead_model, confirmed_failures, attempt_count from embeddings where kind = 'issue' and id = $1`, id).
+		if err := database.Pool.QueryRow(ctx, `select dead, dead_model, confirmed_failures, attempt_count from embedding_queue where kind = 'issue' and id = $1`, id).
 			Scan(&dead, &deadModel, &confirmed, &attempts); err != nil {
 			t.Fatalf("read %s: %v", id, err)
 		}
@@ -764,12 +752,16 @@ func TestCoverReadmitsARowDeadUnderAnotherIdentityOnce(t *testing.T) {
 		t.Errorf("DEDA-2: dead %t dead_model %v, want still dead under the configured identity", dead, deadModel)
 	}
 
+	held, hold := takeTestQueue(t, deps)
 	row := pendingRow{kind: "issue", id: "DEDA-1", contentHash: contentHashOf(t, database, "issue", "DEDA-1")}
 	for row.confirmedFailures < retry.DeadLetterAttempts {
-		retryRows(ctx, deps, []pendingRow{row}, true)
+		if retryRows(ctx, held, []pendingRow{row}, true) {
+			t.Fatal("could not record a confirmed failure")
+		}
 		row.attempts++
 		row.confirmedFailures++
 	}
+	releaseTestQueue(t, hold)
 	cover(t, deps)
 	if dead, deadModel, _, _ := read("DEDA-1"); !dead || deadModel == nil || *deadModel != configuredIdentity {
 		t.Errorf("DEDA-1 after dying again here: dead %t dead_model %v, want it to stay dead", dead, deadModel)
@@ -793,7 +785,7 @@ func TestCoverLeavesARowDeadUnderBedrockDeadUntilAnotherIdentity(t *testing.T) {
 		where kind = 'issue' and id = 'BDRK-1'`, embed.BedrockModel)
 	read := func() (dead bool, deadModel *string, confirmed, attempts int) {
 		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `select dead, dead_model, confirmed_failures, attempt_count from embeddings where kind = 'issue' and id = 'BDRK-1'`).
+		if err := database.Pool.QueryRow(ctx, `select dead, dead_model, confirmed_failures, attempt_count from embedding_queue where kind = 'issue' and id = 'BDRK-1'`).
 			Scan(&dead, &deadModel, &confirmed, &attempts); err != nil {
 			t.Fatalf("read BDRK-1: %v", err)
 		}
@@ -826,6 +818,7 @@ func seedForeignRows(t *testing.T, database *store.Store, project string) {
 		update embeddings set embedding = null, model = null, embedded_hash = null, embedded_at = null,
 		       dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
 		where kind = 'issue' and id = $2`, foreignIdentity, project+"-2")
+	enqueueLegacyFixtures(t, database)
 }
 
 // A misnamed Azure deployment answers every call 404 DeploymentNotFound, through the real
@@ -914,7 +907,7 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 	var hasVector, dead bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select embedding is not null from embeddings where kind = 'issue' and id = 'MISN-1'),
-		       (select dead from embeddings where kind = 'issue' and id = 'MISN-2')`).Scan(&hasVector, &dead); err != nil {
+		       (select dead from embedding_queue where kind = 'issue' and id = 'MISN-2')`).Scan(&hasVector, &dead); err != nil {
 		t.Fatalf("read the rows: %v", err)
 	}
 	if hasVector || dead {
@@ -947,7 +940,7 @@ func TestASuccessfulEmbedProvesTheEmbedderForThePass(t *testing.T) {
 	var hasVector, dead bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select embedding is not null from embeddings where kind = 'issue' and id = 'PRVN-1'),
-		       (select dead from embeddings where kind = 'issue' and id = 'PRVN-2')`).Scan(&hasVector, &dead); err != nil {
+		       (select dead from embedding_queue where kind = 'issue' and id = 'PRVN-2')`).Scan(&hasVector, &dead); err != nil {
 		t.Fatalf("read the rows: %v", err)
 	}
 	if hasVector || dead {
@@ -978,49 +971,22 @@ func seedCoverageWork(t *testing.T, database *store.Store) {
 		where id in (select key from issues where number between 1221 and 1230)`, foreignIdentity)
 }
 
-// normalizedRows is every embeddings row without its timestamps or xmin, which differ between
-// two databases however equal their work was.
-func normalizedRows(t *testing.T, database *store.Store) map[string]rowState {
-	t.Helper()
-	rows := snapshotRows(t, database)
-	for key, row := range rows {
-		row.nextAttemptAt, row.pendingSince, row.embeddedAt, row.xmin = "", "", "", ""
-		rows[key] = row
-	}
-	return rows
-}
-
-// Two passes at once, in two processes, finish and leave the state one pass leaves.
-func TestTwoConcurrentPassesLeaveTheStateOnePassLeaves(t *testing.T) {
+func TestACoveragePassWithoutTheHoldChangesNothing(t *testing.T) {
 	t.Parallel()
-	single := storetest.Open(t)
-	seedCoverageWork(t, single)
-	cover(t, Deps{Store: single, Embedder: newPlaceEmbedder(configuredIdentity)})
-
-	concurrent := storetest.Open(t)
-	seedCoverageWork(t, concurrent)
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i, database := range []*store.Store{concurrent, storetest.SecondProcess(t, concurrent)} {
-		wg.Go(func() {
-			errs[i] = Cover(context.Background(), Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
-		})
+	db := storetest.Open(t)
+	seedCoverageWork(t, db)
+	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity)}))
+	clearFixtureIssueMarks(t, db)
+	other := Deps{Store: storetest.SecondProcess(t, db), Embedder: newPlaceEmbedder(configuredIdentity)}
+	before := pendingCount(t, db)
+	if err := Cover(t.Context(), other); !errors.Is(err, duty.ErrHoldLost) || pendingCount(t, db) != before {
+		t.Fatalf("coverage without the hold changed a queue of %d rows: %v", before, err)
 	}
-	testwait.Returns(t, "both processes' coverage passes to return", wg.Wait)
-	for i, err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent pass %d: %v", i, err)
-		}
+	if err := Cover(t.Context(), deps); err != nil {
+		t.Fatal(err)
 	}
-
-	want, got := normalizedRows(t, single), normalizedRows(t, concurrent)
-	if len(want) != 1240 || len(got) != len(want) {
-		t.Fatalf("%d rows after two concurrent passes, %d after one; want 1,240 each", len(got), len(want))
-	}
-	for key, row := range want {
-		if got[key] != row {
-			t.Errorf("%s: two passes left %+v, one left %+v", key, got[key], row)
-		}
+	if got := pendingCount(t, db); got != 1240 {
+		t.Fatalf("coverage with the hold left %d queued rows, want 1240", got)
 	}
 }
 
@@ -1164,7 +1130,7 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 	var retryAt time.Time
 	var dueOnTheDatabase bool
 	if err := database.Pool.QueryRow(ctx, `
-		select attempt_count, next_attempt_at, next_attempt_at <= now() from embeddings where kind = 'issue' and id = 'ANSR-1'`,
+		select attempt_count, next_attempt_at, next_attempt_at <= now() from embedding_queue where kind = 'issue' and id = 'ANSR-1'`,
 	).Scan(&attempts, &retryAt, &dueOnTheDatabase); err != nil {
 		t.Fatalf("read ANSR-1's retry: %v", err)
 	}
@@ -1270,6 +1236,7 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '5 hours' where id = 'CVRG-4'`)
 	mustExec(t, database.Pool, `update issues set created_at = now() - interval '3 hours' where key in ('CVRG-4', 'CVRG-5')`)
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '30 minutes' where id = 'CVRG-5'`)
+	mustExec(t, database.Pool, `update search_upkeep_state set activated_at=null where id`)
 
 	before := databaseNow(t, database)
 	report, err := Coverage(ctx, database, configuredIdentity)
@@ -1610,17 +1577,16 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 		stop()
 	}()
 
-	testwait.Receive(t, "the scan loop's claim of SIDE-2 to reach the client", proxy.paused)
-	// The pass's insert of the issue kind's missing rows queues behind the test's uncommitted one.
+	testwait.Receive(t, "the scan loop's row of SIDE-2 to reach the client", proxy.paused)
+	// The pass's repair waits behind the held slot before it can apply its batch.
 	storetest.WaitForLockWaiters(t, insert, 1)
 	if err := insert.Commit(ctx); err != nil {
 		t.Fatalf("commit SIDE-1's row: %v", err)
 	}
-	// The pass's insert goes through on that commit, and its next statement, the repair of SIDE-3,
-	// runs while the claim's cursor is still open: the proxy lets the claim's rows go only below.
-	testwait.Until(t, "the pass to repair SIDE-3 while the scan loop's claim holds its cursor open (the text SIDE-3's row holds)", func() (string, bool) {
-		text, _ := issueRow(t, database, "SIDE-3")
-		return text, text == "Title changed with the triggers off"
+	testwait.Until(t, "the pass to repair SIDE-3 while the scan cursor is still open", func() (string, bool) {
+		var text string
+		err := database.Pool.QueryRow(ctx, `select text_snapshot from embedding_queue where id='SIDE-3'`).Scan(&text)
+		return text, err == nil && text == "Title changed with the triggers off"
 	})
 	releaseProxy()
 

@@ -1,22 +1,11 @@
-// Package embedqueue durably retries the model service's embedding calls for Dispatch's meaning
-// search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. A write's
-// AFTER INSERT/UPDATE trigger (0073-0077, and 0140's on a new version of an issue's spec) upserts a
-// pending row into embeddings with the latest text and a hash of it in the same transaction as the
-// write, and announces it on dispatch_embeddings (0151); this package's scan loop, woken by that
-// announcement, embeds whatever that enqueue left pending, with the same claim-then-retry shape as
-// the event outbox
-// (internal/dispatch/outbox): a write never fails because the embedder did, since the model
-// service is never called inside the enqueueing transaction. A text with nothing to embed
-// (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
-// (coverage.go) adds what no trigger saw - items written before the triggers existed or with them
-// off - and, once the configured embedder has answered, drops vectors another model or place
-// made, so the server keeps meaning search's coverage itself. Every server process runs both, but
-// only a process whose embedder has the one active identity (active.go) embeds or drops anything,
-// so two processes configured with different embedders do not undo each other's work.
+// Package embedqueue processes the text waiting in embedding_queue for Dispatch's meaning search.
+// One holder drains it while the fleet gate is on, without a database transaction open during
+// model calls. A result is written only while that holder and the item's text are still current.
 package embedqueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -25,16 +14,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-// WakeChannel is the Postgres notification channel embeddings_enqueue announces on each time it
-// writes a row (migration 0151): the channel whose pglisten.Hub wake the server passes as
-// Deps.Wake.
+// WakeChannel carries commit notifications for text that may need embedding.
 const WakeChannel = "dispatch_embeddings"
 
 const (
@@ -43,18 +33,10 @@ const (
 	// time is never sooner than this after it ends, so no path scans more often than that ticker
 	// did. A throttled batch waits this long plus its backoff before the next.
 	retryInterval = 5 * time.Second
-	// claimWindow is how long scanPending's claim keeps a row off every other scanner's list.
-	// It is a plain UPDATE ... RETURNING, not a transaction held open across the embed call: this
-	// package follows the event outbox's own rule (internal/dispatch/outbox: "an open cursor
-	// holds its pooled connection until it closes, so publishing ... inside the loop would hold
-	// one of the pool's four connections across all of it") - a lock held across a network call
-	// is exactly what that rule exists to avoid. Advancing next_attempt_at instead costs one
-	// short statement and lets the pollers of two envoy-dispatch processes (a rolling deploy runs
-	// both) claim disjoint batches without either blocking on the other's embed call. Bisecting a
-	// batch every one of whose rows fails can itself take minutes, so claimWindow alone is not
-	// always enough; claimRenewal is what keeps that case's claim from lapsing mid-bisection; a
-	// crashed claimer's rows become eligible again once it passes unrenewed, not stuck forever.
-	claimWindow = 2 * time.Minute
+	// HoldName is the duty that serializes the fleet's embedding queue.
+	HoldName = "dispatch-embed-queue"
+	// callBound matches Azure's request timeout and bounds Bedrock's calls too.
+	callBound = 60 * time.Second
 	// batchPause separates one embed call from the next when neither is throttled: pending rows
 	// arrive in bursts (a bulk import, a coverage pass adding everything no trigger saw), and
 	// nothing upstream paces how fast this package reads them back out and calls the embedder -
@@ -67,24 +49,22 @@ const (
 type Deps struct {
 	Store    *store.Store
 	Embedder embed.Embedder
-	// Wake is signalled when a write may have left a row pending: in the server, the shared
-	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each time it
-	// writes a row (0151) and which the hub also signals after every successful LISTEN, so a row
-	// written while the listener had no connection is scanned once it has one again. Run's scan
-	// loop does not wait for it to start: it scans at start whatever the listener's state. Nil
-	// leaves the loop with its start, its own due times and the coverage pass's rows.
+	// Leases takes and renews Run's hold and reads the fleet gate while the holder idles.
+	Leases *pgxpool.Pool
+	// Serving closes once the process listens and the registry admits it.
+	Serving <-chan struct{}
+	// Holder identifies the hold already taken by a caller of ProcessBatch or Cover.
+	// Run takes its own hold.
+	Holder uuid.UUID
+	// Wake carries dispatch_embeddings notifications, including the listener's wake after
+	// reconnecting. The boot scan and due timers do not wait for a listener to connect.
 	Wake <-chan struct{}
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
 	// (scanPass), the pauses between batches and after a throttle (scan), the pace's wait and
-	// a reservation's wait on the shared token budget (waitOutDebt), each Embed call's bound
-	// (embed.Bounded), a claim's age (claimRenewal), the moment a failed row's retry is counted
-	// from (retryRows), and the coverage loop's wait for its next identity recheck (runCoverage).
-	// clock.Real() when nil; a test sets a clocktest.Fake, whose timers fire only where the test
-	// moves it. No deployment sets it. The times the database stamps itself - a claim's
-	// next_attempt_at, pending_since, embedded_at - are its own clock's, which no fake reaches,
-	// and it judges every next_attempt_at, retryRows' too, against its own now(). The bound on a
-	// coverage transaction's rollback (coverageRollbackTimeout) stays on the wall clock.
+	// a reservation's wait on the shared token budget, each Embed call's bound
+	// (embed.Bounded), retry stamps, and coverage rechecks. It defaults to clock.Real().
+	// The database stamps its own times, including the hold's expiry.
 	Clock clock.Clock
 	// proven records that an Embed call this process's queue made has succeeded (embedDocuments
 	// records it), which is what lets Cover act on rows another identity left with no canary of
@@ -93,11 +73,7 @@ type Deps struct {
 	// caller that builds Deps itself (a test calling ProcessBatch or Cover directly), which then
 	// records nothing, so each such Cover proves the embedder with its own canary.
 	proven *proof
-	// enqueued is signalled, without blocking, each time Cover changes rows: it writes embeddings
-	// itself rather than through embeddings_enqueue, so no notification announces what it makes
-	// pending, and Run's scan loop wakes on this instead. Run makes it (a buffer of one) unless a
-	// test of this package has, to signal the scan loop itself and read whether a signal is still
-	// waiting there. Nil for a caller that builds Deps itself.
+	// enqueued merges listener wakes with coverage repairs made in this process.
 	enqueued chan struct{}
 	// idle and coverageParked are the two ends of Run's work, for a test that must know the
 	// process has finished all of it: idle is called whenever the scan loop waits with nothing
@@ -114,11 +90,7 @@ type Deps struct {
 	// of this package reads through it where the scan loop's timer stands. Nil in production and
 	// for a caller that builds Deps itself.
 	scanWaiting func(at time.Time, ok bool)
-	// pace is the pace every Embed call this queue makes waits on (embedDocuments), which Paced
-	// sets and cmd/dispatch asks for: the wait renews the claim on the rows the call carries, and a
-	// canary that meets an outage backs the pace off (confirmSoloFailure). It is a field of its own
-	// rather than found by Embedder's type, so no wrapper of the embedder turns either off. Nil for
-	// an embedder no pace holds back (a test's fake, or a caller that builds Deps itself).
+	// pace is the shared model-call rate limiter Paced installs. Canaries use it too.
 	pace *embed.RateLimitedEmbedder
 }
 
@@ -168,27 +140,16 @@ func (p *proof) answered() <-chan struct{} {
 	return p.done
 }
 
-// embedDocuments embeds texts as documents with the configured embedder and, when the call
-// succeeds, records that the embedder works (Deps.proven). Every Embed call this package makes
-// goes through it, the canaries' included, and each ends at callBound (embed.Bounded). With a pace
-// (Deps.pace, which cmd/dispatch sets through Paced) the call waits on it first, at its slowest
-// retry.MaxDelay (5 minutes), longer than claimWindow, so that wait renews renewal's claim as a
-// reservation's wait does (waitOutDebt): unrenewed, the claim would lapse mid-wait, and another
-// process's scan would claim the rows and embed them again. The wait is the pace's in full, so the
-// pace holds. Right before the call goes out - before the pace when it has no wait, and at the
-// end of the wait when it has one - the claim is renewed if it is due, or if the call, run to
-// callBound, could otherwise end with it too old (renew, needing callBound plus callSlack). A nil
-// renewal (a call that holds no claim) waits without renewing. The pace's wait and the call's
-// bound run on the queue's clock (Deps.Clock).
-func (d Deps) embedDocuments(ctx context.Context, texts []string, renewal *claimRenewal) ([][]float32, error) {
+// embedDocuments bounds each model call and records the first successful answer.
+func (d Deps) embedDocuments(ctx context.Context, texts []string) ([][]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var vectors [][]float32
 	var err error
-	renewal.renew(ctx, callBound+callSlack)
 	if d.pace != nil {
 		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, func(ctx context.Context, wait time.Duration) bool {
-			waitOutDebt(ctx, d.clock(), wait, renewal)
-			renewal.renew(ctx, callBound+callSlack)
-			return ctx.Err() == nil
+			return d.clock().Sleep(ctx, wait) == nil
 		})
 	} else {
 		vectors, err = embed.Bounded(d.Embedder, callBound, d.clock()).Embed(ctx, texts, embed.InputDocument)
@@ -221,140 +182,6 @@ func (d Deps) signalEnqueued() {
 	}
 }
 
-// Run drains pending embeddings at startup and then whenever something may have left a row
-// pending - deps.Wake, a row Cover wrote, or the due time of a row already pending (a failed row's
-// retry, another process's claim lapsing) - and beside that loop runs the coverage pass (Cover)
-// once at startup, so content no trigger saw is embedded with no person-run step (runCoverage
-// says when it runs the identity steps again). With nothing pending and nothing changing, the
-// scan loop holds no timer and makes no statement. The pass runs on its own goroutine: one over a
-// large database takes a while, and the scan loop keeps draining what the pass has already added
-// meanwhile. Each loop gets a connection mark of its own (store.ForConcurrentRead): the pool
-// refuses a caller a second connection while its mark says it holds one, so loops sharing one
-// mark would refuse each other whenever the other had a cursor open. It returns once ctx is
-// cancelled and both loops have stopped. Both loops share one record of whether the embedder has
-// answered yet (Deps.proven): a batch the scan loop embeds proves it for the pass. Run does
-// nothing when deps.Embedder is nil: Dispatch with no place configured, or one that could not be
-// built at boot, never starts either loop, and the next boot with an embedder covers everything
-// left behind.
-//
-// The scan loop takes no lease: scanPending's claim (for update skip locked, then next_attempt_at
-// pushed out by claimWindow) already keeps two processes' scans off each other's rows. Its one
-// timer and its gaps run on the queue's clock (Deps.Clock).
-func Run(ctx context.Context, deps Deps) {
-	if deps.Embedder == nil {
-		return
-	}
-	deps.proven = newProof()
-	wake := deps.enqueued
-	if wake == nil {
-		wake = make(chan struct{}, 1)
-		deps.enqueued = wake
-	}
-	coverageCtx, err := store.ForConcurrentRead(ctx)
-	if err != nil {
-		slog.Error("dispatch embedqueue: not started: the caller holds a pooled connection", "error", err)
-		return
-	}
-	scanCtx, err := store.ForConcurrentRead(ctx)
-	if err != nil {
-		slog.Error("dispatch embedqueue: not started: the caller holds a pooled connection", "error", err)
-		return
-	}
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	wg.Go(func() { runCoverage(coverageCtx, deps) })
-	if deps.Wake != nil {
-		wg.Go(func() { relayWakes(ctx, deps) })
-	}
-	duty.RunWoken(scanCtx, duty.WokenLoop{
-		Wake:    wake,
-		MinGap:  retryInterval,
-		Clock:   deps.clock(),
-		Waiting: deps.scanWaiting,
-		Pass:    func(ctx context.Context) time.Time { return scanPass(ctx, deps) },
-		Idle:    deps.idle,
-	})
-}
-
-// relayWakes copies each signal on deps.Wake into deps.enqueued (Deps.signalEnqueued), the one
-// channel the scan loop waits on, so a notification and a row Cover wrote wake it alike; a signal
-// already waiting there absorbs the next.
-func relayWakes(ctx context.Context, deps Deps) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-deps.Wake:
-			deps.signalEnqueued()
-		}
-	}
-}
-
-// nextPendingDue reads when the earliest pending row falls due, through embeddings_pending's
-// leading next_attempt_at (0072): a failed row's retry, or another process's claim that lapses
-// unrenewed. Null when nothing is pending.
-const nextPendingDue = `
-	select min(next_attempt_at) from embeddings
-	where embedded_hash is distinct from content_hash and not dead`
-
-// scanPass is the scan loop's pass: it drains what is eligible now (scan), then returns when the
-// earliest row still pending falls due, and the zero time when none is, so an idle queue holds no
-// timer. The due time is never sooner than retryInterval from now on the queue's clock
-// (Deps.Clock): a row that stays eligible (a blocked batch's, or one another process's scan held
-// under skip locked) would otherwise be scanned again at once, and a retry due sooner than that
-// waited for the old ticker's next tick too. A failed read retries after retryInterval, as the
-// ticker would have.
-func scanPass(ctx context.Context, deps Deps) time.Time {
-	scan(ctx, deps)
-	floor := deps.clock().Now().Add(retryInterval)
-	var due *time.Time
-	if err := deps.Store.Pool.QueryRow(ctx, nextPendingDue).Scan(&due); err != nil {
-		if ctx.Err() == nil {
-			slog.Error("dispatch embedqueue: read when the next pending embedding is due", "error", err)
-		}
-		return floor
-	}
-	if due == nil {
-		return time.Time{}
-	}
-	if due.Before(floor) {
-		return floor
-	}
-	return *due
-}
-
-// scan drains what is immediately eligible right now: batch after batch while each comes back
-// full, so a burst (a bulk import, a coverage pass) is drained at batchPause's pace rather than a
-// batch per scan. While the model service is throttling it backs off the whole batch cadence (not
-// just the rows it just saw) by retryInterval plus batchBackoff before each next batch, inside the
-// scan, so wakes arriving meanwhile cannot hurry the next call to a provider that has already
-// said to slow down. Each pause runs on the queue's clock (Deps.Clock) and ends early once ctx
-// ends: a cancelled Run should stop promptly, not finish out its pacing delay.
-func scan(ctx context.Context, deps Deps) {
-	consecutiveThrottles := 0
-	for {
-		succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, deps)
-		if err != nil {
-			slog.Error("dispatch embedqueue: scan", "error", err)
-			return
-		}
-		if throttled {
-			consecutiveThrottles++
-			if deps.clock().Sleep(ctx, retryInterval+batchBackoff(consecutiveThrottles)) != nil {
-				return
-			}
-			continue
-		}
-		consecutiveThrottles = 0
-		if succeeded+failed < deps.Embedder.Limits().MaxBatchTexts || blocked {
-			return
-		}
-		if deps.clock().Sleep(ctx, batchPause) != nil {
-			return
-		}
-	}
-}
-
 // batchBackoff is the whole-batch-cadence pause after consecutive throttled batches: the same
 // doubling schedule retry.Delay already gives individual rows, plus up to 50% jitter so many
 // callers backing off from the same throttle event do not all retry in lockstep.
@@ -366,24 +193,29 @@ func batchBackoff(consecutiveThrottles int) time.Duration {
 type pendingRow struct {
 	kind, id, text, contentHash string
 	attempts, confirmedFailures int
+	nothing                     bool
 }
 
-// ProcessBatch embeds up to one embedder batch of pending rows and reports how many of them it
-// actually committed (succeeded) versus sent back for retry (failed) - not the same as how many
-// it read, which outbox-style callers used to conflate with "done" - whether the batch is
-// blocked (a row whose retry could not be scheduled stays eligible immediately, so a caller that
-// looped on a blocked batch would otherwise select the same stuck row forever), and whether the
-// whole batch failed because the model service is throttling (embed.IsThrottled) rather than
-// because of anything about the rows themselves - its caller (scan) uses that to back off its own
-// cadence rather than hammering a provider that has already said to slow down. A row whose text
-// has nothing to embed, which scanPending settles with no vector and no model call, counts as
-// committed: it is done, so a full batch of them keeps scan draining. Every poller drives the
-// queue through this one function; scanPending's claim is what lets the pollers of two
-// envoy-dispatch processes run safely at once, each claiming a different set of pending rows
-// rather than racing to embed the same ones twice. A process whose embedder's identity is not
-// the active one (embedderActive) claims, settles, embeds and reserves nothing, and reports
-// nothing done: the rows are the active identity's process's to embed, and a vector this one made
-// would be another identity's, which that process's coverage pass drops.
+type pendingKey struct{ kind, id, hash string }
+
+func (row pendingRow) key() pendingKey { return pendingKey{row.kind, row.id, row.contentHash} }
+
+var errQueueGateOff = errors.New("the embedding queue gate is off")
+
+func (d Deps) batchReady(ctx context.Context) (bool, error) {
+	gate, err := upkeep.ReadGate(ctx, d.Store.Pool)
+	if err != nil || !gate.On {
+		return false, err
+	}
+	if err := d.checkHold(ctx, d.Store.Pool, false); err != nil {
+		return false, err
+	}
+	active, _, err := d.embedderActive(ctx)
+	return active, err
+}
+
+// ProcessBatch processes one due batch under the caller's hold. Blank texts are settled
+// without calling the model. The counts describe what this batch stored versus failed.
 //
 // A throttled whole-batch failure never counts toward any row's dead-letter threshold, however
 // many times it recurs: it is infrastructure (the provider is rate-limiting this account), never
@@ -412,29 +244,36 @@ type pendingRow struct {
 // fails too, so nothing is counted against any row while it lasts (at its end, see
 // confirmSoloFailure).
 func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
-	if active, _, err := deps.embedderActive(ctx); err != nil || !active {
+	if ready, err := deps.batchReady(ctx); err != nil || !ready {
 		return 0, 0, false, false, err
 	}
-	// claimed is read on the queue's clock (Deps.Clock), on which the renewal reads the claim's
-	// age, before the scan's statement claims the rows (newClaimRenewal).
-	claimed := deps.clock().Now()
-	rows, settled, err := scanPending(ctx, deps)
+	rows, err := scanPending(ctx, deps, nil)
 	if err != nil {
 		return 0, 0, false, false, err
 	}
-	if len(rows) == 0 {
-		return settled, 0, false, false, nil
+	return processRows(ctx, deps, rows)
+}
+
+func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, failed int, blocked, throttled bool, err error) {
+	settled := 0
+	if slices.ContainsFunc(rows, func(row pendingRow) bool { return row.nothing }) {
+		// Keep the coordinator's selection intact until it releases the in-flight keys.
+		texts := make([]pendingRow, 0, len(rows)-1)
+		var blanks []pendingRow
+		for _, row := range rows {
+			if row.nothing {
+				blanks = append(blanks, row)
+			} else {
+				texts = append(texts, row)
+			}
+		}
+		settled, err = storeQueued(ctx, deps, blanks, nil, false)
+		if err != nil {
+			return 0, 0, false, false, err
+		}
+		rows = texts
 	}
-	if ctx.Err() != nil {
-		blocked = retryRows(ctx, deps, rows, false)
-		return settled, len(rows), blocked, false, nil
-	}
-	// renewal is created before this call's very first reservation, not only once bisection is
-	// known to be needed: a single reservation for a full batch of maximum-length documents can
-	// itself wait close to claimWindow (chunkForBudget's and reserveTokens' own doc comments), so
-	// a renewer must be in scope for every embed attempt this call makes.
-	renewal := newClaimRenewal(deps, rows, claimed)
-	result := embedRows(ctx, deps, rows, renewal)
+	result := embedRows(ctx, deps, rows)
 	if result.err != nil {
 		return 0, 0, false, false, result.err
 	}
@@ -490,7 +329,7 @@ type throttledGroup struct {
 // infrastructure error (commitEmbeddings' own) stops the loop immediately and propagates as-is,
 // abandoning whatever groups were not yet attempted - ProcessBatch and bisectSplit both treat it as
 // a hard failure, never a reason to retry row by row.
-func embedRows(ctx context.Context, deps Deps, rows []pendingRow, renewal *claimRenewal) bisectResult {
+func embedRows(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
 	var result bisectResult
 	limits := deps.Embedder.Limits()
 	for _, group := range chunkForBudget(rows, limits) {
@@ -502,10 +341,10 @@ func embedRows(ctx context.Context, deps Deps, rows []pendingRow, renewal *claim
 		for i, row := range group.rows {
 			texts[i] = row.text
 		}
-		reserveTokens(ctx, deps, group.tokens, limits.BackgroundTokensPerMinute, renewal)
-		vectors, err := deps.embedDocuments(ctx, texts, renewal)
+		reserveTokens(ctx, deps, group.tokens, limits.BackgroundTokensPerMinute)
+		vectors, err := deps.embedDocuments(ctx, texts)
 		if err != nil {
-			groupResult := handleGroupFailure(ctx, deps, group.rows, err, renewal)
+			groupResult := handleGroupFailure(ctx, deps, group.rows, err)
 			if groupResult.err != nil {
 				return groupResult
 			}
@@ -522,7 +361,6 @@ func embedRows(ctx context.Context, deps Deps, rows []pendingRow, renewal *claim
 		}
 		result.succeeded += committed
 		result.permanent = append(result.permanent, permanent...)
-		renewal.resolve(excludingRows(group.rows, permanent))
 	}
 	return result
 }
@@ -536,7 +374,7 @@ func embedRows(ctx context.Context, deps Deps, rows []pendingRow, renewal *claim
 // row goes to confirmSoloFailure. More than one row splits via bisectSplit, which re-embeds only
 // the two halves, never the group that already failed. A throttled group is reported in
 // throttledGroups too, so ProcessBatch can name it in a WARN once its retry is written.
-func handleGroupFailure(ctx context.Context, deps Deps, group []pendingRow, err error, renewal *claimRenewal) bisectResult {
+func handleGroupFailure(ctx context.Context, deps Deps, group []pendingRow, err error) bisectResult {
 	if embed.IsThrottled(err) {
 		return bisectResult{retry: group, throttled: true, throttledGroups: []throttledGroup{{rows: group, err: err}}}
 	}
@@ -544,9 +382,9 @@ func handleGroupFailure(ctx context.Context, deps Deps, group []pendingRow, err 
 		return bisectResult{retry: group}
 	}
 	if len(group) == 1 {
-		return confirmSoloFailure(ctx, deps, group, err, renewal)
+		return confirmSoloFailure(ctx, deps, group, err)
 	}
-	return bisectSplit(ctx, deps, group, renewal)
+	return bisectSplit(ctx, deps, group)
 }
 
 // warnThrottledGroup writes the WARN for a group the model service throttled, which ProcessBatch
@@ -569,13 +407,13 @@ func warnThrottledGroup(group throttledGroup) {
 // embedRows calling handleGroupFailure calling this function again; a half that fails down to one
 // row is decided by confirmSoloFailure's own canary probe, run fresh for that one row - never by
 // reasoning about any other row's own result.
-func bisectSplit(ctx context.Context, deps Deps, rows []pendingRow, renewal *claimRenewal) bisectResult {
+func bisectSplit(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
 	mid := len(rows) / 2
-	left := embedRows(ctx, deps, rows[:mid], renewal)
+	left := embedRows(ctx, deps, rows[:mid])
 	if left.err != nil {
 		return left
 	}
-	right := embedRows(ctx, deps, rows[mid:], renewal)
+	right := embedRows(ctx, deps, rows[mid:])
 	if right.err != nil {
 		return right
 	}
@@ -661,9 +499,8 @@ func chunkForBudget(rows []pendingRow, limits embed.Limits) []budgetedGroup {
 // to embed: no character but white space, the empty string included. Such a text matches nothing
 // by meaning, so it needs no vector, and a model service may refuse it outright (Azure AI
 // Foundry's deployment answers HTTP 500 to an empty input, which bisection would confirm as the
-// row's own failure and dead-letter). The queue settles its row with no model call
-// (scanPending, settleDeadNothingToEmbed), and the coverage pass (issueItems) and the report
-// (somethingToEmbed, its negation) leave the item out.
+// row's own failure and dead-letter). The queue settles it without a model call, and the
+// coverage report does not count it.
 func nothingToEmbed(expr string) string {
 	return "(" + expr + " !~ " + somethingToEmbedPattern + ")"
 }
@@ -682,196 +519,80 @@ func somethingToEmbed(expr string) string {
 // against: a character that is not white space.
 const somethingToEmbedPattern = `'[^[:space:]]'`
 
-// settledNothingToEmbed is the SET clause that settles a row whose text has nothing to embed, as
-// commitEmbeddings would commit it but with no vector: embedded at its current text
-// (embedded_hash = content_hash, so no scan selects it again) by the configured identity (the
-// parameter identity names), with a committed row's retry state, and alive. A later text with
-// something to embed changes content_hash, and the row is pending again like any other.
-func settledNothingToEmbed(identity string) string {
-	return `embedding = null, embedded_hash = e.content_hash, model = ` + identity + `::text, embedded_at = now(),
-		attempt_count = 0, confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now()`
-}
-
-// scanPending claims at most one embedder batch (Limits().MaxBatchTexts) of pending rows,
-// oldest-eligible first, atomically advancing their next_attempt_at by claimWindow so a
-// concurrent scanner (another envoy-dispatch process's poller) does not also claim them - without
-// holding a lock across the embed call that follows; see claimWindow's own comment for why not.
-// In the same statement it settles each of those rows whose text has nothing to embed
-// (nothingToEmbed, settledNothingToEmbed) instead of claiming it, and reports how many it settled:
-// no such row ever reaches the embedder, and the batch it returns holds only the rest. head locks
-// every row it picks, and FOR UPDATE re-reads a row a write changed since the statement began, so
-// whether a row has nothing to embed and the content_hash settling records are read from the
-// same text: a write landing after head picked the row waits for this statement, and its own
-// trigger makes the row pending again with the new text.
-func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
-	rows, err := deps.Store.Pool.Query(ctx, `
-		with head as (
-			select kind, id, `+nothingToEmbed("text_snapshot")+` as nothing from embeddings
-			where embedded_hash is distinct from content_hash
-			  and next_attempt_at <= now()
-			  and not dead
-			order by next_attempt_at, kind, id
-			limit $1
-			for update skip locked
-		),
-		settled as (
-			update embeddings e set `+settledNothingToEmbed("$3")+`
-			from head where head.nothing and e.kind = head.kind and e.id = head.id
-			returning e.kind, e.id
-		),
-		claimed as (
-			update embeddings e set next_attempt_at = now() + $2
-			from head where not head.nothing and e.kind = head.kind and e.id = head.id
-			returning e.kind, e.id, e.text_snapshot, e.content_hash, e.attempt_count, e.confirmed_failures
-		)
-		select false, kind, id, text_snapshot, content_hash, attempt_count, confirmed_failures from claimed
-		union all
-		select true, kind, id, '', '', 0, 0 from settled
-	`, deps.Embedder.Limits().MaxBatchTexts, claimWindow, deps.Embedder.Identity())
+// scanPending reads through embedding_queue_due without changing any row. At most len(inFlight)
+// rows at the head can already be reserved, so read only that many extra.
+func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}) ([]pendingRow, error) {
+	limit := deps.Embedder.Limits().MaxBatchTexts
+	rows, err := deps.Store.Pool.Query(ctx, `select kind, id, text_snapshot, content_hash,
+		attempt_count, confirmed_failures, `+nothingToEmbed("text_snapshot")+`
+		from embedding_queue where not dead and next_attempt_at <= now()
+		order by next_attempt_at, kind, id limit $1`, limit+len(inFlight))
 	if err != nil {
-		return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
+		return nil, fmt.Errorf("read due embeddings: %w", err)
 	}
 	defer rows.Close()
-	for rows.Next() {
+	var pending []pendingRow
+	for len(pending) < limit && rows.Next() {
 		var row pendingRow
-		var wasSettled bool
-		if err := rows.Scan(&wasSettled, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures); err != nil {
-			return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
+		if err := rows.Scan(&row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing); err != nil {
+			return nil, err
 		}
-		if wasSettled {
-			settled++
-			continue
+		if _, busy := inFlight[row.key()]; !busy {
+			pending = append(pending, row)
 		}
-		pending = append(pending, row)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
-	}
-	return pending, settled, nil
+	return pending, rows.Err()
 }
 
-// commitEmbeddings bulk-writes every row whose vector is finite in one statement (unnest instead
-// of one UPDATE per row), then reports which of them the database actually recorded: a row whose
-// content_hash no longer matches (a write changed its text between the scan and this call) is
-// silently skipped, not retried - the write's own trigger already reset its retry state with the
-// new text, and nothing this call could do would be better than what it already did. A row whose
-// vector came back non-finite (NaN or +/-Inf, which a model should never answer but pgvector's own
-// input parser would otherwise accept or reject with a much less specific error) is reported as
-// permanent: it is the one failure this package can attribute to the row's own content.
-func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (succeeded int, permanent []pendingRow, err error) {
-	kinds := make([]string, 0, len(rows))
-	ids := make([]string, 0, len(rows))
-	hashes := make([]string, 0, len(rows))
+// reserveTokens draws from the shared embeddings_rate_limit token bucket (migration 0078).
+// The quota belongs to the deployment, including during a roll. If a reservation leaves debt,
+// wait for the bucket to refill that amount before calling.
+func reserveTokens(ctx context.Context, deps Deps, tokens, ceilingPerMinute int) {
+	var available float64
+	if err := deps.Store.Pool.QueryRow(ctx, `
+		update embeddings_rate_limit
+		set tokens_available = least($2::double precision, tokens_available + extract(epoch from now() - last_refill_at) * ($2::double precision / 60.0)) - $1::double precision,
+		    last_refill_at = now()
+		returning tokens_available
+	`, float64(tokens), float64(ceilingPerMinute)).Scan(&available); err != nil {
+		slog.Error("dispatch embedqueue: background token-budget reservation failed", "error", err)
+		return
+	}
+	if available < 0 {
+		wait := time.Duration(-available / (float64(ceilingPerMinute) / 60.0) * float64(time.Second))
+		_ = deps.clock().Sleep(ctx, wait)
+	}
+}
+
+func reserveBackgroundTokens(ctx context.Context, deps Deps, texts []string) {
+	reserveTokens(ctx, deps, embed.EstimateTokens(texts), deps.Embedder.Limits().BackgroundTokensPerMinute)
+}
+
+func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (int, []pendingRow, error) {
+	var permanent, valid []pendingRow
 	literals := make([]string, 0, len(rows))
 	for i, row := range rows {
-		finite := true
-		for _, f := range vectors[i] {
-			if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
-				finite = false
-				break
+		vector := vectors[i]
+		if slices.ContainsFunc(vector, func(f float32) bool {
+			return math.IsNaN(float64(f)) || math.IsInf(float64(f), 0)
+		}) {
+			if len(permanent) == 0 {
+				valid = make([]pendingRow, 0, len(rows)-1)
+				valid = append(valid, rows[:i]...)
 			}
-		}
-		if !finite {
 			permanent = append(permanent, row)
 			continue
 		}
-		kinds = append(kinds, row.kind)
-		ids = append(ids, row.id)
-		hashes = append(hashes, row.contentHash)
-		literals = append(literals, embed.Literal(vectors[i]))
-	}
-	if len(kinds) == 0 {
-		return 0, permanent, nil
-	}
-	queryRows, err := deps.Store.Pool.Query(ctx, `
-		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
-		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		returning e.kind
-	`, kinds, ids, hashes, literals, deps.Embedder.Identity())
-	if err != nil {
-		return 0, permanent, fmt.Errorf("commit embeddings: %w", err)
-	}
-	defer queryRows.Close()
-	for queryRows.Next() {
-		var discard string
-		if err := queryRows.Scan(&discard); err != nil {
-			return 0, permanent, fmt.Errorf("commit embeddings: %w", err)
+		if len(permanent) != 0 {
+			valid = append(valid, row)
 		}
-		succeeded++
+		literals = append(literals, embed.Literal(vector))
 	}
-	if err := queryRows.Err(); err != nil {
-		return 0, permanent, fmt.Errorf("commit embeddings: %w", err)
+	if len(permanent) == 0 {
+		valid = rows
 	}
-	if raced := len(kinds) - succeeded; raced > 0 {
-		slog.Info("dispatch embedqueue: skipped committing a stale embedding (a write changed the row's text first)", "count", raced)
-	}
-	return succeeded, permanent, nil
-}
-
-// retryRows schedules every row in rows for another attempt in one bulk statement (unnest), or -
-// only when permanent is true - marks a row dead once its own confirmed failures reach
-// retry.DeadLetterAttempts. permanent distinguishes a row's own content failing (confirmed: a
-// commitEmbeddings non-finite-vector row, or a bisection row confirmSoloFailure confirmed with a
-// successful canary probe) from everything else a batch failure can mean - a whole-batch
-// infrastructure failure, a throttle, a cancellation, or a solo row whose own canary probe also
-// failed - none of which is ever evidence about a specific row's content.
-// attempt_count advances on every call regardless, exactly as it always has (it paces
-// next_attempt_at's own backoff and is the general "how many times has this been tried" count);
-// confirmed_failures - a separate column, never conflated with attempt_count - advances only
-// when permanent is true, so however many outage-era or throttled cycles a row passes through,
-// none of them can push it toward dead on their own; only a cycle that genuinely confirms this
-// row's own content is at fault ever can. A row that dies records the embedder's Identity as
-// dead_model: the failure was confirmed against that model and place, so the coverage pass
-// (Cover) leaves it dead while that identity is configured and re-admits it once when another is
-// and has answered.
-// A dead row is still visible (`select * from embeddings where dead`) and still recoverable: a
-// future write to the same content (embeddings_enqueue clears both counters, dead and dead_model
-// the moment content_hash changes) or a manual `update embeddings set dead = false,
-// confirmed_failures = 0` re-admits it to the next scan. Each row's retry falls due its delay
-// (nextAttempt) after the moment the queue's clock (Deps.Clock) reads as the row is stamped. It
-// reports whether the batch is blocked, as the outbox's scanBatch reports its own.
-func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) bool {
-	c := deps.clock()
-	kinds := make([]string, len(rows))
-	ids := make([]string, len(rows))
-	hashes := make([]string, len(rows))
-	attempts := make([]int32, len(rows))
-	confirmedFailures := make([]int32, len(rows))
-	nextAttempts := make([]time.Time, len(rows))
-	deads := make([]bool, len(rows))
-	for i, row := range rows {
-		n, delay := nextAttempt(row)
-		confirmed := row.confirmedFailures
-		if permanent {
-			confirmed++
-		}
-		dead := permanent && confirmed >= retry.DeadLetterAttempts
-		if dead {
-			slog.Error("dispatch embedqueue: row reached the dead-letter threshold, no further automatic retry", "kind", row.kind, "id", row.id, "confirmedFailures", confirmed)
-		}
-		kinds[i], ids[i], hashes[i] = row.kind, row.id, row.contentHash
-		attempts[i] = int32(n)
-		confirmedFailures[i] = int32(confirmed)
-		nextAttempts[i] = c.Now().Add(delay)
-		deads[i] = dead
-	}
-	_, err := deps.Store.Pool.Exec(ctx, `
-		update embeddings e
-		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
-		    next_attempt_at = v.next_attempt_at, dead = v.dead,
-		    dead_model = case when v.dead then $8::text end
-		from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
-		  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-	`, kinds, ids, hashes, attempts, confirmedFailures, nextAttempts, deads, deps.Embedder.Identity())
-	if err != nil {
-		slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)
-		return true
-	}
-	return false
+	n, err := storeQueued(ctx, deps, valid, literals, false)
+	return n, permanent, err
 }
 
 // nextAttempt is the attempt count a retry of row records and how long after the retry is written

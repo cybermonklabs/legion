@@ -545,6 +545,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The search upkeep worker (upkeep.Run) similarly reserves one caller for the worker and one
 // for renewal of the search-upkeep hold.
+// The embedding queue (embedqueue.Run) reserves one caller for its hold and gate checks and
+// one for renewal. Its batches use short transactions on the shared pool.
 //
 // LeasePoolSize is exactly those callers: the headroom is zero. A renewal that waited
 // for a connection behind a compaction pass, which holds its lease for minutes, would see its hold
@@ -557,11 +559,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold and search upkeep's hold two each, the CI verify loop one more, R25's boot fix one more,
-// the reference forms drain one more and the merge window reconcile one more. A serving process
-// opens at most 123 (ConnectionsPerProcess), where it opened 112 without them. The default tier's
-// 500 connections less PostgreSQL's 3 reserved slots still admit four app pods at once
-// (492 of 497) and refuse five (615), as they did at 112 (448 and 560).
+// hold, search upkeep's hold and the embedding queue's hold two each, the CI verify loop one
+// more, R25's boot fix one more, the reference forms drain one more and the merge window
+// reconcile one more. A serving process opens at most 125 (ConnectionsPerProcess).
+// The default tier's 497 usable connections fit three app pods (375) but not four (500).
 // Other tiers must fit their roll under their own max_connections, as sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
@@ -576,7 +577,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 32
+const LeasePoolSize = 34
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

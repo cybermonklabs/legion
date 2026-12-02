@@ -42,12 +42,10 @@ func TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector(t *test
 
 	// The embedder changes: the identity step drops every vector the old identity made.
 	const newIdentity = "azure:example.services.ai.azure.com/embed-v-5-0"
-	var dropped int64
-	for _, kind := range windowCoverageKinds {
-		step := coverStep{&dropped, dropForeignVectors, []any{kind, newIdentity, coverageStatementRows}}
-		if err := step.run(ctx, Deps{Store: database}, kind); err != nil {
-			t.Fatalf("drop the old identity's vectors of %s: %v", kind, err)
-		}
+	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: newPlaceEmbedder(newIdentity)}))
+	dropped, err := coverForeignVectors(ctx, deps)
+	if err != nil {
+		t.Fatalf("drop the old identity's vectors: %v", err)
 	}
 	if dropped == 0 {
 		t.Fatalf("the identity step dropped no vector; the corpus holds none of another identity than %s", newIdentity)

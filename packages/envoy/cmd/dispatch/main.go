@@ -873,13 +873,12 @@ func main() {
 	// each fold and each recount take one transaction-scoped advisory lock, so two processes'
 	// loops, as during a roll, run one of them at a time, and each is exact beside the other's.
 	//
-	// Deliberately NOT leased, in three classes:
-	//   - already claims its own work, so two processes never do one unit of it twice: the
-	//     embedding queue (embedqueue, `for update skip locked`), the task progress
-	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
-	//     delivers from its durable only while it holds that durable's duty.Hold, which
-	//     delivery.StartIntakes takes) and the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake).
+	// The embedding queue and its coverage pass share a hold. The holder reads the fleet
+	// gate and renews on the lease pool, and only takes due batches while the gate is on.
+	//
+	// Other loops without a session-level lease:
+	//   - task progress reconciliation takes its rows `for no key update ... skip locked`.
+	//     The delivery and Legion state intakes deliver only under their durable's hold.
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -986,6 +985,11 @@ func main() {
 	upkeepLeases, err := upkeep.ReserveLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch: reserve the lease pool for search upkeep", "error", err)
+		os.Exit(1)
+	}
+	embeddingLeases, err := embedqueue.ReserveLeases(leaseCallers)
+	if err != nil {
+		slog.Error("dispatch: reserve the lease pool for the embedding queue", "error", err)
 		os.Exit(1)
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this
@@ -1149,23 +1153,6 @@ func main() {
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
 	upkeepWake := listenerHub.Wake(upkeep.Channel)
 
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
-	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
-	// to embed needs no other wiring change and no person-run step to cover existing content.
-	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped above
-	// (embedder, BuildAppContext's Embedder option): the queue is the only embedqueue caller, and
-	// pacing only its calls - never a live search request's own query embedding, which always
-	// goes straight through the unwrapped client - is what keeps saturating background work from
-	// taking live search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc
-	// comment has the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper
-	// and keeps it as the queue's pace, so the pace's wait renews the queue's claim on the rows it
-	// waits to embed, and a canary that meets an outage backs the pace off. A nil embedder (meaning
-	// search off) stays nil rather than becoming a non-nil wrapper around nothing, which
-	// embedqueue.Run's own nil check depends on. The queue starts before this process registers
-	// below; it embeds and drops only while its embedder's identity is the active one, which every
-	// process decides from the live registry rows (embedqueue, active.go), so a process configured
-	// with another embedder than the fleet's leaves the vectors as they are.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -1664,6 +1651,16 @@ func main() {
 		defer close(upkeepStopped)
 		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Serving: serving, Wake: upkeepWake})
 	}()
+	embeddingStopped := make(chan struct{})
+	go func() {
+		defer close(embeddingStopped)
+		// Only background calls share the queue's pace; API query embeddings use the
+		// same client unwrapped so a background throttle does not delay searches.
+		embedqueue.Run(ctx, embedqueue.Deps{
+			Store: database, Embedder: embedder, Leases: embeddingLeases, Serving: serving,
+			Wake: embeddingsWake,
+		}.Paced())
+	}()
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
@@ -1675,6 +1672,7 @@ func main() {
 		waitFill()
 		waitCounts()
 		<-upkeepStopped
+		<-embeddingStopped
 	}
 	httpDrain := httpDrainBeforeDocuments
 	if boot.HTTPDrain > 0 {

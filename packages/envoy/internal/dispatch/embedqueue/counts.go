@@ -703,9 +703,17 @@ func (d CountsDeps) recountHead(parent context.Context) (bool, error) {
 	ctx, cancel := c.WithDeadline(parent, deadline)
 	defer cancel()
 
+	// The guard locks the input relations through correction; the measurement
+	// needs its own repeatable-read snapshot. Give the reader its own pool mark
+	// before either transaction opens.
+	readCtx, err := store.ForConcurrentRead(ctx)
+	if err != nil {
+		return false, err
+	}
+
 	var measured headRecount
 	var active, counted bool
-	err := countsTransaction(ctx, c, deadline, d.Store, false, func(guard pgx.Tx) error {
+	err = countsTransaction(ctx, c, deadline, d.Store, false, func(guard pgx.Tx) error {
 		gate, err := upkeep.ReadGateInTx(ctx, guard)
 		if err != nil || !gate.On {
 			return err
@@ -719,7 +727,7 @@ func (d CountsDeps) recountHead(parent context.Context) (bool, error) {
 			return err
 		}
 		d.log().Info("dispatch embedqueue: upkeep recount started", "timeout", bound)
-		measured, err = d.measureHeadRecount(ctx, deadline, c)
+		measured, err = d.measureHeadRecount(readCtx, deadline, c)
 		if err != nil || measured.activatedAt.IsZero() {
 			active = false
 			return err

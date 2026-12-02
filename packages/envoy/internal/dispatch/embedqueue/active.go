@@ -8,9 +8,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type identityDB interface {
+	duty.Holds
+	coverageReader
+}
 
 // activeIdentity returns the embedder identity the embedding queue of every server process works
 // for, the one row of embedder_active (migration 20261101030538), deciding it first when it must.
@@ -28,7 +33,7 @@ import (
 //
 // The insert and the change are each a compare-and-set, so two processes that look at once agree:
 // one writes and the other reads what it wrote on its next turn of the loop.
-func activeIdentity(ctx context.Context, pool *store.Pool, own string) (string, error) {
+func activeIdentity(ctx context.Context, pool identityDB, own string) (string, error) {
 	for range 3 {
 		var active string
 		err := pool.QueryRow(ctx, `select identity from embedder_active`).Scan(&active)

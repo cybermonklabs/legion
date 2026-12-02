@@ -15,14 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A call that starts with its claim 59 s old and runs to the queue's bound (callBound, 60 s) has
-// the claim renewed before it starts, so it ends with the claim callBound old. Unrenewed, it ended
-// with the claim 119 s old, 1 s inside claimWindow, past which another process's scan may take the
-// rows and embed them again; and a place with no bound of its own (Bedrock) ran on past it. The
-// call's own error is the context's deadline marked an outage, so it moves the pace as no answered
-// call does. Both the paced call cmd/dispatch makes and an unpaced one are bounded. The rows run on
-// a synctest fake clock, where the call's minute takes no real time.
-func TestACallThatCouldOutliveItsClaimRenewsItFirst(t *testing.T) {
+// Both the paced and unpaced calls reach the same request deadline, marked as an outage.
+func TestBothModelCallPathsEndAtTheBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -35,26 +29,13 @@ func TestACallThatCouldOutliveItsClaimRenewsItFirst(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				deps := tc.deps(silentEmbedder{})
 				started := time.Now()
-				renewal := newClaimRenewal(deps, []pendingRow{{kind: "issue", id: "slow", text: "slow"}}, started.Add(-59*time.Second))
-				claimed := []time.Time{renewal.last}
-				renewal.extend = func(context.Context, []pendingRow) error {
-					claimed = append(claimed, time.Now())
-					return nil
-				}
-				_, err := deps.embedDocuments(context.Background(), []string{"slow"}, renewal)
+				_, err := deps.embedDocuments(context.Background(), []string{"slow"})
 				ended := time.Now()
 				if !errors.Is(err, context.DeadlineExceeded) || !embed.IsOutage(err) || embed.IsThrottled(err) {
 					t.Errorf("the call ended with %v (outage %v, throttled %v), want the context's deadline as an outage", err, embed.IsOutage(err), embed.IsThrottled(err))
 				}
 				if ran := ended.Sub(started); ran != callBound {
 					t.Errorf("the call ran %v, want the queue's bound, %v", ran, callBound)
-				}
-				last := claimed[len(claimed)-1]
-				if !last.Equal(started) {
-					t.Errorf("the claim was last renewed at %v, want before the call started; renewals at %v", last.Sub(started), offsets(claimed, started))
-				}
-				if age := ended.Sub(last); age > claimWindow-callSlack {
-					t.Errorf("the call ended with its claim %v old, past claimWindow less callSlack (%v)", age, claimWindow-callSlack)
 				}
 			})
 		})
@@ -63,7 +44,7 @@ func TestACallThatCouldOutliveItsClaimRenewsItFirst(t *testing.T) {
 
 // A Bedrock call that gets no answer ends at the queue's bound (callBound) with the context's
 // deadline, marked an outage, while its caller still waits: Bedrock's SDK sets no bound of its
-// own, and unbounded the call ran as long as the service held it, past claimWindow. The stand-in
+// own, and an unbounded call would run as long as the service held it.
 // Bedrock answers nothing until the row ends. The bound runs on the queue's clock (Deps.Clock), a
 // fake the test moves to callBound once the stand-in has the call and the bound is armed. The
 // caller gives the call twice callBound on the same fake, the input the bound is checked against,
@@ -91,7 +72,7 @@ func TestABedrockCallPastTheBoundEndsWithTheDeadline(t *testing.T) {
 
 	ended := make(chan error, 1)
 	go func() {
-		_, err := deps.embedDocuments(ctx, []string{"bedrock"}, nil)
+		_, err := deps.embedDocuments(ctx, []string{"bedrock"})
 		ended <- err
 	}()
 	testwait.Receive(t, "the stand-in Bedrock to have the call", arrived)

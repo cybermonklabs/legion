@@ -54,33 +54,6 @@ func contentHash(expr string) string {
 	return "encode(sha256(convert_to(" + expr + ", 'UTF8')), 'hex')"
 }
 
-// issueRows is every issue as (id, text, hash, written_at), the shape the two statements that
-// build the issue's rows read an item in (insertMissingIssues, through issueItems, and
-// repairStaleIssues). The coverage counts read an issue's class from its state row
-// (search_coverage_issues), which search_coverage_issue_refresh (migration
-// 20261124011834_search_coverage_counts) computes as main's coverage statement did, building an
-// issue's text only where the inputs it was built from have changed.
-//
-// id and text are the issue's write-time triggers' own expressions, byte for byte (issueText),
-// so a row this pass writes is the row a trigger would have written, and a row a trigger wrote is
-// never seen as stale. hash is embeddings_enqueue's own content_hash expression over that text
-// (contentHash), so an item's hash equals the content_hash its trigger would store. What it
-// selects from is the items search ranks (api/search.go's meaning candidate CTEs), which the
-// trigger can exceed.
-//
-// Issues whose text has nothing to embed are kept in: repairStaleIssues needs them, so a row
-// whose issue's text became empty with the trigger off takes that text and the queue settles it,
-// dropping the vector of the text the item no longer holds.
-var issueRows = `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
-	from (select i.key as id, ` + issueText + ` as text, i.created_at as written_at from issues i) s`
-
-// issueItems is the issues worth a vector: those whose text has something to embed (not
-// nothingToEmbed, which is the empty string or white space alone). An item with nothing to embed
-// is not covered, since it matches nothing by meaning, so insertMissingIssues gives it no row
-// and the queue settles the row it already holds with no vector. The coverage counts apply the
-// same test their own way (search_coverage_issue_refresh's has_text).
-var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
-
 // windowCoverageKinds is every kind whose rows the writers of windows own: one row per window
 // of a document's, a comment's, a message's blocks or of an ask's parts (INFRA-370). Migration
 // 20261102233626 and the three after it dropped the whole-text triggers these replace, so
@@ -189,51 +162,7 @@ const issueSource = `coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::
 
 // issueTextHash is the hash of an issue's current text (issueText) over issues i, as its trigger
 // would store it (contentHash): what the record step checks a row's content_hash against.
-var issueTextHash = contentHash(issueText)
-
-// insertMissingIssues adds a pending row for up to $2 issues ($1::text is issueKind) that have
-// none, exactly as the trigger's embeddings_enqueue would insert it. ON CONFLICT DO NOTHING,
-// never DO UPDATE: a row a trigger inserts between this statement's read and its insert holds
-// text at least as fresh as what this statement read, and DO UPDATE would revert it to the older
-// text.
-//
-// project_key is the issue's own, read through embeddings_owner_project_key (migration
-// 20261109120000) - the expression embeddings_enqueue itself writes, so this insert is still
-// byte for byte the row the trigger would have made. It is the one insert into embeddings that
-// does not go through one of the two enqueue functions, and a row it left unlabelled would be
-// returned by no project-scoped meaning search (api/search.go).
-var insertMissingIssues = `
-	insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
-	select $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)
-	from (` + issueItems + `) item
-	where not exists (select 1 from embeddings e where e.kind = $1::text and e.id = item.id)
-	limit $2
-	on conflict (kind, id) do nothing`
-
-// repairStaleIssues points up to $2 issue rows whose content_hash is not the hash of the issue's
-// current text (text changed with the trigger off, as a restore or replication does) at that
-// text, starting the row's wait and attempts again as embeddings_enqueue does on a text change;
-// a text with nothing to embed is repaired too, and scanPending then settles the row.
-// It is a compare-and-swap: the stale CTE captures each row's content_hash as seen, and the
-// update writes only where the row still holds seen. Under READ COMMITTED an update that finds
-// its row changed since the statement's snapshot re-checks its WHERE against the newest version,
-// so a trigger write committing after the read makes the update skip that row, keeping the
-// trigger's text, hash, claim and counters. The CTE takes no row lock (FOR UPDATE would re-read
-// the newest version into seen and defeat the check).
-var repairStaleIssues = `
-	with stale as (
-		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
-		from (` + issueRows + `) item
-		join embeddings e on e.kind = $1::text and e.id = item.id
-		where e.content_hash <> item.hash
-		limit $2
-	)
-	update embeddings e
-	set text_snapshot = stale.text, content_hash = stale.hash, attempt_count = 0,
-	    confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
-	    pending_since = now()
-	from stale
-	where e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+const issueTextHash = `encode(sha256(convert_to(` + issueText + `, 'UTF8')), 'hex')`
 
 // recordIssueSources records the source (issueSource) of up to $1 issues whose current source is
 // not the one recorded, or that have none recorded, and whose embeddings row holds the issue's
@@ -274,73 +203,6 @@ var recordIssueSources = `
 	on conflict (key) do update set source = excluded.source
 	where embedding_issue_sources.source is distinct from excluded.source`
 
-// dropForeignVectors takes up to $3 of the kind's rows holding a vector another identity made
-// ($2 is the configured one) out of the HNSW index's rows: search compares a stored vector only
-// with a query vector of its own identity, and leaving foreign vectors in the index would cost
-// filtered search recall. Every row of the kind, not only the ones this pass builds, so no foreign
-// vector survives anywhere. A row embedded at its current text (embedded_hash = content_hash) has
-// no claim on it, so it becomes pending now with fresh attempts; a row already pending keeps its
-// claim, backoff and pending_since. SKIP LOCKED leaves a row a worker is committing to the next
-// pass. Once done the row matches no longer, so a second pass changes nothing. Cover runs it only
-// while the configured identity is the active one (embedderActive), so two processes configured
-// differently never drop each other's vectors in turn, and only once the configured embedder has
-// answered (decideIdentitySteps): a vector dropped for an embedder that cannot embed leaves its
-// item with no vector at all.
-const dropForeignVectors = `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and embedding is not null and model is distinct from $2
-		limit $3
-		for update skip locked
-	)
-	update embeddings e
-	set embedding = null, model = null, embedded_hash = null, embedded_at = null,
-	    attempt_count = case when e.embedded_hash = e.content_hash then 0 else e.attempt_count end,
-	    confirmed_failures = case when e.embedded_hash = e.content_hash then 0 else e.confirmed_failures end,
-	    next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end,
-	    pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`
-
-// readmitForeignDead gives up to $3 of the kind's rows confirmed dead under another identity ($2
-// is the configured one; 0118 recorded embed.BedrockModel for every row dead before it, and only a
-// row the release before 0118 confirmed dead during the roll records none) this identity's
-// attempts, once: the content failed against another model or place, which says nothing about this
-// one. A row that dies again records the configured identity (retryRows) and is not re-admitted
-// again. Like dropForeignVectors, Cover runs it only while the configured identity is active and
-// once the configured embedder has answered: attempts against an embedder that cannot embed would
-// only fail.
-const readmitForeignDead = `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and dead and dead_model is distinct from $2
-		limit $3
-		for update skip locked
-	)
-	update embeddings e
-	set dead = false, confirmed_failures = 0, attempt_count = 0, next_attempt_at = now(),
-	    pending_since = now(), dead_model = null
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`
-
-// settleDeadNothingToEmbed settles up to $3 of the kind's dead rows whose text has nothing to
-// embed ($2 is the configured identity) as scanPending settles a pending one, which a dead row
-// never reaches: such a row died from a model service refusing its text (Azure AI Foundry answers
-// HTTP 500 to an empty input) before the queue settled these, and it needs no vector. SKIP LOCKED
-// leaves a row a write is changing to the next pass; a row the write gives text to embed matches
-// no longer, its trigger having made it alive and pending.
-var settleDeadNothingToEmbed = `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and dead and ` + nothingToEmbed("text_snapshot") + `
-		limit $3
-		for update skip locked
-	)
-	update embeddings e
-	set ` + settledNothingToEmbed("$2") + `
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`
-
 // foreignRows tells whether any row of the covered kinds ($1) holds what dropForeignVectors
 // or readmitForeignDead would change for the configured identity ($2): a vector another identity
 // made, or a row dead under another identity. Each exists stops at the first such row, so a
@@ -349,54 +211,19 @@ const foreignRows = `
 	select exists (
 		select 1 from embeddings where kind = any($1) and embedding is not null and model is distinct from $2
 	) or exists (
-		select 1 from embeddings where kind = any($1) and dead and dead_model is distinct from $2
+		select 1 from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2
 	)`
 
 // foreignRowsLeft counts the rows foreignRows looks for, the vectors and the dead rows apart, for
 // the warning Cover logs when it leaves them in place.
 const foreignRowsLeft = `
-	select count(*) filter (where embedding is not null and model is distinct from $2),
-	       count(*) filter (where dead and dead_model is distinct from $2)
-	from embeddings where kind = any($1)`
+	select (select count(*) from embeddings where kind = any($1) and embedding is not null and model is distinct from $2),
+	       (select count(*) from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2)`
 
 // coverageKinds is every kind meaning search covers, the one this pass builds (issueKind)
 // and the window kinds the indexers own (windowCoverageKinds), and the argument foreignRows and
 // foreignRowsLeft take.
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
-
-// coverStep is one statement of the coverage pass, run until it changes nothing.
-type coverStep struct {
-	changed *int64
-	sql     string
-	args    []any
-}
-
-// run executes step until a statement changes nothing, adding what each changed to its counter
-// and waking Run's scan loop after each statement that changed rows (Deps.signalEnqueued): the
-// pass writes embeddings directly, so no notification announces what it made pending.
-func (step coverStep) run(ctx context.Context, deps Deps, kind string) error {
-	for {
-		tag, err := deps.Store.Pool.Exec(ctx, step.sql, step.args...)
-		if err != nil {
-			return fmt.Errorf("coverage pass: %s: %w", kind, err)
-		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		*step.changed += tag.RowsAffected()
-		deps.signalEnqueued()
-	}
-}
-
-// recordSources runs recordIssueSources over database as a coverStep, until a statement records
-// nothing, adding what each recorded to recorded, but with no wake of Run's scan loop: it runs on
-// Deps holding the store alone, whose nil enqueued signals nothing (Deps.signalEnqueued). The
-// step writes no row of embeddings, so it leaves nothing pending, and a wake would only make the
-// scan loop scan again for nothing - a statement an idle Run is held to never making
-// (TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone).
-func recordSources(ctx context.Context, database *store.Store, recorded *int64) error {
-	return coverStep{recorded, recordIssueSources, []any{coverageStatementRows}}.run(ctx, Deps{Store: database}, issueKind)
-}
 
 // foreignRowsExist reports whether any row of the covered kinds (coverageKinds) carries an
 // identity other than identity: a vector another model or place made, or a row dead under one.
@@ -489,46 +316,17 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	if !run {
 		return result, nil
 	}
-	for _, kind := range coverageKinds {
-		for _, step := range []coverStep{
-			{&result.dropped, dropForeignVectors, []any{kind, identity, coverageStatementRows}},
-			{&result.readmitted, readmitForeignDead, []any{kind, identity, coverageStatementRows}},
-		} {
-			if err := step.run(ctx, deps, kind); err != nil {
-				return identityRun{}, err
-			}
-		}
+	if result.dropped, err = coverForeignVectors(ctx, deps); err != nil {
+		return identityRun{}, err
+	}
+	if result.readmitted, err = coverForeignDead(ctx, deps); err != nil {
+		return identityRun{}, err
 	}
 	return result, nil
 }
 
-// Cover is the coverage pass: for every covered kind (coverageKinds) it settles each dead row
-// whose text has nothing to embed and, for the kind it builds (issueKind), adds a row for
-// each item that has none, repairs each row whose text is stale and records, for each issue whose
-// row holds its current text, the inputs that text was built from (recordIssueSources), so the
-// refresh of the issue's state row (search_coverage_issue_refresh) need not build that text again;
-// then, when the configured embedder's identity is the active one (embedderActive) and that
-// embedder has answered (decideIdentitySteps), it drops each vector another identity made and
-// re-admits each other row dead under another identity; and it logs one line with what it
-// changed, whether it skipped those two steps, which identity is active, and the coverage that
-// leaves (Coverage). A report that fails while ctx is live is logged with what the pass changed,
-// at INFO when the counts are not filled yet (ErrCoverageNotFilled) and otherwise at WARN, and
-// fails nothing: the steps before it are done, and a pass that failed on its report alone would
-// be run again whole every identityRecheckInterval for as long as the report failed
-// (runCoverage).
-// Every step is a statement of at most coverageStatementRows rows in its own short transaction,
-// repeated until one changes nothing, and each is idempotent and safe beside a live write and
-// beside another process's pass, so it takes no lease: every envoy-dispatch process runs it, as
-// both do at boot during a rolling deploy, and a lease would let an old-configuration process's
-// pass stand in for the new one's. Two processes configured with different embedders, as during
-// a release that changes the embedder, do not drop each other's vectors in turn: only the process
-// whose identity is active runs the two identity steps, over any kind, and the other sends no
-// canary and drops nothing (activeIdentity says which identity is active, and when that changes).
-//
-// A kind the indexers own (windowCoverageKinds) takes the settling and the identity steps
-// alone. The pass has no way to window an owner, so a row it added would name a window nothing
-// wrote, and every whole-text row the block-index tick retires would come back at the next
-// boot, be embedded again, and be retired again, for ever.
+// Cover repairs issues missed by enqueueing, settles blank texts and retires foreign vectors.
+// Only the caller holding the queue may change it.
 func Cover(ctx context.Context, deps Deps) error {
 	_, err := coverPass(ctx, deps)
 	return err
@@ -536,27 +334,21 @@ func Cover(ctx context.Context, deps Deps) error {
 
 // coverPass is Cover, returning what its identity steps found for runCoverage.
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
+	ready, err := deps.batchReady(ctx)
+	if err != nil || !ready {
+		return identityRun{}, err
+	}
 	identity := deps.Embedder.Identity()
-	var added, repaired, recorded, settled int64
-	// Every covered kind settles its dead rows with nothing to embed; only the kind this pass
-	// builds (issueKind) takes the other three steps, since no statement here may invent a
-	// window.
-	for _, kind := range coverageKinds {
-		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity, coverageStatementRows}}
-		if err := step.run(ctx, deps, kind); err != nil {
-			return identityRun{}, err
-		}
+	settled, err := coverDeadBlank(ctx, deps)
+	if err != nil {
+		return identityRun{}, err
 	}
-	for _, step := range []coverStep{
-		{&added, insertMissingIssues, []any{issueKind, coverageStatementRows}},
-		{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}},
-	} {
-		if err := step.run(ctx, deps, issueKind); err != nil {
-			return identityRun{}, err
-		}
+	repaired, err := coverIssues(ctx, deps)
+	if err != nil {
+		return identityRun{}, err
 	}
-	// After the repair, so a row it pointed at its issue's current text is recorded now.
-	if err := recordSources(ctx, deps.Store, &recorded); err != nil {
+	recorded, err := recordKeptSources(ctx, deps)
+	if err != nil {
 		return identityRun{}, err
 	}
 	// Settling runs first, so a dead row with nothing to embed is never what makes the pass
@@ -566,7 +358,7 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 		return identityRun{}, err
 	}
 	changed := []any{
-		"identity", identity, "activeIdentity", steps.active, "added", added, "repaired", repaired,
+		"identity", identity, "activeIdentity", steps.active, "repaired", repaired,
 		"issueSourcesRecorded", recorded, "foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
 		"foreignDeadReadmitted", steps.readmitted, "identityStepsSkipped", steps.skipped,
 	}
@@ -598,13 +390,17 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 // records issue sources (recordIssueSources), logged when either changed anything. A failure of
 // either is the run's failure, which runCoverage tries again after identityRecheckInterval.
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
+	ready, err := deps.batchReady(ctx)
+	if err != nil || !ready {
+		return identityRun{}, err
+	}
 	identity := deps.Embedder.Identity()
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
 		return steps, err
 	}
-	var recorded int64
-	if err := recordSources(ctx, deps.Store, &recorded); err != nil {
+	recorded, err := recordKeptSources(ctx, deps)
+	if err != nil {
 		return steps, err
 	}
 	if steps.dropped > 0 || steps.readmitted > 0 || recorded > 0 {
@@ -615,52 +411,9 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
-// runCoverage runs Cover once at start, and the identity steps and the step that records issue
-// sources (recordIssueSources) every identityRecheckInterval (jittered) after it, for as long as
-// the process runs. Writes reach the queue through their triggers in their own transactions, so
-// the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
-//
-// The identity steps do have something new to find at any moment: a process of the configuration
-// before a rolling deploy keeps embedding until it stops, and every vector it commits is one
-// this identity must drop. Nothing else would drop it. The scan loop selects only rows whose
-// embedded_hash is distinct from content_hash, which such a row's is not, and search compares a
-// stored vector only with a query vector of its own identity, so that item would be matched by
-// nothing until some later boot's pass. A run that finds no such row is evidence about the
-// moment it looked and about no later one, which is why the loop keeps looking rather than
-// stopping at the first clean run.
-//
-// So does the record step. Every edit of an issue's title or spec, and every new text its
-// trigger writes, changes the issue's inputs from the ones recorded, and until a run records the
-// new inputs the refresh of the issue's state row (search_coverage_issue_refresh) builds and
-// hashes its text at each write of those inputs and at each recount that finds the issue stale,
-// where recording them only at boot would let that cost grow for as long as the process lives.
-//
-// What that costs, while there is nothing to do, is activeIdentity's reads - the one
-// embedder_active row and the live server processes - and two statements more: foreignRows, the
-// two exists over the covered kinds, which stops at the first row of another identity and
-// otherwise reads their rows once, and recordIssueSources, which reads every issue's inputs (the
-// latest primary version's id and xmin, never its markdown) and its recorded source, and builds
-// and hashes the text only of an issue whose inputs are not the recorded ones: with nothing to
-// do, none (about 5 ms over 335 issues on a test Postgres, where hashing every issue's text took
-// 150 ms). A run that finds a row of another identity pays two statements per kind on top, each
-// repeated until it changes nothing, and only while such rows remain and this process's embedder
-// holds the active identity. One read of the queue's rows every ten minutes is the right price
-// for what it buys: without it a vector another identity commits after this process's boot pass
-// is matched by no search and reached by no scan for as long as this process lives.
-//
-// A run that skipped the steps because the embedder had not answered runs them again as soon as
-// it does (Deps.proven: the queue's first successful embed), not ten minutes later; one that
-// skipped them because this process's identity is not the active one has nothing of its own to
-// wait for, and looks again on the timer, since the identity it is configured with becomes
-// active once no live process carries the one before it. A failed run is logged and tried again
-// after identityRecheckInterval, a failed boot pass as the whole pass since it may have failed
-// before its later steps: every step is idempotent and safe beside a live write, so nothing is
-// lost by waiting. A boot pass whose report alone failed has done every step, so it does not
-// fail (coverPass). The context ending returns at once. The wait between runs is a timer on the
-// queue's clock (Deps.Clock).
-//
-// After each pass that succeeded it reports the wait it settles into to a test of this package
-// (reportParked).
+// Recheck foreign vectors and dead rows periodically and immediately after the model first
+// answers if the boot pass could not prove it. On the expand schema, refresh the old issue
+// sources too. Retry an unsuccessful boot pass in full.
 func runCoverage(ctx context.Context, deps Deps) {
 	c := deps.clock()
 	pass := coverPass

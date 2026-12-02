@@ -25,14 +25,18 @@ func recordOnce(t *testing.T, database *store.Store) int64 {
 	return recorded
 }
 
-// repairOnce runs the pass's repair of stale issue rows (repairStaleIssues) to completion, as
-// coverPass does, and answers how many rows it repaired.
+// Repair the queue and drain it so the kept cache can see the stored text.
 func repairOnce(t *testing.T, database *store.Store) int64 {
 	t.Helper()
-	var repaired int64
-	step := coverStep{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}}
-	if err := step.run(context.Background(), Deps{Store: database}, issueKind); err != nil {
+	deps, hold := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}))
+	defer releaseTestQueue(t, hold)
+	clearFixtureIssueMarks(t, database)
+	repaired, err := coverIssues(t.Context(), deps)
+	if err != nil {
 		t.Fatalf("repair the stale issue rows: %v", err)
+	}
+	if n, _, _, _, err := ProcessBatch(t.Context(), deps); err != nil || int64(n) != repaired {
+		t.Fatalf("store the repaired queue: %d rows, %v", n, err)
 	}
 	return repaired
 }
@@ -286,14 +290,14 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	t.Cleanup(restore)
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction that holds search_coverage_counts: %v", err)
+		t.Fatalf("begin the transaction that holds search_upkeep_counts: %v", err)
 	}
 	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
-	if _, err := hold.Exec(ctx, `lock table search_coverage_counts in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_coverage_counts: %v", err)
+	if _, err := hold.Exec(ctx, `lock table search_upkeep_counts in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_upkeep_counts: %v", err)
 	}
 
-	if err := Cover(ctx, deps); err != nil {
+	if err := testCover(t, ctx, deps); err != nil {
 		t.Fatalf("Cover with its report past the bound = %v, want nil: the steps before the report are done", err)
 	}
 	// The first pass has returned, with the lock still held: the bound is production's again for
@@ -315,9 +319,9 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	}
 
 	if err := hold.Rollback(ctx); err != nil {
-		t.Fatalf("release the lock on search_coverage_counts: %v", err)
+		t.Fatalf("release the lock on search_upkeep_counts: %v", err)
 	}
-	if err := Cover(ctx, deps); err != nil {
+	if err := testCover(t, ctx, deps); err != nil {
 		t.Fatalf("Cover once the lock is released = %v, want nil", err)
 	}
 	ordinary := passRecords(records, slog.LevelInfo, "dispatch embedqueue: coverage pass")

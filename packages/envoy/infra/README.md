@@ -1595,6 +1595,9 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
+At 125 connections per app pod, the default tier's 497 usable connections admit three app pods
+at a time (375) and refuse four (500). At 123 they admitted four (492). The default is one app
+replica; size the database for all pods that can still hold connections during a roll.
 The previous default was `db-custom-1-3840` (3.75 GB, 100 connections), whose one vCPU served
 every query. A deployment that left `databaseTier` unset moves to the new default on its next
 update; one whose instance runs another tier, set by hand, sets `databaseTier` to that tier so the

@@ -651,6 +651,11 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		return 0
 	})
 
+	checkWrite("a stored window old enough to win the age probe before truncation", func(tx pgx.Tx) int64 {
+		headWindowVector(t, tx, "before-truncate#1", configuredIdentity, "very old stored text", "2025-01-01")
+		return 0
+	})
+
 	// Truncating the stored vectors keeps queue-only items and clears every stored age.
 	checkWrite("a truncate of embeddings", func(tx pgx.Tx) int64 {
 		var rows int64
@@ -660,6 +665,25 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		mustExec(t, tx, `truncate embeddings`)
 		return rows
 	})
+	// No stored age from the truncated rows can win this probe. Make the new row
+	// earlier than any still-queued window but later than the truncated corpus.
+	written := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	checkWrite("a new queued window after the truncate", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `select embedding_window_enqueue('document_block','after-truncate#1','new text',array['b1'])`)
+		mustExec(t, tx, `update embedding_queue set pending_since=$1 where id='after-truncate#1'`, written)
+		return 0
+	})
+	deps, hold := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
+	defer releaseTestQueue(t, hold)
+	queued, scanErr := coverageItems(ctx, q, `select kind,id,content_hash from embedding_queue where id='after-truncate#1'`)
+	if scanErr != nil || len(queued) != 1 {
+		t.Fatalf("read new window: %v, %v", queued, scanErr)
+	}
+	if n, err := storeQueued(ctx, deps, queued, []string{embed.Literal(oneVector())}, false); err != nil || n != 1 {
+		t.Fatalf("store the new window: %d, %v", n, err)
+	}
+	requireHeadAge(t, database, written, foreignIdentity, func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock })
+	requireHeadAnswer(t, database, "after the new window store", false)
 	_, err := q.Exec(ctx, `truncate embedding_queue`)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "55000" {

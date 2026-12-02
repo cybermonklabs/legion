@@ -63,7 +63,7 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Says:   "the connections one server opens for the work it runs once across the servers"},
 		{File: site, Pattern: `That is\s+` + number + `\s+connections for one server at its ceiling`,
 			Number: ConnectionsPerProcess, Says: "the connections one server opens at its ceiling"},
-		{File: readme, Pattern: `callers of the keyword fill's and search upkeep's holds, ` + number + ` in all`,
+		{File: readme, Pattern: `callers of the keyword fill, search upkeep and embedding queue holds, ` + number + ` in all`,
 			Number: LeasePoolSize,
 			Says:   "the lease pool's connections, one per leased name and per hold caller"},
 		{File: readme, Pattern: `= ` + number + ` connections to Postgres`,
@@ -75,7 +75,7 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: LeasePoolSize, Says: "the lease pool's row of the pool table"},
 		{File: readme, Pattern: `Two processes at their ceiling hold ` + number,
 			Number: 2 * ConnectionsPerProcess, Says: "two processes at their ceiling"},
-		{File: storeArch, Pattern: `per caller of the keyword fill's and search upkeep's holds, ` + number + ` in all`,
+		{File: storeArch, Pattern: `callers? of the intakes, keyword fill, search upkeep and embedding queue holds, ` + number + ` in all`,
 			Number: LeasePoolSize,
 			Says:   "the lease pool's connections, one per leased name and per hold caller"},
 
@@ -132,8 +132,7 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 	docnumbers.Check(t, root, stated)
 }
 
-// sumTerms is one entry per term of the README's connection sum, "opens at most 64 + 30 + 8 + 4 +
-// 2 + 2 + 1 + 2 + 2 + 1 + 5 = 121 connections to Postgres", generated from the pools themselves:
+// sumTerms is one entry per term of the README's connection sum, generated from the pools:
 // the terms in the order the sum writes them, each entry anchored by the terms before it, which
 // are written from the constants too. Nothing of the sum is a literal here, so the day a pool
 // moves the entry moves with it and the sentence is held to the new value rather than to the old

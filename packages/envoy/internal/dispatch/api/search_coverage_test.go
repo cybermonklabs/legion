@@ -146,15 +146,22 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	const revisedText = `insert into embedding_queue
+		(kind,id,text_snapshot,content_hash,covers,project_key,dead,dead_model)
+		select kind,id,text_snapshot || ' revised',
+		       encode(sha256(convert_to(text_snapshot || ' revised','UTF8')), 'hex'),
+		       covers,project_key,$3::boolean,case when $3 then model end
+		from embeddings where kind=$2 and split_part(id,'#',1)=$1`
 	// Each window of the item, which a short comment, message or ask has exactly one of.
 	for _, statement := range []struct {
-		why, sql, owner string
+		why, sql string
+		args     []any
 	}{
-		{"dead-letter the comment's window", "update embeddings set dead = true, embedding = null, model = null, embedded_hash = null where kind = 'comment_block' and split_part(id, '#', 1) = $1", "comment/" + corpus.commentID},
-		{"leave the message's window at an older text", "update embeddings set embedded_hash = 'an older text' where kind = 'message_block' and split_part(id, '#', 1) = $1", "message/" + corpus.messageID},
-		{"give the ask's parts another identity's vector", "update embeddings set model = 'azure:other.example/embed-v-4-0' where kind = 'ask_part' and split_part(id, '#', 1) = $1", "ask/" + corpus.askID},
+		{"dead-letter the comment's newer text", revisedText, []any{"comment/" + corpus.commentID, "comment_block", true}},
+		{"leave the message's vector at an older text", revisedText, []any{"message/" + corpus.messageID, "message_block", false}},
+		{"give the ask's parts another identity's vector", "update embeddings set model = 'azure:other.example/embed-v-4-0' where kind = 'ask_part' and split_part(id, '#', 1) = $1", []any{"ask/" + corpus.askID}},
 	} {
-		if tag, err := database.Pool.Exec(ctx, statement.sql, statement.owner); err != nil || tag.RowsAffected() != 1 {
+		if tag, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("%s: %v (rows %d)", statement.why, err, tag.RowsAffected())
 		}
 	}
