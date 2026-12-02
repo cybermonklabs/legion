@@ -618,8 +618,10 @@ test("a person's decision draws one line under each statement it shaped, in thei
     expect(linesOf(view, "r1")).toEqual([said]);
     expect(linesOf(view, "r2")).toEqual([said]);
     expect(lineOf(view, "r1", "decisions-md#b-d1").getAttribute("data-said")).toBe("you");
+    // The link opens Decisions at the decision's entry, by the form the page reads for an ask
+    // beside a view (the architect's ruling 5).
     const whole = lineOf(view, "r1", "decisions-md#b-d1").querySelector("[data-spec-whole]");
-    expect(whole?.getAttribute("href")).toBe(`/issues/${KEY}/asks/ask-1`);
+    expect(whole?.getAttribute("href")).toBe(`${presetPath(KEY, "decisions")}?ask=ask-1`);
     // Out of the tab order, as every control inside a row is (R9).
     expect(whole?.getAttribute("tabindex")).toBe("-1");
   } finally {
@@ -773,6 +775,30 @@ test("an agent's decision's line quotes its first line, how sure it was and how 
     expect(line.querySelector("[data-spec-whole-words]")?.textContent).toBe(text);
     act(() => rowOf(view, "spec#b-r1").focus());
     expect(view.container.querySelector("[data-spec-whole-words]")).toBeNull();
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+// Design part 5.2, row A21: a decision of `decisions.md` opens with its own heading, which names
+// it, and its words stand under it; the line quotes it by its heading, then says its text's first
+// sentence, the first sentence of the words under the heading. Its link opens Decisions at its
+// entry, by its block's fragment (the architect's ruling 5).
+test("an agent's decision under a heading is quoted by its heading and says its text's first sentence", () => {
+  const text =
+    "## Draw the tree from one read\n\nChosen so the page makes no request for each node. It reads the tree once.";
+  const made = decisionNode("d1", { text: "Draw the tree from one read" });
+  const { read, view } = drawBody(issueTree([statement("r1"), made]), [
+    decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))], text }),
+  ]);
+  try {
+    expect(linesOf(view, "r1")).toEqual([
+      `${SPEC_WORDS.said_agent} · “Draw the tree from one read” · Chosen so the page makes no request for each node. · session-planner · 13 Nov · ${SPEC_WORDS.whole_decision} ›`,
+    ]);
+    expect(view.container.textContent).not.toContain("It reads the tree once.");
+    const whole = lineOf(view, "r1", "decisions-md#b-d1").querySelector("[data-spec-whole]");
+    expect(whole?.getAttribute("href")).toBe(`${presetPath(KEY, "decisions")}#b-d1`);
   } finally {
     view.unmount();
     read.mockRestore();

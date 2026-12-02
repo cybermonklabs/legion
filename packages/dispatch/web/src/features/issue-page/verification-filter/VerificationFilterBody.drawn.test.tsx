@@ -893,8 +893,9 @@ test("a press that opens a check's facts brings them on the screen, and the focu
 });
 
 // A statement's group is drawn as context, as the filter's own view marks it, under its one-line
-// heading: its number and its first line, as a link to the statement in Spec. Its whole text and
-// the node it came from are Spec's (design part 5.4), and the group draws neither.
+// heading, a link to the statement in Spec: its number, its checks' counts, then its first line
+// (the architect's rulings 2 and 3). Its whole text and the node it came from are Spec's (design
+// part 5.4), and the group draws neither.
 test("a statement's group is marked as context and headed by its number and first line as a link to Spec, with no text or parent of its own", () => {
   const served = passing("c-one");
   const statement = statementNode(
@@ -920,8 +921,10 @@ test("a statement's group is marked as context and headed by its number and firs
       [`/issues/${ISSUE_KEY}/spec#b-r1`, 0],
     ]);
     const words = (links[0]?.textContent ?? "").replace(/\s+/gu, " ");
-    expect(words.startsWith("1The reader reads every word of this statement")).toBe(true);
-    expect(words.endsWith("…")).toBe(true);
+    expect(words.startsWith(`11 ${VERIFICATION_WORDS.counted.passed}`)).toBe(true);
+    const first = links[0]?.querySelector("[data-heading-words]")?.textContent ?? "";
+    expect(first.startsWith("The reader reads every word of this statement")).toBe(true);
+    expect(first.endsWith("…")).toBe(true);
     expect(card?.textContent).not.toContain(statement.text);
     expect(card?.querySelector("[data-node-parent-line]") ?? null).toBeNull();
     expect(card?.textContent).not.toContain(askedBy.text);
@@ -1142,12 +1145,13 @@ test("the body hands the Filter menu All and each state with its count, and draw
     const shown = `1 ${VERIFICATION_WORDS.of} 2 ${VERIFICATION_WORDS.check_many}: ${NODE_STATE_WORDS.check.failed}`;
     expect(cards(failedOn)).toEqual([["not_met", 1]]);
     expect(textsOf(failedOn, "[data-filter-shown]")).toEqual([shown]);
-    // The group's heading says what is shown in its counts' place, as the header does.
+    // The header alone says what is shown; the group's heading counts its own checks in that
+    // state, in its own words, and repeats none of the header's (the architect's ruling 8).
     const failing = statements[1]?.id ?? "";
-    expect(textsOf(failedOn, `[data-heading-line="${failing}"]`)[0]).toContain(shown);
-    expect(
-      failedOn.container.querySelectorAll(`[data-heading-line="${failing}"] [data-heading-counts]`)
-    ).toHaveLength(0);
+    expect(textsOf(failedOn, `[data-heading-line="${failing}"]`)[0]).not.toContain(shown);
+    expect(textsOf(failedOn, `[data-heading-line="${failing}"] [data-heading-counts]`)).toEqual([
+      `1 ${VERIFICATION_WORDS.counted.failed}`,
+    ]);
   } finally {
     failedOn.unmount();
   }

@@ -8,7 +8,6 @@ import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
-import { pageListLine } from "../../theme/classes";
 import { KEY } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
@@ -432,112 +431,143 @@ function drawList(
   );
 }
 
-/** The classes of a line of a list that is its own target, which every entry is (design part
- *  4): 32 px with a mouse and 44 px by touch at the least. */
-const LIST_LINE = pageListLine.split(" ");
-
-// R3 and review finding 4590606141: where an entry's row leaves its line less room than the
-// line's first word, the line goes under the row's other parts, on a line of its own at the
-// entry's indent, cut at a word to that line's width, and the row grows to hold it. An entry
-// whose line fits beside its parts keeps its one line.
-test("an entry whose row leaves its line no word draws the line under the row's other parts", () => {
+// The architect's ruling 4 (INFRA-6968): an entry is one line at every width. Where an entry's
+// row leaves its line less room than the line's first word, the line is cut at the room's end,
+// on its one line still, and the entry's accessible name holds its whole first line. An entry
+// whose line fits beside its parts draws it whole, once.
+test("an entry whose row leaves its line no word end stays one line, its whole line in its name", () => {
   // 267 px: the question five levels down starts 84 px in, which leaves 171 px inside its indent
   // (the line's 4 px margins and 4 px right padding), and its fold mark, kind's mark and mark
   // with their gaps take 66 px of them, which leaves its line 104 px beside them (the pixel for
-  // rounding kept), short of "Configuration…" (112 px). Under them it has the 171 px less that
-  // pixel, where "Configuration drift…" (160 px) fits and "Configuration drift between…" (224 px)
-  // does not.
+  // rounding kept), short of "Configuration…" (112 px): 12 characters and the ellipsis fit.
   const narrow = drawList(deep, 267);
   try {
     const row = narrow.container.querySelector<HTMLElement>('[data-contents-entry="ask-5"]');
-    const line = row?.querySelector<HTMLElement>("[data-contents-line]");
-    expect(line?.textContent).toBe("Configuration drift…");
-    expect(row).toHaveClass(...LIST_LINE, "flex-wrap");
-    expect(line).toHaveClass("order-last", "basis-full");
-    expect(line).not.toHaveClass("flex-1");
+    expect(row?.querySelector("[data-contents-line]")?.textContent).toBe("Configuratio…");
+    expect(row?.textContent).toContain(DEEP_QUESTION);
     // The question at the top has room for its words beside its parts, in the same list.
     const top = narrow.container.querySelector<HTMLElement>('[data-contents-entry="ask-0"]');
-    expect(top).toHaveClass(...LIST_LINE);
-    expect(top).not.toHaveClass("flex-wrap");
-    expect(top?.querySelector("[data-contents-line]")).toHaveClass("flex-1");
+    expect(top?.querySelector("[data-contents-line]")?.textContent).toBe("ask-0");
   } finally {
     narrow.unmount();
   }
-  // 600 px leaves the deep question's whole line room beside its parts: one line.
+  // 600 px leaves the deep question's whole line room beside its parts: drawn whole, once.
   const wide = drawList(deep, 600);
   try {
     const row = wide.container.querySelector<HTMLElement>('[data-contents-entry="ask-5"]');
-    const line = row?.querySelector<HTMLElement>("[data-contents-line]");
-    expect(line?.textContent).toBe(DEEP_QUESTION);
-    expect(row).toHaveClass(...LIST_LINE);
-    expect(row).not.toHaveClass("flex-wrap");
-    expect(line).toHaveClass("flex-1");
-    expect(line).not.toHaveClass("basis-full");
+    expect(row?.querySelector("[data-contents-line]")?.textContent).toBe(DEEP_QUESTION);
+    expect(row?.textContent?.split(DEEP_QUESTION).length).toBe(2);
   } finally {
     wide.unmount();
   }
 });
 
-// Design part 3.2 and row A4: an entry of an index, as of Contents, keeps about 200 px of words.
-// The parts after an index line's words give way, the last first, while its words stand cut in
-// less beside them; a line whose words stand whole beside a part keeps that part, and a line with
-// the room for its words beside every part keeps them all.
-test("an index line's parts give way, the last first, while its cut words keep less than 200 px", () => {
-  const after = [
-    { key: "cannot_tell", words: "1 cannot tell" },
-    { key: "no_result", words: "2 no result" },
-  ];
-  const lines: IndexLine[] = [
-    {
-      after,
-      href: "/long",
-      id: "long",
-      lead: "12",
-      target: "#long",
-      words: "R12. The children are a part of the page that the reader reads last.",
-    },
-    { after, href: "/short", id: "short", lead: "5", target: "#short", words: "R5. Short." },
-  ];
-  const drawnAt = (width: number) =>
-    drawMeasured(
-      width,
-      createElement(IndexSection, {
-        heading: CONTROL_LABELS.index_spec,
-        lineNames: NO_NAMES,
-        lines,
-        onChosen: () => {},
-      }),
-      (box) => box.parentElement?.getAttribute("data-contents-section") === "index"
-    );
-  /** The words a line draws, then each part after them. */
-  const lineOf = (container: HTMLElement, id: string) => {
-    const entry = container.querySelector<HTMLElement>(`[data-index-entry="${id}"]`);
-    const words = entry?.querySelector("[data-contents-line]");
-    const children = [...(entry?.children ?? [])];
-    const parts = children.slice(words == null ? 0 : children.indexOf(words) + 1);
-    return [words?.textContent, ...parts.map((part) => part.textContent)];
-  };
-  // 280 px, the pane at 1024 px, leaves a line 248 px inside its margins and padding: the long
-  // line's words keep 116 px beside the first part, and 226 px beside none; the short line's
-  // stand whole beside the first part, not beside both.
-  const narrow = drawnAt(280);
+/** Two lines of Spec's index, each saying its state by two counts before its words. */
+const STATED_LINES: readonly IndexLine[] = [
+  {
+    href: "/long",
+    id: "long",
+    lead: "12",
+    parts: [
+      { key: "cannot_tell", words: "1 cannot tell" },
+      { key: "no_result", words: "2 no result" },
+    ],
+    stated: true,
+    target: "#long",
+    words: "R12. The children are a part of the page that the reader reads last.",
+  },
+  {
+    href: "/short",
+    id: "short",
+    lead: "5",
+    parts: [
+      { key: "cannot_tell", words: "1 cannot tell" },
+      { key: "no_result", words: "2 no result" },
+    ],
+    stated: true,
+    target: "#short",
+    words: "R5. Short.",
+  },
+];
+
+/** The index's lines drawn in a box `width` px wide, the line of `place` the reader's. */
+function drawIndex(width: number, place?: string) {
+  return drawMeasured(
+    width,
+    createElement(IndexSection, {
+      heading: CONTROL_LABELS.index_spec,
+      lineNames: NO_NAMES,
+      lines: STATED_LINES,
+      onChosen: () => {},
+      place,
+    }),
+    (box) => box.parentElement?.getAttribute("data-contents-section") === "index"
+  );
+}
+
+/** What a line of the index draws, in its order, and none of what it holds for its accessible
+ *  name alone (`sr-only`). */
+function drawnParts(container: HTMLElement, id: string): (string | null)[] {
+  const entry = container.querySelector<HTMLElement>(`[data-index-entry="${id}"]`);
+  return [...(entry?.children ?? [])]
+    .filter((part) => !part.classList.contains("sr-only"))
+    .map((part) => part.textContent);
+}
+
+// The architect's rulings 2 and 3 (INFRA-6968): an index line says its state before its first
+// line. The number and each part stand whole, and the first line takes the room left, keeping at
+// least a third of the line's room; where the parts do not fit beside that third, they give way
+// from the end, an ellipsis after the last one drawn, and the line's accessible name keeps them
+// all and its whole first line.
+test("an index line's number and parts stand whole before its words, which keep a third of the line", () => {
+  // 280 px, the pane at 1024 px, leaves a line 248 px inside its margins and padding: the second
+  // part leaves neither line's words their third, so it gives way, and the long line's words
+  // are cut at a word to the 101 px left.
+  const narrow = drawIndex(280);
   try {
-    expect(lineOf(narrow.container, "long")).toEqual(["R12. The children are a…"]);
-    expect(lineOf(narrow.container, "short")).toEqual(["R5. Short.", "1 cannot tell"]);
+    expect(drawnParts(narrow.container, "long")).toEqual(["12", "1 cannot tell", "…", "R12. The…"]);
+    expect(drawnParts(narrow.container, "short")).toEqual([
+      "5",
+      "1 cannot tell",
+      "…",
+      "R5. Short.",
+    ]);
+    const long = narrow.container.querySelector('[data-index-entry="long"]')?.textContent;
+    expect(long).toContain("2 no result");
+    expect(long).toContain("R12. The children are a part of the page that the reader reads last.");
   } finally {
     narrow.unmount();
   }
-  // 600 px leaves the long line's words 342 px beside both parts, cut at a word.
-  const wide = drawnAt(600);
+  // 600 px holds both parts beside a third and more of the line: the words cut at a word.
+  const wide = drawIndex(600);
   try {
-    expect(lineOf(wide.container, "long")).toEqual([
-      "R12. The children are a part of the page…",
+    expect(drawnParts(wide.container, "long")).toEqual([
+      "12",
       "1 cannot tell",
       "2 no result",
+      "R12. The children are a part of the page…",
     ]);
   } finally {
     wide.unmount();
   }
+});
+
+// The architect's ruling 1 (INFRA-6968): under a view with an index, the reader's place is the
+// index line of the group at the top of the column, and at the view's top, where no group is,
+// the index's first line; that one line carries the current mark.
+test("the index line of the reader's place carries the current mark, the first at the view's top", () => {
+  const marked = (place?: string) => {
+    const view = drawIndex(600, place);
+    try {
+      return [
+        ...view.container.querySelectorAll('[data-index-entry][aria-current="location"]'),
+      ].map((entry) => entry.getAttribute("data-index-entry"));
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(marked()).toEqual(["long"]);
+  expect(marked("short")).toEqual(["short"]);
 });
 
 // R2 and R3: an entry draws its node's first line by R1's one-line rule, which cuts a node's

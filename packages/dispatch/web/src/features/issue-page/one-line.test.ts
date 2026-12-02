@@ -13,6 +13,7 @@ import {
   type OneLineBox,
   oneLineCut,
   referenceStandIns,
+  statedLineCut,
   useIssueNames,
 } from "./one-line";
 import { NODE_TYPE_NAMES } from "./page-words";
@@ -32,19 +33,16 @@ function alone(text: string, room: number) {
 const published = (named?: Parameters<typeof lineNamesOf>[1]) => lineNamesOf("KEY-1", named);
 
 /**
- * R1, R14: a Contents entry draws its node's first line on one line, and no entry truncates a
- * word, at every width the pane is drawn at. The cut is made in pixels,
- * against the room the entry's own box leaves the line, so the ellipsis is part of what has to
- * fit.
+ * R1, R14: a Contents entry draws its node's first line on one line, at every width the pane is
+ * drawn at. The cut is made in pixels, against the room the entry's own box leaves the line, so
+ * the ellipsis is part of what has to fit.
  */
-test("a one-line row cuts its first line at a word to the pixels it has, never inside one", () => {
+test("a one-line row cuts its first line at a word to the pixels it has", () => {
   // Short enough: the whole line, and no ellipsis, since nothing was cut.
   expect(alone("Short enough.", 200)).toEqual({
     cut: false,
     line: "Short enough.",
     sentence: true,
-    under: false,
-    wraps: false,
   });
 
   // A sentence that ends inside the room ends the line, as it does on a row that wraps, and
@@ -53,27 +51,19 @@ test("a one-line row cuts its first line at a word to the pixels it has, never i
     cut: true,
     line: "One sentence.",
     sentence: true,
-    under: false,
-    wraps: false,
   });
 
   // A whole sentence is drawn with no ellipsis after its own mark (`drawnLine`), so none is
   // counted: the sentence fits a room its 13 characters fill, where its ellipsis would not.
   expect(alone("One sentence. And another.", 13 * 7 + 1).line).toBe("One sentence.");
 
-  // Longer than the room: the line ends at the last word whose run and ellipsis fit, so the
+  // Longer than the room: the line ends at the last word end whose run and ellipsis fit, so the
   // stored text carries on at a word break. 169 px less the pixel kept for rounding is 24
   // characters: "The page draws the" and its ellipsis are 19, "The page draws the whole" and
   // its are 25.
   const long = "The page draws the whole issue in one reading, with nothing lost.";
   const cut = alone(long, 169);
-  expect(cut).toEqual({
-    cut: true,
-    line: "The page draws the",
-    sentence: false,
-    under: false,
-    wraps: false,
-  });
+  expect(cut).toEqual({ cut: true, line: "The page draws the", sentence: false });
   expect(long.charAt(cut.line.length)).toBe(" ");
 
   // The ellipsis is counted: a run that fits only without it is one word too long.
@@ -81,23 +71,16 @@ test("a one-line row cuts its first line at a word to the pixels it has, never i
   expect(alone(long, 9 * 7 + 1).line).toBe("The page");
 
   // An empty text draws an empty line.
-  expect(alone("", 100)).toEqual({
-    cut: false,
-    line: "",
-    sentence: false,
-    under: false,
-    wraps: false,
-  });
+  expect(alone("", 100)).toEqual({ cut: false, line: "", sentence: false });
 });
 
 /**
- * The parts beside the line take from it: what stands before it (`before`) and after it
- * (`after`). Where they leave it less than its first word, it goes on a line of its own under
- * them, which only `after` still takes from: an entry that kept it beside them would draw it
- * 0 px wide, and hide the parts after it past its own edge. The Contents list passes every part
- * of its row as `before`, so a line under the row has the row's whole width at its indent.
+ * The architect's ruling 4 (INFRA-6968): an entry is one line at every width. The parts beside
+ * the line take from it, what stands before it (`before`) and after it (`after`), and the line is
+ * cut to what they leave it, on its own line still: where they leave it no word, it is cut at the
+ * room's end, and where they leave it no character, it is its ellipsis alone.
  */
-test("a one-line row's first line goes under its other words where they leave it no word", () => {
+test("a one-line row's first line stays on its one line however little room its parts leave", () => {
   const long = "Does the fold open to the frontier on a phone too?";
   // 300 px, 200 before and 60 after: 39 px beside them, the pixel for rounding kept, and
   // "Does…" is 35.
@@ -105,50 +88,51 @@ test("a one-line row's first line goes under its other words where they leave it
     cut: true,
     line: "Does",
     sentence: false,
-    under: false,
-    wraps: false,
   });
-  // 230 before leaves 9 px, which holds no word: the line goes under, where it has
-  // 300 - 60 - 1 = 239 px, which is 34 characters, and "Does the fold open to the frontier"
-  // with its ellipsis is 35.
-  expect(oneLineCut({ after: 60, before: 230, room: 300, text: long, widthOf })).toEqual({
+  // 220 before leaves 19 px, two characters: no word end fits, so the line is cut at the room's
+  // end, "D…".
+  expect(oneLineCut({ after: 60, before: 220, room: 300, text: long, widthOf })).toEqual({
     cut: true,
-    line: "Does the fold open to the",
+    line: "D",
     sentence: false,
-    under: true,
-    wraps: false,
   });
-  // Parts before it as wide as the row itself send it under too, where it is drawn whole.
+  // Parts as wide as the row leave it its ellipsis alone.
   expect(oneLineCut({ after: 0, before: 400, room: 400, text: long, widthOf })).toEqual({
-    cut: false,
-    line: long,
-    sentence: true,
-    under: true,
-    wraps: false,
+    cut: true,
+    line: "",
+    sentence: false,
   });
 });
 
 /**
- * A first word no line of the row holds - a path, a URL - is drawn whole and wraps inside
- * itself: the row's box cutting its tail would cut inside a word, which is the one thing R1
- * bans, and `firstLineOf` has already held a token longer than its own limit to that limit.
+ * The architect's ruling 4 (INFRA-6968): the cut falls at a word end as `Intl.Segmenter`'s word
+ * granularity gives it (UAX #29), so a first word that holds word ends is cut between them, as
+ * "theorem-labs/agent-infra#4693 adds…" is cut "theorem-labs/agent-…"; a first word that holds
+ * none - a commit hash, which UAX #29 reads as one word of letters and digits - is cut at the
+ * room's end, with "…".
  */
-test("a first word no line of the row holds is drawn whole, wrapping inside itself", () => {
-  const path = `${"a".repeat(60)}/b.ts and the words after it.`;
-  expect(oneLineCut({ after: 0, before: 100, room: 200, text: path, widthOf })).toEqual({
+test("a first word wider than the room is cut at a word end inside it, else at the room's end", () => {
+  // 141 px less the pixel for rounding is 20 characters: "theorem-labs/agent-" and its
+  // ellipsis.
+  expect(alone("theorem-labs/agent-infra#4693 adds a cut at a word.", 141)).toEqual({
     cut: true,
-    line: `${"a".repeat(60)}/b.ts`,
+    line: "theorem-labs/agent-",
     sentence: false,
-    under: true,
-    wraps: true,
   });
-  expect(alone("a".repeat(40), 100)).toEqual({
-    cut: false,
-    line: "a".repeat(40),
+  // 101 px is 14 characters: 13 of the hash and the ellipsis.
+  expect(alone("3f1c9a7be2d84f6a0c5b1e9d7a2f4c8b6e0d3a91 is the commit.", 101)).toEqual({
+    cut: true,
+    line: "3f1c9a7be2d84",
     sentence: false,
-    under: true,
-    wraps: true,
   });
+  // A path's slashes and dots are word ends too.
+  const path = `${"a".repeat(60)}/b.ts and the words after it.`;
+  expect(oneLineCut({ after: 0, before: 100, room: 200, text: path, widthOf }).line).toBe(
+    "a".repeat(13)
+  );
+  expect(oneLineCut({ after: 0, before: 0, room: 500, text: path, widthOf }).line).toBe(
+    `${"a".repeat(60)}/b.ts and`
+  );
 });
 
 /** A heading's box `width` px wide, in a face that draws every character 7 px wide at every size
@@ -158,15 +142,14 @@ function headingBox(width: number): OneLineBox {
 }
 
 /**
- * Design part 5: a heading's counts give way first where they do not fit beside the whole of
- * what it names, and what it names is cut at a word last; while a state of the Filter menu is on,
- * the heading line says what is shown, so those words never give way and the name is cut at a
- * word to leave them their room. The name is 434 px, the counts 244 px and the words of what is
- * shown 202 px, each with the 6 px before it, and the number 13 px with its gap.
+ * Design part 5: a heading line's counts give way first where they do not fit beside the whole
+ * of what it names, and what it names is cut last; no heading repeats the Filter's words (the
+ * architect's ruling 8). The name is 434 px, the counts 244 px with the 6 px before them, and the
+ * number 13 px with its gap.
  */
-test("a heading's counts give way, and what the view shows stands, its name cut to leave it room", () => {
+test("a heading's counts give way, and what it names is cut last", () => {
   const name = "R1. The body of the page is the conversation the reader reads.";
-  const heading = (width: number, filter: boolean) =>
+  const heading = (width: number) =>
     headingLineCut({
       box: headingBox(width),
       lead: "1",
@@ -174,18 +157,49 @@ test("a heading's counts give way, and what the view shows stands, its name cut 
       marked: false,
       padding: 8,
       pageWords: false,
-      parts: filter ? [] : ["1 cannot tell · 17 in child issues"],
-      ...(filter ? { shown: "24 of 50 checks: Cannot tell" } : {}),
+      parts: ["1 cannot tell · 17 in child issues"],
       words: name,
     });
-  // 800 px holds the whole name beside its counts, and beside what is shown.
-  expect(heading(800, false)).toEqual({ after: true, line: name });
-  expect(heading(800, true)).toEqual({ after: true, line: name });
-  // 500 px holds the whole name alone: the counts give way and the name stands whole. What is
-  // shown stays, and the name is cut at a word to the 276 px it leaves, the pixel for rounding
-  // kept.
-  expect(heading(500, false)).toEqual({ after: false, line: name });
-  expect(heading(500, true)).toEqual({ after: false, line: "R1. The body of the page is the…" });
+  // 800 px holds the whole name beside its counts.
+  expect(heading(800)).toEqual({ after: true, line: name });
+  // 500 px holds the whole name alone: the counts give way and the name stands whole.
+  expect(heading(500)).toEqual({ after: false, line: name });
+  // 300 px holds it neither way: the name is cut at a word, alone on the line.
+  expect(heading(300)).toEqual({ after: false, line: "R1. The body of the page is the…" });
+});
+
+/**
+ * The architect's rulings 2 and 3: on a line that says a state, the number and the parts stand
+ * whole before the first line, which takes the room left and keeps at least a third of the
+ * line's room; where the parts do not fit beside that third, they give way one at a time from the
+ * end, so the first stays longest. Here the number takes 13 px, the parts 61, 61 and 100 px with
+ * what parts each from the one before, and the ellipsis after the last drawn 13 px.
+ */
+test("a line that says a state keeps its parts whole and a third of its room for its first line", () => {
+  const name = "R1. The body of the page is the conversation the reader reads.";
+  const stated = (room: number, text = name) =>
+    statedLineCut({ before: 13, more: 13, parts: [61, 61, 100], room, text, widthOf });
+  // 600 px: every part stands, and the first line takes the 364 px left, cut at a word.
+  expect(stated(600)).toEqual({
+    cut: {
+      cut: true,
+      line: "R1. The body of the page is the conversation the",
+      sentence: false,
+    },
+    parts: 3,
+  });
+  // 300 px: the last part gives way, which leaves the first line its third and more, 151 px.
+  expect(stated(300)).toEqual({
+    cut: { cut: true, line: "R1. The body of the", sentence: false },
+    parts: 2,
+  });
+  // 200 px: two give way, and the first stays.
+  expect(stated(200).parts).toBe(1);
+  // A first line narrower than a third of the room keeps its own width alone: 70 px of 306.
+  expect(stated(306, "R5. Short.")).toEqual({
+    cut: { cut: false, line: "R5. Short.", sentence: true },
+    parts: 3,
+  });
 });
 
 /**
@@ -388,8 +402,6 @@ test("a run that ends with the author's own ellipsis is measured with that one a
     cut: true,
     line: "Hold on, wait…",
     sentence: false,
-    under: false,
-    wraps: false,
   });
 });
 

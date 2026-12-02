@@ -41,7 +41,8 @@ export const VERIFICATION_STATES: readonly VerificationState[] = [
   ...STATEMENT_STATES,
 ];
 
-function isCheckState(state: VerificationState): state is CheckState {
+/** Whether `state` is a check's, not a statement's. */
+export function isCheckState(state: VerificationState): state is CheckState {
   return state in NODE_STATE_WORDS.check;
 }
 

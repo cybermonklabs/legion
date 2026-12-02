@@ -1,7 +1,12 @@
 import type { TreeNode } from "../issue-tree";
 import type { CheckState } from "../page-words";
 import type { CheckReading, VerificationReading } from "./statement-state";
-import { CHECK_STATES } from "./verification-states";
+import {
+  CHECK_STATES,
+  type DrawnStatement,
+  isCheckState,
+  type VerificationState,
+} from "./verification-states";
 
 /**
  * The Verification view's index (design part 3.2, the Checks section of the Contents pane and the
@@ -58,4 +63,17 @@ export function verificationIndex(
     });
   }
   return lines;
+}
+
+/** How many checks of its child issues a statement's group heading and its index line count
+ *  after its own checks' states ("17 in child issues"): those the coverage read counts for it
+ *  beyond the issue's own (`DrawnStatement.elsewhere`), and none while a check's state is on,
+ *  since the page reads no state of a child's check, so the heading counts its own checks in that
+ *  state alone (the architect's ruling 8). */
+export function childChecks(
+  statement: DrawnStatement | undefined,
+  on: VerificationState | undefined
+): number {
+  if (statement === undefined || (on !== undefined && isCheckState(on))) return 0;
+  return Math.max(0, statement.elsewhere);
 }

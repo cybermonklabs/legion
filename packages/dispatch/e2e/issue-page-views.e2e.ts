@@ -172,6 +172,7 @@ import {
   drawnNeedLines,
   drawnStatementsAndChecks,
   EVERY_SIZE,
+  entryLines,
   everyFilterControl,
   factsReading,
   filterControl,
@@ -202,6 +203,7 @@ import {
   rowsWithoutFold,
   SECTIONS,
   STATE_WORDS,
+  type StatedLineReading,
   type StateInventory,
   scrollDocumentTo,
   scrollersOf,
@@ -215,6 +217,7 @@ import {
   sidewaysRoom,
   sizeName,
   stateChoice,
+  statedLineReadings,
   stateKey,
   stuckBands,
   TOUCH_SIZES,
@@ -238,6 +241,7 @@ import {
   DECISIONS,
   expectSeedRead,
   type FocusIssue,
+  HASH_OPENING,
   LANDING_QUESTION,
   LANDING_QUESTION_REWORDED,
   LONG_COMMENT_LAST_WORD,
@@ -248,6 +252,7 @@ import {
   VIEWS_SIZES,
   type ViewsSeed,
   viewsSeedOnce,
+  WORD_ENDS_OPENING,
   writeFocusIssue,
 } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
@@ -411,9 +416,48 @@ test("A1 by touch, every control of part 4's first row is at most 36 px tall and
       }
     });
   }
+  // The architect's ruling 7: the Filter menu takes the height its lines need, to the room
+  // between its trigger and the screen's foot less 8 px. With the view row at the top of the
+  // screen at 390×844 by touch, it shows its words box, All and all ten of Verification's states,
+  // with nothing scrolled inside it.
+  await withViews(browser, seed, PHONE, async (page) => {
+    await openView(page, seed, "verification");
+    await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+    await settleAfter(page, () => filterControl(page).click());
+    await expect(filterMenu(page), "the Filter menu did not open at 390×844").toBeVisible();
+    const menu = await settledValue("the Filter menu's box", () =>
+      filterMenu(page).evaluate((box) => ({
+        bottom: Math.round(box.getBoundingClientRect().bottom),
+        rowBottom: Math.round(
+          document.querySelector("[data-filter-row]")?.getBoundingClientRect().bottom ?? 0
+        ),
+        scrolls: box.scrollHeight > box.clientHeight + 1,
+        window: window.innerHeight,
+      }))
+    );
+    if (menu.rowBottom > menu.window / 4)
+      failures.push(
+        `390×844: the view row is not at the top of the screen: ${JSON.stringify(menu)}`
+      );
+    if (menu.scrolls || menu.bottom > menu.window - 8 + 1)
+      failures.push(
+        `390×844: the Filter menu scrolls inside or runs past the screen's foot less 8 px: ${JSON.stringify(menu)}`
+      );
+    for (const [name, line] of [
+      ["its words box", wordsBox(page)],
+      ...[VERIFICATION_WORDS.all, ...STATE_WORDS.verification].map(
+        (word) => [`"${word}"`, stateChoice(page, word)] as const
+      ),
+    ] as const) {
+      await expect(
+        line,
+        `390×844: the Filter menu does not show ${name} whole on the screen`
+      ).toBeInViewport({ ratio: 1 });
+    }
+  });
   expect(
     failures,
-    `controls over 36 px tall or without their 44 px hit area:\n${failures.join("\n")}`
+    `controls over 36 px tall or without their 44 px hit area, or a Filter menu cut short:\n${failures.join("\n")}`
   ).toEqual([]);
 });
 
@@ -507,17 +551,92 @@ test("A3 the pane or the sheet is one scroller and shows its entries whole, the 
           shown.shown,
           `at ${where}, the current entry ${place} is not among those it shows`
         ).toContain(comment);
+        // The architect's ruling 4: each entry is one line at every width, and where it draws
+        // its first line cut, its accessible name holds the whole of it.
+        for (const entry of await entryLines(scope)) {
+          expect(entry.lines, `at ${where}, the entry ${entry.id} takes ${entry.lines} lines`).toBe(
+            1
+          );
+          if (entry.named === null) continue;
+          expect(
+            entry.named.startsWith(entry.drawn.replace(/…$/u, "")) && entry.named !== entry.drawn,
+            `at ${where}, the entry ${entry.id} draws "${entry.drawn}" but names "${entry.named}"`
+          ).toBe(true);
+        }
       }
+      if (size.width === 1024) await expectEntryCuts(page, seed);
+      // The architect's ruling 1: under a view with an index, the reader's place is the index
+      // line of the group at the column's top, and a cold load of Spec puts its first statement
+      // there, so the pane or the sheet opens at the index's first line, which carries the
+      // current mark, the sheet with the focus on it.
       await openView(page, seed, "spec");
-      const { scope } = await outlineScope(page, size);
-      const shown = await shownEntries(scope);
+      const { scope: specScope } = await outlineScope(page, size);
+      const first = seed.statements[0] ?? "";
+      const shown = await shownEntries(specScope);
       expect(
         shown.shown.length,
         `at ${where}, opened from Spec, the index's and Contents' entries show ${shown.shown.length} whole`
       ).toBeGreaterThanOrEqual(least);
+      expect(
+        shown.current,
+        `at ${where}, opened from a cold load of Spec, the current mark is not on the index's first line alone`
+      ).toBe(first);
+      expect(shown.shown, `at ${where}, the index's first line is not in view`).toContain(first);
+      if (size.width < 1024) {
+        await expect(
+          indexEntry(specScope, first),
+          `at ${where}, the sheet opened from Spec does not hold the focus on the index's first line`
+        ).toBeFocused();
+      }
     });
   }
 });
+
+/** The words of `text` up to each of its word ends, as `Intl.Segmenter` gives them (UAX #29),
+ *  where a line drawn cut may stop. */
+function wordEnds(text: string): ReadonlySet<string> {
+  const ends = new Set<string>();
+  for (const { index, segment } of new Intl.Segmenter(undefined, { granularity: "word" }).segment(
+    text
+  )) {
+    if (segment.trim() !== "") ends.add(text.slice(0, index + segment.length));
+  }
+  return ends;
+}
+
+/**
+ * The two cuts of an entry's one line in the 280 px pane at 1024×768, where an entry keeps
+ * about 200 px of text (the architect's ruling 4): the seed's thread whose first word, a
+ * 40-character commit hash, has no word end inside that room is cut at the room's end, inside
+ * the hash, with "…"; and its thread that opens `theorem-labs/agent-infra#4693` is cut at a word
+ * end of its words, "theorem-labs/agent-…" where the room ends inside the first word. Each names
+ * its whole first line.
+ */
+async function expectEntryCuts(page: Page, seed: ViewsSeed): Promise<void> {
+  const entries = await entryLines(contentsPane(page));
+  const read = (id: string) => entries.find((entry) => entry.id === id);
+  const hash = read(seed.comments.hash);
+  const hashWord = HASH_OPENING.split(" ")[0] ?? "";
+  expect(hash?.drawn, "the commit hash's entry is not cut at the room's end").toMatch(/…$/u);
+  expect(
+    hashWord.startsWith(hash?.drawn.replace(/…$/u, "") ?? "") &&
+      (hash?.drawn.length ?? 0) <= hashWord.length,
+    `the commit hash's entry draws "${hash?.drawn}", not a cut inside the hash`
+  ).toBe(true);
+  expect(hash?.named, "the commit hash's entry does not name its whole first line").toBe(
+    HASH_OPENING
+  );
+  const words = read(seed.comments.wordEnds);
+  const cut = words?.drawn.replace(/…$/u, "") ?? "";
+  expect(words?.drawn, "the theorem-labs entry is not cut").toMatch(/…$/u);
+  expect(
+    wordEnds(WORD_ENDS_OPENING).has(cut),
+    `the theorem-labs entry draws "${words?.drawn}", which ends at no word end of its words`
+  ).toBe(true);
+  expect(words?.named, "the theorem-labs entry does not name its whole first line").toBe(
+    WORD_ENDS_OPENING
+  );
+}
 
 // SLOW(>=2s): the views seed, then at four widths a load of the page and Details opened.
 test("A4 the Contents pane is 25 % of the window within 280 and 420 px, 280 px with Details open @views", async ({
@@ -572,6 +691,19 @@ test("A4 the Contents pane is 25 % of the window within 280 and 420 px, 280 px w
           `the pane is ${narrowed} px wide with Details open at ${where}`
         ).toBeLessThanOrEqual(1);
         await closeDetails(page);
+      }
+      // The architect's rulings 2 and 3: the 200 px are a Contents entry's; an index line keeps
+      // at least a third of its room for its first line, beside its number and its parts.
+      for (const view of ["spec", "verification"] as const) {
+        await openView(page, seed, view);
+        const lines = await statedLineReadings(contentsPane(page), "[data-index-entry]");
+        expect(lines.length, `the ${view} index draws no line at ${where}`).toBeGreaterThan(0);
+        for (const line of lines) {
+          expect(
+            line.wordsWidth,
+            `the ${view} index line ${line.id} keeps ${line.wordsWidth} px of its ${line.room} for its words at ${where}`
+          ).toBeGreaterThanOrEqual(line.room / 3 - 2);
+        }
       }
     });
   }
@@ -960,6 +1092,30 @@ test("A9 the heading line under the view row names the group at the column's top
             shown.shown,
             `the heading line's press does not bring the entry of ${named} into view in ${where}`
           ).toContain(entry);
+          if (view === "conversation") continue;
+          // The architect's ruling 1: under a view with an index, the reader's place is the index
+          // line of the group at the column's top, the line the press brought into view, and no
+          // Contents entry carries the mark.
+          expect(
+            shown.current,
+            `the current mark is not on ${named}'s index line alone in ${where}`
+          ).toBe(named);
+          // The sheet opened by the Outline control, after a scroll to the page's middle, has
+          // that line in view and the focus on it.
+          if (size.width < 1024 && row === null) {
+            await page.keyboard.press("Escape");
+            await expect(outlineSheet(page), `the sheet did not close in ${where}`).toBeHidden();
+            await settleAfter(page, () => outlineControl(page).click());
+            const opened = await shownEntries(outlineSheet(page));
+            expect(
+              opened.shown,
+              `the sheet the Outline control opened does not show ${named}'s line in ${where}`
+            ).toContain(named);
+            await expect(
+              indexEntry(outlineSheet(page), named),
+              `the sheet the Outline control opened does not hold the focus on ${named}'s line in ${where}`
+            ).toBeFocused();
+          }
         }
       }
     });
@@ -1125,6 +1281,62 @@ test("A13 one Filter control in the view row holds the words box and the states;
             states.filter((one) => one.state !== "failed" || !one.heading),
             `"Failed" leaves checks of other states, or out of their statements' groups, at ${where}`
           ).toEqual([]);
+          // The architect's ruling 8: with "Cannot tell" on, the header alone says what is shown,
+          // the Filter control names the state, and each statement's group heading counts its
+          // own checks in that state, in its own words, and repeats none of the header's.
+          await settleAfter(page, () => stateChoice(page, NODE_STATE_WORDS.check.unmarked).click());
+          await page.keyboard.press("Escape");
+          await expect(
+            viewRow(page).getByRole("button", {
+              name: new RegExp(`^Filter(?: · |: )${NODE_STATE_WORDS.check.unmarked}$`),
+            }),
+            `the Filter control does not name "Cannot tell" at ${where}`
+          ).toBeVisible();
+          const under = await settledValue("the words of what is shown and the headings", () =>
+            page.evaluate((loose) => {
+              const text = (element: Element) =>
+                (element.textContent ?? "").replace(/\s+/g, " ").trim();
+              return {
+                headings: [
+                  ...document.querySelectorAll(
+                    "[data-issue-page] [data-verification-body] [data-heading-line]"
+                  ),
+                ]
+                  .filter((heading) => heading.getAttribute("data-heading-line") !== loose)
+                  .map((heading) => ({
+                    counts: text(heading.querySelector("[data-heading-counts]") ?? heading),
+                    whole: text(heading),
+                  })),
+                shown: [...document.querySelectorAll("[data-issue-page] [data-filter-shown]")].map(
+                  (line) => ({
+                    inHeader: line.closest("[data-view-header]") !== null,
+                    words: text(line),
+                  })
+                ),
+              };
+            }, NO_STATEMENT_GROUP)
+          );
+          const header = `${VERIFICATION_WORDS.of} ${VIEWS_SIZES.ownChecks} ${VERIFICATION_WORDS.check_many}: ${NODE_STATE_WORDS.check.unmarked}`;
+          expect(
+            under.shown,
+            `with "Cannot tell" on, the words of what is shown stand other than in the header alone at ${where}`
+          ).toEqual([
+            { inHeader: true, words: expect.stringMatching(new RegExp(`^\\d+ ${header}$`)) },
+          ]);
+          expect(
+            under.headings.length,
+            `"Cannot tell" leaves no group at ${where}`
+          ).toBeGreaterThan(0);
+          for (const heading of under.headings) {
+            expect(
+              heading.counts,
+              `a group heading does not count its own checks in "Cannot tell" alone at ${where}`
+            ).toMatch(new RegExp(`^\\d+ ${VERIFICATION_WORDS.counted.unmarked}$`));
+            expect(
+              heading.whole,
+              `a group heading repeats the header's words at ${where}`
+            ).not.toContain(header);
+          }
           await openView(page, seed, "verification");
           await expect(
             viewHeader(page),
@@ -1655,12 +1867,21 @@ test("A17 Details opening where the column would keep less than 600 px makes the
   });
 });
 
+/** The pane's line of the reader's place, the one line that carries the current mark (the
+ *  architect's ruling 1). */
+function paneLine(page: Page): Locator {
+  return contentsPane(page).locator(
+    '[data-contents-entry][aria-selected="true"], [data-index-entry][aria-current="location"]'
+  );
+}
+
 // SLOW(>=2s): the views seed, then Conversation loaded at 1024 px and Details opened and closed.
 test("A17 Details closing brings the pane back with In short in it @views", async ({ browser }) => {
   test.setTimeout(300_000);
   const seed = seeded();
   await withViews(browser, seed, LANDSCAPE_TABLET, async (page) => {
-    await openView(page, seed, "conversation");
+    // At a thread's address, so a Contents entry is the reader's place.
+    await openView(page, seed, "conversation", { search: `?comment=${seed.comments.early}` });
     await openDetails(page);
     await expect(
       contentsPane(page),
@@ -1675,7 +1896,45 @@ test("A17 Details closing brings the pane back with In short in it @views", asyn
       contentsPane(page).getByTestId("issue-three-things"),
       "In short is not in the pane again"
     ).toBeVisible();
+    // The reader's close opened the pane: the focus is on its line of the reader's place.
+    await expect(
+      paneLine(page),
+      "Details closing left the pane's line without the focus"
+    ).toBeFocused();
   });
+});
+
+// SLOW(>=2s): the views seed, then at 1024 and 1440 px Conversation and Spec loaded.
+test("A17 at a load the pane's line of the reader's place is in view and the focus is where the view puts it, not in the pane @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  for (const size of [LANDSCAPE_TABLET, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const [view, search, line] of [
+        ["conversation", `?comment=${seed.comments.early}`, seed.comments.early],
+        ["spec", "", seed.statements[0] ?? ""],
+      ] as const) {
+        const where = `${view} at ${sizeName(size)}`;
+        await openView(page, seed, view, { search });
+        const shown = await shownEntries(contentsPane(page));
+        expect(shown.current, `the pane's mark is not on the reader's place in ${where}`).toBe(
+          line
+        );
+        expect(
+          shown.shown,
+          `the pane's line of the reader's place is not in view in ${where}`
+        ).toContain(line);
+        const inPane = await settledValue("where the focus is", () =>
+          page.evaluate(
+            () => document.activeElement?.closest('[data-testid="issue-contents"]') != null
+          )
+        );
+        expect(inPane, `a load put the focus in the pane in ${where}`).toBe(false);
+      }
+    });
+  }
 });
 
 /** Loads Conversation at 1440 px and hides the pane by its Hide. */
@@ -1725,11 +1984,18 @@ test("A17 the Outline control shows the hidden pane again, and the choice is kep
   const seed = seeded();
   await withViews(browser, seed, DESKTOP, async (page) => {
     await hidePane(page, seed);
+    // At a thread's address, so a Contents entry is the reader's place.
+    await openView(page, seed, "conversation", { search: `?comment=${seed.comments.early}` });
     await outlineControl(page).click();
     await expect(
       contentsPane(page),
       "the Outline control did not show the pane again"
     ).toBeVisible();
+    // The reader opened the pane: the focus is on its line of the reader's place.
+    await expect(
+      paneLine(page),
+      "the pane the Outline control showed holds no focus on its line of the reader's place"
+    ).toBeFocused();
     await openView(page, seed, "conversation");
     await expect(
       contentsPane(page),
@@ -2093,7 +2359,119 @@ test("A21 each decision has one place: its line in Spec holds its parts, its who
     ]) {
       expect(decisions, `Decisions does not draw "${whole}" whole`).toContain(whole);
     }
+    // The architect's ruling 5: "whole decision ›" and "whole answer ›" open Decisions with the
+    // focus on that decision's entry, in view, by one entry of the reader's history, and Back
+    // returns to Spec with the statement in view. Decisions draws every entry of a part on this
+    // build, with no pages, so an entry past the 50th is drawn as every other is.
+    for (const [kind, index] of [
+      ["waiting", DECISIONS.waiting.statements[0]],
+      ["answered", DECISIONS.answered.statements[0]],
+    ] as const) {
+      await openView(page, seed, "spec");
+      const under = statement(index);
+      const link = rowOf(page, under)
+        .locator(`[data-decision-line="${seed.decisions[kind]}"]`)
+        .locator("[data-spec-whole]");
+      await link.scrollIntoViewIfNeeded();
+      const before = await page.evaluate(() => history.length);
+      await settleAfter(page, () => link.click());
+      expect(
+        new URL(page.url()).pathname.endsWith("/decisions"),
+        `the ${kind} decision's link did not open Decisions: ${page.url()}`
+      ).toBe(true);
+      // A person's decision is their answered question's entry.
+      const entry = rowOf(
+        page,
+        kind === "answered" ? seed.decisionAsks.answered : seed.decisions[kind]
+      );
+      await expect(entry, `the ${kind} decision's entry does not hold the focus`).toBeFocused();
+      await expect(entry, `the ${kind} decision's entry is not in view`).toBeInViewport();
+      expect(
+        await page.evaluate(() => history.length),
+        `the ${kind} decision's link did not write one history entry`
+      ).toBe(before + 1);
+      await settleAfter(page, async () => {
+        await page.goBack();
+      });
+      expect(
+        new URL(page.url()).pathname.endsWith("/spec"),
+        `Back from the ${kind} decision did not return to Spec: ${page.url()}`
+      ).toBe(true);
+      await expect(
+        rowOf(page, under),
+        `Back from the ${kind} decision did not bring its statement into view`
+      ).toBeInViewport();
+    }
   });
+});
+
+/** Fails unless each of `lines`, the lines that say a state of one place at one size, follows
+ *  the architect's rulings 2 and 3: one for each of the seed's statements; the number and the
+ *  state word or the counts whole before the first line, which keeps at least a third of the
+ *  line's room where it is cut; the counts that give way gone from the end, a "…" after the last
+ *  drawn; and the line's text, which its accessible name is read from, holding every count. */
+function expectStatedLines(lines: readonly StatedLineReading[], where: string): void {
+  expect(lines.length, `${where} draws no line that says a state for each statement`).toBe(
+    VIEWS_SIZES.statements
+  );
+  for (const line of lines) {
+    const at = `${line.id} in ${where}`;
+    expect(
+      line.inOrder,
+      `the number and the parts do not stand before the first line of ${at}`
+    ).toBe(true);
+    if (line.cut) {
+      expect(
+        line.wordsWidth,
+        `the first line of ${at} keeps ${line.wordsWidth} px of its ${line.room}`
+      ).toBeGreaterThanOrEqual(line.room / 3 - 8);
+    }
+    expect(line.drawn, `the parts of ${at} do not give way from the end`).toEqual(
+      line.all.slice(0, line.drawn.length)
+    );
+    expect(line.more, `the "…" after the parts of ${at} does not say that some gave way`).toBe(
+      line.drawn.length < line.all.length
+    );
+    for (const part of line.all) {
+      expect(line.text, `the text of ${at} does not hold "${part}"`).toContain(part);
+    }
+  }
+}
+
+// SLOW(>=2s): the views seed, then at three sizes Verification and Spec loaded, each with its
+// pane or its sheet read, and every group heading and index line read.
+test("A27 a line that says a state keeps its number and its state words whole before a first line of at least a third @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  for (const size of [PHONE, LANDSCAPE_TABLET, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      for (const view of ["verification", "spec"] as const) {
+        await openView(page, seed, view);
+        if (view === "verification") {
+          expectStatedLines(
+            await statedLineReadings(
+              issuePage(page),
+              "[data-verification-body] [data-heading-line]"
+            ),
+            `Verification's group headings at ${where}`
+          );
+        }
+        const { scope } = await outlineScope(page, size);
+        const index = await statedLineReadings(scope, "[data-index-entry]");
+        expectStatedLines(index, `the ${view} index at ${where}`);
+        if (view === "spec") {
+          const lefts = index.map((line) => line.wordsLeft);
+          expect(
+            Math.max(...lefts) - Math.min(...lefts),
+            `the first lines of Spec's index do not start at one x at ${where}`
+          ).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+  }
 });
 
 // SLOW(>=2s): the views seed, then at 390 px Conversation, Plan, Verification and Spec loaded,

@@ -25,6 +25,7 @@ import { decisionsIndex } from "../decisions-filter/decisions-index";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { DECISIONS_STATES, narrowedParts, partWord } from "../decisions-filter/decisions-states";
 import { useLastFocusedNodeId } from "../focused-node";
+import { useHeadingGroup } from "../heading-groups";
 import {
   ContentsList,
   contentsEntryIds,
@@ -45,17 +46,21 @@ import { NoTooltips } from "../NoTooltips";
 import { type LineNames, useIssueNames } from "../one-line";
 import { useOutlineReads } from "../outline-reads";
 import { useAskOutline, useFocusBranch } from "../outline-request";
-import { CONTROL_LABELS, VERIFICATION_WORDS } from "../page-words";
+import { CONTROL_LABELS, SPEC_WORDS, VERIFICATION_WORDS } from "../page-words";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { specIndex, statementNumbers } from "../spec-filter/spec-index";
-import { markWord, SPEC_STATES } from "../spec-filter/spec-states";
+import { MARK_TONES, markToken, markWord, SPEC_STATES } from "../spec-filter/spec-states";
 import { specSummary } from "../spec-summary";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { pathTo } from "../tree-fold";
 import { verificationReading } from "../verification-filter/statement-state";
 import { queryTyped } from "../verification-filter/VerificationFilterBody";
-import { NO_STATEMENT_GROUP, verificationIndex } from "../verification-filter/verification-index";
+import {
+  childChecks,
+  NO_STATEMENT_GROUP,
+  verificationIndex,
+} from "../verification-filter/verification-index";
 import { drawnReading, VERIFICATION_STATES } from "../verification-filter/verification-states";
 import { stateIn, useStateOn } from "../view-row-tools";
 import type { ReaderRow } from "./body";
@@ -70,8 +75,10 @@ import { useVerificationReads } from "./view-verification";
  * rows under them (`IssueThreeThings`), in the pane alone (`ContentsSentences`), since wherever
  * the pane does not stand the view draws them above its first row; the view's index under Spec,
  * Verification and Decisions (`ViewIndex`); then the Contents list of each question and each
- * thread the reader began (`ContentsList`), its current mark on the entry of the reader's place
- * (`useReaderPlaceEntry`).
+ * thread the reader began (`ContentsList`). One line carries the current mark, the reader's place
+ * (the architect's ruling 1): under a view with an index, the index line of the group at the top
+ * of the column (`useHeadingGroup`), the index's first line at the view's top; under every other
+ * view, the Contents entry of the row there (`useReaderPlaceEntry`).
  *
  * The list reads the tree the outline draws (`useIssueTree`), as the Conversation view leaves it
  * with the words filter's `?q=`. An entry chosen writes one entry of the reader's history: the
@@ -110,6 +117,11 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const chosen = useContentsChosen();
   const sentences = useContext(ContentsSentences);
   const entry = useReaderPlaceEntry(usePlaceEntries(tree));
+  // Under a view with an index, the reader's place is the index line of the group at the top of
+  // the column, which the heading line names, and no Contents entry carries it (the architect's
+  // ruling 1).
+  const group = useHeadingGroup();
+  const indexed = hasIndex(address.preset);
   const navigate = useNavigate();
   // The address the reader is at, which a choice of the entry it already names replaces.
   const here = useLocation();
@@ -147,11 +159,13 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
         issue={issue}
         lineNames={lineNames}
         onChosen={toGroup}
+        place={group}
         root={root}
       />
       <ContentsList
-        current={entry}
+        current={indexed ? undefined : entry}
         focusBranch={focusBranch}
+        {...(indexed ? { indexPlace: { group } } : {})}
         lineNames={lineNames}
         onFocusBranch={(current) => {
           setFocusBranch(!focusBranch);
@@ -279,14 +293,23 @@ interface IndexProps {
   readonly issue: IssueDetails;
   readonly lineNames: LineNames;
   readonly onChosen: (line: IndexLine) => void;
+  /** The group at the top of the column, whose line carries the reader's place
+   *  (`IndexSection`). */
+  readonly place: string | undefined;
   readonly root: TreeNode;
+}
+
+/** Whether the view `preset` draws an index (`ViewIndex`): its index line, and not a Contents
+ *  entry, carries the reader's place. */
+function hasIndex(preset: IssueAddress["preset"]): boolean {
+  return preset === "spec" || preset === "verification" || preset === "decisions";
 }
 
 /**
  * The view's index (design part 3.2): Spec's statements, Verification's statements with their
  * checks and the checks that serve none, Decisions' parts; Conversation, Plan, Dashboard and
- * Threads draw none. Each is read from the reads its view already holds and by its view's own
- * model, so it costs no request and narrows with the view's filter.
+ * Threads draw none (`hasIndex`). Each is read from the reads its view already holds and by its
+ * view's own model, so it costs no request and narrows with the view's filter.
  */
 function ViewIndex(props: IndexProps): ReactNode {
   switch (props.address.preset) {
@@ -301,11 +324,12 @@ function ViewIndex(props: IndexProps): ReactNode {
   }
 }
 
-/** Spec's statements: the number, the first line cut at a word, and the state's word
- *  (`spec-index.ts`), narrowed as the view is by the mark its Filter menu has on
+/** Spec's statements: the number, the state's word with its shape in a box as wide as "No
+ *  check", and the first line (`spec-index.ts`), the line saying the state before the first line
+ *  (`IndexLine.stated`), narrowed as the view is by the mark its Filter menu has on
  *  (`spec-states.ts`). The statements are read again only where the reads or the view change,
  *  and a press in the Filter menu only narrows them. */
-function SpecIndex({ address, issue, lineNames, onChosen, root }: IndexProps): ReactNode {
+function SpecIndex({ address, issue, lineNames, onChosen, place, root }: IndexProps): ReactNode {
   const { named } = useAddressTarget(root, address);
   const { checks } = useVerificationReads(issue.key);
   const on = stateIn(SPEC_STATES, useStateOn());
@@ -319,10 +343,18 @@ function SpecIndex({ address, issue, lineNames, onChosen, root }: IndexProps): R
         .filter((line) => on === undefined || line.mark === on)
         .map(
           (line): IndexLine => ({
-            after: [{ key: "mark", words: markWord(line.mark) }],
             href: blockPath(line.node, "spec") ?? presetPath(issue.key, "spec"),
             id: line.node.id,
             ...(line.number === undefined ? {} : { lead: String(line.number) }),
+            parts: [
+              {
+                glyph: { token: markToken(line.mark), tone: MARK_TONES[line.mark] },
+                key: "mark",
+                least: markWord("no_check"),
+                words: markWord(line.mark),
+              },
+            ],
+            stated: true,
             target: groupTarget(line.node.id, nodeRowSelectorOf(line.node.id)),
             words: lineWordsRaw(line.node),
           })
@@ -335,17 +367,19 @@ function SpecIndex({ address, issue, lineNames, onChosen, root }: IndexProps): R
       lineNames={lineNames}
       lines={lines}
       onChosen={onChosen}
+      place={place}
     />
   );
 }
 
-/** Verification's statements with their checks' counts by state, and last the checks that
- *  serve no statement, with their count (`verification-index.ts`): what the view draws, read by
- *  its own rule (`verification-states.ts`'s `drawnReading`), so the index lists the statements
- *  the view draws, narrowed by the state its Filter menu has on, with the counts its group
- *  headings say. The readings are read again only where the reads or the view change, and a
- *  press in the Filter menu only narrows them. */
-function ChecksIndex({ address, issue, lineNames, onChosen, root }: IndexProps): ReactNode {
+/** Verification's statements, each with the number, its checks' counts by state in the header's
+ *  order with its child issues' checks after them, then its first line (`IndexLine.stated`), and
+ *  last the checks that serve no statement, with their count (`verification-index.ts`): what the
+ *  view draws, read by its own rule (`verification-states.ts`'s `drawnReading`), so the index
+ *  lists the statements the view draws, narrowed by the state its Filter menu has on, with the
+ *  counts its group headings say. The readings are read again only where the reads or the view
+ *  change, and a press in the Filter menu only narrows them. */
+function ChecksIndex({ address, issue, lineNames, onChosen, place, root }: IndexProps): ReactNode {
   const { named } = useAddressTarget(root, address);
   const { checks } = useVerificationReads(issue.key);
   const on = stateIn(VERIFICATION_STATES, useStateOn());
@@ -363,42 +397,46 @@ function ChecksIndex({ address, issue, lineNames, onChosen, root }: IndexProps):
     return { queried, read, whole };
   }, [address.filter, checks, named, root]);
   const numbers = useMemo(() => statementNumbers(root), [root]);
-  const lines = useMemo(
-    () =>
-      verificationIndex(
-        drawnReading(readings.read, readings.whole, readings.queried, on),
-        numbers
-      ).map((line): IndexLine => {
-        const after = line.states.map(({ count, state }) => ({
-          key: state,
-          words: `${count} ${VERIFICATION_WORDS.counted[state]}`,
-        }));
-        if (line.node === undefined) {
-          return {
-            after: [{ key: "count", words: String(line.checks) }, ...after],
-            href: presetPath(issue.key, "verification"),
-            id: NO_STATEMENT_GROUP,
-            target: groupTarget(NO_STATEMENT_GROUP),
-            words: VERIFICATION_WORDS.serve_no_statement,
-          };
-        }
+  const lines = useMemo(() => {
+    const drawn = drawnReading(readings.read, readings.whole, readings.queried, on);
+    const statements = new Map(drawn.statements.map((statement) => [statement.node.id, statement]));
+    return verificationIndex(drawn, numbers).map((line): IndexLine => {
+      const states = line.states.map(({ count, state }) => ({
+        key: state,
+        words: `${count} ${VERIFICATION_WORDS.counted[state]}`,
+      }));
+      if (line.node === undefined) {
         return {
-          after,
-          href: blockPath(line.node, "verification") ?? presetPath(issue.key, "verification"),
-          id: line.node.id,
-          ...(line.number === undefined ? {} : { lead: String(line.number) }),
-          target: groupTarget(line.node.id),
-          words: lineWordsRaw(line.node),
+          href: presetPath(issue.key, "verification"),
+          id: NO_STATEMENT_GROUP,
+          parts: [{ key: "count", words: String(line.checks) }, ...states],
+          stated: false,
+          target: groupTarget(NO_STATEMENT_GROUP),
+          words: VERIFICATION_WORDS.serve_no_statement,
         };
-      }),
-    [issue.key, numbers, on, readings]
-  );
+      }
+      const children = childChecks(statements.get(line.node.id), on);
+      return {
+        href: blockPath(line.node, "verification") ?? presetPath(issue.key, "verification"),
+        id: line.node.id,
+        ...(line.number === undefined ? {} : { lead: String(line.number) }),
+        parts:
+          children === 0
+            ? states
+            : [...states, { key: "children", words: `${children} ${SPEC_WORDS.in_child_issues}` }],
+        stated: true,
+        target: groupTarget(line.node.id),
+        words: lineWordsRaw(line.node),
+      };
+    });
+  }, [issue.key, numbers, on, readings]);
   return (
     <IndexSection
       heading={VERIFICATION_WORDS.checks}
       lineNames={lineNames}
       lines={lines}
       onChosen={onChosen}
+      place={place}
     />
   );
 }
@@ -406,7 +444,7 @@ function ChecksIndex({ address, issue, lineNames, onChosen, root }: IndexProps):
 /** Decisions' parts with their counts (`decisions-index.ts`), each named as the view heads it
  *  (`decisions-states.ts`'s `partWord`), and narrowed as the view is by the part its Filter menu
  *  has on. */
-function PartsIndex({ address, issue, lineNames, onChosen, root }: IndexProps): ReactNode {
+function PartsIndex({ address, issue, lineNames, onChosen, place, root }: IndexProps): ReactNode {
   const { named } = useAddressTarget(root, address);
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const view = useMemo(
@@ -419,9 +457,10 @@ function PartsIndex({ address, issue, lineNames, onChosen, root }: IndexProps): 
     () =>
       decisionsIndex(narrowedParts(parts, on)).map(
         ({ count, part }): IndexLine => ({
-          after: [{ key: "count", words: String(count) }],
           href: presetPath(issue.key, "decisions"),
           id: part,
+          parts: [{ key: "count", words: String(count) }],
+          stated: false,
           target: groupTarget(part),
           words: partWord(part),
         })
@@ -434,6 +473,7 @@ function PartsIndex({ address, issue, lineNames, onChosen, root }: IndexProps): 
       lineNames={lineNames}
       lines={lines}
       onChosen={onChosen}
+      place={place}
     />
   );
 }

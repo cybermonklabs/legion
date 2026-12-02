@@ -625,7 +625,9 @@ const NONE_OF_THESE = "\u0000";
  * "All", with the view's total, and the view's states (`states`, which the view hands over by
  * `view-row-tools.tsx`), each group of them under its heading, each state one line of the list
  * (part 4) with its shape, its word and its count, the menu as wide as its widest line
- * (`widens`). A press or an arrow key turns one on (`onStateChange`, which writes `?state=`). A
+ * (`widens`) and as tall as its lines, to the room down to the screen's foot less 8 px, where it
+ * scrolls inside only where the screen holds less (`lengthens`, the architect's ruling 7). A press
+ * or an arrow key turns one on (`onStateChange`, which writes `?state=`). A
  * view that hands no states has the words box alone.
  * The menu stays open as a state is chosen, so the reader can type words too; Escape, Tab past
  * its ends and a press outside it close it, the first two with the focus on the control.
@@ -697,6 +699,7 @@ function FilterControl({
           </div>
         }
         label={CONTROL_LABELS.filter}
+        lengthens
         onOpenChange={(next) => {
           if (next) onOpen();
           setOpen(next);

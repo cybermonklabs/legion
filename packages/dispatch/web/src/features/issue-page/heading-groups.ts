@@ -19,11 +19,13 @@ export interface HeadingPart {
 }
 
 /** What the heading line says of one group: its shape, what stands first in bold, what it names
- *  and its counts. Where its parts do not fit the one line, its counts give way first - to the
- *  filter's words where a state is on (`view-row-tools.tsx`'s `filterShown`) - and what it names
- *  is cut at a word last. */
+ *  and its counts. On a line that says a state (`stated`), the counts stand before what it names,
+ *  give way one at a time from the end and leave what it names a third of the line (the
+ *  architect's rulings 2 and 3); on every other line they stand at its right end and give way
+ *  first, and what it names is cut last (design part 5). No heading repeats the Filter's words
+ *  (ruling 8). */
 export interface HeadingWords {
-  /** At the line's right end, which gives way first: the group's counts. */
+  /** The group's counts, each one part. */
   readonly counts: readonly HeadingPart[];
   /** What stands first, in bold: a statement's number. */
   readonly lead?: string;
@@ -31,6 +33,8 @@ export interface HeadingWords {
   readonly mark?: { readonly token: string; readonly tone?: string };
   /** Whether `words` are the page's own, a part's name, rather than what an author wrote. */
   readonly pageWords?: boolean;
+  /** Whether the line says a state before what it names: a Verification statement's group. */
+  readonly stated?: boolean;
   /** What the line names: an author's words, as a node's first line is cut from
    *  (`lineWordsRaw`), or the page's own words for a group. */
   readonly words: string;
@@ -70,6 +74,23 @@ export function useOfferHeadings(groups: HeadingGroups | undefined): void {
 /** The groups the view drawn now offers the heading line (`useOfferHeadings`), or undefined. */
 export function useOfferedHeadings(): HeadingGroups | undefined {
   return usePublishedValue(offered);
+}
+
+/** The group the heading line names now, by its id (`HeadingGroups.idOf`), which every reader
+ *  shares; undefined while it names none, as at a view's top, where the first group's own first
+ *  line stands in its place. */
+const named = publishedValue<string>();
+
+/** Tells every reader the group the heading line names now (`useHeadingGroup`). */
+export function publishHeadingGroup(id: string | undefined): void {
+  named.publish(id);
+}
+
+/** The group the heading line names now: under a view with an index, the group at the top of
+ *  the column, whose index line carries the reader's place (the architect's ruling 1); undefined
+ *  at the view's top. */
+export function useHeadingGroup(): string | undefined {
+  return usePublishedValue(named);
 }
 
 /** Conversation's groups, its first-level nodes: the outline's rows of the first level. */

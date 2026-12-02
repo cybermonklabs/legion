@@ -314,20 +314,21 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     expect(pane.x, "the pane does not stand at the content box's left edge").toBe(84);
     expect(pane.width, "the pane is not 360 px wide").toBe(360);
     expect(await stageWidth(page), "the stage beside the pane is not 940 px").toBe(940);
-    // It is sticky under the identity's height and as tall as the window less that height.
+    // It is sticky under the identity's height, and it ends at the window's foot wherever it
+    // stands (dispatch://INFRA-6968's design parts 3 and 3.2): at the page's top it starts under
+    // the properties line, so it is the window's height less its own top on the screen.
     const paneFit = await contentsPane(page).evaluate((element) => {
-      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
       return {
-        height: element.getBoundingClientRect().height,
-        position: style.position,
-        room: window.innerHeight - Number.parseFloat(style.top),
+        height: box.height,
+        position: getComputedStyle(element).position,
+        room: window.innerHeight - box.top,
       };
     });
     expect(paneFit.position, "the pane is not sticky").toBe("sticky");
-    expect(
-      Math.round(paneFit.height),
-      "the pane is not the window's height less the identity's"
-    ).toBe(Math.round(paneFit.room));
+    expect(Math.round(paneFit.height), "the pane does not end at the window's foot").toBe(
+      Math.round(paneFit.room)
+    );
     // At 1240 px it is 25 % of the window, 310 px.
     await page.setViewportSize(viewportAt(1240));
     await expect

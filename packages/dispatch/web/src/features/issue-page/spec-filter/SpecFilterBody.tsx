@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { createPath, Link, parsePath, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import {
@@ -36,13 +36,10 @@ import {
 } from "../../../theme/shell-classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
+import { isPlainClick } from "../../refs/picture-lightbox";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { standsFailed } from "../../refs/reference-target";
-import {
-  buildReferencePath,
-  type PagedReferenceRoute,
-  parseNodeReference,
-} from "../../refs/routes";
+import { type PagedReferenceRoute, parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { usePaneStands } from "../contents-frame";
@@ -53,7 +50,7 @@ import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { type BriefCounts, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
-import { blockPath } from "../issue-address";
+import { blockPath, presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { lineWordsRaw, type TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
@@ -1281,11 +1278,12 @@ function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
  * 5.2), which holds every part the model gives it, a middle dot between two: who decided; the
  * question the words answer, by its first sentence whole, also where the group's heading is that
  * question, whose heading draws only its first line; a person's answer's first sentence word for
- * word between quotes, or "chose" and the options where they wrote none; an agent's words by
- * their first line; "Unsure" where the model marks the decision so; its state, with who kept it;
- * its author, or "Author unknown" where the model holds none; its day; "Changed since" where the
- * statement's words changed after the tie that names it; and the link to the whole of it. Today's
- * decisions read holds no agent's reason apart from its words, so the line draws none.
+ * word between quotes, or "chose" and the options where they wrote none; an agent's decision by
+ * its heading between quotes and its text's first sentence (`SpecDecision.sentence`), which is its
+ * reason's, since today's decisions read holds no agent's reason apart from its words; "Unsure"
+ * where the model marks the decision so; its state, with who kept it; its author, or "Author
+ * unknown" where the model holds none; its day; "Changed since" where the statement's words
+ * changed after the tie that names it; and the link to the whole of it in Decisions (`WholeOf`).
  *
  * The line is an item the focus rests on, inside its statement's row, from `w` or a press: the
  * focus on the line itself draws under it a person's whole answer character for character
@@ -1302,6 +1300,7 @@ function DecisionLine({
   keptBy,
   onFocus,
   open,
+  statement,
 }: {
   /** Whether the statement changed after the tie that names this decision. */
   changed: boolean;
@@ -1312,6 +1311,8 @@ function DecisionLine({
   onFocus: (box: HTMLElement, itself: boolean) => void;
   /** Whether the line itself has the focus, which draws the whole of the decision under it. */
   open: boolean;
+  /** The statement the line stands under, which Back from the decision returns to. */
+  statement: TreeNode;
 }): ReactNode {
   const box = useRef<HTMLDivElement | null>(null);
   const press = useRowOnScreen(box, open);
@@ -1372,6 +1373,16 @@ function DecisionLine({
             ) : null,
           },
           {
+            key: "sentence",
+            part:
+              decision.sentence === undefined ? null : (
+                <span data-spec-sentence="" {...authorText}>
+                  {/* spec-decision-line: the agent's first sentence `specDecidedBy` named. */}
+                  {decision.sentence}
+                </span>
+              ),
+          },
+          {
             key: "chose",
             part:
               decision.chose.length === 0 ? null : (
@@ -1428,9 +1439,9 @@ function DecisionLine({
             ) : null,
           },
           {
-            drawn: routeOf(decision) !== undefined,
+            drawn: decisionsPath(decision) !== undefined,
             key: "whole",
-            part: <WholeOf decision={decision} />,
+            part: <WholeOf decision={decision} statement={statement} />,
           },
         ])}
       </p>
@@ -1472,18 +1483,53 @@ function WholeWords({ decision }: { decision: SpecDecision }): ReactNode {
   );
 }
 
-/** The link to the whole of a decision: the answer a person wrote, or the decision itself. It
- *  goes to the node's own address, which is where every other link of this page goes (`Chip`),
- *  and is out of the tab order as every control inside a row is (R9). */
-function WholeOf({ decision }: { decision: SpecDecision }): ReactNode {
+/** The address of `decision`'s entry under Decisions, in a form the page already reads for a node
+ *  under a view: an ask's by `?ask=` beside the view's own address (`issue-address.ts`), and a
+ *  block's by its fragment (`blockPath`: `presetPath` with `blockFragment`); undefined where its
+ *  reference names neither. */
+function decisionsPath(decision: SpecDecision): string | undefined {
   const route = routeOf(decision);
-  if (route === undefined) return null;
+  if (route === undefined || !("key" in route)) return undefined;
+  if (route.kind === "ask") {
+    return `${presetPath(route.key, "decisions")}?${new URLSearchParams({ ask: route.id })}`;
+  }
+  return blockPath({ reference: decision.reference }, "decisions");
+}
+
+/**
+ * The link to the whole of a decision, "whole answer ›" or "whole decision ›" (design part 5.2,
+ * root R6: "to the decision, which Decisions draws whole"): its press puts the view control on
+ * Decisions with the focus on that decision's entry, in view (`decisionsPath`), and writes one
+ * entry of the reader's history. Before it, the entry the reader leaves is given the address of
+ * the statement the line stands under (`blockPath`), so Back returns to Spec at that statement
+ * (the architect's ruling 5). It is out of the tab order as every control inside a row is (R9).
+ */
+function WholeOf({
+  decision,
+  statement,
+}: {
+  decision: SpecDecision;
+  statement: TreeNode;
+}): ReactNode {
+  const navigate = useNavigate();
+  const { search } = useLocation();
+  const to = decisionsPath(decision);
+  if (to === undefined) return null;
+  // The statement's place in Spec, with the reader's words and state kept.
+  const statementAt = blockPath(statement, "spec");
+  const back =
+    statementAt === undefined ? undefined : createPath({ ...parsePath(statementAt), search });
   return (
     <Link
       className={`${pageInlineLink} font-semibold ${pageInkText}`}
       data-spec-whole=""
+      onClick={(event) => {
+        // A press with a key that opens the address elsewhere leaves this tab's history alone.
+        if (back !== undefined && isPlainClick(event.nativeEvent))
+          navigate(back, { replace: true });
+      }}
       tabIndex={-1}
-      to={buildReferencePath(route)}
+      to={to}
       {...pageChrome}
     >
       {decision.type === "ask" ? SPEC_WORDS.whole_answer : SPEC_WORDS.whole_decision}{" "}
@@ -1704,6 +1750,7 @@ function Statement({
                 key={key}
                 onFocus={(box, itself) => onLineFocus(box, decision, itself ? key : undefined)}
                 open={openLine === key}
+                statement={node}
               />
             );
           })}

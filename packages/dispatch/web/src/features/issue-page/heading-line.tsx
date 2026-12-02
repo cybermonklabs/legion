@@ -9,20 +9,14 @@ import {
 } from "../../theme/shell-classes";
 import { OUTLINE_CONTROL_ATTRIBUTE, PAGE_INSET, PANE_WIDTHS, usePane } from "./contents-frame";
 import { entryAtOrBefore } from "./current-point";
-import { type HeadingGroups, useOfferedHeadings } from "./heading-groups";
+import { type HeadingGroups, publishHeadingGroup, useOfferedHeadings } from "./heading-groups";
 import { CONTENTS_ENTRIES, CONTENTS_PANE, OUTLINE_SHEET } from "./IssueContents";
 import type { TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
-import { headingLineCut, useIssueNames, useOneLineBox } from "./one-line";
+import { headingLineCut, statedLine, useIssueNames, useOneLineBox } from "./one-line";
 import { authorText, pageChrome } from "./page-structure";
 import type { SlotProps } from "./slot-props";
-import {
-  FilterShownWords,
-  filterShownText,
-  useFilterShown,
-  useOfferedFilter,
-  useStateOn,
-} from "./view-row-tools";
+import { COUNT_SEPARATOR, CountsRun } from "./stated-parts";
 
 /**
  * The heading line (design part 5): one line under the view row, which stays at the top of the
@@ -31,7 +25,9 @@ import {
  * load the first group's first line stands in its own place, and no line repeats it. As the next
  * group's first line comes up under the line, it pushes the line up under the row, and takes its
  * place. Its press brings the group's entry into the Contents pane's view, or opens the Outline
- * sheet at it (`bringEntry`).
+ * sheet at it (`bringEntry`). The group it names is published (`heading-groups.ts`'s
+ * `useHeadingGroup`): under a view with an index, its index line is the reader's place, which the
+ * pane and the sheet mark and open at (the architect's ruling 1).
  *
  * Each view gives it its groups (`useOfferHeadings`, `HeadingGroups`): Spec its statements,
  * Verification its statements' groups and the checks that serve none, Decisions its parts,
@@ -177,7 +173,6 @@ export function HeadingLine({
   readonly root: TreeNode;
 }): ReactNode {
   const groups = useOfferedHeadings();
-  const shown = useFilterShown(useOfferedFilter(), useStateOn());
   const pane = usePane();
   const lineNames = useIssueNames(issue.key);
   const hanger = useRef<HTMLDivElement>(null);
@@ -196,6 +191,7 @@ export function HeadingLine({
     const page = hanger.current?.closest("[data-issue-page]");
     if (heads === undefined || page === null || page === undefined) {
       setAt(undefined);
+      publishHeadingGroup(undefined);
       return;
     }
     let found: readonly HTMLElement[] = [];
@@ -224,6 +220,7 @@ export function HeadingLine({
         topAt: (index) => found[index]?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
       });
       setAt((held) => (held?.id === next?.id && held?.push === next?.push ? held : next));
+      publishHeadingGroup(next?.id);
     };
     const later = () => {
       if (frame === 0) frame = requestAnimationFrame(read);
@@ -254,6 +251,7 @@ export function HeadingLine({
       window.removeEventListener("scroll", later);
       window.removeEventListener("resize", later);
       reread.current = undefined;
+      publishHeadingGroup(undefined);
     };
   }, [heads]);
   // New groups with the same heads: the heads and the line are read again in this commit.
@@ -261,27 +259,33 @@ export function HeadingLine({
     if (groups !== readWith.current) reread.current?.();
   }, [groups]);
   const words = at === undefined ? undefined : groups?.words.get(at.id);
-  // What the line draws of its parts on its one line: its counts where they fit beside the whole
-  // of what it names, else what it names alone, cut at a word where even that does not fit; and
-  // while a state is on, the filter's words in their place, which always stand, what it names cut
-  // at a word to leave them their room (design part 5).
-  const drawn = useMemo(
-    () =>
-      words === undefined
-        ? undefined
-        : headingLineCut({
-            box,
-            lead: words.lead,
-            lineNames,
-            marked: words.mark !== undefined,
-            padding: LINE_PADDING,
-            pageWords: words.pageWords === true,
-            parts: shown === undefined ? words.counts.map((part) => part.words) : [],
-            ...(shown === undefined ? {} : { shown: filterShownText(shown) }),
-            words: words.words,
-          }),
-    [box, lineNames, shown, words]
-  );
+  // What the line draws of its parts on its one line. A Verification statement's line says its
+  // counts before what it names, each whole, and gives them way from the end to leave what it
+  // names a third of the line (`statedLine`); every other line draws its counts where they fit
+  // beside the whole of what it names, else what it names alone, cut at a word where even that
+  // does not fit (design part 5). No line repeats the Filter's words (the architect's ruling 8).
+  const drawn = useMemo(() => {
+    if (words === undefined) return undefined;
+    const common = {
+      box,
+      lead: words.lead,
+      lineNames,
+      marked: words.mark !== undefined,
+      padding: LINE_PADDING,
+      pageWords: words.pageWords === true,
+      words: words.words,
+    };
+    if (words.stated === true) {
+      const stated = statedLine({
+        ...common,
+        parts: words.counts,
+        separator: COUNT_SEPARATOR,
+      });
+      return { counts: stated.parts, line: stated.line };
+    }
+    const cut = headingLineCut({ ...common, parts: words.counts.map((part) => part.words) });
+    return { counts: cut.after ? words.counts.length : 0, line: cut.line };
+  }, [box, lineNames, words]);
   return (
     <div
       className="absolute inset-x-0 top-full -mt-px overflow-hidden"
@@ -326,27 +330,39 @@ export function HeadingLine({
                 {words.lead}
               </span>
             )}
+            {words.stated === true && words.counts.length > 0 ? (
+              <span
+                className={`shrink-0 text-xs leading-5 font-medium whitespace-nowrap ${pageQuietText}`}
+                data-heading-counts=""
+              >
+                <CountsRun
+                  drawn={drawn.counts}
+                  parts={words.counts.map((part) => ({
+                    key: part.key,
+                    node: <span {...pageChrome}>{part.words}</span>,
+                    ...(part.tone === undefined ? {} : { tone: part.tone }),
+                  }))}
+                />
+              </span>
+            ) : null}
             <span
               className="min-w-0 flex-1"
+              data-heading-words=""
               {...(words.pageWords === true ? pageChrome : authorText)}
             >
               {drawn.line}
             </span>
-            {shown !== undefined ? (
-              <span className={`shrink-0 text-xs leading-5 font-medium ${pageQuietText}`}>
-                <FilterShownWords shown={shown} />
-              </span>
-            ) : !drawn.after ? null : (
-              words.counts.map((part) => (
-                <span
-                  className={`shrink-0 text-xs leading-5 font-medium ${part.tone ?? pageQuietText}`}
-                  key={part.key}
-                  {...pageChrome}
-                >
-                  {part.words}
-                </span>
-              ))
-            )}
+            {words.stated === true
+              ? null
+              : words.counts.slice(0, drawn.counts).map((part) => (
+                  <span
+                    className={`shrink-0 text-xs leading-5 font-medium ${part.tone ?? pageQuietText}`}
+                    key={part.key}
+                    {...pageChrome}
+                  >
+                    {part.words}
+                  </span>
+                ))}
           </button>
         </div>
       )}

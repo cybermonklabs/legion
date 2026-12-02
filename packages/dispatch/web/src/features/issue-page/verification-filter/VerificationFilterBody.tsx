@@ -52,6 +52,7 @@ import {
   headingLineCut,
   type LineNames,
   type OneLineBox,
+  statedLine,
   useIssueNames,
   useOneLineBox,
 } from "../one-line";
@@ -74,12 +75,11 @@ import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
 import { statementNumbers } from "../spec-filter/spec-index";
+import { COUNT_SEPARATOR, CountsRun } from "../stated-parts";
 import { moveToRow } from "../useTreeKeymap";
 import {
   type FilterShown,
   FilterShownLine,
-  FilterShownWords,
-  filterShownText,
   stateIn,
   useFilterShown,
   useOfferFilter,
@@ -95,6 +95,7 @@ import {
 } from "./statement-state";
 import { type DrawnGroup, drawnGroups, GROUP_PAGE, type GroupEntry } from "./verification-groups";
 import {
+  childChecks,
   NO_STATEMENT_GROUP,
   type VerificationIndexLine,
   verificationIndex,
@@ -334,20 +335,24 @@ export function VerificationFilterBody({
   const filterWords = useFilterShown(filter, on);
   // Each group's heading (`GroupHead`): each statement drawn, by its number and its first line,
   // with its checks' counts by state as the Checks index counts them (`verification-index.ts`)
-  // and its child issues' checks, and last the checks that serve none, with their count. The
-  // heading line under the view row names the group whose heading has scrolled under it, by the
-  // same words (`heading-line.tsx`).
+  // and its child issues' checks (`childChecks`: none while a check's state is on, so a heading
+  // counts its own checks in that state alone), and last the checks that serve none, with their
+  // count. The heading line under the view row names the group whose heading has scrolled under
+  // it, by the same words (`heading-line.tsx`).
   const numbered = whole ?? view;
   const numbers = useMemo(() => statementNumbers(numbered), [numbered]);
   const heads = useMemo(() => {
-    const children = new Map(shown.map((statement) => [statement.node.id, statement.elsewhere]));
+    const statements = new Map(shown.map((statement) => [statement.node.id, statement]));
     return new Map(
       verificationIndex(drawn, numbers).map((line): [string, GroupHead] => [
         line.node?.id ?? NO_STATEMENT_GROUP,
-        groupHead(line, line.node === undefined ? 0 : (children.get(line.node.id) ?? 0)),
+        groupHead(
+          line,
+          line.node === undefined ? 0 : childChecks(statements.get(line.node.id), on)
+        ),
       ])
     );
-  }, [drawn, numbers, shown]);
+  }, [drawn, numbers, on, shown]);
   const headings = useMemo<HeadingGroups>(
     () => ({
       heads: GROUP_HEADS,
@@ -615,14 +620,7 @@ export function VerificationFilterBody({
   const heading = (id: string, to: string | undefined) => {
     const head = heads.get(id);
     return head === undefined ? null : (
-      <GroupHeading
-        box={box}
-        head={head}
-        id={id}
-        lineNames={lineNames}
-        shown={filterWords}
-        to={to}
-      />
+      <GroupHeading box={box} head={head} id={id} lineNames={lineNames} to={to} />
     );
   };
   const drawnBody = (
@@ -1020,21 +1018,31 @@ function groupHead(line: VerificationIndexLine, children: number): GroupHead {
   };
 }
 
-/** A heading's counts as one run of text: "2 failed · 7 no result". */
-function countsText(head: GroupHead): string {
-  return head.counts
-    .map(({ count, word }) => `${count.toLocaleString()} ${word}`)
-    .join(` ${CONTROL_LABELS.target_separator} `);
+/** One count as a heading draws it: "2 failed". */
+function countWords({ count, word }: HeadCount): string {
+  return `${count.toLocaleString()} ${word}`;
 }
 
-/** A group's heading as the heading line under the view row takes it (`HeadingWords`): its counts
- *  as one part, which gives way whole where it does not fit beside the whole first line, as the
- *  group's own heading's counts do. */
+/** A group's heading as the heading line under the view row takes it (`HeadingWords`): a
+ *  statement's counts each one part, said before its first line by the rule of a line that says a
+ *  state (`stated`), as the group's own heading says them; the checks that serve no statement
+ *  with their counts as one part after their words, which gives way whole. */
 function headingWords(head: GroupHead): HeadingWords {
+  const counts = head.pageWords
+    ? head.counts.length === 0
+      ? []
+      : [
+          {
+            key: "counts",
+            words: head.counts.map(countWords).join(` ${CONTROL_LABELS.target_separator} `),
+          },
+        ]
+    : head.counts.map((part) => ({ key: part.key, words: countWords(part) }));
   return {
-    counts: head.counts.length === 0 ? [] : [{ key: "counts", words: countsText(head) }],
+    counts,
     ...(head.lead === undefined ? {} : { lead: head.lead }),
     pageWords: head.pageWords,
+    stated: !head.pageWords,
     words: head.words,
   };
 }
@@ -1043,50 +1051,91 @@ function headingWords(head: GroupHead): HeadingWords {
 const HEADING_PADDING = 12 + 8;
 
 /**
- * A group's one-line heading (design part 5.3): a statement's number in bold and its first line,
- * cut at a word to the column's width (`oneLineCut`) with every reference in it named as the
- * outline names it (`referenceStandIns`), as a link to the statement in Spec (`to`); or the page's
- * words for the checks that serve none; then its counts, or while a state of the Filter menu is
- * on, what the view shows. The counts stand beside the whole first line where they fit, measured
- * as the heading line under the view row measures them (`headingLineCut`); where they do not,
- * they give way and the first line is cut to the whole width, so the heading stays one line and
- * the name is cut last. Given way, the counts stay in the heading's text for a reader of the
- * page's text, and are drawn nowhere, so no text of theirs lies over the group's first check.
- * What the view shows never gives way: the first line is cut at a word to leave it its room, as
- * the heading line says it (design part 5). It stands at the top of its group, and is the element
- * whose passing under the view row brings the heading line, which names the group in its place
- * (`GROUP_HEADS`).
+ * A group's one-line heading (design part 5.3). A statement's says its state before its first
+ * line (the architect's rulings 2 and 3, `statedLine`): its number in bold, whole; its checks'
+ * counts by state in the header's order, with its child issues' checks after them, as one run of
+ * words ("2 failed · 7 no result · 17 in child issues"), each count whole; then its first line,
+ * cut to the room left (`oneLineCut`), keeping at least a third of the line, with every reference
+ * in it named as the outline names it (`referenceStandIns`); the whole line a link to the
+ * statement in Spec (`to`). Where the counts do not fit beside that third, they give way from the
+ * end, "in child issues" first and "failed" last, an ellipsis after the last drawn, every count
+ * in the link's text for a reader of the page's text (`CountsRun`). The checks that serve none are
+ * headed by the page's words and their counts after them, which give way whole where they do not
+ * fit beside the words (`headingLineCut`). While a state of the Filter menu is on, the counts are
+ * the group's own checks in that state ("3 cannot tell"), and no heading repeats the Filter's
+ * words, which the view's header says alone (the architect's ruling 8). It stands at the top of
+ * its group, and is the element whose passing under the view row brings the heading line, which
+ * names the group in its place (`GROUP_HEADS`).
  */
 function GroupHeading({
   box,
   head,
   id,
   lineNames,
-  shown,
   to,
 }: {
   box: OneLineBox | undefined;
   head: GroupHead;
   id: string;
   lineNames: LineNames;
-  shown: FilterShown | undefined;
   to: string | undefined;
 }): ReactNode {
-  const drawn = useMemo(
-    () =>
-      headingLineCut({
+  const drawn = useMemo(() => {
+    if (head.pageWords) {
+      const cut = headingLineCut({
         box,
-        lead: head.lead,
+        lead: undefined,
         lineNames,
         marked: false,
         padding: HEADING_PADDING,
-        pageWords: head.pageWords,
-        parts: shown !== undefined || head.counts.length === 0 ? [] : [countsText(head)],
-        ...(shown === undefined ? {} : { shown: filterShownText(shown) }),
+        pageWords: true,
+        parts:
+          head.counts.length === 0
+            ? []
+            : [head.counts.map(countWords).join(` ${CONTROL_LABELS.target_separator} `)],
         words: head.words,
-      }),
-    [box, head, lineNames, shown]
-  );
+      });
+      return { counts: cut.after ? head.counts.length : 0, line: cut.line };
+    }
+    const stated = statedLine({
+      box,
+      lead: head.lead,
+      lineNames,
+      padding: HEADING_PADDING,
+      pageWords: false,
+      parts: head.counts.map((part) => ({ words: countWords(part) })),
+      separator: COUNT_SEPARATOR,
+      words: head.words,
+    });
+    return { counts: stated.parts, line: stated.line };
+  }, [box, head, lineNames]);
+  // The checks that serve none give their counts way whole, into the heading's text alone; a
+  // statement's give way one at a time (`CountsRun`).
+  const givenWay = head.pageWords && drawn.counts === 0;
+  const counts =
+    head.counts.length === 0 ? null : (
+      <span
+        className={
+          givenWay
+            ? "sr-only"
+            : `inline-flex shrink-0 items-center text-xs leading-5 font-medium whitespace-nowrap ${pageQuietText}`
+        }
+        data-heading-counts=""
+      >
+        <CountsRun
+          drawn={head.pageWords ? head.counts.length : drawn.counts}
+          parts={head.counts.map((part) => ({
+            key: part.key,
+            node: (
+              <>
+                <span {...authorText}>{part.count.toLocaleString()}</span>{" "}
+                <span {...pageChrome}>{part.word}</span>
+              </>
+            ),
+          }))}
+        />
+      </span>
+    );
   const words = (
     <>
       {head.lead === undefined ? null : (
@@ -1094,18 +1143,21 @@ function GroupHeading({
           {head.lead}
         </span>
       )}
-      <span className="min-w-0 truncate" {...(head.pageWords ? pageChrome : authorText)}>
+      {head.pageWords ? null : counts}
+      <span
+        className="min-w-0 truncate"
+        data-heading-words=""
+        {...(head.pageWords ? pageChrome : authorText)}
+      >
         {drawn.line}
       </span>
     </>
   );
   const parts = `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 ${pageControlHeight}`;
-  // At the line's end; the counts, given way, in the heading's text alone.
-  const tail = `inline-flex shrink-0 items-center text-xs leading-5 font-medium whitespace-nowrap ${pageControlHeight} ${pageQuietText}`;
   return (
     <div className="px-1.5 py-1" data-heading-line={id}>
-      {/* A measure the browser's own layout outruns - before the face has loaded - still gives
-          way: the counts wrap to a line the box does not draw. */}
+      {/* A measure the browser's own layout outruns - before the face has loaded - still keeps
+          the line one line: what it cannot hold wraps to a line the box does not draw. */}
       <div
         className={`flex min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-clip text-sm leading-5 [overflow-clip-margin:4px] ${pageControlHeight} ${pageInkText}`}
       >
@@ -1116,28 +1168,7 @@ function GroupHeading({
             {words}
           </Link>
         )}
-        {shown !== undefined ? (
-          <span className={tail}>
-            <FilterShownWords shown={shown} />
-          </span>
-        ) : head.counts.length === 0 ? null : (
-          <span className={drawn.after ? tail : "sr-only"} data-heading-counts="">
-            {/* One run of text in one box: as items of the flex box the counts were, the spaces
-                between a count, its word and the dot were no text the box drew, and the heading
-                read "1cannot tell·17in child issues". */}
-            <span>
-              {head.counts.map((part, at) => (
-                <Fragment key={part.key}>
-                  {at === 0 ? null : (
-                    <span {...pageChrome}> {CONTROL_LABELS.target_separator} </span>
-                  )}
-                  <span {...authorText}>{part.count.toLocaleString()}</span>{" "}
-                  <span {...pageChrome}>{part.word}</span>
-                </Fragment>
-              ))}
-            </span>
-          </span>
-        )}
+        {head.pageWords ? counts : null}
       </div>
     </div>
   );

@@ -127,6 +127,12 @@ export interface SpecDecision {
   /** The node's own `dispatch://` address, which the link to the whole of it follows. */
   readonly reference?: string;
   readonly said: SpecSaid;
+  /** An agent's decision's text's first sentence, word for word, read from the words under its
+   *  own heading (`quote` names the decision by that heading), with each reference named
+   *  (`underHeading`, design part 5.2): today's decisions read holds no reason of an agent's apart
+   *  from these words. Absent for a person's, for a text that opens with no heading, whose first
+   *  line the quote is already, and where the text holds no words under its heading. */
+  readonly sentence?: string;
   /** How the decision stands with the reader, where the model gives it a state. */
   readonly state?: NodeState;
   /** What the node is: the ask whose answer this is, or the decision. */
@@ -481,6 +487,12 @@ function decisionOf(
   // inside a word of a name.
   const references = referenceStandIns(lineNames);
   const line = drawnLine(firstLineOf(references.standIn(words)));
+  // The text's first sentence is its words', under the heading the record opens with, which the
+  // quote names it by: read from the whole decision's reading, as stored where the read sent none.
+  // A text that opens with no heading is quoted by its own first line already.
+  const body = underHeading(decision.text_tree ?? storedReading(decision.text, decision));
+  const sentence =
+    body === undefined ? "" : firstSentenceOf(references.standIn(firstBlockWordsRaw(body)));
   return {
     ...(at === undefined ? {} : { at }),
     ...(node?.author === undefined ? {} : { by: node.author }),
@@ -490,6 +502,7 @@ function decisionOf(
     quote: references.named(line),
     reference: decision.ref,
     said: "agent",
+    ...(sentence === "" ? {} : { sentence: references.named(sentence) }),
     ...(node?.state === undefined ? {} : { state: node.state }),
     type: "decision",
     unsure: decision.unsure,
@@ -499,6 +512,14 @@ function decisionOf(
       ...(tree === undefined ? {} : { tree }),
     },
   };
+}
+
+/** `reading` without the heading it opens with, where it opens with one: a decision's record
+ *  opens with its own heading (`Decision.heading`), which names it, and its words stand under it.
+ *  Undefined where it opens with none. */
+function underHeading(reading: DisplayTree): DisplayTree | undefined {
+  const content = Array.isArray(reading.content) ? reading.content : [];
+  return content[0]?.type === "heading" ? { ...reading, content: content.slice(1) } : undefined;
 }
 
 /** A person's answer to `ask` as the decision's line draws it: the first sentence of the words

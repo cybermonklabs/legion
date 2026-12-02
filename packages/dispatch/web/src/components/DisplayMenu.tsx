@@ -46,6 +46,9 @@ export interface DisplayMenuProps {
   /** The panel's name, and the trigger's text where it draws nothing else (`trigger`): the
    *  Inbox's menu is **View**. */
   readonly label: string;
+  /** Whether the panel takes the height its choices need, cut only to the room down to the
+   *  window's foot, rather than stop at 20rem (`PanelTrigger`): the new issue page's Filter menu. */
+  readonly lengthens?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time. */
   readonly open: boolean;
@@ -148,6 +151,7 @@ export function DisplayMenu({
   ariaLabel,
   head,
   label,
+  lengthens = false,
   onOpenChange,
   open,
   optionClassName = "min-h-11",
@@ -164,6 +168,7 @@ export function DisplayMenu({
       ariaLabel={ariaLabel}
       control={CONTROL.displayMenu}
       label={trigger ?? label}
+      lengthens={lengthens}
       onOpenChange={onOpenChange}
       open={open}
       panelLabel={label}

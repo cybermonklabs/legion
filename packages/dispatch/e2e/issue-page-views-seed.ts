@@ -30,7 +30,10 @@
  * - **600 comments**, three pages of 200: 200 threads the reader began, 78 of them six levels
  *   deep and two five, and one first-level comment of an agent's, longer than any screen, with a
  *   reply of the reader's under it: the outline draws no thread of agents' alone, which is the
- *   history's (`agents-only.ts`'s `historyIds`).
+ *   history's (`agents-only.ts`'s `historyIds`). Two of the reader's threads open with a first
+ *   word wider than an entry's 200 px of text: a 40-character commit hash, which holds no word end
+ *   (`HASH_OPENING`), and `theorem-labs/agent-infra#4693`, which holds several
+ *   (`WORD_ENDS_OPENING`), for the two cuts of an entry's one line (design part 3.2, row A3).
  * - **The landing issue** (`LANDING_TITLE`): 40 notes of the reader's and, as its last thread, an
  *   open question that waits on the reader, so the page lands at its end (rows A14 and A17).
  *
@@ -211,6 +214,18 @@ export const LONG_COMMENT_LAST_WORD = `near${LONG_COMMENT_WORDS}.`;
 export const MINE_OPENING = "Thread 5 of the reader opens here, at length.";
 const MINE_WORDS = 1_500;
 
+/** The reader's third thread, whose first word has no word end inside an entry's 200 px of text
+ *  (UAX #29 reads a run of letters and digits as one word): its Contents entry is cut at the
+ *  room's end, with "…" (design part 3.2, row A3). */
+export const HASH_OPENING =
+  "3f1c9a7be2d84f6a0c5b1e9d7a2f4c8b6e0d3a91 is the commit thread 3 of the reader names.";
+
+/** The reader's sixth thread, which opens as the entry the preview read on INFRA-3149 did: its
+ *  first word holds word ends (UAX #29) inside an entry's room, so its Contents entry is cut at
+ *  one of them, "theorem-labs/agent-…" (design part 3.2, row A3). */
+export const WORD_ENDS_OPENING =
+  "theorem-labs/agent-infra#4693 adds a cut at a word, as thread 6 of the reader says.";
+
 /** The last word of the longest decision of `decisions.md`: an agent's that the reader kept, so it
  *  does not wait for review (A25). */
 const LONG_DECISION_WORDS = 600;
@@ -385,6 +400,9 @@ export interface ViewsSeed {
     readonly change: string;
     /** A thread near the start of the outline, and one near its end. */
     readonly early: string;
+    /** The reader's thread whose first word has no word end inside an entry's room, and the
+     *  one whose first word has word ends inside it (`HASH_OPENING`, `WORD_ENDS_OPENING`). */
+    readonly hash: string;
     readonly late: string;
     /** The reader's plain thread thirty before her last: near the outline's end, with rows
      *  enough under it that a scroll brings it to the column's top at 1440×900 (A17), where the
@@ -397,6 +415,7 @@ export interface ViewsSeed {
     /** The reader's own thread longer than any screen, which she can edit (A24). */
     readonly mine: string;
     readonly short: string;
+    readonly wordEnds: string;
     /** The rows of one six-level thread, from its root to its sixth level. */
     readonly deep: readonly string[];
   };
@@ -796,7 +815,11 @@ async function seedComments(key: string, decisionsId: string, question: string):
     const body =
       at === 4
         ? `${MINE_OPENING} It reads dispatch://${key} beside it.\n\n${longWords("mine", MINE_WORDS)}`
-        : `Thread ${at + 1} of the reader opens here.`;
+        : at === 2
+          ? HASH_OPENING
+          : at === 5
+            ? WORD_ENDS_OPENING
+            : `Thread ${at + 1} of the reader opens here.`;
     // Thread 4 is written under an open question, so the outline draws it under that question.
     const comment = await createComment(key, at === 3 ? { ask_id: question, body } : { body });
     return comment.id;
@@ -1039,12 +1062,14 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       change: byBody(DECISIONS.changed.change),
       deep,
       early: byBody("Thread 2 of the reader opens here."),
+      hash: byBody(HASH_OPENING),
       late: plainThreads.at(-1)?.id ?? "",
       long: comments.find((comment) => comment.body.startsWith(LONG_COMMENT_OPENING))?.id ?? "",
       mine: comments.find((comment) => comment.body.startsWith(MINE_OPENING))?.id ?? "",
       nested: byBody("Thread 4 of the reader opens here."),
       nearEnd: plainThreads.at(-30)?.id ?? "",
       short: byBody("Thread 10 of the reader opens here."),
+      wordEnds: byBody(WORD_ENDS_OPENING),
     },
     covered: statement(COVERED_STATEMENT),
     decisionAsks: {

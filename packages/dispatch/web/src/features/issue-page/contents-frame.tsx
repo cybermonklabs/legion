@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -37,7 +38,9 @@ import { ContentsChosen } from "./contents-chosen";
 import {
   CONTENTS_HEAD_ATTRIBUTE,
   CONTENTS_HEAD_LINE,
+  CONTENTS_PANE,
   CONTENTS_SCROLLER_ATTRIBUTE,
+  PLACE_LINE,
 } from "./IssueContents";
 import { rowLayerControl } from "./IssuePresets";
 import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
@@ -298,6 +301,22 @@ function focusNextFrame(mark: string): void {
   );
 }
 
+/** Puts the focus on the pane's line of the reader's place (`PLACE_LINE`) once the page has drawn
+ *  the pane, else on its Hide: the pane takes the focus there only when the reader opens it (the
+ *  Outline control showing a hidden pane, or Details closing after the pane gave way to it), and
+ *  never at a load, where the focus is where the view puts it (the architect's answer,
+ *  dispatch://INFRA-6968/comment/05007e3d-cae8-44c9-9d4e-74adc528a151; root R7). The line
+ *  already stands in the pane's view, which opens at it (`IssueContents.tsx`'s
+ *  `useScrollerPlace`). */
+function focusPaneLine(): void {
+  requestAnimationFrame(() =>
+    (
+      document.querySelector<HTMLElement>(`${CONTENTS_PANE} :is(${PLACE_LINE})`) ??
+      document.querySelector<HTMLElement>(`[${HIDE_ATTRIBUTE}]`)
+    )?.focus({ preventScroll: true })
+  );
+}
+
 /** The heading control of the pane's and the sheet's head: Close and Hide, at the page's control
  *  height with its hit area by touch (design part 4). */
 const HEAD_CONTROL = `inline-flex shrink-0 items-center rounded-[7px] border px-3 text-sm font-medium ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`;
@@ -358,7 +377,9 @@ function usePaneOnScreen(pane: RefObject<HTMLElement | null>, drawn: boolean): v
  * the head.
  *
  * Hide takes it away for the reader (`usePaneHidden`) and hands the focus to the Outline control
- * that stands in its place; that control shows it again (`OutlineSheet`). The reader's place its
+ * that stands in its place; that control shows it again (`OutlineSheet`), with the focus on its
+ * line of the reader's place (`focusPaneLine`), as Details closing does where the pane gave way to
+ * it. At a load it opens with that line in its view and takes no focus. The reader's place its
  * current mark stands on is watched by the view row's slot (`slots/view-row.tsx`), for the whole
  * page, whether the pane stands or not.
  */
@@ -370,6 +391,18 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   const drawn = drawsContents(address.preset) && pane.stands;
   const box = useRef<HTMLElement>(null);
   usePaneOnScreen(box, drawn);
+  // Whether the pane gave way to Details while it stands open: its closing then draws the pane
+  // again, which the reader's close opened, with the focus on its line.
+  const detailsOpen = useMarginDrawer()?.open === true;
+  const gaveWay = useRef(false);
+  useEffect(() => {
+    if (!drawn) {
+      if (detailsOpen && !pane.fits) gaveWay.current = true;
+      return;
+    }
+    if (gaveWay.current && !detailsOpen) focusPaneLine();
+    gaveWay.current = false;
+  }, [detailsOpen, drawn, pane.fits]);
   if (!drawn) return null;
   return (
     <aside
@@ -444,8 +477,9 @@ function ListIcon(): ReactNode {
  * head stays at its top, with Close at its right - the words box is the view row's Filter
  * menu's - and under it `slots/contents.tsx`'s sections, In short not among them
  * (`ContentsSentences`): wherever the sheet stands the view draws them above its first row. It
- * opens as the list says (`IssueContents.tsx`'s `openingScroll`) with the focus on the current
- * entry, else on the first line it shows, so no words box takes the caret and no phone's
+ * opens with the line of the reader's place in view (`IssueContents.tsx`'s `openingScroll`) and
+ * the focus on it (`PLACE_LINE`: under a view with an index, its index line; the architect's
+ * ruling 1), else on the first line it shows, so no words box takes the caret and no phone's
  * keyboard rises over the list; a chosen entry or index line closes it
  * (`contents-chosen.ts`'s `useContentsChosen`), and so do Escape, Close and the shade, which give
  * the focus back to the control (`useDialog`).
@@ -471,7 +505,7 @@ export function OutlineSheet({
           `[${CONTENTS_SCROLLER_ATTRIBUTE}]`
         );
         return (
-          scroller?.querySelector<HTMLElement>('[data-contents-entry][aria-selected="true"]') ??
+          scroller?.querySelector<HTMLElement>(PLACE_LINE) ??
           scroller?.querySelector<HTMLElement>(
             '[data-index-entry], [role="tree"] [data-contents-entry][tabindex="0"]'
           ) ??
@@ -493,7 +527,7 @@ export function OutlineSheet({
         className={rowLayerControl(compact)}
         onClick={() => {
           if (pane.hidden) pane.setHidden(false);
-          if (shows) focusNextFrame(HIDE_ATTRIBUTE);
+          if (shows) focusPaneLine();
           else setOpen(true);
         }}
         type="button"

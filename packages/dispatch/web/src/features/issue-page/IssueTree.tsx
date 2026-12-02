@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
+  startTransition,
   useCallback,
   useEffect,
   useMemo,
@@ -633,7 +634,9 @@ export function IssueTree({
     }
     zoomLanding.current = false;
     zoomHold.current?.abort();
-    zoomHold.current = abortOnReaderAct(() => setUnplaced(undefined));
+    // A transition, as the opening's settle below: the reader's act draws every row again, which
+    // drawn at once can hold the key that began a chord past the chord's 1000 ms.
+    zoomHold.current = abortOnReaderAct(() => startTransition(() => setUnplaced(undefined)));
     const line = crumbLine.current;
     if (line !== null) bringOnScreen(line);
     const row = focusedRowIn(body.current);
@@ -858,10 +861,15 @@ export function IssueTree({
     row?: HTMLElement;
   }>({ done: false });
   useEffect(() => {
+    // The reader's first act ends the opening. What the opening's row stops holding draws every
+    // row of the outline again, so it is drawn as a transition, which yields to the reader's
+    // next key: drawn at once inside the act's own event, on a page of hundreds of rows it can
+    // hold the page past the keymap's 1000 ms between the two keys of a chord, which then reads
+    // as its second key alone (`t f` as `f`, row A17, failing now and then at 1024 and 1440 px).
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
       holdOnFocus.current = undefined;
-      setUnplaced(undefined);
+      startTransition(() => setUnplaced(undefined));
     });
     return () => settle.abort();
   }, []);

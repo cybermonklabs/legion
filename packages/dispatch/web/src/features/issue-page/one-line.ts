@@ -108,40 +108,59 @@ export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox |
   return box;
 }
 
-/** What a one-line entry draws of its node's first line, and where it draws it. */
+/** What a one-line entry draws of its node's first line. */
 export interface OneLineCut {
   /** Whether the node's text carries on past `line`, which the entry draws its ellipsis for
    *  where the line ends inside a sentence (`drawnLine`). */
   readonly cut: boolean;
   readonly line: string;
   /** Whether `line` ends at its sentence's end (`firstLineOf`'s `sentence`), after which the
-   *  entry draws no ellipsis (`drawnLine`); a line cut at a word inside it ends at none. */
+   *  entry draws no ellipsis (`drawnLine`); a line cut inside it ends at none. */
   readonly sentence: boolean;
-  /** Whether the line is drawn on a line of its own under the row's other words, because
-   *  beside them it has less room than its first word takes. */
-  readonly under: boolean;
-  /** Whether even that line of its own holds less than the first word, so the word wraps
-   *  inside itself rather than have its tail hidden. */
-  readonly wraps: boolean;
 }
 
 /** How far a sum of a row's parts may be from the browser's own layout of them, in pixels: each
  *  box is laid out to a fraction of a pixel the canvas does not round to. */
 const ROUNDING = 1;
 
+/** The ends of a line's words as Unicode's word boundaries give them (UAX #29), and the ends of
+ *  its characters as a reader sees them (its grapheme clusters). */
+const WORD_SEGMENTS = new Intl.Segmenter(undefined, { granularity: "word" });
+const CHARACTER_SEGMENTS = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Whether `line` may be cut at `at`: nowhere inside a reference's stood-in word, a run of one
+ *  private-use token (`referenceStandIns`), whose drawn word stands whole or not at all. */
+function cutsNoToken(line: string, at: number): boolean {
+  const before = line.charCodeAt(at - 1);
+  return before < STAND_IN || before > STAND_IN + STAND_INS - 1 || line.charCodeAt(at) !== before;
+}
+
+/** Where `line` may be cut short of its end, in order: after each of its segments by `segments`
+ *  that is not white space, so a cut leaves no space before its ellipsis, and inside no token. */
+function cutsOf(line: string, segments: Intl.Segmenter): number[] {
+  const ends: number[] = [];
+  for (const { index, segment } of segments.segment(line)) {
+    const end = index + segment.length;
+    if (end < line.length && segment.trim() !== "" && cutsNoToken(line, end)) ends.push(end);
+  }
+  return ends;
+}
+
 /**
- * The node's first line as a one-line entry draws it: `firstLineOf`'s line, cut again at a word
- * to the pixels the entry's own box leaves it (R1). The line is the longest run of its own
- * words, measured as it is drawn (`drawnLine`: with its ellipsis where the text carries on past
- * a line that ends inside a sentence), that fits beside the entry's other parts. Where those
- * leave it less than its first word it goes on a line of its own under them, where it has the
- * whole width; a first word no such line holds - a token as long as `firstLineOf` lets one be -
- * is drawn whole, wrapping inside itself, since a box that cut its tail would cut inside a
- * word, which is the one thing R1 bans.
+ * The node's first line as a one-line entry draws it: `firstLineOf`'s line, cut again to the
+ * pixels the entry's own box leaves it, so the entry is one line at every width (R1, design part
+ * 3.2, the architect's ruling 4). The line is the longest run of it, measured as it is drawn
+ * (`drawnLine`: with its ellipsis where the text carries on past a line that ends inside a
+ * sentence), that ends at a word end as `Intl.Segmenter`'s word granularity gives them (UAX #29)
+ * and fits beside the entry's other parts: "theorem-labs/agent-infra#4693 adds" cuts between its
+ * words, "theorem-labs/agent-…". Where no word end falls inside that room, it is cut at the
+ * room's end, at a character a reader sees as one, with its ellipsis: a further difference from
+ * root R6's "cut at a word". The caller keeps the whole first line in the entry's accessible
+ * name.
  *
- * `widthOf` is how wide a run of the line's words is drawn; `before` and `after` are the pixels
- * the entry's other parts take on either side of the line, the gaps to it included; `room` is
- * the width the entry's parts share.
+ * `widthOf` is how wide a run of the line is drawn; `before` and `after` are the pixels the
+ * entry's other parts take on either side of the line, the gaps to it included; `room` is the
+ * width the entry's parts share.
  */
 export function oneLineCut({
   after,
@@ -157,21 +176,14 @@ export function oneLineCut({
   widthOf: (text: string) => number;
 }): OneLineCut {
   const first = firstLineOf(text);
-  if (first.line === "") return { ...first, under: false, wraps: false };
-  const ends: number[] = [];
-  for (let at = first.line.indexOf(" "); at > 0; at = first.line.indexOf(" ", at + 1)) {
-    ends.push(at);
-  }
-  // The longest of the line's own words that fits `budget`. A run of more words is never
-  // narrower than a run of fewer, so the runs are searched by halves; the whole line is read on
-  // its own first, since it carries no ellipsis where the text ends with it or it is a whole
-  // sentence. A run cut at a word inside the line ends inside its sentence (`sentence: false`),
-  // so it is measured as `drawnLine` draws such a line: with its ellipsis, unless the author's
-  // own ends it.
-  const fitting = (
-    budget: number
-  ): { cut: boolean; line: string; sentence: boolean } | undefined => {
-    if (widthOf(drawnLine(first)) <= budget) return first;
+  if (first.line === "") return first;
+  const budget = room - before - after - ROUNDING;
+  // The whole line is read on its own first, since it carries no ellipsis where the text ends
+  // with it or it is a whole sentence.
+  if (widthOf(drawnLine(first)) <= budget) return first;
+  // The longest run that ends at one of `ends` and fits `budget`, with its ellipsis. A longer run
+  // is never narrower than a shorter one, so the ends are searched by halves.
+  const fitting = (ends: readonly number[]): number | undefined => {
     let found: number | undefined;
     let low = 0;
     let high = ends.length - 1;
@@ -187,18 +199,74 @@ export function oneLineCut({
         high = middle - 1;
       }
     }
-    return found === undefined
-      ? undefined
-      : { cut: true, line: first.line.slice(0, found), sentence: false };
+    return found;
   };
-  const beside = fitting(room - before - after - ROUNDING);
-  if (beside !== undefined) return { ...beside, under: false, wraps: false };
-  const under = fitting(room - after - ROUNDING);
-  if (under !== undefined) return { ...under, under: true, wraps: false };
-  const word = ends[0];
-  return word === undefined
-    ? { ...first, under: true, wraps: true }
-    : { cut: true, line: first.line.slice(0, word), sentence: false, under: true, wraps: true };
+  const end =
+    fitting(cutsOf(first.line, WORD_SEGMENTS)) ??
+    fitting(cutsOf(first.line, CHARACTER_SEGMENTS)) ??
+    0;
+  return { cut: true, line: first.line.slice(0, end), sentence: false };
+}
+
+/** What a line that says a state draws (`statedLine`): its first line cut to the room it is left,
+ *  how many of its parts stand, from the first (the rest gave way, and stand in its accessible
+ *  name alone), and the least widths of its number's box and of each part's box, in pixels, where
+ *  they were measured, so the lines of one list stand their first lines at one x. */
+export interface StatedLine {
+  readonly least?: { readonly lead: number; readonly parts: readonly number[] };
+  readonly line: string;
+  readonly parts: number;
+}
+
+/** One part of a line that says a state: its words, the words its box is at least as wide as
+ *  (`least`, Spec's "No check", the widest state word), and whether it draws its shape before its
+ *  words (`shape`). */
+export interface StatedPart {
+  readonly least?: string;
+  readonly shape?: boolean;
+  readonly words: string;
+}
+
+/** The ellipsis a line that says a state draws after the last of its parts drawn, where others
+ *  gave way (`statedLineCut`). */
+export const MORE_PARTS = "…";
+
+/**
+ * The room of a line that says a state - a Verification group's heading, and each index line of
+ * Spec and Verification (the architect's rulings 2 and 3, design part 5) - where what says the
+ * state stands before the first line: the number stands whole, then the parts (Spec's state word,
+ * or Verification's counts in the header's order of states with "in child issues" after them),
+ * each whole, and the first line takes the room that is left, cut as an entry's is
+ * (`oneLineCut`), keeping at least a third of the line's room, or its whole width where that is
+ * less. Where the parts do not fit beside that third, they give way one at a time from the end,
+ * so "in child issues" goes first and "failed" last, and `MORE_PARTS` after the last part drawn
+ * says that more stand in the line's accessible name.
+ *
+ * `before` is the pixels the line spends besides its parts and its words (its shape and its
+ * number, each with its gap), `parts` the pixels each part takes with what parts it from the one
+ * before, `more` the pixels `MORE_PARTS` takes, and `room` the line's whole room.
+ */
+export function statedLineCut({
+  before,
+  more,
+  parts,
+  room,
+  text,
+  widthOf,
+}: {
+  before: number;
+  more: number;
+  parts: readonly number[];
+  room: number;
+  text: string;
+  widthOf: (text: string) => number;
+}): { readonly cut: OneLineCut; readonly parts: number } {
+  const kept = Math.min(room / 3, widthOf(drawnLine(firstLineOf(text))));
+  const after = (drawn: number) =>
+    parts.slice(0, drawn).reduce((sum, part) => sum + part, 0) + (drawn < parts.length ? more : 0);
+  let drawn = parts.length;
+  while (drawn > 0 && before + after(drawn) + kept > room - ROUNDING) drawn -= 1;
+  return { cut: oneLineCut({ after: after(drawn), before, room, text, widthOf }), parts: drawn };
 }
 
 /** A text's words with each reference it cites unnamed while a line is cut from them, and the
@@ -397,16 +465,14 @@ const HEADING_PARTS_REM = 0.75;
 
 /**
  * What a heading draws on its one line - the heading line under the view row
- * (`heading-line.tsx`) and a Verification group's own heading - of `words`, after its shape where
- * it has one (`marked`) and its `lead` in bold, with `parts` at the line's end in the type of
- * counts: the whole first line with the parts beside it where they fit (`after`), else the first
- * line cut at a word to the whole width with the parts given way, so the name is cut last.
- * `shown`, the words of what the view shows while a state of its Filter menu is on, stands at the
- * line's end in that type too and never gives way, since the heading line says what is shown
- * (design part 5): the counts give way to it, and the name is cut at a word to leave it its room.
- * `padding` is the pixels the heading spends on its sides. Every reference is named as the
- * outline names it (`referenceStandIns`), but in the page's own words (`pageWords`). With no box
- * to measure in, the whole first line, the parts beside it.
+ * (`heading-line.tsx`) - of `words`, after its shape where it has one (`marked`) and its `lead` in
+ * bold, with `parts` at the line's end in the type of counts: the whole first line with the parts
+ * beside it where they fit (`after`), else the first line cut at a word to the whole width with
+ * the parts given way, so the name is cut last (design part 5; Spec's heading line, S3). No
+ * heading repeats the Filter's words, which stand in the view's header alone (the architect's
+ * ruling 8). `padding` is the pixels the heading spends on its sides. Every reference is named as
+ * the outline names it (`referenceStandIns`), but in the page's own words (`pageWords`). With no
+ * box to measure in, the whole first line, the parts beside it.
  */
 export function headingLineCut({
   box,
@@ -416,7 +482,6 @@ export function headingLineCut({
   padding,
   pageWords,
   parts,
-  shown,
   words,
 }: {
   box: OneLineBox | undefined;
@@ -426,7 +491,6 @@ export function headingLineCut({
   padding: number;
   pageWords: boolean;
   parts: readonly string[];
-  shown?: string;
   words: string;
 }): { readonly after: boolean; readonly line: string } {
   const references = referenceStandIns(lineNames);
@@ -437,9 +501,10 @@ export function headingLineCut({
   const before =
     (marked ? HEADING_MARK_WIDTH + HEADING_GAP : 0) +
     (lead === undefined ? 0 : box.widthOf(lead, HEADING_WORDS_REM, 600) + HEADING_GAP);
-  const widthOf = (part: string) => HEADING_GAP + box.widthOf(part, HEADING_PARTS_REM, 500);
-  const kept = shown === undefined ? 0 : widthOf(shown);
-  const after = parts.reduce((sum, part) => sum + widthOf(part), 0);
+  const after = parts.reduce(
+    (sum, part) => sum + HEADING_GAP + box.widthOf(part, HEADING_PARTS_REM, 500),
+    0
+  );
   const cutAt = (beside: number) =>
     oneLineCut({
       after: beside,
@@ -448,9 +513,89 @@ export function headingLineCut({
       text,
       widthOf: (line) => box.widthOf(named(line), HEADING_WORDS_REM),
     });
-  const beside = cutAt(kept + after);
-  if (!beside.under && drawnLine(beside) === whole) return { after: true, line: named(whole) };
-  return { after: false, line: named(drawnLine(cutAt(kept))) };
+  if (drawnLine(cutAt(after)) === whole) return { after: true, line: named(whole) };
+  return { after: false, line: named(drawnLine(cutAt(0))) };
+}
+
+/** The pixels a part's shape takes with the gap after it: a 12 px shape and 4 px. */
+const PART_SHAPE_WIDTH = 16;
+
+/**
+ * What a line that says a state draws (`statedLineCut`), measured in the list's or the column's
+ * one box (`box`): a Verification group's heading, in place and under the view row, and each line
+ * of a view's index. `lead`, the number, stands in bold after the shape where it has one
+ * (`marked`), in a box at least as wide as `leastLead` (the list's widest number), so the lines
+ * of one list stand their parts and their first lines at one x; `parts` stand in the type of
+ * counts, each in a box at least as wide as its `least`, each parted from the one before by
+ * `separator` where it is given (a heading's one run of counts, "2 failed · 7 no result"), and by
+ * the gap alone where it is not (an index line's parts, each a box of its own); `words` are cut as
+ * the line's first line, in bold where the line carries the current mark (`bold`). `padding` is
+ * the pixels the line spends on its sides. Every reference is named as the outline names it
+ * (`referenceStandIns`), but in the page's own words (`pageWords`). With no box to measure in,
+ * the whole first line and every part.
+ */
+export function statedLine({
+  bold = false,
+  box,
+  lead,
+  leastLead,
+  lineNames,
+  marked = false,
+  padding,
+  pageWords,
+  parts,
+  separator,
+  words,
+}: {
+  bold?: boolean;
+  box: OneLineBox | undefined;
+  lead: string | undefined;
+  leastLead?: string;
+  lineNames: LineNames;
+  marked?: boolean;
+  padding: number;
+  pageWords: boolean;
+  parts: readonly StatedPart[];
+  separator?: string;
+  words: string;
+}): StatedLine {
+  const references = referenceStandIns(lineNames);
+  const text = pageWords ? words : references.standIn(words);
+  const named = (line: string) => (pageWords ? line : references.named(line));
+  if (box === undefined) {
+    return { line: named(drawnLine(firstLineOf(text))), parts: parts.length };
+  }
+  const partWidth = (words: string) => box.widthOf(words, HEADING_PARTS_REM, 500);
+  const leadWidth =
+    lead === undefined
+      ? 0
+      : Math.max(
+          box.widthOf(lead, HEADING_WORDS_REM, 600),
+          leastLead === undefined ? 0 : box.widthOf(leastLead, HEADING_WORDS_REM, 600)
+        );
+  const least = parts.map(
+    (part) =>
+      (part.shape === true ? PART_SHAPE_WIDTH : 0) +
+      Math.max(partWidth(part.words), part.least === undefined ? 0 : partWidth(part.least))
+  );
+  // Each part stands a gap from what is before it, or its separator after the part before; the
+  // ellipsis stands as a part would after the last part drawn.
+  const { cut, parts: drawn } = statedLineCut({
+    before:
+      (marked ? HEADING_MARK_WIDTH + HEADING_GAP : 0) +
+      (lead === undefined ? 0 : leadWidth + HEADING_GAP),
+    more:
+      separator === undefined ? HEADING_GAP + partWidth(MORE_PARTS) : partWidth(` ${MORE_PARTS}`),
+    parts: parts.map((part, at) =>
+      separator === undefined || at === 0
+        ? HEADING_GAP + (least[at] ?? 0)
+        : partWidth(`${separator}${part.words}`)
+    ),
+    room: box.width - padding,
+    text,
+    widthOf: (line) => box.widthOf(named(line), HEADING_WORDS_REM, bold ? 600 : undefined),
+  });
+  return { least: { lead: leadWidth, parts: least }, line: named(drawnLine(cut)), parts: drawn };
 }
 
 /**

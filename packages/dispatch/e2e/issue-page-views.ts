@@ -537,7 +537,9 @@ export function scrollersOf(
 
 /** The entries of `scope` a reader sees whole now: a Contents entry or an index entry whose top,
  *  middle and bottom `elementFromPoint` answers inside it, so nothing stuck over it and no edge
- *  of a scroller cuts it; and the entry the current mark stands on (`aria-selected`). */
+ *  of a scroller cuts it; and the one line the current mark stands on, the reader's place: a
+ *  Contents entry's `aria-selected`, or under a view with an index its line's `aria-current`
+ *  (the architect's ruling 1). */
 export interface ShownEntries {
   readonly current: string | null;
   readonly shown: readonly string[];
@@ -560,12 +562,134 @@ export function shownEntries(scope: Locator): Promise<ShownEntries> {
           return hit !== null && entry.contains(hit);
         });
       };
-      const current = entries.find((entry) => entry.getAttribute("aria-selected") === "true");
+      const current = entries.filter(
+        (entry) =>
+          entry.getAttribute("aria-selected") === "true" ||
+          (entry.hasAttribute("aria-current") && entry.getAttribute("aria-current") !== "false")
+      );
       return {
-        current: current === undefined ? null : idOf(current),
+        // Every line that carries the mark, which is one: a second would read as two ids.
+        current: current.length === 0 ? null : current.map(idOf).join(" "),
         shown: entries.filter(whole).map(idOf),
       };
     })
+  );
+}
+
+/** One entry of the pane or the sheet as A3 reads its one line (the architect's ruling 4): how
+ *  many lines its text's box takes, the words it draws, and, where it draws its first line cut,
+ *  the whole first line its accessible name holds (`null` where it draws it whole). */
+export interface EntryLine {
+  readonly drawn: string;
+  readonly id: string;
+  readonly lines: number;
+  readonly named: string | null;
+}
+
+export function entryLines(scope: Locator): Promise<readonly EntryLine[]> {
+  return settledValue("each entry's one line", () =>
+    scope.evaluate((root) =>
+      [...root.querySelectorAll<HTMLElement>("[data-contents-entry], [data-index-entry]")]
+        .filter((entry) => entry.checkVisibility())
+        .map((entry) => {
+          const line = entry.querySelector<HTMLElement>("[data-contents-line]");
+          const height = Number.parseFloat(line === null ? "0" : getComputedStyle(line).lineHeight);
+          const box = line?.getBoundingClientRect().height ?? 0;
+          // Where the line is drawn cut, the whole first line stands just before it, for the
+          // entry's accessible name alone (`IssueContents.tsx`'s `EntryWords`).
+          const before = line?.previousElementSibling;
+          const named =
+            line?.getAttribute("aria-hidden") === "true" && before?.classList.contains("sr-only")
+              ? (before.textContent ?? "")
+              : null;
+          return {
+            drawn: (line?.textContent ?? "").replace(/\s+/g, " ").trim(),
+            id:
+              entry.getAttribute("data-contents-entry") ??
+              entry.getAttribute("data-index-entry") ??
+              "",
+            lines: height > 0 ? Math.round(box / height) : 0,
+            named: named === null ? null : named.replace(/\s+/g, " ").trim(),
+          };
+        })
+    )
+  );
+}
+
+/** One line that says a state (the architect's rulings 2 and 3, design part 5), as A27 reads it:
+ *  whether its number, its parts and its first line stand in that order, left to right; its
+ *  first line's left edge and width, the line's room, and whether its first line is drawn cut;
+ *  the parts it draws and every part it holds, in order; whether it draws an ellipsis after its
+ *  parts; and its whole text, which its accessible name is read from. */
+export interface StatedLineReading {
+  readonly all: readonly string[];
+  readonly cut: boolean;
+  readonly drawn: readonly string[];
+  readonly id: string;
+  readonly inOrder: boolean;
+  readonly more: boolean;
+  readonly room: number;
+  readonly text: string;
+  readonly wordsLeft: number;
+  readonly wordsWidth: number;
+}
+
+/** Every line `selector` finds in `scope` that says a state: an index line of Spec or
+ *  Verification (`[data-index-entry]`, its parts `[data-index-part]`), or a Verification group's
+ *  heading (`[data-heading-line]`, its counts `[data-count-part]`), whose first line is
+ *  `[data-contents-line]` or `[data-heading-words]` and whose ellipsis after its parts is
+ *  `[data-more-parts]`. A line with no number - the checks that serve no statement, a Decisions
+ *  part - is no line that says a state. */
+export function statedLineReadings(
+  scope: Locator,
+  selector: string
+): Promise<readonly StatedLineReading[]> {
+  return settledValue("the lines that say a state", () =>
+    scope.evaluate((root, lines) => {
+      const words = (element: Element | null | undefined) =>
+        (element?.textContent ?? "").replace(/\s+/g, " ").replace(/^·\s*/u, "").trim();
+      return [...root.querySelectorAll<HTMLElement>(lines)]
+        .filter(
+          (line) =>
+            line.checkVisibility() &&
+            line.querySelector("[data-index-part], [data-count-part]") !== null &&
+            line.querySelector(".font-semibold") !== null
+        )
+        .map((line) => {
+          const lead = line.querySelector<HTMLElement>(".font-semibold");
+          const first = line.querySelector<HTMLElement>(
+            "[data-contents-line], [data-heading-words]"
+          );
+          const parts = [
+            ...line.querySelectorAll<HTMLElement>("[data-index-part], [data-count-part]"),
+          ];
+          const drawn = parts.filter((part) => !part.classList.contains("sr-only"));
+          const box = first?.getBoundingClientRect();
+          const leadBox = lead?.getBoundingClientRect();
+          const partBoxes = drawn.map((part) => part.getBoundingClientRect());
+          const style = getComputedStyle(line);
+          const inOrder =
+            box !== undefined &&
+            (leadBox === undefined || leadBox.right <= (partBoxes[0]?.left ?? box.left) + 1) &&
+            partBoxes.every((part) => part.right <= box.left + 1);
+          return {
+            all: parts.map(words),
+            cut: words(first).endsWith("…"),
+            drawn: drawn.map(words),
+            id:
+              line.getAttribute("data-index-entry") ?? line.getAttribute("data-heading-line") ?? "",
+            inOrder,
+            more: line.querySelector("[data-more-parts]") !== null,
+            room:
+              line.getBoundingClientRect().width -
+              Number.parseFloat(style.paddingLeft) -
+              Number.parseFloat(style.paddingRight),
+            text: (line.textContent ?? "").replace(/\s+/g, " "),
+            wordsLeft: Math.round(box?.left ?? 0),
+            wordsWidth: box?.width ?? 0,
+          };
+        });
+    }, selector)
   );
 }
 
