@@ -52,13 +52,10 @@ const (
 	Held      Phase = "held"
 )
 
-// All is every phase the store takes (its check of an issue's phase, issues_phase_check) and the
-// wire serves, in the transition table's order. Step is the one phase of this package outside it:
-// no issue stands at it until the store takes the phase and a plan may name a role the deployment
-// defines.
+// All is every phase, in the transition table's order.
 var All = []Phase{
-	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Accepting, Retro, Merging,
-	Verifying, Done, Held,
+	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Step, Accepting,
+	Retro, Merging, Verifying, Done, Held,
 }
 
 // Order is the line an issue of the default steps walks forward, and the phases a move back is

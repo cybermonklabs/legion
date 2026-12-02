@@ -1,4 +1,4 @@
-import { answeredText, setModelText } from "@legion/contracts";
+import { answeredText, setModelText } from "@legion/contracts/step-answers";
 
 import type { IssueSteps, StepRecord } from "../../api/types";
 

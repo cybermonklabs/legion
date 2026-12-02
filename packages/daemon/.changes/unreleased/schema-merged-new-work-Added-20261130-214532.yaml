@@ -2,7 +2,7 @@ kind: Added
 body: |-
   The daemon's schema takes the shape an issue's next change after a merged close reads, which
   changes no behaviour on its own: no code of this release reads or writes it. Store migration
-  `20261130081102_merged_new_work` adds the defect kind `request`, the reason of a next change
+  `20261201223438_merged_new_work` adds the defect kind `request`, the reason of a next change
   asked for on a closed issue whose work merged; the outbox kind `merge_read`, the read of whether
   such an issue's work merged where the record shows no merge that proves it; and the column
   `issues.never_merged_confirmed`, false on every issue the upgrade finds. docs/kubernetes.md gives

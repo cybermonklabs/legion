@@ -160,24 +160,25 @@ func TestAHeldLineWhoseRevisionALaterWriteReplacedIsLoggedOnceFromTheLaterRecord
 func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothing(t *testing.T) {
 	for _, row := range []struct {
 		name  string
-		claim func(st *State)
+		claim func(st *State, now int64)
 	}{
-		{"the claim is gone", func(st *State) {
+		{"the claim is gone", func(st *State, _ int64) {
 			st.Generation++
 			st.Claim = nil
 		}},
-		{"another generation's claim", func(st *State) {
+		{"another generation's claim", func(st *State, now int64) {
 			st.Generation++
-			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: time.Now().UnixMilli(), Verify: true}
+			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			s, _, z, pub, writer := answeredVerifyWait(t)
+			fake := verifyFake()
+			s, _, z, pub, writer := answeredVerifyWait(t, fake)
 			// The cache stops following the bucket, so its row keeps the claim the leader's record
 			// loses.
 			s.StopWatch()
 			st, revision := recordRunsStored(t, s)
-			row.claim(&st)
+			row.claim(&st, fake.Now().UnixMilli())
 			raw, err := json.Marshal(st)
 			if err != nil {
 				t.Fatalf("encode the leader's record: %v", err)
@@ -189,7 +190,7 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 				t.Fatalf("the row followed the leader's record with the watcher stopped: %+v", cached)
 			}
 
-			z.pass(pub, logging.New("test"), time.Now().UnixMilli())
+			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
 			if pub.count() != 0 {
 				t.Fatalf("published %d settlements from a leader record that does not carry the claim waited on", pub.count())
 			}

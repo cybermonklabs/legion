@@ -30,7 +30,7 @@ package api
 // of `why.state` arrived with the field (whyAndLineFieldsContract), and a caller below that
 // contract is served no `why`, so no value moves.
 // The change ships no store migration: the issues' wait columns are the done-by-checks release's
-// `20261130081101_done_by_checks`'s, which moves the daemon's own record and is no part of this
+// `20261201223437_done_by_checks`'s, which moves the daemon's own record and is no part of this
 // number.
 const verifyingContract = 20261130235917
 
