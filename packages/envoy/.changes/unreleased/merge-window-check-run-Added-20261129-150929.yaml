@@ -28,7 +28,8 @@ body: |-
   to one repository and Contents read, share a five-minute deadline, and reuse answered work.
   The evaluator requests Checks write for only the configured repository. If it cannot mint
   that token, it logs the error and posts nothing. Ordinary Dispatch tokens stay read-only.
-  The lease pool grows from 30 to 31 connections, so a process opens at most 122.
+  The lease pool grows from 32 to 33 connections, so a process opens at most 124, and
+  envoy-infra's `dispatchConnectionsPerPod` is 124 to match.
 
   The window stays off when `DISPATCH_MERGE_WINDOW_REPOS` is empty. The App manifest and
   repository rules do not change. Production use requires a Checks write grant. Merge-group

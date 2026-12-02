@@ -125,14 +125,12 @@ type Reconciler struct {
 	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
 	// of its own.
 	Open func() (Writer, error)
-	// ReviewerAppID is the review App's id, Dispatch's DISPATCH_REVIEWER_APP_ID. A verdict check
-	// (`tester`, `architect`) is recorded only when that App created it
-	// (contracts.ReviewerVerdictDecision); unset, no verdict check is recorded at all.
-	ReviewerAppID string
-	// VerdictAppID is the verdict App's id, Dispatch's DISPATCH_VERDICT_APP_ID, the App that
-	// writes `legion-verdict`. Its check suites are no CI result, and the listener leaves them out
-	// of the record (contracts.VerdictAppsOwnSuite); a read leaves them out too.
-	// A read records only completed suites whose App can hold a head.
+	// VerdictAppID comes from DISPATCH_VERDICT_APP_ID or its former name.
+	// It selects the only App whose tester and architect runs count and whose
+	// suites are excluded. When empty, no such runs count and no suite is
+	// excluded by this field. A legion-verdict run never counts. Set or empty,
+	// a read records only completed suites whose App can hold a head
+	// (contracts.GithubSuiteCanHold).
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.

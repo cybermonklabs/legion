@@ -136,7 +136,7 @@ func (r *readRecorder) take() []recordedRead {
 // A pass inside the wait reads nothing. The control is a pass that reads the head again at once.
 func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "failure", otherApp, "2026-11-05T03:01:00Z"),
@@ -182,7 +182,7 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 // it, which the same pass does read.
 func TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	recorded, unrecorded := head(51), head(52)
 	h.listHeads(recorded, unrecorded)
 	run := atHead(gitHubRepository, recorded.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
@@ -217,7 +217,7 @@ func TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead(t *testing.T) {
 // moved and its CI read did not. A closed and a merged pull request are taken up by no pass.
 func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	fresh, closed, merged := head(61), head(62), head(63)
 	pushed := head(64)
@@ -273,7 +273,7 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 // stays unread for the next pass and the pass counts it as waiting.
 func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -335,7 +335,7 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 // write, which would count the head waiting on the unrecorded wait rather than failed.
 func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
@@ -393,7 +393,7 @@ func requireActionsSuiteOnly(t *testing.T, h *harness, actions, other string) {
 // has passed, and then read again and recorded.
 func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	reads := &readRecorder{}
 	h.reconciler.GitHubReads = reads.record
@@ -450,7 +450,7 @@ func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 // unread head unread.
 func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
 		t.Fatalf("record a limit on the App: %v", err)
@@ -478,7 +478,7 @@ func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 // reads the head and no record appears.
 func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	settlements := h.subscribe()
@@ -532,7 +532,7 @@ func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 // head once its record holds a check run, under which the run's end never reaches the record.
 func TestAHeadWhoseRecordNoWebhookWritesIsReadAgainOnThePassesWait(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	settlements := h.subscribe()
@@ -572,7 +572,7 @@ func TestAHeadWhoseRecordNoWebhookWritesIsReadAgainOnThePassesWait(t *testing.T)
 // pass reads it and the head stays red.
 func TestAForkHeadsRerunReachesTheRecordAtThePassesNextRead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	settlements := h.subscribe()
@@ -603,7 +603,7 @@ func TestAForkHeadsRerunReachesTheRecordAtThePassesNextRead(t *testing.T) {
 // read and the rerun never reaches the record.
 func TestAHeadWhoseRecordNoWebhookMarkedIsReadRatherThanStamped(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	h.putUnmarkedRecord(1, "failure")
@@ -651,7 +651,7 @@ const githubActionsApp = 15368
 // green settlement.
 func TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	settlements := h.subscribe()
@@ -698,7 +698,7 @@ func TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead(t *testing.
 // the head never settles.
 func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T) {
 	t.Parallel()
-	h := newVerifyHarness(t, reviewerAppID)
+	h := newVerifyHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	waiting := checkSuite(900, "completed", "action_required", githubActionsApp, "2026-11-30T05:32:05Z")
@@ -729,7 +729,7 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 // it again at each wait, each read refused as the first was.
 func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	// Job names at the envelope text cap, in a character that costs six bytes in the record: 60 of
@@ -761,7 +761,7 @@ func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T
 // reconcile costs. The control is the same read untagged, whose calls count as other.
 func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	counter := githubrate.NewCounter()
 	h.github.countable = true
 	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateCounter(counter))
@@ -789,7 +789,7 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 // lower-case key and finds no webhook record.
 func TestAPassKeysRecordsByTheNameGitHubGivesTheRepository(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	const row = "acme/widgets"
 	h.github.setRepository(row, gitHubRepository, repositoryID)
 	first, second := head(81), head(82)
@@ -848,7 +848,7 @@ func (h *harness) projects() int {
 // not named. The control is a check at every pass, which names it at the second pass too.
 func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.projectDefault("acme/widgets")
@@ -881,7 +881,7 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 // which no default is named and every pass warns again.
 func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.github.suspendInstallation(2, "Frozen")
@@ -916,7 +916,7 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 // never read.
 func TestAReadRequestForAHeadTheRowHasNotLearnedIsRead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	old, fresh := head(83), head(84)
 	h.seedHead(gitHubRepository, old.number, old.sha, "open", longAgo)
