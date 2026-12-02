@@ -21,7 +21,10 @@ var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 
 // ErrAdoptRefused is the agent's shim answering AdoptWorkingCopy with `ok: false`: the working
 // copy could not be given the role's App identity — a jj wedged on a stale lock, a metaedit that
-// failed, the shim's own command timeout. AdoptWorkingCopy wraps it for a refusal and for nothing
+// failed, the shim's own command timeout, a wait for the workspace lock or for jj's working-copy
+// lock that outlasted the adoption's budget, a freshness check that could not read the working
+// copy, an update of a stale working copy that failed, or a change that jj commands kept
+// overwriting through each of its runs. AdoptWorkingCopy wraps it for a refusal and for nothing
 // else, and the supervisor reads it as OutcomeAdoptionRefused. It is the far side's own answer
 // about this workspace, so it says the worker is live and costs the claim no prompt budget: a
 // relaunch would run the same jj on the same working copy. The task waits for the next send, and
