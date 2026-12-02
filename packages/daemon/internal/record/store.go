@@ -2521,7 +2521,7 @@ func notOpen(where string) string {
 //
 // Before the delete it locks those rows and saves the merge of each merged one as its issue's
 // snapshot (PutMergeSnapshot): the row's number, repository, merge commit, base, final head and
-// merged_at. A row a release before #6420 wrote holds no merged_at and saves no time; a known
+// merged_at. A row written before pull_requests had merged_at holds none and saves no time; a known
 // merged_at lets PutMergeSnapshot replace an older snapshot or fill a missing time as its rule
 // says. The snapshot is on the issue's own row (Issue.Merge), which no clear touches, so the merge
 // outlives the row this deletes and the issue keeps its positive evidence (MergeHistoryOf).

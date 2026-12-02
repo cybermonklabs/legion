@@ -3503,9 +3503,9 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 // snapshot, as an issue a release before the snapshot merged does. Each clear of a generation, on
 // its own copy of that seed, and a write of a later pull request from the same branch, which
 // replaces the row, leave the snapshot holding the row's number, repository, merge commit, base,
-// final head and merged_at — or no time when the row holds a null merged_at, as one written before
-// #6420 does — and the issue derives ANSWERED. A cleared row that never merged saves no snapshot,
-// and its kept clock derives PARTIAL.
+// final head and merged_at — or no time when the row holds a null merged_at, as a row written
+// before the column existed does — and the issue derives ANSWERED. A cleared row that never
+// merged saves no snapshot, and its kept clock derives PARTIAL.
 func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()

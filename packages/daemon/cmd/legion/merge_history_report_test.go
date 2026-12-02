@@ -17,10 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// thisReleasesNewMigrations are the versions this release adds (20261201223437 and 20261201223438):
-// the merge snapshot's columns (done_by_checks) and the never-merged confirmation with the
-// merge-read outbox kind (merged_new_work). Leaving them out yields a database of every embedded
-// migration below 20261201223437.
+// thisReleasesNewMigrations are the two versions this release adds that the census reads
+// (20261201223437 and 20261201223438): the merge snapshot's columns (done_by_checks) and the
+// never-merged confirmation with the merge-read outbox kind (merged_new_work). Leaving them out
+// yields a database of every embedded migration below 20261201223437.
 var thisReleasesNewMigrations = map[int]bool{
 	20261201223437: true,
 	20261201223438: true,
