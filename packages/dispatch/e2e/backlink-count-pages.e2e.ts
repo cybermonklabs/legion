@@ -9,9 +9,10 @@
  * selects exactly one group.
  */
 
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Request } from "@playwright/test";
+import type { Request, Response } from "@playwright/test";
 
 import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
@@ -35,6 +36,7 @@ import {
   userHeaders,
 } from "./api";
 import { AWAITED_SAVE_ROWS, awaitedSaveCases, type IssuePageKind } from "./awaited-saves";
+import { soloRuns, TURNS_TEST_TIMEOUT_MS, turnsFromEnvironment } from "./awaited-turns";
 import {
   CORPUS_ARM_NAMES,
   CORPUS_ISSUES,
@@ -75,6 +77,7 @@ import {
   SEND,
   threadsList,
 } from "./issue-page-threads";
+import { sql } from "./psql";
 import { navigateInApp, pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -141,24 +144,119 @@ function issueListReads(
     });
 }
 
-/** Reads the server's `elapsed_ms` for the most recent access-log line matching `pathMatch` when
- *  `DISPATCH_E2E_SERVER_LOG` is provided by the Job; returns `undefined` when no log file path is
- *  configured so the caller falls back to response timing. */
-function readServerElapsedMsFromLog(pathMatch: string, afterOffset: number): number | undefined {
-  const logPath = process.env.DISPATCH_E2E_SERVER_LOG;
-  if (!logPath) return undefined;
-  const content = readFileSync(logPath, "utf8").slice(afterOffset);
-  const lines = content.split("\n").filter((line) => line.includes(pathMatch));
-  const last = lines.at(-1);
-  if (last === undefined) return undefined;
-  const match = /\belapsed_ms=(\d+)\b/.exec(last);
-  return match === null ? undefined : Number.parseInt(match[1] ?? "", 10);
+/** How the server's log names a request's line (`accesslog.Message`). */
+const ACCESS_LOG_MESSAGE = "dispatch: request";
+/** How long a reader of the server's log waits for a request's line, and how often it reads. */
+const ACCESS_LOG_WAIT_MS = 5_000;
+const ACCESS_LOG_POLL_MS = 25;
+/** One `key=value` of a line of slog's text handler: a quoted value is a Go string literal. */
+const LOG_FIELD = /(?:^|\s)([\w.]+)=("(?:[^"\\]|\\.)*"|\S*)/g;
+
+/** One request's line of the server's access log (`accesslog.go`'s `write`). */
+interface AccessLine {
+  /** `count_source` (`stored`, `live` or `none`) where the line holds one: an issue read. */
+  readonly countSource: string | null;
+  readonly elapsedMs: number;
+  readonly method: string;
+  /** The escaped path, without the query. */
+  readonly path: string;
 }
 
-function logByteLength(): number {
-  const logPath = process.env.DISPATCH_E2E_SERVER_LOG;
-  if (!logPath) return 0;
-  return readFileSync(logPath, "utf8").length;
+/** A request whose line a case reads: its method and its path, without the query. */
+interface LoggedRequest {
+  readonly method: string;
+  readonly path: string;
+}
+
+/** The server's text log, which the Job names in `DISPATCH_E2E_SERVER_LOG`. A case that reads it
+ *  takes its time from the server's own line and from nothing else, so without it the case fails. */
+function serverLogPath(): string {
+  const path = process.env.DISPATCH_E2E_SERVER_LOG;
+  if (!path) {
+    throw new Error(
+      "this case reads each request's time from the server's access log: set DISPATCH_E2E_SERVER_LOG to the server's text log"
+    );
+  }
+  return path;
+}
+
+/** The server log's length in bytes now, which a line written after this begins at or after:
+ *  taken before the action whose lines a case reads. */
+function serverLogOffset(): number {
+  return statSync(serverLogPath()).size;
+}
+
+/** The access lines written whole to the server's log since `offset`, in the order written. */
+function accessLinesSince(offset: number): AccessLine[] {
+  const fd = openSync(serverLogPath(), "r");
+  let text: string;
+  try {
+    const bytes = Buffer.alloc(Math.max(0, fstatSync(fd).size - offset));
+    text = bytes.subarray(0, readSync(fd, bytes, 0, bytes.length, offset)).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+  const lines: AccessLine[] = [];
+  // A line still being written has no newline yet, so it is read the next time.
+  for (const line of text.slice(0, text.lastIndexOf("\n") + 1).split("\n")) {
+    const fields = new Map<string, string>();
+    for (const [, key, raw] of line.matchAll(LOG_FIELD)) {
+      if (key !== undefined && raw !== undefined) fields.set(key, raw);
+    }
+    const value = (key: string): string | undefined => {
+      const raw = fields.get(key);
+      return raw?.startsWith('"') ? (JSON.parse(raw) as string) : raw;
+    };
+    if (value("msg") !== ACCESS_LOG_MESSAGE) continue;
+    const elapsedMs = Number(value("elapsed_ms"));
+    const method = value("method");
+    const path = value("path");
+    if (!Number.isFinite(elapsedMs) || method === undefined || path === undefined) {
+      throw new Error(
+        `an access line of the server's log lacks its method, path or elapsed_ms: ${line}`
+      );
+    }
+    lines.push({ countSource: value("count_source") ?? null, elapsedMs, method, path });
+  }
+  return lines;
+}
+
+/** Reads the server's access lines written since `offset` until each of `wanted`, in order, has a
+ *  line of its own: the first line after `offset` with its method and path that no request before
+ *  it took. A request's line is written once its answer ends, so the client can hold the answer
+ *  before the line is there: the log is read every `ACCESS_LOG_POLL_MS` for up to
+ *  `ACCESS_LOG_WAIT_MS`, and then the read fails, naming the request it found no line for.
+ *  Answers every access line read, and the line each of `wanted` took, in its order. */
+async function awaitAccessLines(
+  offset: number,
+  wanted: readonly LoggedRequest[]
+): Promise<{ readonly lines: readonly AccessLine[]; readonly taken: readonly AccessLine[] }> {
+  const deadline = performance.now() + ACCESS_LOG_WAIT_MS;
+  for (;;) {
+    const lines = accessLinesSince(offset);
+    const free: (AccessLine | undefined)[] = [...lines];
+    const taken: AccessLine[] = [];
+    for (const request of wanted) {
+      const at = free.findIndex(
+        (line) => line?.method === request.method && line.path === request.path
+      );
+      const line = free[at];
+      if (line === undefined) break;
+      taken.push(line);
+      free[at] = undefined;
+    }
+    if (taken.length === wanted.length) return { lines, taken };
+    if (performance.now() >= deadline) {
+      // taken stops short of wanted here, so wanted[taken.length] is the request with no line.
+      const missing = wanted[taken.length];
+      throw new Error(
+        `the server's log ${serverLogPath()} holds no line of ${missing?.method} ${missing?.path} written after byte ${offset} within ${ACCESS_LOG_WAIT_MS / 1000} s`
+      );
+    }
+    // A request's line is written after its answer, and nothing announces the write, so the log
+    // is read again after a short pause.
+    await sleep(ACCESS_LOG_POLL_MS);
+  }
 }
 
 /** Calls `DELETE /api/v1/_test/backlink-hold` and asserts 204. */
@@ -186,9 +284,10 @@ async function countBoxRect(
 }
 
 // ---------------------------------------------------------------------------
-// 1. Timing case (runs on head and against main as negative control)
+// 1. Timing case (holds the head's issue read; records main's beside it)
 // ---------------------------------------------------------------------------
 
+// SLOW(>=2s): a fresh context per large issue and page, twenty loads of the corpus's large issues.
 test.describe("the issue read is within 200 ms at the server", () => {
   test.use({
     corpusCountState: process.env.DISPATCH_E2E_CORPUS_MAIN === "1" ? "any" : "stored",
@@ -198,56 +297,85 @@ test.describe("the issue read is within 200 ms at the server", () => {
     browser,
     page,
   }, testInfo) => {
+    // Twenty loads of the corpus's large issues, each in a context of its own.
+    test.setTimeout(300_000);
     const width = await assertProjectViewport(page, testInfo);
-    const results: Array<{ elapsedMs: number; page: IssuePageKind }> = [];
+    const onMain = process.env.DISPATCH_E2E_CORPUS_MAIN === "1";
+    const results: Array<{ elapsedMs: number; issue: string; page: IssuePageKind }> = [];
 
-    for (const pageKind of ["today", "new"] as const) {
-      const ctx = await browser.newContext({
-        viewport: { height: width === 390 ? 844 : 900, width },
-      });
-      try {
-        const signInRes = await ctx.request.get("/auth/_dev/signin?login=alice", {
-          maxRedirects: 0,
+    for (const issue of CORPUS_ISSUES) {
+      for (const pageKind of ["today", "new"] as const) {
+        const ctx = await browser.newContext({
+          viewport: { height: width === 390 ? 844 : 900, width },
         });
-        expect(signInRes.status()).toBe(302);
-        if (pageKind === "new") {
-          await withIssuePage(ctx, "alice");
+        try {
+          const signInRes = await ctx.request.get("/auth/_dev/signin?login=alice", {
+            maxRedirects: 0,
+          });
+          expect(signInRes.status()).toBe(302);
+          if (pageKind === "new") {
+            await withIssuePage(ctx, "alice");
+          }
+          const tab = await ctx.newPage();
+          await assertProjectViewport(tab, testInfo);
+          const path = `/api/v1/issues/${issue}`;
+          const isIssueRead = (res: Response) =>
+            res.request().method() === "GET" && new URL(res.url()).pathname === path;
+          // Each read of the issue the page has had answered by the time the log is read has a
+          // line the read waits for, so the slowest of them is not missed for a line not yet
+          // written.
+          let answered = 0;
+          tab.on("response", (res) => {
+            if (isIssueRead(res)) answered += 1;
+          });
+          const offset = serverLogOffset();
+          const responsePromise = tab.waitForResponse(isIssueRead);
+          await tab.goto(`/issues/${issue}`);
+          const response = await responsePromise;
+          expect(response.status()).toBe(200);
+          const { lines } = await awaitAccessLines(
+            offset,
+            Array.from({ length: Math.max(1, answered) }, () => ({ method: "GET", path }))
+          );
+          // The page may send more than one read of the issue; the check holds the slowest.
+          const slowest = lines
+            .filter((line) => line.method === "GET" && line.path === path)
+            .reduce<AccessLine | undefined>(
+              (most, line) => (most === undefined || line.elapsedMs > most.elapsedMs ? line : most),
+              undefined
+            );
+          if (slowest === undefined) {
+            throw new Error(`the server's log holds no line of GET ${path}`);
+          }
+          const elapsedMs = slowest.elapsedMs;
+          results.push({ elapsedMs, issue, page: pageKind });
+          console.log(
+            JSON.stringify({
+              check: "c-page:timing",
+              count_source: slowest.countSource,
+              elapsed_ms: elapsedMs,
+              issue,
+              page: pageKind,
+              server: onMain ? "main" : "head",
+              source: "access_log",
+              width,
+            })
+          );
+          // main's read is recorded beside the head's and held to nothing.
+          if (!onMain) {
+            expect
+              .soft(
+                elapsedMs,
+                `${pageKind} page issue read on ${issue} (${width}px) took ${elapsedMs} ms at the server, want <= 200 ms`
+              )
+              .toBeLessThanOrEqual(200);
+          }
+        } finally {
+          await ctx.close();
         }
-        const tab = await ctx.newPage();
-        await assertProjectViewport(tab, testInfo);
-        const offset = logByteLength();
-        const responsePromise = tab.waitForResponse(
-          (res) =>
-            res.request().method() === "GET" &&
-            new URL(res.url()).pathname === `/api/v1/issues/${PRIMARY_ISSUE}`
-        );
-        await tab.goto(`/issues/${PRIMARY_ISSUE}`);
-        const response = await responsePromise;
-        expect(response.status()).toBe(200);
-        const timing = response.request().timing();
-        const fallbackMs = Math.max(0, timing.responseStart - timing.requestStart);
-        const logMs = readServerElapsedMsFromLog(`/api/v1/issues/${PRIMARY_ISSUE}`, offset);
-        const elapsedMs = logMs ?? fallbackMs;
-        results.push({ elapsedMs, page: pageKind });
-        console.log(
-          JSON.stringify({
-            check: "c-page:timing",
-            elapsed_ms: elapsedMs,
-            issue: PRIMARY_ISSUE,
-            page: pageKind,
-            source: logMs !== undefined ? "access_log" : "response_timing",
-            width,
-          })
-        );
-        expect(
-          elapsedMs,
-          `${pageKind} page issue read on ${PRIMARY_ISSUE} (${width}px) took ${elapsedMs} ms, want <= 200 ms`
-        ).toBeLessThanOrEqual(200);
-      } finally {
-        await ctx.close();
       }
     }
-    expect(results).toHaveLength(2);
+    expect(results).toHaveLength(CORPUS_ISSUES.length * 2);
   });
 });
 
@@ -757,7 +885,7 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
 const AWAITED_PROJECT = CORPUS_PROJECTS[0];
 /** Whether the run is against `main`'s server and web (`DISPATCH_E2E_CORPUS_MAIN=1`, which the
  *  timing case reads too): each act is then timed and printed as on head and held to no limit,
- *  since the Job holds each act's p90 on head to its p90 on `main` plus 5 ms itself. */
+ *  since the Job holds each save's p90 at the server on head to its p90 on `main` itself. */
 const AWAITED_ON_MAIN = process.env.DISPATCH_E2E_CORPUS_MAIN === "1";
 /** How every saved item names the large issue. */
 const CITATION = `dispatch://${PRIMARY_ISSUE}`;
@@ -1440,7 +1568,7 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
           await expect(header.getByRole("button", { name: "Changes requested" })).toBeVisible();
         },
         moves: { alone: true, arms: { ask_block_links: 1 } },
-        pageClock: pageKind === "new" ? requestChangesClock(page) : undefined,
+        ...(pageKind === "new" ? { pageClock: requestChangesClock(page) } : {}),
         save: () => dialog.getByRole("button", { exact: true, name: "Request changes" }).click(),
         setup: NOTHING,
       };
@@ -1772,8 +1900,9 @@ function statusMoveAct(): AwaitedAct {
   };
 }
 
-/** Fails, naming the run `run`, where its page clock lacks a value or holds one of its three
- *  limits above 200 ms (`READ_LIMITS`). */
+/** Fails, naming the run `run`, at once where its page clock lacks a value, and at the case's end
+ *  where it holds one of its three limits above 200 ms (`READ_LIMITS`), so that every run is
+ *  measured and printed first. */
 function expectReadLimits(run: string, { limits, missing }: PageClockTimes): void {
   const lacking = Object.entries(missing);
   if (lacking.length > 0) {
@@ -1783,16 +1912,46 @@ function expectReadLimits(run: string, { limits, missing }: PageClockTimes): voi
   }
   for (const [key, spans] of Object.entries(READ_LIMITS) as [keyof typeof READ_LIMITS, string][]) {
     const ms = limits[key] ?? Number.NaN;
-    expect(
-      ms,
-      `${run}: the limit ${key}, ${spans}, took ${ms.toFixed(1)} ms, want <= 200 ms`
-    ).toBeLessThanOrEqual(200);
+    expect
+      .soft(ms, `${run}: the limit ${key}, ${spans}, took ${ms.toFixed(1)} ms, want <= 200 ms`)
+      .toBeLessThanOrEqual(200);
   }
 }
 
-// SLOW(>=2s): ten runs, each making what its act needs, loading the page over the corpus's large
-// issues and reading the corpus by psql around the act, with every corpus issue checked before
-// each run after the first.
+/** The backlink count work the head's server has still to do: each mark no count definition has
+ *  taken yet, each issue a taken mark still leaves to count, and a fill or a sweep of the newest
+ *  definition that has started and not ended. */
+const COUNT_WORK_SQL = `select
+  (select count(*) from public.backlink_marks m
+    where not exists (select 1 from public.backlink_mark_takes t where t.mark_id = m.id))
+  + (select count(*) from public.backlink_issue_marks)
+  + (select count(*) from (
+      select * from public.backlink_count_definitions order by registered_at desc limit 1
+    ) d
+    where (d.fill_started_at is not null and d.fill_ended_at is null)
+      or d.last_sweep_started_at > coalesce(d.last_sweep_ended_at, '-infinity'::timestamptz))`;
+
+/** Waits until the head's backlink count work is quiet (`COUNT_WORK_SQL` reads 0), reading it every
+ *  25 ms for up to 30 s, and answers how long the wait took, in ms. `main` has no such tables. */
+async function countWorkQuiet(step: string): Promise<number> {
+  const started = performance.now();
+  for (;;) {
+    const read = await sql(COUNT_WORK_SQL);
+    if (read === "0") return performance.now() - started;
+    if (performance.now() - started >= 30_000) {
+      throw new Error(
+        `${step}: the backlink count work was not quiet within 30 s: the last read of the work left read ${read}`
+      );
+    }
+    // The server does its count work in the background and nothing announces its end, so the
+    // work left is read again after a short pause.
+    await sleep(25);
+  }
+}
+
+// SLOW(>=2s): ten runs (in turns, the runs the schedule gives the side), each making what its act
+// needs, loading the page over the corpus's large issues and reading the corpus by psql around the
+// act, with every corpus issue checked before each run after the first.
 // On main (DISPATCH_E2E_CORPUS_MAIN=1) the corpus holds no stored count, so the cases hold no count
 // state of it, as the timing case does on main.
 test.describe("awaited saves", () => {
@@ -1803,18 +1962,29 @@ test.describe("awaited saves", () => {
       corpus,
       page,
     }, testInfo) => {
-      test.setTimeout(600_000);
-      const width = await assertProjectViewport(page, testInfo);
-      const act = AWAITED_ACTS[row.id];
-      if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
-      if (pageKind === "new") await withIssuePage(page.context(), "alice");
-
-      const beforeRuns = await largeIssueArms();
-      const restore = await act.beforeRuns?.();
-      await recordMoves(corpus, `${row.act}'s preparation`, beforeRuns, NOTHING);
+      // With DISPATCH_E2E_TURNS the case takes turns with the other side's (`awaited-turns.ts`).
+      const turns = turnsFromEnvironment();
+      test.setTimeout(turns === undefined ? 600_000 : TURNS_TEST_TIMEOUT_MS);
+      let restore: (() => Promise<void>) | undefined;
       try {
+        const width = await assertProjectViewport(page, testInfo);
+        const act = AWAITED_ACTS[row.id];
+        if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
+        if (pageKind === "new") await withIssuePage(page.context(), "alice");
+
+        const beforeRuns = await largeIssueArms();
+        restore = await act.beforeRuns?.();
+        await recordMoves(corpus, `${row.act}'s preparation`, beforeRuns, NOTHING);
+        // The head's count work for the preparation, and any fill or sweep its server started,
+        // ends before the first turn, so none of it runs under main's runs.
+        if (!AWAITED_ON_MAIN) await countWorkQuiet(`${row.act}'s preparation`);
+        await turns?.ready();
+        const runs = turns?.runs ?? soloRuns(AWAITED_SAVE_RUNS);
         const times: (number | null)[] = [];
-        for (let run = 1; run <= AWAITED_SAVE_RUNS; run++) {
+        for (const scheduled of runs) {
+          const { run } = scheduled;
+          const name = `AwaitedSave/${pageKind}/${row.act} run ${run} (${width}px)`;
+          await turns?.take(scheduled);
           if (run > 1) {
             await corpus.verify();
           }
@@ -1825,6 +1995,11 @@ test.describe("awaited saves", () => {
           const target = prepared.target ?? PRIMARY_ISSUE;
           const beforeQ = await corpus.queryQNull(target);
           await prepared.ready?.();
+          // A mark the preparation wrote is counted before the click, so its count work is not
+          // timed with the save.
+          const quietBeforeMs = AWAITED_ON_MAIN
+            ? null
+            : await countWorkQuiet(`${name} before the click`);
           await prepared.pageClock?.install();
 
           // The API requests the page sends inside the timed window, each with when it was sent
@@ -1836,6 +2011,7 @@ test.describe("awaited saves", () => {
             }
           };
           page.on("request", onRequest);
+          const logOffset = serverLogOffset();
           const started = performance.now();
           await prepared.save();
           await prepared.drawn();
@@ -1850,6 +2026,21 @@ test.describe("awaited saves", () => {
             const took = request.timing().responseEnd;
             return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
           });
+          // The save's time is its writes' time at the server: each write the window sent, read
+          // from the server's own line of it.
+          const writes = sent
+            .map(({ request }) => ({
+              method: request.method(),
+              path: new URL(request.url()).pathname,
+            }))
+            .filter(({ method }) => !["GET", "HEAD", "OPTIONS"].includes(method));
+          if (writes.length === 0) {
+            throw new Error(
+              `${name}: the timed window sent no write, though every awaited act saves; it sent ${requests.length === 0 ? "no API request" : requests.join(", ")}`
+            );
+          }
+          const { taken } = await awaitAccessLines(logOffset, writes);
+          const saveMs = taken.reduce((sum, line) => sum + line.elapsedMs, 0);
 
           // A count Dispatch derives after the write's answer, as a document's settlement does, is
           // read until it lands.
@@ -1862,6 +2053,10 @@ test.describe("awaited saves", () => {
           const afterQ = await corpus.queryQNull(target);
           await recordMoves(corpus, `run ${run}'s act`, before, prepared.moves);
           await prepared.after?.();
+          // The turn passes once the head's count work for this run is done, so none of it slows
+          // the other side's save.
+          if (!AWAITED_ON_MAIN) await countWorkQuiet(`${name} after the run`);
+          turns?.pass(scheduled);
 
           times.push(elapsedMs);
           console.log(
@@ -1882,26 +2077,34 @@ test.describe("awaited saves", () => {
                       ])
                     ),
               page: pageKind,
+              quiet_before_ms:
+                quietBeforeMs === null ? null : Math.round(quietBeforeMs * 100) / 100,
               requests,
               run,
+              save_ms: saveMs,
+              save_writes: taken.map((line) => `${line.method} ${line.path} ${line.elapsedMs}ms`),
               server: AWAITED_ON_MAIN ? "main" : "head",
+              set: scheduled.set,
+              turn: scheduled.turn,
               width,
             })
           );
-          // Against `main` the Job holds the act to main's own time itself.
+          // Against `main` the Job holds the save to main's own time itself.
           if (AWAITED_ON_MAIN) continue;
-          const name = `AwaitedSave/${pageKind}/${row.act} run ${run} (${width}px)`;
+          // Soft, so every run is measured and printed before the case fails.
           if (clock === undefined) {
-            expect(
-              savedMs,
-              `${name} took ${savedMs.toFixed(1)} ms, want <= 200 ms`
-            ).toBeLessThanOrEqual(200);
+            expect
+              .soft(savedMs, `${name} took ${savedMs.toFixed(1)} ms, want <= 200 ms`)
+              .toBeLessThanOrEqual(200);
           } else {
             expectReadLimits(name, clock);
           }
         }
 
-        expect(times).toHaveLength(AWAITED_SAVE_RUNS);
+        expect(times).toHaveLength(runs.length);
+      } catch (error) {
+        turns?.abort(error);
+        throw error;
       } finally {
         await restore?.();
       }
