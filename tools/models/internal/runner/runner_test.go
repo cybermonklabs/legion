@@ -1,0 +1,486 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+func file(t *testing.T, root, name, contents string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const goPackage = "example.com/checks"
+
+func goEvents(name, action string) string {
+	test := func(action string) map[string]string {
+		return map[string]string{"Action": action, "Test": name, "Package": goPackage}
+	}
+	frame := test("output")
+	frame["OutputType"], frame["Output"] = "frame", "--- "+strings.ToUpper(action)+": "+name+" (0.00s)\n"
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	for _, e := range []map[string]string{{"Action": "start", "Package": goPackage}, test("run"), frame, test(action), {"Action": action, "Package": goPackage}} {
+		_ = enc.Encode(e)
+	}
+	return out.String()
+}
+
+func fixture(t *testing.T) (*session, manifest.Model, *bytes.Buffer) {
+	t.Helper()
+	root, work := t.TempDir(), t.TempDir()
+	var stdout bytes.Buffer
+	s := &session{Runner: Runner{Root: root, Stdout: &stdout, Stderr: io.Discard}, work: work, options: Options{Depth: "ci"}, env: checker.Environment()}
+	m := manifest.Model{ID: "fixture", Kind: "quint", Dir: "model", Code: []string{"source/logic.go"},
+		Inputs:     []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "fixed/data.json"}},
+		GoTests:    []manifest.GoTest{{Name: "comparison", Module: "mod", Package: "./checks", Run: "TestComp", Tags: []string{"linux_model", "lean"}}},
+		Properties: []manifest.Property{{Name: "agrees", Kind: "hold", GoTest: "comparison"}}, Depths: map[string]manifest.Depth{"ci": {}, "deep": {}},
+	}
+	for _, name := range []string{"model/model.qnt", "model/README.md", "source/logic.go", "fixed/data.json", "mod/go.sum", "mod/checks/main_test.go", "mod/checks/testdata/case", "mod/library/dep.go", "mod/library/embed/file.txt", "mod/unrelated/unused.go", manifest.ToolRows} {
+		file(t, root, name, "")
+	}
+	file(t, root, "mod/go.mod", "go 1.27.3\n")
+	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+		return map[string][]string{"mod/checks": nil, "mod/library": {"embed/file.txt"}}, nil
+	}
+	return s, m, &stdout
+}
+
+func TestCheckTreeKeepsOnlyItsInputs(t *testing.T) {
+	s, m, _ := fixture(t)
+	for _, tc := range []struct {
+		name    string
+		options treeOptions
+	}{{"model", treeOptions{}}, {"lean", treeOptions{lean: true}}, {"go", treeOptions{test: &m.GoTests[0]}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := s.tree(t.Context(), m, tc.options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !manifest.RegularFile(filepath.Join(tree, "model/model.qnt")) || manifest.RegularFile(filepath.Join(tree, "source/logic.go")) != (tc.name != "model") {
+				t.Fatalf("model or code copies: %s", tree)
+			}
+			for _, name := range []string{"fixed/data.json", "mod/go.mod", "mod/go.sum", "mod/checks/main_test.go", "mod/checks/testdata/case", "mod/library/dep.go", "mod/library/embed/file.txt", manifest.ToolRows} {
+				if got := manifest.RegularFile(filepath.Join(tree, name)); got != (tc.name == "go") {
+					t.Errorf("%s copied: %t", name, got)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(tree, "mod/unrelated")); !os.IsNotExist(err) {
+				t.Fatalf("unrelated: %v", err)
+			}
+		})
+	}
+}
+
+func TestGoTestCannotStart(t *testing.T) {
+	s, m, _ := fixture(t)
+	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+		return nil, errors.New("go not found")
+	}
+	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+	rows := s.results.Rows
+	if len(rows) != 1 || rows[0].Property != "agrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != verdict.NoResult || !strings.Contains(rows[0].Verdict.Detail, "go not found") || rows[0].Elapsed != nil {
+		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
+	s, m, _ := fixture(t)
+	// No Go stage produced a row for this property.
+	m.GoTests = nil
+	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[0].Property != "" || rows[0].Stage != "selection" || rows[0].Verdict.Detail != "no selected check ran at this depth" || rows[1].Property != "agrees" || rows[1].Stage != "go-tests" || rows[1].Verdict.Status != verdict.NoResult {
+		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestFaultRowDoesNotHideMissingDecidingRow(t *testing.T) {
+	s, m, _ := fixture(t)
+	s.results.Rows = []report.Row{{Model: m.ID, Property: "agrees", Stage: "go-tests", Fault: "break-agreement"}}
+	s.recordMissing(selection.Model{Model: m, Stages: []string{"go-tests"}}, 0, "")
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[1].Property != "agrees" || rows[1].Stage != "go-tests" || rows[1].Fault != "" ||
+		rows[1].Verdict.Status != verdict.NoResult || rows[1].Verdict.Detail != "selected check did not produce a result" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func TestGoInputsRequireTheSelectedDepth(t *testing.T) {
+	s, m, _ := fixture(t)
+	delete(m.Depths, "ci")
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		t.Fatalf("ran %v without the selected depth", c.Args)
+		return checker.Output{}
+	}
+	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+	rows := s.results.Rows
+	if len(rows) != 1 || rows[0].Model != m.ID || rows[0].Property != "" || rows[0].Stage != "selection" ||
+		rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != "model has no depth ci" || s.results.ExitCode() != 1 {
+		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
+	}
+}
+
+func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
+	for _, stage := range []string{"tools", "setup"} {
+		t.Run(stage, func(t *testing.T) {
+			s, m, stdout := fixture(t)
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}}
+			m.Faults = []manifest.Fault{{Name: "break-mutex", Violates: "mutex"}}
+			m.Depths["ci"] = manifest.Depth{Exhaustive: &manifest.Search{}}
+			s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) {
+				return map[string]string{"QUINT": "/example/quint"}, nil
+			}
+			if stage == "tools" {
+				dir := t.TempDir()
+				if err := os.Chmod(dir, 0o770); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("MODELS_TOOLS_DIR", dir)
+				s.Tools = nil // Use the real permission check.
+			} else {
+				s.Root = filepath.Join(s.Root, "missing-checkout")
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				t.Fatalf("checker started after %s failure: %v", stage, c.Args)
+				return checker.Output{}
+			}
+			models := []selection.Model{{Model: m, Stages: []string{"typecheck", "exhaustive"}}}
+			options := Options{
+				Depth: "ci", Report: filepath.Join(s.work, "report.jsonl"), Summary: filepath.Join(s.work, "summary.md"),
+			}
+			code, err := s.Run(t.Context(), models, options)
+			if code != 1 || err != nil || !strings.Contains(stdout.String(), "NORESULT fixture "+stage+":") || strings.Contains(stdout.String(), "break-mutex") {
+				t.Fatalf("exit=%d, error=%v, stdout:\n%s", code, err, stdout)
+			}
+			for _, path := range []string{options.Report, options.Summary} {
+				data, err := os.ReadFile(path)
+				if err != nil || !bytes.Contains(data, []byte("fixture")) || bytes.Contains(data, []byte("break-mutex")) {
+					t.Errorf("%s: %v\n%s", path, err, data)
+				}
+			}
+		})
+	}
+}
+
+func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
+	for _, tc := range []struct {
+		name, depth    string
+		stages         []string
+		status, detail string
+		exit           int
+	}{
+		{"simulate-stage", "ci", []string{"simulate"}, verdict.NotRun, "temporal properties require exhaustive", 3},
+		{"sim-depth", "sim", nil, verdict.NotRun, "temporal properties require exhaustive", 3},
+		{"exhaustive-selected", "ci", []string{"simulate", "exhaustive"}, verdict.Pass, "no violation of live found", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			stdout := s.Stdout.(*bytes.Buffer)
+			m.Properties = []manifest.Property{
+				{Name: "live", Kind: "hold", Temporal: true},
+				{Name: "filtered", Kind: "hold", Temporal: true},
+			}
+			options := selection.Options{
+				Models: []string{m.ID}, Properties: []string{"live"}, Depth: tc.depth, Stages: tc.stages, Jobs: 1,
+			}
+			if tc.depth == "sim" {
+				s.options.Seed, s.options.Samples = "1", 10
+				options.Seed, options.Samples = &s.options.Seed, &s.options.Samples
+			}
+			models, err := selection.Select(t.Context(), s.Root, []manifest.Model{*m}, options, nil, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantVerify := slices.Contains(tc.stages, "exhaustive")
+			verified := false
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if !wantVerify || verified || c.Args[1] != "verify" || !slices.Contains(c.Args, "--temporal=live") {
+					t.Fatalf("unexpected search: %v", c.Args)
+				}
+				verified = true
+				return checker.Output{Text: tlcOK}
+			}
+			s.options.Depth = tc.depth
+			s.model(t.Context(), models[0], nil)
+			rows := s.results.Rows
+			if verified != wantVerify || s.results.ExitCode() != tc.exit || len(rows) != 1 ||
+				rows[0].Model != m.ID || rows[0].Property != "live" || rows[0].Stage != "exhaustive" || rows[0].Fault != "" ||
+				rows[0].Verdict.Status != tc.status || rows[0].Verdict.Detail != tc.detail ||
+				(!wantVerify && rows[0].Backend != report.Pipeline) || stdout.String() != rows[0].Line()+"\n" {
+				t.Fatalf("verified=%t, exit=%d, rows=%+v, stdout:\n%s", verified, s.results.ExitCode(), rows, stdout)
+			}
+		})
+	}
+}
+
+func TestSelectedGoFaultUsesReportForm(t *testing.T) {
+	s, m, stdout := fixture(t)
+	m.GoTests[0].Run = "^TestComparison$"
+	f := faultPatch(t, s, "break-agreement", "source/logic.go", "baseline", "planted")
+	f.Violates = "agrees"
+	m.Faults = []manifest.Fault{
+		f,
+		{Name: "break-mutex", Violates: "mutex"},
+		{Name: "break-filtered-property", Violates: "filtered"},
+	}
+	m.Properties = append(m.Properties, manifest.Property{Name: "mutex", Kind: "hold"})
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		if c.Args[1] == "list" {
+			return checker.Output{Text: goPackage + "\n"}
+		}
+		return checker.Output{Text: goEvents("TestComparison", "pass")}
+	}
+	model := selection.Model{Model: m, Stages: []string{"go-tests"}}
+	s.results.Models = []selection.Model{model}
+	s.model(t.Context(), model, nil)
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
+		rows[1].Verdict.Status != verdict.Fail || s.results.ExitCode() != 1 {
+		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
+	}
+	const line = "FAIL fixture agrees fault break-agreement go-tests: fault escaped:"
+	if !strings.Contains(stdout.String(), line) || !strings.Contains(s.results.Summary(), "- `fixture` / `agrees` / fault `break-agreement` (go-tests): **FAIL** — fault escaped:") {
+		t.Fatalf("stdout:\n%s\nsummary:\n%s", stdout, s.results.Summary())
+	}
+}
+
+func TestWitnessAndTemporalFaultsRequireExhaustive(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Properties = []manifest.Property{
+		{Name: "reach", Kind: "witness"},
+		{Name: "liveness", Kind: "hold", Temporal: true},
+	}
+	m.Faults = []manifest.Fault{
+		{Name: "break-liveness", Violates: "liveness"},
+		{Name: "break-reach", Violates: "reach"},
+	}
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		if c.Args[1] == "run" && slices.Contains(c.Args, "--witnesses") && slices.Contains(c.Args, "reach") {
+			return checker.Output{Text: "[observed] Observed reach (1ms).\n"}
+		}
+		t.Errorf("unexpected check with only simulate selected: %v", c.Args)
+		return checker.Output{Code: 1}
+	}
+	s.model(t.Context(), selection.Model{Model: *m, Stages: []string{"simulate"}}, nil)
+	var got []report.Row
+	for _, row := range s.results.Rows {
+		if row.Fault != "" {
+			got = append(got, row)
+		}
+	}
+	var want []report.Row
+	for _, fault := range m.Faults {
+		want = append(want, report.Row{Model: m.ID, Property: fault.Violates, Stage: "exhaustive", Fault: fault.Name,
+			Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}, Backend: report.Pipeline})
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("faults = %+v, want %+v", got, want)
+	}
+}
+
+func TestGoTagsReachListingAndTest(t *testing.T) {
+	s, m, stdout := fixture(t)
+	s.options.Report = filepath.Join(s.Root, "report.jsonl")
+	text := goEvents("TestComparison", "pass")
+	calls := 0
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		calls++
+		base := []string{"go"}
+		var args []string
+		var out checker.Output
+		base = append(base, "list", "-tags", "linux_model,lean")
+		if calls == 1 {
+			if !slices.Equal(c.Args[:5], append(base, "-deps")) {
+				t.Fatalf("deps: %v", c.Args)
+			}
+			return checker.Output{Text: filepath.Join(s.Root, "mod/checks") + "\n" + filepath.Join(s.Root, "mod/library") + "\n"}
+		}
+		if c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(filepath.Dir(c.Dir), "fixed/data.json") {
+			t.Fatalf("inputs: %q", c.Env["LEGION_MODEL_INPUTS"])
+		}
+		switch calls {
+		case 2:
+			args = append(base, "-f", "{{.ImportPath}}", "./checks")
+			out = checker.Output{Text: goPackage + "\n", Elapsed: new(500 * time.Millisecond)}
+		case 3:
+			base[1] = "test"
+			args = append(base, "-list", "TestComp", "./checks")
+			out = checker.Output{Text: "TestComparison\n", Elapsed: new(time.Second)}
+		case 4:
+			base[1] = "test"
+			args = append(base, "-json", "-count=1", "-run", "TestComp", "./checks")
+			out = checker.Output{Text: text, Elapsed: new(2 * time.Second)}
+		default:
+			t.Fatalf("unplanned command: %v", c.Args)
+		}
+		if !slices.Equal(c.Args, args) {
+			t.Fatalf("%v, want %v", c.Args, args)
+		}
+		return out
+	}
+	packages := &selection.Packages{Root: s.Root, Run: s.Capture}
+	s.Packages = packages.List
+	model := selection.Model{Model: m, Stages: []string{"go-tests"}}
+	if got := selection.Changed(t.Context(), []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
+		t.Fatal(got)
+	}
+	s.model(t.Context(), model, nil)
+	rows := s.results.Rows
+	if calls != 4 || len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass || rows[0].Elapsed == nil || *rows[0].Elapsed != 3500*time.Millisecond || !strings.Contains(stdout.String(), "time=3.5s]") || strings.Join(s.results.GoEvents, "\n")+"\n" != text {
+		t.Fatalf("calls=%d: %+v\n%s", calls, rows, stdout)
+	}
+}
+
+func TestGoTestsGetOnlyTheSeedsAndCasesFromTheDepth(t *testing.T) {
+	s, m, _ := fixture(t)
+	m.Depths["ci"] = manifest.Depth{Seeds: []string{"20903", "20"}, Cases: "37"}
+	m.GoTests[0].Run = "^TestComparison$"
+	s.env["LEGION_MODEL_SEEDS"], s.env["LEGION_MODEL_CASES"] = "not-from-depth", "not-from-depth"
+	for _, tc := range []struct{ depth, seeds, cases string }{{"ci", "20903,20", "37"}, {"deep", "", ""}} {
+		t.Run(tc.depth, func(t *testing.T) {
+			s.options.Depth = tc.depth
+			s.results = report.Run{}
+			calls := 0
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				calls++
+				seeds, seedSet := c.Env["LEGION_MODEL_SEEDS"]
+				cases, caseSet := c.Env["LEGION_MODEL_CASES"]
+				if seeds != tc.seeds || cases != tc.cases || seedSet != (tc.seeds != "") || caseSet != (tc.cases != "") {
+					t.Fatalf("seeds=%q cases=%q", seeds, cases)
+				}
+				if c.Args[1] == "list" {
+					return checker.Output{Text: goPackage + "\n"}
+				}
+				return checker.Output{Text: goEvents("TestComparison", "pass")}
+			}
+			s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+			if calls != 2 || len(s.results.Rows) != 1 || s.results.Rows[0].Verdict.Status != verdict.Pass {
+				t.Fatalf("calls=%d, rows=%+v", calls, s.results.Rows)
+			}
+			if len(s.results.GoEvents) != 0 {
+				t.Fatal("kept Go events without a report")
+			}
+		})
+	}
+}
+
+func TestInterruptDuringSimulateStopsLaterChecks(t *testing.T) {
+	s, m := searchFixture(t)
+	t.Setenv("MODELS_JAVA", "0")
+	s.env["APALACHE_VERSION"] = "0.62.4"
+	m.Depths["deep"] = m.Depths["ci"]
+	m.Properties = append(m.Properties,
+		manifest.Property{Name: "expected", Kind: "violate"},
+		manifest.Property{Name: "agrees", Kind: "hold", GoTest: "comparison"},
+	)
+	m.Inputs = append(m.Inputs, manifest.Input{
+		Family: "approved", Path: "shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main", Timeout: "1m",
+	})
+	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+		t.Fatal("listed Go packages after interrupting simulate")
+		return nil, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls int
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		calls++
+		switch {
+		case c.Args[1] == "run" && slices.Contains(c.Args, "--invariants"):
+			return checker.Output{Text: simOK}
+		case c.Args[1] == "run" && slices.Contains(c.Args, "--invariant=expected"):
+			cancel()
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		default:
+			t.Fatalf("unexpected checker: %v", c.Args)
+			return checker.Output{}
+		}
+	}
+	path := filepath.Join(s.work, "report.jsonl")
+	model := selected(*m, "simulate", "exhaustive", "go-tests")
+	status, err := s.Run(ctx, []selection.Model{model}, Options{Depth: "deep", Report: path})
+	if status != 1 || err != nil || calls != 2 {
+		t.Fatalf("status=%d, calls=%d, err=%v", status, calls, err)
+	}
+	lines := func(text string) []string {
+		var rows []string
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.Contains(line, " [backend=") {
+				rows = append(rows, strings.SplitN(line, " [backend=", 2)[0])
+			}
+		}
+		return rows
+	}
+	var output strings.Builder
+	for _, e := range reportEvents(t, path) {
+		output.WriteString(e.Output)
+	}
+	want := []string{"PASS fixture mutex simulate: no violation of mutex found", "NORESULT fixture selection: interrupted"}
+	for _, text := range []string{s.Stdout.(*bytes.Buffer).String(), output.String()} {
+		if got := lines(text); !slices.Equal(got, want) {
+			t.Errorf("rows %q, want %q", got, want)
+		}
+	}
+}
+
+func TestInterruptedRunFailsEachUnstartedModel(t *testing.T) {
+	r, first, stdout := leanFixture(t)
+	first.Stages = []string{"build"}
+	second, third := first, first
+	second.ID, third.ID = "second", "third"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		calls++
+		out := lakeOutput(t, c)
+		cancel()
+		return out
+	}
+	path := filepath.Join(r.Root, "report.jsonl")
+	status, err := r.Run(ctx, []selection.Model{first, second, third}, Options{Depth: "ci", Report: path})
+	if status != 1 || err != nil || calls != 1 {
+		t.Fatalf("status=%d, calls=%d, err=%v", status, calls, err)
+	}
+	events := reportEvents(t, path)
+	for _, id := range []string{"second", "third"} {
+		if !strings.Contains(stdout.String(), "NORESULT "+id+" selection: interrupted") {
+			t.Fatalf("no interruption row for %s:\n%s", id, stdout)
+		}
+		var terminal []string
+		for _, e := range events {
+			if e.Package == "models:"+id && (e.Action == "pass" || e.Action == "fail") {
+				terminal = append(terminal, e.Test+":"+e.Action)
+			}
+		}
+		if !slices.Equal(terminal, []string{":fail"}) {
+			t.Errorf("%s terminal report events = %v, want [:fail]", id, terminal)
+		}
+	}
+}

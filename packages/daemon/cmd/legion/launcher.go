@@ -223,7 +223,7 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] [--all-heads] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 // newWorkspaceReadCommand is `legion launcher workspace-read`, the launcher's third hidden
 // subcommand: the launcher's read of the issue's workspace, in a user, mount, PID and IPC
@@ -234,7 +234,9 @@ const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <d
 // user namespace nested in it, so no program a configuration names that jj runs reads what no role
 // may or writes the reviewer's clone. It writes its answer, one JSON object, on its standard
 // output (launcher.WorkspaceRead). --microvm tells it the pod runs in a GKE Sandbox microVM, which
-// changes its namespaces' cover at /proc and the check below, as it does the deleter's.
+// changes its namespaces' cover at /proc and the check below, as it does the deleter's. With
+// --all-heads it makes the read of every head of a disk a project's pause holds unused in place of
+// the read a role's shim makes, and says in its answer which of the two it made.
 //
 // Run by hand in the container it refuses before it reads anything: it is not the init of a PID
 // namespace of its own, or, with --microvm, its user namespace is not the one-uid namespace the
@@ -254,8 +256,9 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
 	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
+	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
 	cmd.RunE = runs(func(context.Context, []string) int {
-		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, time.Duration(*budget)*time.Millisecond, stdout); err != nil {
+		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, time.Duration(*budget)*time.Millisecond, *allHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
