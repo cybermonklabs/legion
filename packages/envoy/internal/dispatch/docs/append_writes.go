@@ -45,6 +45,10 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 // which stores what the room took in time and leaves the refused rest queued, unstored and
 // unmarked, for its own call to meet the gate again, which refuses it and closes the room for its
 // issue.
+//
+// A run of an instance that has dropped an update the gate refused is refused whole
+// (errRoomDroppedRefusal, roomCursor.refusalDropped), and so is every other append of that
+// instance in the transaction, the update a write derived and a repair included.
 func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
 	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true, true)
 }
@@ -100,11 +104,11 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		pending = recordPendingRoom(ctx, tx, room, read.latest, recovered)
 	}
 	read = read.after(pending)
-	through, gated := appendingThrough(ctx, room, flush)
+	cursor := appendingCursor(ctx, room, flush)
 	head, admitted := read.latest, len(updates)
-	if gated {
+	if cursor != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, through, kind, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, cursor, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -204,12 +208,10 @@ type appendPlan struct {
 	last       persistence.Version
 }
 
-// queue adds one statement to the plan, with what to say when it fails.
 func (p *appendPlan) queue(what, sql string, args ...any) {
 	p.add(writeStatement{sql: sql, args: args, what: what})
 }
 
-// add adds a statement a builder made (pendingAuthorsStatement, updateOwedStatement).
 func (p *appendPlan) add(statement writeStatement) {
 	p.statements = append(p.statements, statement)
 }
@@ -341,7 +343,6 @@ type writeStatement struct {
 	what string
 }
 
-// exec runs the statement in tx.
 func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
 		return fmt.Errorf("%s: %w", s.what, err)
@@ -349,13 +350,10 @@ func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// write puts the statement on tx's write phase, so a transaction whose writes are queued runs it
-// in its own batch (writeExec), and one whose writes are not runs it at once.
 func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
 	return writeExec(ctx, tx, s.what, s.sql, s.args...)
 }
 
-// queueWrite queues the statement on a write phase's batch, for a caller already building one.
 func (s writeStatement) queueWrite(b *store.WriteBatch) {
 	b.Queue(s.what, s.sql, s.args...)
 }

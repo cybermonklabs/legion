@@ -177,6 +177,13 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
+	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
+	// before it starts its keyword statement beside it, on a second connection, under what is left
+	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
+	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
+	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
+	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
+	SearchHedgeAfter time.Duration
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -207,12 +214,6 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// TestHookTimeout replaces how long a test hook waits for every process's acknowledgement
-	// (testHookTimeout, test_hooks_fanout.go). Zero keeps ten seconds; neither
-	// routes.BuildAppContext nor cmd/dispatch sets it, so every deployment with the hooks on and
-	// the browser harness run ten seconds. Only this package's tests set another, so a test
-	// proving a silent process is named does not sleep the full timeout.
-	TestHookTimeout time.Duration
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -294,16 +295,18 @@ type Deps struct {
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
-	// streamGoingAnswer), the moment each agent-state cutoff is judged against
-	// (parseAgentStateCutoff refuses a cutoff that stands more than agentStateCutoffSkew ahead of
-	// this clock's reading) and the time each access-log line records (accesslog.HandlerOn), which
-	// a test hands AnswersLatency's clock too. A test that hands the server a fake standing at
-	// another moment than the wall clock therefore sends its marks from that fake. This clock also
-	// runs the keyed run bound (keyedHandlerLimit), the ticker for lease renewals
-	// (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay (waitSlowWrite).
-	// It runs the related-item check's meaning deadline (relatedMeaningAllowance) and
-	// cross-project grace (crossProjectGrace), its record and retry bounds (relatedRecordTimeout,
-	// relatedRecordRetryTimeout), the bound on embedQuery
+	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
+	// budget and context bound (boundedClosure), a failed feed's retry (endEventsAfterFailure), a
+	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
+	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
+	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
+	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
+	// server a fake standing at another moment than the wall clock therefore sends its marks from
+	// that fake. This clock also runs the keyed run bound (keyedHandlerLimit), the ticker for lease
+	// renewals (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay
+	// (waitSlowWrite). It runs the related-item check's meaning deadline (relatedMeaningAllowance)
+	// and cross-project grace (crossProjectGrace), its record and retry bounds
+	// (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
@@ -404,6 +407,8 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
+	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -421,9 +426,6 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// TestHookTimeout replaces the ten-second test-hook acknowledgement timeout; see
-	// Deps.TestHookTimeout.
-	TestHookTimeout time.Duration
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
@@ -535,6 +537,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
+		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
@@ -542,7 +545,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
 		HorizonStallAfter:      input.HorizonStallAfter,
 		HorizonWarnEvery:       input.HorizonWarnEvery,
-		TestHookTimeout:        input.TestHookTimeout,
 		ListenerRosterUncached: input.ListenerRosterUncached,
 		OutboxPublishes:        input.OutboxPublishes,
 		Metrics:                input.Metrics,
@@ -671,6 +673,12 @@ type server struct {
 	// so a meaning deadline no load reaches is the test's choice, and what ends a wait before it
 	// can be told from that deadline without a clock (INFRA-3904).
 	meaningBound time.Duration
+	// keepLosingKeywordRead leaves running the keyword read a hedged search started and its meaning
+	// answer then beat (runHedgedMeaningSearch), which every server the deployment builds cancels.
+	// Only a test sets it: it is the control of the test that reads the cancelled read's backend
+	// in pg_stat_activity
+	// (TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead).
+	keepLosingKeywordRead bool
 	// duplicateBound overrides the bound the near-copy gate's read runs under; zero, which every
 	// server the deployment builds leaves it, means duplicateGateTimeout. Only a test sets it: a
 	// case that reads the gate's verdict gives it a bound of its own (testServerOptions'
@@ -716,10 +724,11 @@ type server struct {
 	// no clock a test moves can give that, since a fake fires a positive budget only once the test
 	// moves it, and the resolution looks before any move can.
 	broadcastResolveBudget time.Duration
-	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout runs
-	// under (runMeaningSearchWithFallback); zero, which every server the deployment builds leaves
-	// it, means searchTimeoutFallbackBudget. Only a test sets it, so a row whose verdict needs the
-	// fallback to run is not a race against one second of wall clock.
+	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout of a
+	// search of the present runs under (searchFallbackAllowance); zero, which every server the
+	// deployment builds leaves it, means searchTimeoutFallbackBudget. A search at a cut keeps its
+	// own share of the bound (searchBoundsAtACut). Only a test sets it, so a row whose verdict
+	// needs the fallback to run is not a race against one second of wall clock.
 	searchFallbackBudget time.Duration
 	// sweepBatch overrides deliverySweepBatch, how many attempts of each kind one pass of the
 	// delivery sweep reads (sweepBatchSize); zero, which every server the deployment builds leaves

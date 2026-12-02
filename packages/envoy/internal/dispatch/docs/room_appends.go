@@ -141,12 +141,15 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // ErrIssueClosed), or from which it cuts the update whose call runs the flush (RoomFlush.caller),
 // marks the room's instance (roomCursor.dropRefused) before the unlock: the update leaves the
 // room's queue only when its call returns (StoreUpdateContext), so a writer that takes the
-// document's lock the unlock gives back reads it there, and finds the mark with it. A run of given
-// updates reads the mark of ctx's room cursor under the same lock and stores nothing for an
-// instance that has dropped an update the gate refused (roomCursor.refusalDropped), as a flush
-// does (Service.flushRun): the bytes a commit parked (storeParked) are given, and the caller's
-// own read of the mark came before the lock. A call with no cursor takes no mark and reads none:
-// an update no class was recorded for names no instance.
+// document's lock the unlock gives back finds the mark when it meets the gate. A run of an
+// instance that has dropped an update the gate refused - a flush's, or the bytes a commit parked
+// (storeParked), which are given with the instance's cursor - is refused by the gate
+// (errRoomDroppedRefusal) and dropped here: nothing is stored and no error is returned, since
+// the call of the update the instance dropped is dropping it already and the refusal that took
+// the mark started the room's close. The reads of the mark that come before this append
+// (StoreUpdateContext, storeParked) only spare it the connection and the lock; this one decides.
+// A call with no cursor takes no mark and is not gated: an update no class was recorded for
+// names no instance.
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
@@ -264,20 +267,12 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			return 0, err
 		}
 	}
-	// The cursor is read once the opening pipeline holds the document's lock (appendingThrough).
-	heldThrough, gated := appendingThrough(ctx, room, flush)
+	// The cursor is read once the opening pipeline holds the document's lock (appendingCursor).
+	cursor := appendingCursor(ctx, room, flush)
 	var updates []BrowserUpdate
 	var taking []*queuedClass
 	if flush != nil {
-		// A batch of an instance that has dropped a refused update takes nothing (dropped), so it
-		// stores nothing; its persistence's own call drops its update before it gets here
-		// (StoreUpdateContext).
-		updates, taking, _ = flush.service.flushRun(flush, through)
-	} else if roomCursorFrom(ctx).droppedRefusal() {
-		// The given run of an instance that has dropped an update the gate refused stores nothing
-		// either, read under the document's lock, which the refusal took the mark under: a call
-		// whose caller read the mark clear before this append had the lock finds it here.
-		return 0, nil
+		updates, taking = flush.service.flushRun(flush, through)
 	} else {
 		updates = given
 	}
@@ -285,10 +280,16 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, nil
 	}
 	head, admitted := read.latest, len(updates)
-	if gated {
+	if cursor != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, heldThrough, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, cursor, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
+			// The gate refused the run for the mark its instance holds: the update that took it
+			// was refused and dropped before, so this run is dropped as it was, and it fails no
+			// room and starts no close of its own.
+			if errors.Is(err, errRoomDroppedRefusal) {
+				return 0, nil
+			}
 			if flush != nil && (errors.Is(err, ErrIssueClosed) || errors.Is(err, ErrDocumentDeleted)) {
 				// The gate refused the run whole, and its call drops the update (StoreUpdateContext).
 				// The instance is marked now, under the document's lock, which finish gives back
@@ -468,10 +469,6 @@ func (s *Service) warmRoomAppends() {
 // queued before its caller's.
 var roomAppendBatchSizes = [...]int{1, 2, 4, 8, 16, 32, 64, 128, 256}
 
-// roomAppendFigures counts the rooms' flushes (AppendRoomFlush) for the room figures: batches and
-// updates, the committed batches and the updates they stored; sizes, how many committed batches
-// stored how many updates (committed, one count per bucket of roomAppendBatchSizes); and
-// roundTrips, the round trips appendRoomTx's finish adds for a flush, committed or not.
 type roomAppendFigures struct {
 	batches    atomic.Uint64
 	updates    atomic.Uint64
@@ -479,7 +476,6 @@ type roomAppendFigures struct {
 	sizes      [len(roomAppendBatchSizes)]atomic.Uint64
 }
 
-// committed counts one committed batch of size updates.
 func (f *roomAppendFigures) committed(size int) {
 	f.batches.Add(1)
 	f.updates.Add(uint64(size))

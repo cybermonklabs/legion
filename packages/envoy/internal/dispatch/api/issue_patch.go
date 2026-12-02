@@ -60,6 +60,7 @@ type updateIssueInput struct {
 	AdvancesRevision *int64          `json:"advances_revision"`
 	Components       json.RawMessage `json:"components"`
 	Repo             json.RawMessage `json:"repo"`
+	DueDate          json.RawMessage `json:"due_date"`
 	Actor            *model.Actor    `json:"actor"`
 	// RefuseOpenForeignChildren asks, beside a status of retro or done, that the write be refused
 	// while a child of another project is open (refuseOpenForeignChildren). The Legion daemon's
@@ -323,6 +324,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	repo = s.renamedRepo(repo)
+	dueDate, dueDateProvided, err := parseIssueDueDate(input.DueDate)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
 	// Each link URL is stored under its repository's new name where a rename pair renames it
 	// away (refs.Renames.CanonicalURL), as every write of a stored URL is. It is rewritten here,
 	// before the closed-issue gate compares the links with the stored ones, so a link resent
@@ -575,7 +580,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// reopening status; every other field, its repository included, and closing it again,
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided || dueDateProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
@@ -729,6 +734,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	if repoProvided {
 		set("repo", repo)
+	}
+	if dueDateProvided {
+		set("due_date", dueDate)
 	}
 	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads

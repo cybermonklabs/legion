@@ -1231,7 +1231,10 @@ func awaitRefusedAppendCloseParked(t *testing.T, parked <-chan struct{}) {
 // waitForRefusedAppendClose waits for the close the append gate's refusal started to have run.
 // The service registers that goroutine with evictWG, the group its Shutdown joins
 // (refuseClosedIssueAppend), so the group draining is the close having returned - the one it
-// left alone as much as the one it closed.
+// left alone as much as the one it closed. The close must have begun by the call, as every
+// caller has seen it park, seen its hook run, or seen its effect: the group is empty before the
+// worker's Add, so a wait begun then returns at once with the close unwaited for, and
+// sync.WaitGroup counts it a data race with that Add (parkedRefusal.waitForClose).
 func waitForRefusedAppendClose(t *testing.T, service *Service) {
 	t.Helper()
 	done := make(chan struct{})

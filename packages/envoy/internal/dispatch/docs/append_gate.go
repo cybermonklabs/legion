@@ -12,18 +12,15 @@ import (
 	"github.com/reearth/ygo/persistence"
 )
 
-// The append gate: the one read, under the document's advisory lock the appending transaction
-// holds, that says which version an append's run of updates goes after and whether it is admitted
-// at all (gateAppend), and what each append is judged against - the cursor of the document it was
-// made on (documentCursor, appendingCursor) and, for a browser's update, what its room's observer
-// recorded with it (BrowserUpdate).
-
 // documentCursor is the durable version the document a write was made on holds every update
 // through: a room instance's cursor for an update made in a room, or a transaction's own view of
 // it (liveWrite.heldThrough), which adds the versions that transaction has appended itself and no
-// room holds until it publishes.
+// room holds until it publishes. droppedRefusal is the mark of the room instance the update was
+// made in (roomCursor.refusalDropped), which the gate reads for every run it judges
+// (gateAppend).
 type documentCursor interface {
 	heldThrough() int64
+	droppedRefusal() bool
 }
 
 // ErrRoomBehindHead refuses an append the gate cannot admit from the room it was made in
@@ -42,6 +39,16 @@ var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durabl
 // nothing after the delete. Its room is closed (Service.refuseDeletedDocumentAppend), as the
 // announcement closes it (Service.documentRemoved).
 var ErrDocumentDeleted = errors.New("docs: the document is deleted")
+
+// errRoomDroppedRefusal refuses a run of a room instance that has dropped an update the gate
+// refused (gateAppend, roomCursor.refusalDropped): the instance holds that update and the store
+// never will, and every later update of the instance can build on it, so nothing of the instance
+// is stored from then on, a joined writer's flush and the update the writer derived included. It
+// is ErrServiceUnavailable for a joined writer's caller: the retry reads the document again and
+// forks it from the store. A settlement ends on it as it ends on the refusal itself
+// (settlement.abandon). The room's own persistence takes it for the drop it makes already
+// (appendRoomTx): its call returns nil, and it starts no second close.
+var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update the store refused, so nothing more of that room is stored", ErrServiceUnavailable)
 
 // appendKind is which rule the gate applies to an append (gateAppend).
 type appendKind int
@@ -157,9 +164,6 @@ func (read appendGateRead) after(pending *pendingRoom) appendGateRead {
 	return read
 }
 
-// historyIntact is whether any stored row at or below through, the reading room's cursor, remains:
-// the column the gate used to read as `min(version) <= $2`, computed here instead so the read
-// takes no cursor.
 func (read appendGateRead) historyIntact(through int64) bool {
 	return read.oldest != 0 && read.oldest <= through
 }
@@ -195,7 +199,6 @@ func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64)
 // its own.
 type appendGate struct {
 	room string
-	// ran is set once the read has scanned; err is its failure.
 	ran  bool
 	err  error
 	read appendGateRead
@@ -247,8 +250,6 @@ func observedBeforeClose(observed time.Time, age, closedFor, margin time.Duratio
 	return !observed.IsZero() && age+margin >= closedFor
 }
 
-// updateAge is how long ago the room's observer took an update, measured at the gate's read as the
-// database measures its issue's close. An update with no observed time has no age.
 func updateAge(observed time.Time) time.Duration {
 	if observed.IsZero() {
 		return 0
@@ -259,14 +260,27 @@ func updateAge(observed time.Time) time.Duration {
 // gateAppend is the gate: the verdict over read, one appendGateStatement read of room taken under
 // the document's advisory lock the appending transaction's session holds, so no append lands
 // between that read and its own - the version the run's first update goes after (it is stored at
-// latest+1), how many of the run are admitted, ErrDocumentDeleted, ErrIssueClosed or
-// ErrRoomBehindHead. The run comes
-// from a room instance whose cursor holds every version through through, ruled by kind, each
-// update carrying when the room's observer took it (BrowserUpdate.Observed, zero for a derived
-// write or an append with no class), and margin the store's close margin (observedBeforeClose).
+// latest+1), how many of the run are admitted, errRoomDroppedRefusal, ErrDocumentDeleted,
+// ErrIssueClosed or ErrRoomBehindHead. The run comes from a room instance, the one cursor names:
+// cursor holds every version the instance holds through (heldThrough), ruled by kind, each update
+// carrying when the room's observer took it (BrowserUpdate.Observed, zero for a derived write or
+// an append with no class), and margin the store's close margin (observedBeforeClose).
+//
+// Every run of a room instance is judged here, whichever path stores it: the room's own batch and
+// the bytes it parks (appendRoomTx), a joined writer's flush, the update a live write derives, a
+// settlement's repair and the block-id backfill's stamp (appendUpdatesTx). A run is refused whole
+// (errRoomDroppedRefusal), for either kind and before any other rule, when the instance has
+// dropped an update this gate refused (roomCursor.refusalDropped): nothing of the instance is
+// stored from then on, whatever the document's delete or issue read now, after the restore or the
+// reopen that lifted the refusal included. The mark is taken under the document's lock
+// (appendRoomTx) and read here under it, so a writer that takes the lock after the refusal finds
+// the mark whether or not the refused update has left the room's queue yet. An append that names
+// no instance - the update the room's observer recorded no class for, a cold write's own update
+// (coldFork) - has no cursor, is not gated and has no mark to read.
 //
 // An appendBrowser run to a deleted document is refused whole (ErrDocumentDeleted), before any
-// other rule: nothing a person types into a room of it is stored after the delete commits.
+// other rule but the instance's mark: nothing a person types into a room of it is stored after
+// the delete commits.
 //
 // An appendBrowser run is cut at the first update the document's closed issue no longer admits
 // (observedBeforeClose): the admitted updates are a prefix, because the run ascends in the order
@@ -288,10 +302,14 @@ func updateAge(observed time.Time) time.Duration {
 // update of its browsers down this path, a decode of the whole stored document under the
 // document's lock each. logger is the store's, which a decode of that history writes to when the
 // history does not fold (documentThrough).
-func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
+	if cursor.droppedRefusal() {
+		return 0, 0, false, fmt.Errorf("%w: room %s", errRoomDroppedRefusal, room)
+	}
+	through := cursor.heldThrough()
 	latest, admitted = read.latest, len(updates)
 	if kind == appendBrowser && read.deleted {
 		return 0, 0, false, fmt.Errorf("%w: room %s's document was deleted", ErrDocumentDeleted, room)
@@ -369,8 +387,6 @@ func historyReplaced(through, latest int64, intact bool) bool {
 	return latest < through || (through > 0 && !intact)
 }
 
-// roomCursorContextKey marks a context with the cursor of the room instance an append's update was
-// made in.
 type roomCursorContextKey struct{}
 
 // withRoomCursor marks ctx with cursor for the gate (appendingCursor). The appends made from a
@@ -386,7 +402,6 @@ func withRoomCursor(ctx context.Context, cursor *roomCursor) context.Context {
 	return context.WithValue(ctx, roomCursorContextKey{}, cursor)
 }
 
-// roomCursorFrom is the cursor withRoomCursor marked ctx with, nil for a context no room marked.
 func roomCursorFrom(ctx context.Context) *roomCursor {
 	cursor, _ := ctx.Value(roomCursorContextKey{}).(*roomCursor)
 	return cursor

@@ -258,7 +258,6 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 	return instance
 }
 
-// instanceOf is live's bookkeeping, nil for a document no room load listed.
 func (s *Service) instanceOf(live *crdt.Doc) *roomInstance {
 	if listed, ok := s.instances.Load(weak.Make(live)); ok {
 		return listed.(*roomInstance)
@@ -304,14 +303,16 @@ type roomCursor struct {
 	// append gate refused, for the document's delete or its closed issue (appendRoomTx,
 	// dropRefused). The instance holds that update and the store never will, and every later
 	// update of the instance can build on it, so from then on nothing of the instance is stored:
-	// its persistence drops each later update as it dropped the refused one, storeParked drops its
-	// parked bytes, and a writer's transaction neither stores its queued updates nor renders
-	// anything from it (flushRun, readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate).
-	// The refusal that set it closes the instance (refuseDeletedDocumentAppend,
-	// refuseClosedIssueAppend), and a room that loads after it is a new instance, read from the
-	// store. It sits on the cursor, which is the instance's, because every path that stores the
-	// instance's updates carries the cursor, where some carry nothing else of it (a flush, a
-	// parked append).
+	// the gate refuses every run of it (gateAppend, errRoomDroppedRefusal), whichever path stores
+	// the run - its persistence's batch, the bytes it parks, a writer's flush, the update a
+	// write derives, a repair - since each reaches the gate with this cursor. A read of it that
+	// comes before the gate only spares the gate its connection and lock (StoreUpdateContext,
+	// storeParked), or chooses what a writer renders from, which the gate does not judge
+	// (readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate). The refusal that set
+	// it closes the instance (refuseDeletedDocumentAppend, refuseClosedIssueAppend), and a room
+	// that loads after it is a new instance, read from the store. It sits on the cursor, which is
+	// the instance's, because every path that stores the instance's updates carries the cursor,
+	// where some carry nothing else of it (a flush, a parked append).
 	//
 	// It is set where the update is dropped, not where it is refused, and that is what keeps the
 	// rule to updates that build on the dropped one. The closed issue's other refusals drop nothing
@@ -340,7 +341,8 @@ func (cursor *roomCursor) dropRefused() {
 }
 
 // droppedRefusal reports whether the instance has dropped an update the append gate refused
-// (refusalDropped), false for a nil cursor.
+// (refusalDropped), false for a nil cursor. The gate reads it for every run it judges
+// (gateAppend).
 func (cursor *roomCursor) droppedRefusal() bool {
 	return cursor != nil && cursor.refusalDropped.Load()
 }
@@ -419,31 +421,24 @@ func advanceRoomCursorThrough(cursor *roomCursor, versions []persistence.Version
 	}
 }
 
-// heldThrough is the durable version the instance holds every update through.
 func (cursor *roomCursor) heldThrough() int64 {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through
 }
 
-// held is the cursor as of one moment: through, and a copy of the versions above it.
 func (cursor *roomCursor) held() (through int64, above []int64) {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through, slices.Clone(cursor.above)
 }
 
-// markReplaced records that the gate found the stored history replaced under the instance and
-// admitted a browser's append from it all the same (storedHistoryHolds).
 func (cursor *roomCursor) markReplaced() {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	cursor.replaced = true
 }
 
-// takeReplaced reports whether the instance was found on a replaced history (markReplaced) and no
-// caller has taken that yet: true once, to the append whose close of the instance it asks for
-// (Service.closeRoomOnReplacedHistory). A nil cursor answers false.
 func (cursor *roomCursor) takeReplaced() bool {
 	if cursor == nil {
 		return false
@@ -457,11 +452,6 @@ func (cursor *roomCursor) takeReplaced() bool {
 	return true
 }
 
-// transactionCursor is cursor, a room instance's, as the transaction ctx carries sees it: the
-// flush that transaction keeps for room when it flushed that very instance (Ledger.flushFor), whose
-// heldThrough folds in the versions the transaction has stored of the instance and not yet
-// committed, else cursor itself. Both a transaction's appends (appendingCursor) and its fork read
-// (roomBehindHead) compare this against the head they read under the document's lock.
 func transactionCursor(ctx context.Context, room string, cursor *roomCursor) documentCursor {
 	if flush := ledgerFrom(ctx).flushFor(room); flush != nil && flush.cursor == cursor {
 		return flush
@@ -495,6 +485,11 @@ func transactionCursor(ctx context.Context, room string, cursor *roomCursor) doc
 // write renders from the store instead - it holds no room, its update commutes with whatever
 // landed since its read, and the room that loads after its publish reads the store, which holds
 // both by then.
+//
+// The gate takes the cursor its caller read here once it holds the document's advisory lock
+// (gateAppend): a peer of the same room whose append committed under that lock has already
+// advanced it, and an append that dropped a refused update under that lock has already marked the
+// instance (droppedRefusal).
 func appendingCursor(ctx context.Context, room string, flush *RoomFlush) documentCursor {
 	if write := ledgerFrom(ctx).liveWriteFor(room); write != nil {
 		if write.point.cursor == nil {
@@ -512,16 +507,4 @@ func appendingCursor(ctx context.Context, room string, flush *RoomFlush) documen
 		return transactionCursor(ctx, room, cursor)
 	}
 	return nil
-}
-
-// appendingThrough is the version appendingCursor holds every update through, read now, and
-// whether any cursor gates the append at all: the through an append made under ctx hands its gate
-// (gateAppend). Its caller reads it once it holds the document's advisory lock, so a peer of the
-// same room whose append committed under that lock has already advanced the cursor.
-func appendingThrough(ctx context.Context, room string, flush *RoomFlush) (through int64, gated bool) {
-	cursor := appendingCursor(ctx, room, flush)
-	if cursor == nil {
-		return 0, false
-	}
-	return cursor.heldThrough(), true
 }

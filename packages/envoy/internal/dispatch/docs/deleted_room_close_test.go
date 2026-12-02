@@ -373,6 +373,11 @@ type parkedRefusal struct {
 	refused *roomInstance
 	// let lets the parked close go.
 	let func()
+	// begun is closed once the close the refusal started has begun: its goroutine is registered
+	// with evictWG and has reached beforeRefusedAppendClose. The close of parkRefusal is parked in
+	// that hook, so it has; the close of holdRefusal begins only once let has let the worker's
+	// append return.
+	begun <-chan struct{}
 }
 
 // parkRefusal opens a document of issue DOC-1 in alice's browser, commits refusal's refuse and
@@ -407,13 +412,25 @@ func parkRefusal(t *testing.T, refusal stateRefusal) parkedRefusal {
 		t.Fatalf("the close that parked is not the refusal's of %s: the instance alice typed into took no mark of it", refusal.name)
 	}
 	return parkedRefusal{refusal: refusal, database: database, service: service, serverURL: server.URL,
-		artifactID: artifactID, alice: alice, refused: refused, let: let}
+		artifactID: artifactID, alice: alice, refused: refused, let: let, begun: parked}
 }
 
 // lift commits what lifts the refusal (the restore, the reopen).
 func (r parkedRefusal) lift(t *testing.T) {
 	t.Helper()
 	r.refusal.lift(t, r.database, r.artifactID)
+}
+
+// waitForClose waits, once let has been called, for the close the refusal started to have run
+// (waitForRefusedAppendClose). It waits for the close to have begun first (begun): the service
+// registers the close with evictWG on the goroutine that took the refusal, and sync.WaitGroup
+// requires an Add that raises the group from zero to happen before a Wait. A Wait that begins
+// while the worker's append is still returning from let races that Add, which the race detector
+// reports, whichever of the two runs first.
+func (r parkedRefusal) waitForClose(t *testing.T) {
+	t.Helper()
+	testwait.Receive(t, "the close the refusal started to begin", r.begun)
+	waitForRefusedAppendClose(t, r.service)
 }
 
 // The close a refused append starts for the delete can run after the document's restore has
