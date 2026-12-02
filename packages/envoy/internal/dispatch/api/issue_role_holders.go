@@ -159,6 +159,18 @@ func legionDaemonSessionOf(key string) string {
 	return legionDaemonSessionPrefix + legionProjectOf(key)
 }
 
+// legionRoleTokenOf is the role token of role on the issue key, built from the key alone:
+// legion-<project>-<key>-<role>, the project being legionProjectOf(key), and the project and the
+// key each lower-cased. It is the token the Legion daemon names its claim of that role by, by the
+// daemon's own rule: the daemon's `project` is a Dispatch project key (packages/daemon's
+// config.CheckProjectKey), its token is that key lower-cased (claim.ProjectToken, which drops
+// nothing from a key of that shape), and it publishes the role holders only of its own project's
+// issues (claim.KeyOfProject, which its store's role-holder queue takes). So each pair stored for
+// an issue names a claim of the daemon of the project the key names.
+func legionRoleTokenOf(key, role string) string {
+	return "legion-" + strings.ToLower(legionProjectOf(key)) + "-" + strings.ToLower(key) + "-" + role
+}
+
 // isIssueDaemon reports whether actor writes the records of the issue key: its step records, their
 // ratings and experiments, its plans and its role holders. The Legion daemon of the issue's project
 // writes them as legionDaemonSessionOf(key), with one of two credentials: its own broker token,
@@ -275,9 +287,9 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, 
 }
 
 // maxRoleHolderSessionBytes is the longest session the route stores. A Legion session id is far
-// shorter: the Legion agent registry holds one to 128 bytes (legionagents.ValidateSessionID). The
-// bound keeps every row inside the unique index on (issue_key, session), whose B-tree entry holds
-// at most 2704 bytes, so no body reaches the index with a session it cannot hold.
+// shorter: Envoy's listener takes a session id of at most 128 bytes. The bound keeps every row
+// inside the unique index on (issue_key, session), whose B-tree entry holds at most 2704 bytes, so
+// no body reaches the index with a session it cannot hold.
 const maxRoleHolderSessionBytes = 256
 
 // putIssueRoleHolders answers PUT /api/v1/issues/{key}/role-holders: the publication

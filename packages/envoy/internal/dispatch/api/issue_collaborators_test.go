@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // collaboratorsAnswer is GET /api/v1/issues/{key}/collaborators as a reader decodes it.
@@ -73,78 +72,100 @@ func (a collaboratorsAnswer) sessionIDs() []string {
 	return ids
 }
 
-// legionRegistryListener is the Envoy listener a collaborators test runs against: it serves the
-// Legion agent registry's issue read from entries (any other issue has none), answers every
-// session lookup "no live session" (a claim asks about the holder it would replace), and refuses
-// everything else.
-type legionRegistryListener struct {
-	mu      sync.Mutex
-	issue   string
-	entries []listenerwire.LegionAgentAnswer
-	status  int
-	reads   int
+// collaboratorsListenerKind is how a collaboratorsListener answers what is not a session lookup.
+type collaboratorsListenerKind int
+
+const (
+	// listenerRefusing fails the test on any request but a session lookup: nothing a test that runs
+	// beside it does asks the listener anything else.
+	listenerRefusing collaboratorsListenerKind = iota
+	// listenerFailing answers 503, as a listener with no NATS responder does.
+	listenerFailing
+	// listenerHolding answers no request at all, a session lookup included, until the test ends,
+	// and the server's client gives each request 100 ms.
+	listenerHolding
+)
+
+// collaboratorsListener is the Envoy listener a collaborators test runs beside. It counts every
+// request it is sent, and answers a session lookup "no live session", as a listener does for a
+// session that is not running (a claim asks about the holder it would replace), unless it holds
+// every request (listenerHolding). It serves no Legion agent registry: the view reads an issue's
+// Legion agents from Dispatch's own records and asks the listener nothing.
+type collaboratorsListener struct {
+	kind     collaboratorsListenerKind
+	mu       sync.Mutex
+	requests int
 }
 
-func (l *legionRegistryListener) serve(t *testing.T) *httptest.Server {
+// serve starts l for the length of t and answers the options of a server that calls it.
+func (l *collaboratorsListener) serve(t *testing.T) testServerOptions {
 	t.Helper()
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		l.mu.Lock()
-		defer l.mu.Unlock()
+		l.requests++
+		l.mu.Unlock()
+		session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/")
 		switch {
-		case r.URL.Path == "/v1/legion/agents":
-			l.reads++
-			if l.status != 0 {
-				w.WriteHeader(l.status)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "nats: no responders available for request"})
-				return
+		case l.kind == listenerHolding:
+			select {
+			case <-release:
+			case <-r.Context().Done():
 			}
-			entries := []listenerwire.LegionAgentAnswer{}
-			if r.URL.Query().Get("issue") == l.issue {
-				entries = l.entries
-			}
-			_ = json.NewEncoder(w).Encode(listenerwire.LegionAgentList{Entries: entries})
-		case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
+		case lookup:
 			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + strings.TrimPrefix(r.URL.Path, "/v1/registry/")})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + session})
+		case l.kind == listenerFailing:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "nats: no responders available for request"})
 		default:
 			t.Errorf("the listener was asked %s %s", r.Method, r.URL.String())
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(server.Close)
-	return server
+	t.Cleanup(func() { close(release) })
+	options := testServerOptions{envoyURL: server.URL}
+	if l.kind == listenerHolding {
+		options.envoyTimeout = 100 * time.Millisecond
+	}
+	return options
 }
 
-func (l *legionRegistryListener) set(issue string, entries ...listenerwire.LegionAgentAnswer) {
+// requestCount is how many requests l was sent, none for a nil l, a deployment that configured no
+// listener.
+func (l *collaboratorsListener) requestCount() int {
+	if l == nil {
+		return 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.issue, l.entries = issue, entries
+	return l.requests
 }
 
-func (l *legionRegistryListener) readCount() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.reads
+// publishIssueRoleHolders publishes the whole set of key's role holders through the real route, as
+// the Legion daemon of key's project does, and answers what the route stored. publishRoleHolders
+// publishes as project ACME's daemon, and these tests file their issues in project TEST.
+func publishIssueRoleHolders(t *testing.T, handler http.Handler, key string, holders []issueRoleHolder) issueRoleHolders {
+	t.Helper()
+	response := putRoleHoldersAs(t, handler, key, map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(key))})
+	if response.Code != http.StatusOK {
+		t.Fatalf("publish %v on %s: status=%d body=%s", holders, key, response.Code, response.Body.String())
+	}
+	return decodeBody[issueRoleHolders](t, response)
 }
 
-// legionAgentEntry is a registry entry as the listener answers it, under the Legion project token
-// sjawharlegion, which is not the Dispatch project.
-func legionAgentEntry(id, issue, role, started string, replacedBy, replacedAt *string) listenerwire.LegionAgentAnswer {
-	return listenerwire.LegionAgentAnswer{LegionAgent: listenerwire.LegionAgent{
-		LegionAgentEntry: listenerwire.LegionAgentEntry{
-			SessionID:     id,
-			LegionProject: "sjawharlegion",
-			Issue:         issue,
-			Role:          role,
-			RoleToken:     "legion-sjawharlegion-" + strings.ToLower(issue) + "-" + role,
-			Title:         "Legion " + role + " · " + issue,
-			Harness:       "omp",
-			StartedAt:     started,
-			RecordedAt:    started,
-		},
-		ReplacedBy: replacedBy,
-		ReplacedAt: replacedAt,
-	}}
+// roleRecordedAt is the time the stored set records for role, failing the test when it holds no
+// such role.
+func roleRecordedAt(t *testing.T, stored issueRoleHolders, role string) time.Time {
+	t.Helper()
+	for _, holder := range stored.Holders {
+		if holder.Role == role {
+			return holder.RecordedAt
+		}
+	}
+	t.Fatalf("the stored set %+v holds no %s", stored, role)
+	return time.Time{}
 }
 
 func readCollaborators(t *testing.T, handler http.Handler, key string) collaboratorsAnswer {
@@ -194,21 +215,27 @@ func wantStatus(t *testing.T, what string, response *httptest.ResponseRecorder, 
 
 // Every source names its collaborator through the real write routes: the assignee, a claim, an
 // anchored comment on the issue's spec, a message, an ask and its answer, a document edit, and
-// the registry; a session the registry records and that also posted is one agent carrying both;
-// the daemon's lifecycle writer is nobody.
+// the role holders the issue's daemon published, the tester held by one session and the reviewer
+// by one session and then by another; a session that holds a role and also posted is one agent
+// carrying both; the daemon's lifecycle writer is nobody.
 func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T) {
 	t.Parallel()
-	listener := &legionRegistryListener{}
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.serve(t).URL})
+	listener := &collaboratorsListener{}
+	handler, database, _ := newTestServer(t, listener.serve(t))
 	seedPeople(t, database, "carol")
 	issue := createInteractionIssue(t, handler, "TEST", "Collaborators", "The quick brown fox")
 	key := issue.Key
-	replacedBy, replacedAt := "ses-new-reviewer", "2026-10-26T02:00:00Z"
-	listener.set(key,
-		legionAgentEntry("ses-tester", key, "tester", "2026-10-26T00:30:00Z", nil, nil),
-		legionAgentEntry("ses-new-reviewer", key, "reviewer", "2026-10-26T02:00:00Z", nil, nil),
-		legionAgentEntry("ses-old-reviewer", key, "reviewer", "2026-10-26T01:00:00Z", &replacedBy, &replacedAt),
-	)
+	// Each publication waits for the database's clock to pass the last one's, so each pair it adds
+	// starts after every pair before it.
+	testerAt := roleRecordedAt(t, publishIssueRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
+	awaitDatabasePast(t, database, testerAt)
+	oldReviewerAt := roleRecordedAt(t, publishIssueRoleHolders(t, handler, key, []issueRoleHolder{
+		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-old-reviewer"},
+	}), "reviewer")
+	awaitDatabasePast(t, database, oldReviewerAt)
+	newReviewerAt := roleRecordedAt(t, publishIssueRoleHolders(t, handler, key, []issueRoleHolder{
+		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
+	}), "reviewer")
 
 	wantStatus(t, "claim", bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("ses-claimer", "Implementer worker"),
@@ -239,9 +266,13 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 		"ops": []map[string]string{{"op": "replace", "find": "quick", "with": "slow"}}, "actor": map[string]any{"kind": "session", "id": "ses-editor"},
 	}), http.StatusOK)
 
+	sentBefore := listener.requestCount()
 	answer := readCollaborators(t, handler, key)
 	if answer.LegionRegistry != "ok" {
 		t.Fatalf("legion_registry = %q, want ok", answer.LegionRegistry)
+	}
+	if got := listener.requestCount() - sentBefore; got != 0 {
+		t.Fatalf("the collaborators read sent the listener %d requests, want none", got)
 	}
 	if got, want := answer.logins(), []string{"alice", "carol", "bob"}; !slices.Equal(got, want) {
 		t.Fatalf("people = %v, want %v (newest last_at first)", got, want)
@@ -263,25 +294,32 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	if got, want := answer.sessionIDs(), []string{
 		"ses-tester", "ses-new-reviewer", "ses-old-reviewer", "ses-editor", "ses-asker", "ses-claimer",
 	}; !slices.Equal(got, want) {
-		t.Fatalf("agents = %v, want %v: the registry's in its order, then the others newest first, no daemon", got, want)
+		t.Fatalf("agents = %v, want %v: the role holders by role, each role newest first, then the others newest first, no daemon", got, want)
 	}
 	tester, newReviewer, oldReviewer, editor, asker, claimer := answer.Agents[0], answer.Agents[1], answer.Agents[2], answer.Agents[3], answer.Agents[4], answer.Agents[5]
-	if tester.Legion == nil || tester.Legion.Role != "tester" || tester.Legion.RoleToken != "legion-sjawharlegion-"+strings.ToLower(key)+"-tester" ||
-		tester.Legion.StartedAt != "2026-10-26T00:30:00Z" || tester.Legion.ReplacedBy != nil || tester.Legion.ReplacedAt != nil {
-		t.Fatalf("tester legion = %+v", tester.Legion)
+	token := func(role string) string { return "legion-test-" + strings.ToLower(key) + "-" + role }
+	if tester.Legion == nil || tester.Legion.Role != "tester" || tester.Legion.RoleToken != token("tester") ||
+		tester.Legion.StartedAt != timestampValue(testerAt) || tester.Legion.ReplacedBy != nil || tester.Legion.ReplacedAt != nil {
+		t.Fatalf("tester legion = %+v, want tester %s since %s, replaced by none", tester.Legion, token("tester"), timestampValue(testerAt))
 	}
-	if tester.Title == nil || *tester.Title != "Legion tester · "+key {
-		t.Fatalf("tester title = %v, want the registry's", tester.Title)
+	if tester.Title == nil || *tester.Title != "stamped tester title" {
+		t.Fatalf("tester title = %v, want the title it stamped", tester.Title)
 	}
 	if !slices.Equal(tester.Reasons, []string{"posted"}) || tester.LastAt == nil {
-		t.Fatalf("tester, who posted and is in the registry: reasons=%v last_at=%v", tester.Reasons, tester.LastAt)
+		t.Fatalf("tester, who posted and holds a role: reasons=%v last_at=%v", tester.Reasons, tester.LastAt)
 	}
-	if newReviewer.Legion == nil || newReviewer.Legion.ReplacedBy != nil || len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil {
-		t.Fatalf("the current reviewer = %+v legion %+v, want a registry entry with no events", newReviewer, newReviewer.Legion)
+	if newReviewer.Legion == nil || newReviewer.Legion.Role != "reviewer" || newReviewer.Legion.RoleToken != token("reviewer") ||
+		newReviewer.Legion.StartedAt != timestampValue(newReviewerAt) || newReviewer.Legion.ReplacedBy != nil || newReviewer.Legion.ReplacedAt != nil ||
+		len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil || newReviewer.Title != nil {
+		t.Fatalf("the current reviewer = %+v legion %+v, want the reviewer since %s, replaced by none, with no events and no title",
+			newReviewer, newReviewer.Legion, timestampValue(newReviewerAt))
 	}
-	if oldReviewer.Legion == nil || oldReviewer.Legion.ReplacedBy == nil || *oldReviewer.Legion.ReplacedBy != "ses-new-reviewer" ||
-		oldReviewer.Legion.ReplacedAt == nil || *oldReviewer.Legion.ReplacedAt != "2026-10-26T02:00:00Z" {
-		t.Fatalf("the replaced reviewer's legion = %+v, want replaced by ses-new-reviewer at its start", oldReviewer.Legion)
+	if oldReviewer.Legion == nil || oldReviewer.Legion.Role != "reviewer" || oldReviewer.Legion.RoleToken != token("reviewer") ||
+		oldReviewer.Legion.StartedAt != timestampValue(oldReviewerAt) ||
+		oldReviewer.Legion.ReplacedBy == nil || *oldReviewer.Legion.ReplacedBy != "ses-new-reviewer" ||
+		oldReviewer.Legion.ReplacedAt == nil || *oldReviewer.Legion.ReplacedAt != timestampValue(newReviewerAt) {
+		t.Fatalf("the replaced reviewer's legion = %+v, want the reviewer since %s, replaced by ses-new-reviewer at its start %s",
+			oldReviewer.Legion, timestampValue(oldReviewerAt), timestampValue(newReviewerAt))
 	}
 	if !slices.Equal(editor.Reasons, []string{"posted"}) || editor.Legion != nil {
 		t.Fatalf("editor = %+v", editor)
@@ -304,7 +342,8 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 }
 
 // Each event type that makes its actor a collaborator gives the reason it means, a person's and a
-// session's alike; an event of any other type makes nobody one.
+// session's alike; an event of any other type makes nobody one, the role holders' change, which
+// the same read reads for its pairs, among them.
 func TestIssueCollaboratorsTakesEachEventTypesReason(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -326,7 +365,7 @@ func TestIssueCollaboratorsTakesEachEventTypesReason(t *testing.T) {
 		insertIssueEvent(t, database, key, eventType, `{"kind":"user","id":"`+id+`@example.com"}`, at)
 		insertIssueEvent(t, database, key, eventType, `{"kind":"session","id":"ses-`+id+`"}`, at)
 	}
-	for _, eventType := range []string{"issue.created", "issue.updated", "issue.released", "comment.resolved", "ask.resolved", "ask.edited", "artifact.created", "message.delivery"} {
+	for _, eventType := range []string{"issue.created", "issue.updated", "issue.released", "comment.resolved", "ask.resolved", "ask.edited", "artifact.created", "message.delivery", "issue.role_holders_changed"} {
 		insertIssueEvent(t, database, key, eventType, `{"kind":"user","id":"bystander@example.com"}`, at)
 		insertIssueEvent(t, database, key, eventType, `{"kind":"session","id":"ses-bystander"}`, at)
 	}
@@ -380,39 +419,30 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	if got := answer.sessionIDs(); !slices.Equal(got, []string{"ses-owned"}) {
 		t.Fatalf("agents = %v, want the owned session and no daemon writer", got)
 	}
-	if answer.LegionRegistry != "unavailable" {
-		t.Fatalf("legion_registry = %q with no listener configured, want unavailable", answer.LegionRegistry)
+	if answer.LegionRegistry != "ok" {
+		t.Fatalf("legion_registry = %q with no listener configured, want ok", answer.LegionRegistry)
 	}
 }
 
-// A listener that errors or does not answer in the client's window fails nothing: people and the
-// sessions the events name still answer, without the registry's entries, as unavailable.
-func TestIssueCollaboratorsAnswersWithoutTheRegistry(t *testing.T) {
+// The view asks no listener: whether the configured listener errors, never answers, or none is
+// configured, it answers legion_registry ok, the people and the sessions the events name, and the
+// Legion entry of the tester the issue's daemon published, and the listener receives no request
+// from the read.
+func TestIssueCollaboratorsAskNoListener(t *testing.T) {
 	t.Parallel()
-	for name, setup := range map[string]func(t *testing.T) testServerOptions{
-		"listener errors": func(t *testing.T) testServerOptions {
-			listener := &legionRegistryListener{status: http.StatusServiceUnavailable}
-			return testServerOptions{envoyURL: listener.serve(t).URL}
-		},
-		"listener times out": func(t *testing.T) testServerOptions {
-			release := make(chan struct{})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				select {
-				case <-release:
-				case <-r.Context().Done():
-				}
-			}))
-			t.Cleanup(server.Close)
-			t.Cleanup(func() { close(release) })
-			return testServerOptions{envoyURL: server.URL, envoyTimeout: 100 * time.Millisecond}
-		},
-		"no listener configured": func(t *testing.T) testServerOptions {
-			return testServerOptions{}
-		},
+	for name, listener := range map[string]*collaboratorsListener{
+		"listener errors":        {kind: listenerFailing},
+		"listener times out":     {kind: listenerHolding},
+		"no listener configured": nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			handler, _, _ := newTestServer(t, setup(t))
-			key := createInteractionIssue(t, handler, "TEST", "Registry down", "spec").Key
+			options := testServerOptions{}
+			if listener != nil {
+				options = listener.serve(t)
+			}
+			handler, _, _ := newTestServer(t, options)
+			key := createInteractionIssue(t, handler, "TEST", "No listener", "spec").Key
+			testerAt := roleRecordedAt(t, publishIssueRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
 			wantStatus(t, "bob's comment", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
 				"body": "Still here",
 			}, "bob"), http.StatusCreated)
@@ -420,26 +450,35 @@ func TestIssueCollaboratorsAnswersWithoutTheRegistry(t *testing.T) {
 				"body": "Tests pass", "actor": claimActorBody("ses-tester", "Legion tester"),
 			}), http.StatusCreated)
 
+			sentBefore := listener.requestCount()
 			answer := readCollaborators(t, handler, key)
-			if answer.LegionRegistry != "unavailable" {
-				t.Fatalf("legion_registry = %q, want unavailable", answer.LegionRegistry)
+			if got := listener.requestCount() - sentBefore; got != 0 {
+				t.Fatalf("the collaborators read sent the listener %d requests, want none", got)
+			}
+			if answer.LegionRegistry != "ok" {
+				t.Fatalf("legion_registry = %q, want ok", answer.LegionRegistry)
 			}
 			if got := answer.logins(); !slices.Equal(got, []string{"bob", "alice"}) {
 				t.Fatalf("people = %v, want bob (posted) then alice (assignee)", got)
 			}
-			if got := answer.sessionIDs(); !slices.Equal(got, []string{"ses-tester"}) || answer.Agents[0].Legion != nil ||
+			if got := answer.sessionIDs(); !slices.Equal(got, []string{"ses-tester"}) ||
 				answer.Agents[0].Title == nil || *answer.Agents[0].Title != "Legion tester" {
-				t.Fatalf("agents = %+v, want the tester by its stamped title, no legion entry", answer.Agents)
+				t.Fatalf("agents = %+v, want the tester by its stamped title", answer.Agents)
+			}
+			if legion := answer.Agents[0].Legion; legion == nil || legion.Role != "tester" ||
+				legion.RoleToken != "legion-test-"+strings.ToLower(key)+"-tester" || legion.StartedAt != timestampValue(testerAt) ||
+				legion.ReplacedBy != nil || legion.ReplacedAt != nil {
+				t.Fatalf("the tester's legion = %+v, want the tester since %s, replaced by none", legion, timestampValue(testerAt))
 			}
 		})
 	}
 }
 
-// An issue that does not exist is the ordinary 404, before the listener is asked.
+// An issue that does not exist is the ordinary 404, and the listener is asked nothing.
 func TestIssueCollaboratorsOfAnUnknownIssueIs404(t *testing.T) {
 	t.Parallel()
-	listener := &legionRegistryListener{}
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.serve(t).URL})
+	listener := &collaboratorsListener{}
+	handler, _, _ := newTestServer(t, listener.serve(t))
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/TEST-404/collaborators", nil, "alice")
 	refusal := decodeBody[struct {
 		Code  string `json:"code"`
@@ -448,7 +487,7 @@ func TestIssueCollaboratorsOfAnUnknownIssueIs404(t *testing.T) {
 	if response.Code != http.StatusNotFound || refusal.Code != "NOT_FOUND" || refusal.Error == "" {
 		t.Fatalf("collaborators of an unknown issue = %d %s, want 404 NOT_FOUND", response.Code, response.Body.String())
 	}
-	if reads := listener.readCount(); reads != 0 {
-		t.Fatalf("the listener was asked %d times for an unknown issue, want 0", reads)
+	if asked := listener.requestCount(); asked != 0 {
+		t.Fatalf("the listener was asked %d times for an unknown issue, want 0", asked)
 	}
 }

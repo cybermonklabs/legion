@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  `GET /api/v1/issues/{key}/collaborators` and `GET /api/v2/issues/{key}/collaborators` read an
+  issue's Legion agents from Dispatch's own records, the issue's role holders
+  (`issue_role_holders`) and its `issue.role_holders_changed` events, and call no listener. Each
+  pair of a role and a session that the stored set or an event names is one `legion` entry:
+  `started_at` is the first time Dispatch recorded the pair, `role_token` is
+  `legion-<project>-<issue>-<role>` lower-cased, and `replaced_by`/`replaced_at` name the role's
+  next session, in the order the listener's Legion agent registry answered. A Legion session's
+  `title` is now the newest title it stamped on what it wrote, as every other session's is, and no
+  longer the registry's. `legion_registry` is `ok` whenever the read succeeds, also when the
+  listener errors, does not answer or is not configured; its enum keeps `unavailable`, which a
+  server of the release before still answers while a release rolls. Dispatch's listener client
+  no longer reads the registry: its `Agent`, `RoleAgents` and `IssueAgents` are gone.
+time: 2026-12-02T05:17:49Z
+custom:
+  Issue: INFRA-7342

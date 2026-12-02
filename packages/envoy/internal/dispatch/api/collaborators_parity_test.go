@@ -22,8 +22,9 @@ import (
 // the titles they stamped (delivery.ResolveSessionTitles), as the view from role holders does.
 //
 // Here each case runs beside the listener its row names, never the registry's stand-in. The rows
-// of TestIssueCollaboratorsAnswersWithoutTheRegistry ("listener errors", "listener times out", "no
-// listener configured") hold the golden the base answered beside a working listener: their equal
+// of the base's TestIssueCollaboratorsAnswersWithoutTheRegistry (TestIssueCollaboratorsAskNoListener
+// now: "listener errors", "listener times out", "no listener configured") hold the golden the base
+// answered beside a working listener: their equal
 // bodies prove the view no longer depends on the listener, which it does not ask. Every other row
 // runs beside a listener that fails the test on any request but a session lookup. At the base the
 // test fails: the base's view asks the listener's registry, and without it answers no Legion
