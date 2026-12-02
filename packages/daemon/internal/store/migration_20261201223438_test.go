@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // mergedNewWorkVersion is the version of the migration this file tests, so each test can migrate
@@ -34,8 +36,12 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. The store is then exactly the store the
-// release before migrated, which is the store that release boots on.
+// the merge-unread notices, and keeps every other notice. The store starts with every embedded
+// migration but the later agent-message migration, the answer records' eight among them, which
+// stand above the task copies and carry no way back. The task copies' way back runs before it,
+// over the seeded merge read, which its list keeps. The store is then exactly the store the
+// release before migrated: every embedded migration except this one, the task copies' and the
+// later agent-message migration.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -79,7 +85,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, mergedNewWorkVersion-1)
+	migrateAllBut(t, released, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
@@ -103,10 +109,12 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	} {
 		t.Run("its way back of "+tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateThrough(t, store, mergedNewWorkVersion)
+			migrateAllBut(t, store, agentMessageKindVersion)
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
-			notices, err := openWayBackConn(t, store).run(t, block, "")
+			conn := openWayBackConn(t, store)
+			runTheTaskCopiesWayBack(t, conn)
+			notices, err := conn.run(t, block, "")
 			if err != nil {
 				t.Fatalf("run the way back: %v", err)
 			}
@@ -137,17 +145,22 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // leaves neither version row, rather than failing on the defects table block B dropped and
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run.
+// unconditional deletes, the column drop and the version-row delete still run. The store starts
+// with every embedded migration but the later agent-message migration, the answer records' eight
+// among them, which carry no way back. The task copies' way back runs first, in the guide's order,
+// so the release before done-by-checks is the database migrated with every embedded migration
+// except these three and the later agent-message migration.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
 func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateThrough(t, store, mergedNewWorkVersion)
+	migrateAllBut(t, store, agentMessageKindVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheTaskCopiesWayBack(t, conn)
 	if _, err := conn.run(t, blockA, "ACME"); err != nil {
 		t.Fatalf("run block A of the done-by-checks way back for ACME: %v", err)
 	}
@@ -160,7 +173,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, doneByChecksVersion-1)
+	migrateAllBut(t, released, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

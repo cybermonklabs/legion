@@ -28,9 +28,10 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // outbox_kind_check again without merge_holds_changed. The negative control is the store before
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
-// admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except the two that
-// later migrations add: project_controller_publish (20261201022639) and agent_message
-// (20261202074000). Its way back, the last paragraph of the migration's header
+// admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except the three
+// that later migrations add: project_controller_publish (20261201022639), task_branch
+// (20261202072600) and agent_message (20261202074000). Migrating through 20261201022639
+// then admits project_controller_publish too. Its way back, the last paragraph of the header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the
 // roll-forward applies the file again and deletes what that release queued.
@@ -86,11 +87,9 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			// 20261202074000 adds agent_message to outbox_kind_check above this migration.
-			if kind == record.OutboxKindAgentMessage {
-				continue
+			if kind != record.OutboxKindTaskBranch && kind != record.OutboxKindAgentMessage {
+				lanes = append(lanes, string(kind))
 			}
-			lanes = append(lanes, string(kind))
 		}
 	}
 	slices.Sort(lanes)

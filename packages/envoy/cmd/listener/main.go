@@ -48,12 +48,12 @@ type listenerDeps struct {
 	sessions *session.SessionRegistry
 	// clock is what the bounds this listener holds in its own process are measured on: the
 	// budget each /v1 route gives its bus work (sendRequestBudget and the read timeouts beside
-	// it). It is nil in production and in every test that does not drive time, and clk reads it
-	// as clock.Real then; a test that asserts one of those bounds hands a clocktest.Fake here,
-	// reads the bound armed on it (clocktest.Fake.Armed, or SetWhen, which reads and moves under
-	// one hold of the fake's lock) and moves the fake past it, rather than waiting the bound out
-	// on the machine's own clock. What nats.go and the server time for themselves is not here,
-	// nor is /healthz's budget (healthzHandler says why).
+	// it), and the healthzBudget /healthz and /readyz give their bus checks. It is nil in
+	// production and in every test that does not drive time, and clk reads it as clock.Real then;
+	// a test that asserts one of those bounds hands a clocktest.Fake here, reads the bound armed on
+	// it (clocktest.Fake.Armed, or SetWhen, which reads and moves under one hold of the fake's
+	// lock) and moves the fake past it, rather than waiting the bound out on the machine's own
+	// clock. What nats.go and the server time for themselves is not here.
 	clock clock.Clock
 	// known is the store of every session that registered in the last 30 days
 	// (session.KnownSessions). It keeps a cache of its own outside caches below, so the
@@ -664,13 +664,13 @@ func sessionHealthFields(sessions *session.SessionRegistry) map[string]interface
 // otherwise read as degraded over every reconnect. The stall is one bus.Client's, naming no
 // cache, so a listener that keeps no CI cache needs no branch of its own.
 //
-// The checks that go to the bus share one healthzBudget taken from the request's own context: the
-// flush, each cache's KV ping and the durable consumer's info read. A ping or that read that has
-// not answered when it ends (healthzPing) is 503 unhealthy naming the dependency and the
-// context's deadline, so a stall in JetStream alone, which the flush's core PING does not see,
-// fails the container health check inside the budget, as the 10 s JetStream wait it replaces
-// failed it by running past the check's timeout. A check that answered with a failure keeps its
-// answer.
+// The checks that go to the bus share one healthzBudget taken from the request's own context and
+// armed on d's clock (d.clk(), the real clock in production): the flush, each cache's KV ping and
+// the durable consumer's info read. A ping or that read that has not answered when it ends
+// (healthzPing) is 503 unhealthy naming the dependency and the context's deadline, so a stall in
+// JetStream alone, which the flush's core PING does not see, fails the container health check
+// inside the budget, as the 10 s JetStream wait it replaces failed it by running past the check's
+// timeout. A check that answered with a failure keeps its answer.
 //
 // The role claim view is reported too, last of all and as a 200 "degraded" naming it
 // (store.Registry.RoleViewErr): until its watcher's first scan has delivered every claim the view
@@ -724,7 +724,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], issuers func() map[strin
 			writeHealth(w, http.StatusOK, map[string]any{"status": "starting"}, issuers)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), healthzBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
 		defer cancel()
 		if err := busAnswers(ctx, d); err != nil {
 			writeHealth(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "nats unavailable"}, issuers)
@@ -840,7 +840,7 @@ func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) roleClaimRepair
 	return health
 }
 
-// healthzBudget bounds the bus checks of one /healthz answer, and /readyz's one check.
+// healthzBudget bounds the bus checks of one /healthz or /readyz answer, armed on d.clk().
 const healthzBudget = 3 * time.Second
 
 // busAnswers is the bus check /healthz and /readyz share: a flush of the listener's connection, a
@@ -1052,6 +1052,22 @@ func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
 // listenerSilentCutPingInterval is the test-build ping interval, or zero to keep the bus default.
 var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingIntervalBuild", silentCutPingIntervalBuild, 0)
 
+// ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
+// tick by which a cached record changed or fell due.
+const ciSummaryTick = time.Second
+
+// ciSummaryTickBuild is a test build's CI summary tick, as time.ParseDuration reads it, which a
+// test that runs the listener's binary sets with -ldflags "-X main.ciSummaryTickBuild=10ms"
+// (every test build takes it, promptListenerBuildFlags), so a record that is due as the listener
+// starts settles within milliseconds of the loop's start rather than on its first one-second tick;
+// no verdict reads the shortened value, and each row waits for the settlement it reads on the
+// stream. It is empty in every other build, which keeps ciSummaryTick.
+var ciSummaryTickBuild string
+
+// listenerCISummaryTick is ciSummaryTickBuild when a build set it, and ciSummaryTick otherwise. A
+// build that set it to no positive duration stops at package init.
+var listenerCISummaryTick = listenerBuildDuration("ciSummaryTickBuild", ciSummaryTickBuild, ciSummaryTick)
+
 // listenerBuildDuration is value, a build variable named name, as time.ParseDuration reads it, or
 // fallback when the build left it empty. A value that is no positive duration stops the binary.
 func listenerBuildDuration(name, value string, fallback time.Duration) time.Duration {
@@ -1160,15 +1176,10 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 // across two readings 72 hours apart, and a listener outside a cluster has no pod to show it).
 var processStart = time.Now()
 
-// main runs the listener with its production credential wait, listenerCredentialWait.
-func main() { runListener(listenerCredentialWait) }
-
-// runListener is the listener, main's whole run, whose start on NATS waits out a refusal of its
-// credential for up to credentialWait (newNATSStart, Phase 5). main passes listenerCredentialWait,
-// and only a test passes another value, running its own binary again as the listener
-// (TestTheListenerStartEndsAtTheCredentialBound). Every end of the run ends the process, as main's
-// did.
-func runListener(credentialWait time.Duration) {
+// main runs the listener, whose start on NATS waits out a refusal of its credential for up to
+// listenerCredentialWait (newNATSStart, Phase 5; TestTheListenerStartEndsAtTheCredentialBound
+// reads its start in the source).
+func main() {
 	// Validate promptReconnectBuild before loading configuration. The duration overrides
 	// are already parsed at package initialization.
 	dialOptions := listenerDialOptions()
@@ -1226,13 +1237,13 @@ func runListener(credentialWait time.Duration) {
 	// a shutdown has to stop.
 	var apiVerifier *oidc.LazyVerifier
 	if oidcIssuer != "" {
-		apiVerifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience)
+		apiVerifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, listenerDiscoveryOptions...)
 		go apiVerifier.Run(context.Background())
 	}
 	// A Google identity token's issuer is Google itself, so only its audience is a setting.
 	var googleCallers *googleIdentities
 	if googleAudience != "" {
-		googleVerifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience)
+		googleVerifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience, listenerDiscoveryOptions...)
 		go googleVerifier.Run(context.Background())
 		googleCallers = &googleIdentities{audience: googleAudience, verifier: googleVerifier, accounts: googleAccounts}
 	}
@@ -1367,7 +1378,7 @@ func runListener(credentialWait time.Duration) {
 	// /healthz and /livez are always reachable, before NATS setup as well as after it. start is the
 	// listener's start on NATS (Phase 5): /healthz answers 503 naming the last refusal of the
 	// credential while the start waits it out, and /livez answers 204 throughout.
-	start := newNATSStart(credentialWait)
+	start := newNATSStart(listenerCredentialWait)
 	// The main client, role lane and session consumers all take these options through start.
 	start.extra = dialOptions
 	registerProbeRoutes(mux, &deps, start, func() map[string]any { return issuerHealthFields(apiAuthConfig) })
@@ -1417,22 +1428,22 @@ func runListener(credentialWait time.Duration) {
 	// connect and after every reconnect, at the deployment's replica count and byte limit
 	// (listenerStreamOptions), and leaves as it is a stream that a newer build stamped with a
 	// higher generation (bus.ConnectOwningStream). The start waits out a refusal of its credential,
-	// at the connect or at the stream's reconcile, for up to credentialWait (start), as a hub that
-	// has yet to reload a new nkey refuses it: /livez answers 204 meanwhile and /healthz 503 naming
-	// the refusal. An edge listener owns no stream: its start reads it in place of the reconcile and
-	// waits out a refusal of the connect or of that read alike, and ends here at once when the server
-	// has no stream (connectListenerBus).
-	client, err := connectListenerBus(cfg, edge, start)
-	if err != nil {
-		// Named, because this step and the two below it are the whole of the start-up between the
-		// listening line and "webhooks open", and each one can end it with a bare error: a reader
-		// of a log that holds only "context deadline exceeded" cannot tell which step timed out.
-		// The line keeps the words it had before it named the credential, which a reader matches
-		// (the natslive edge test reads "connect to NATS and reconcile the ... stream: "), and
-		// names the credential the hub refused, an nkey user by its public key, which is what an
-		// operator looks for in the hub's authorization (startFailureLine); err names the step.
-		log.Fatal(startFailureLine(err, start, os.LookupEnv))
-	}
+	// at the connect or at the stream's reconcile, for up to listenerCredentialWait (start), as a
+	// hub that has yet to reload a new nkey refuses it: /livez answers 204 meanwhile and /healthz
+	// 503 naming the refusal. An edge listener owns no stream: its start reads it in place of the
+	// reconcile and waits out a refusal of the connect or of that read alike, and ends here at once
+	// when the server has no stream (connectListenerBus).
+	//
+	// A start that fails ends the process (openListenerBus) with a line that names the step,
+	// because this step and the two below it are the whole of the start-up between the listening
+	// line and "webhooks open", and each one can end it with a bare error: a reader of a log that
+	// holds only "context deadline exceeded" cannot tell which step timed out. The line keeps the
+	// words it had before it named the credential, which a reader matches (the natslive edge test
+	// reads "connect to NATS and reconcile the ... stream: "), and names the credential the hub
+	// refused, an nkey user by its public key, which is what an operator looks for in the hub's
+	// authorization (startFailureLine). main hands the step the log package's logger and os.Exit,
+	// so the line is the process's last and the process exits 1 at it.
+	client, _ := openListenerBus(cfg, edge, start, log.Default(), os.LookupEnv, os.Exit)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
 	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's
@@ -2104,14 +2115,14 @@ func runListener(credentialWait time.Duration) {
 	// Phase 6b2: Start the CI summary loop, on a listener that opened the CI store. It emits one
 	// pr.<n>.checks event once a commit's checks settle, for every commit of a pull request, its
 	// head or not; new runs re-arm settlement. The debounce window is ENVOY_CI_DEBOUNCE (default
-	// 5s). The loop runs a pass only on a one-second tick by which a cached record changed or fell
-	// due. It publishes through the same publisher the webhook routes do: a settlement is a GitHub
-	// envelope like any other, and a subscriber of a renamed repository's former name waits on its
-	// checks as much as on its comments.
+	// 5s). The loop runs a pass only on a tick (listenerCISummaryTick, one second) by which a cached
+	// record changed or fell due. It publishes through the same publisher the webhook routes do: a
+	// settlement is a GitHub envelope like any other, and a subscriber of a renamed repository's
+	// former name waits on its checks as much as on its comments.
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
-		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, 1*time.Second, ciLegacyHeld, logger)
+		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
 	}
 
 	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the one
@@ -2219,8 +2230,8 @@ func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, cl
 // other. A pass that is still running when ctx ends is not cut short by this loop: each pass
 // watches ctx itself and the shutdown waits for it, so a sweep ends between two of its own calls
 // rather than inside one. It reads the time and waits for each instant on clk, the real clock in
-// production and a fake a test moves past each instant (startKeptRoleSweep passes cfg.clk, the
-// clock its configuration's bounds and pauses run on).
+// production and a fake a test moves past each instant (TestTwoListenersStartedTogetherSweepOutOfPhase;
+// startKeptRoleSweep passes cfg.clk, the clock its configuration's bounds and pauses run on).
 func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {

@@ -59,8 +59,8 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the two transactions that end
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
--- database stopped, before the earlier image is pinned. Run the ways back of 20261202074000
--- and 20261201223438 first if those versions were recorded, in descending version order.
+-- database stopped, before the earlier image is pinned. Run the ways back of 20261202074000,
+-- 20261202072600 and 20261201223438 first if recorded, in descending version order.
 -- Block A runs once for each project, with <PROJECT> its key, in any order, and block B once,
 -- after block A ran for every project.
 --
