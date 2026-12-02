@@ -8,7 +8,7 @@ import (
 // turn (runWake) — gives the credit back: the relaunch made no take-back where it was decided, the
 // process running on until its turn (replaceNow), and the take-back its turn makes first is
 // refused, so that turn returns having started nothing — with the credit the wake was admitted
-// on, which the end of that decision gives back (endRefreshLane, dispatch://INFRA-2712 R1).
+// on, which the end of that decision gives back (endRefreshLane).
 //
 // Here the task is taken before the refresh is posted, so the take stands over the wait
 // (taskTheAgentTook). The refusal writes nothing of the claim, the mark of whatever relaunch last

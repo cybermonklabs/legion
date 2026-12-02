@@ -180,7 +180,7 @@ func TestTakeOfARestoredStaleClaimInATurnWhoseEndWasLostIsDecidedByTheNextAnswer
 
 // A report that gives a take its turn back while the project is paused, the pause's own stop held
 // behind the take (reportwait.go), leaves that stop to the take's own turn or to R5's second bound
-// armed from the put-back, as for any work held there (decision 8 of dispatch://INFRA-2811): the
+// armed from the put-back, as for any work held there: the
 // pause holds the take, not the work that waits on it (secondWaitNow). With no turn started by the
 // bound, the worker is charged, the take is taken back with no note, since no turn of it ran, and
 // the pause's stop lands, owing the role a launch for the task it keeps.
@@ -317,7 +317,7 @@ func TestTakeBackOverAnOwedFinishFinishesOnEveryPath(t *testing.T) {
 		run      func(t *testing.T, h *takeHarness, number uint64)
 	}{
 		{name: "settle, at the claim's failure", run: func(t *testing.T, h *takeHarness, number uint64) {
-			// A run of refused turns fails no claim (dispatch://INFRA-4508): a refusal whose
+			// A run of refused turns fails no claim, but a refusal whose
 			// status cannot clear does, at once, from a report of a turn that was not the take's.
 			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: h.worker.sequence + 1, Refused: true,
 				ProviderError: &ProviderError{Status: 400, Message: "invalid_request_error"}})
@@ -616,8 +616,8 @@ func TestBootRelaunchOfAStaleClaimWaitsForTheTurnOverAnswer(t *testing.T) {
 		if unanswered := h.logs.lines("supervise: the agent could not say whether it is in a turn"); len(unanswered) != 1 {
 			t.Fatalf("the asks the agent left unanswered are %q, want the first connection's alone", unanswered)
 		}
-		if ask := h.conn.LastAsk(); ask != "ask-1" {
-			t.Fatalf("the next connection was asked up to %q, want its one ask", ask)
+		if got := h.conn.StateAnswers(); got != 1 {
+			t.Fatalf("the next connection answered %d state asks, want its one ask", got)
 		}
 		h.wantCalls("Resume", 0)
 		// The replay: the first connection's answer of no turn is no event of the next

@@ -2032,7 +2032,7 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 }
 
 func closed(m *Machine, ctx context.Context, _ Event) error {
-	if pendingNumber(m.claim.Pending) != 0 || (m.claim.Pending == nil && m.deps.TaskTakeContract != 0) {
+	if pendingNumber(m.claim.Pending) != 0 || (m.claim.Pending == nil && m.takeClaim()) {
 		m.closeView()
 	}
 	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
@@ -2859,7 +2859,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	} else {
 		m.endTurn()
 	}
-	if m.deps.TaskTakeContract != 0 {
+	if takeRow || ranTake || (m.claim.Pending == nil && m.takeClaim()) {
 		m.counted().ended++
 	}
 	m.turnsEnded.Add(1)
@@ -3013,7 +3013,7 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	p := m.claim.Pending
-	if m.deps.TaskTakeContract != 0 {
+	if pendingNumber(p) != 0 || (p == nil && m.takeClaim()) {
 		count := m.counted()
 		count.ended++
 		if !count.known || m.reportedAhead.sequence <= count.ended {
@@ -3519,13 +3519,13 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if p := m.claim.Pending; (p != nil && p.Number != 0) || (p == nil && m.claim.TaskWritten != 0) {
 		m.claim.TaskSeenRevision, m.claim.TaskTakeState = TaskRevision{}, ""
 		m.seenFromStore = false
-		if p != nil && !takesTasks(r.PluginContract, m.deps.TaskTakeContract) {
+		if p != nil && !m.takeClaim() {
 			converted = p.Number
 			if p.awaitsStart() {
 				m.giveBackTake(&m.claim, p)
 			}
-			p.Number, p.ConfirmedAt, p.TakenText, p.TurnStarted, p.TakeTold = 0, time.Time{}, "", false, Sentences{}
-			p.credit(nil)
+			p.Number = 0
+			p.clearTake()
 			m.carryTakeBack(true)
 			m.rewrite, m.valueUnwritten = valueRewrite{}, false
 			m.valueUndeleted = valueDelete{number: converted, cause: valueDeletedDropped}

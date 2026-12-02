@@ -562,7 +562,7 @@ func TestATakeBackTheStoreRefusesWhereTheLaunchIsDecidedRetiresNoTask(t *testing
 // the claim started a turn of its own inside the wait, so the wake relaunches nothing
 // (refreshOverturned, runWake) and there is no launch for the recheck to refuse. The task spends
 // the wake as its turn would, with no recheck made, and is queued over the claim as it stands,
-// though the recheck would refuse a launch: decision 9's refusal that changes nothing is for a
+// though the recheck would refuse a launch. The refusal that changes nothing is for a
 // launch that runs (runParkedLaunchNow). The claim keeps its process and its turn.
 //
 // The negative control is the head before this change (a7d7d94e), whose recheck comes before the

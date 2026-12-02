@@ -7,7 +7,7 @@ import (
 // The same crash before the take's turn started, with the take's answer lost on the way: the worker
 // sends the same take again to the restarted daemon, which answers it from the record with the
 // same text, and applies nothing of the take a second time — no write, no second telling of the
-// workflow, no change of the take the record holds (departure 7 of dispatch://INFRA-2811).
+// workflow, no change of the take the record holds.
 func TestTakeRepeatedAfterARestartIsAnsweredTheSameAndRecordsNothing(t *testing.T) {
 	confirmed := 0
 	h := newTakeHarnessOf(t, queuedClaim(), func(d *Deps) { d.TaskConfirmed = func(Claim) { confirmed++ } })

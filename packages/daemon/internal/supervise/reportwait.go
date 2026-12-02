@@ -5,11 +5,10 @@ import (
 	"fmt"
 )
 
-// The wait for a take's report (dispatch://INFRA-2811, decision 8 and rule two of T3). Only
-// the turn-outcome report naming the task's number finishes it. A let-go made between the take's
-// turn and that report would take
-// with it the report that settles the task, and its take-back would mark as a cut turn a task whose
-// turn ran whole, to run again in the next process. So what the machine holds for the take's turn
+// Only the turn-outcome report naming the task's number finishes a take. A let-go made between
+// the take's turn and that report would take the report with it. The machine would take back
+// the task as cut even though its turn ran whole, and the next process would run it again.
+// So what the machine holds for the take's turn
 // waits for that report: a held suspension (Machine.held), a stale-plugin relaunch
 // (Machine.staleRelaunch), a replacement of the live process — a stale-address relaunch, or a
 // replacement the wake pacing parked whose turn came (Machine.heldReplacement) — the operator's
@@ -31,11 +30,10 @@ import (
 //     bound is armed whole from there (armReportWait). That holds for the take's own turn moved to
 //     the run after the one the daemon gave it (notTheTakesTurn), too. A wake whose turn comes
 //     meanwhile ends a held suspension as it ends every hold over a running turn (wakeNow,
-//     endHeld): rule one of T3 has a wake's turn cut a turn off and take its task back with its
-//     note.
+//     endHeld): it cuts off the turn and takes back the task with a note of the interruption.
 //   - The take's turn has ended and its report has not come: the work waits for the report, whose
 //     finish runs it (reportedTask, settleThenAfterTurn), as does the take-back a provider error's
-//     report makes. The bound is R5's second bound (Timeouts.TurnStart), armed whole at the end of
+//     report makes. The bound is Timeouts.TurnStart, armed whole at the end of
 //     the take's counted turn, with work held or none, and kept by every decision that leaves the
 //     take waiting the same way, work that arrives later included; over a take the bound does not
 //     reach with nothing held (reportReaches, below), it is armed at the end of the decision that
@@ -43,24 +41,16 @@ import (
 //     turn's end arms it whole again. When it passes, the task is taken back with the note of a
 //     cut turn (reportMissed), as for a process that dies before its report, and the work runs;
 //     with nothing held, the value is written again under the task's number for the worker to
-//     take, as a retake, and nothing is charged (reportBoundOver). At the default, the bound is no
-//     shorter than the producer's own schedule for the report: pi-shared sends it again after every
-//     attempt the daemon leaves unanswered, each attempt bounded at 5 minutes
-//     (DAEMON_ANSWER_TIMEOUT_MS) and the waits between attempts backing off from 500 ms to 30 s
-//     (DAEMON_RESTART_FIRST_DELAY_MS, DAEMON_RESTART_MAX_DELAY_MS), with no limit on attempts, and
-//     the Claude bridge as well (claudebridge's taskResendMax, taskAnswerTimeout). The bound's
-//     default, 25 minutes (decision 13 of dispatch://INFRA-2811), holds four attempts that each
-//     run out their 5 minutes, with the waits between them, so a report held up by a slow store or
-//     a daemon restart lands inside it.
+//     take, as a retake, and nothing is charged (reportBoundOver). The default bound leaves time
+//     for retries of a report delayed by a slow store or a daemon restart.
 //   - A report gave the take its turn back (putBack): the run the daemon gave it was not its own,
 //     and the take awaits its turn again. The report the work waits for is now that turn's, and the
-//     worker may already have started it: pi-legion starts the held text at the run's end, before
-//     it sends that run's report, so the start frame can be on its way behind the report. The work
-//     goes on waiting, for the take's turn to start, which begins the first phase again, or for R5's
-//     second wait, armed whole from the put-back (secondWaitNow), whichever is first. That bound
-//     charges the worker and takes the task back as R5 says, and the work runs then
-//     (turnStartBoundOver). Run at the put-back, a relaunch would cut off a turn whose start the
-//     daemon had not seen yet, and the next process would run the task again.
+//     worker may already have started it: the start frame can arrive after the previous turn's
+//     report. The work goes on waiting for the take's turn to start or for the turn-start bound
+//     armed whole from the put-back (secondWaitNow), whichever is first. At the bound the daemon
+//     charges the worker, takes back the task and runs the work (turnStartBoundOver). Relaunching
+//     at the put-back could cut off a turn before the daemon sees its start and run the task again
+//     in the next process.
 //
 // A held suspension's own deadline (TimerSuspend) bounds it in every phase as well, whichever is
 // first (suspendAtTimeout): in the first phase its stop cuts the turn off, in the second the task
@@ -77,7 +67,7 @@ import (
 // process is held (repoint, runWake, holdReplacement), the operator's stop is held (stop,
 // holdStop), and a wake whose turn comes
 // is spent into the held suspension (wakeNow). A take that awaits its turn with nothing waiting
-// behind it is no wait: a let-go takes it back, as rule one of T3 says, with no note where the
+// behind it is no wait: a let-go takes it back with no note where the
 // claim's connection showed every frame of its turns, since no turn of it ran, and as a cut turn
 // where it did not, since that turn may have run unseen (turnMayHaveRunUnseen). The wait is
 // memory only, as what waits in it is: a restart forgets both, and their askers ask again.
@@ -99,10 +89,9 @@ import (
 // would reach is not held (boundedReportHolds).
 //
 // With nothing held the bound exists for a take whose counted turn ended and whose report naming
-// its number will never come, though its process lives: its text was dropped — Claude Code never
-// took it, or Oh My Pi's sendUserMessage refused it (pi-shared's task-take.ts, hostDropped), and
-// the producer goes back to no take — and the turn the daemon counts as the take's reported no
-// task. Three orders leave such a take holding that turn, the worker seeing no newer revision to
+// its number will never come, though its process lives: the host dropped the taken text without
+// running it, and the turn the daemon gave the take reported no task. Three orders leave such a
+// take holding that turn, the worker seeing no newer revision to
 // take: a start of the host's own that reaches the daemon before the dropped turn's report saying
 // the text was held, which makes that report moot (heldUnrun); a start of the host's own after the
 // put-back that report made, which is given the take (turnStarted); and, with the count known, a
@@ -122,10 +111,9 @@ import (
 // and a text dropped in that state ends at the process's next let-go.
 //
 // The report can come and its finish fail on the store (Machine.finishOwed). It came, so no work
-// begins to wait for it any more and no bound takes the task back, whichever turn the take awaits
-// and whatever the claim's plugin, one whose end frame finishes its task included (takePhase,
-// waitFinish); but work already waiting goes on waiting for that finish, which the end-frame bound
-// makes again until it lands, and runs at it (finishAtTurnsEnd), as at the report's own finish.
+// begins to wait for it and no bound takes the task back (takePhase, waitFinish).
+// Work that already waited keeps waiting; the finish timer retries the write until it lands and
+// runs the work then (finishAtTurnsEnd).
 // Every take-back finishes such a task by that report instead, since each reads this phase before
 // it takes anything back: interrupted (every let-go that settles a take, a death, a replacement,
 // the reconnect deadline and this wait's own take-back among them), takeBackUnstarted (a

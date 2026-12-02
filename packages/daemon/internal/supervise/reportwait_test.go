@@ -46,8 +46,8 @@ func heldOverATakesTurn(t *testing.T) (h *takeHarness, number uint64, stops int)
 
 // A suspension held for the turn of a task whose plugin names the task's number waits at that
 // turn's end for the report that settles the task, and stops the process only once that report is
-// applied, bounded by the hold's own deadline (TimerSuspend; rule two of the plan of
-// dispatch://INFRA-2811). A report inside the deadline finishes the task once, the suspension then
+// applied, bounded by the hold's own deadline (TimerSuspend). A report inside the deadline
+// finishes the task once, the suspension then
 // stops the process, and the resumed process is given nothing of the task. With no report by the
 // deadline, the stop runs on time and takes the task back with the note of a cut turn, and the
 // resumed process takes it once, behind that note.
@@ -360,17 +360,16 @@ func TestACompactionsEndLeavesTheHoldWaitingForTheReport(t *testing.T) {
 // The stale-plugin relaunch of a claim whose take's turn ended with its report still to come, on a
 // plugin that names its task's number, waits for that report (refreshPlugin, reportHolds), and a
 // sweep that posts it again meanwhile changes nothing: the report finishes the task once, and the
-// relaunch runs after it. A report slower than the stop timeout, held up by an attempt the daemon
-// left unanswered for the producer's 5 minutes and the longest wait before the next attempt
-// (pi-shared's DAEMON_ANSWER_TIMEOUT_MS, DAEMON_RESTART_MAX_DELAY_MS), still finishes the task.
+// relaunch runs after it. A report that arrives after the stop timeout still finishes the task
+// if it arrives before the report bound.
 // With no report by R5's second bound (TimerReport, Timeouts.TurnStart), the task is taken back
 // with the note of a cut turn and the relaunch runs, and the relaunched process takes the task
 // once behind that note. A claim is stale on a plugin at TaskTakeContract only once a later daemon
 // raises its contract, which is the daemon here.
 //
-// The negative controls: refreshPlugin relaunching an idle claim at once (before INFRA-2811's
-// round 2) takes the task back as a cut turn before its report, and the relaunched process runs a
-// task whose turn ran whole; the wait bounded by the stop timeout (TimerReportWait at 7ade1c0c)
+// The negative controls: refreshPlugin relaunching an idle claim at once takes the task back
+// as a cut turn before its report, and the relaunched process runs a task whose turn ran whole.
+// Using the stop timeout for the report bound
 // takes back the task whose report is only slow, and the relaunched process runs it again.
 func TestAStalePluginRelaunchWaitsForTheReportOfItsTakesTurn(t *testing.T) {
 	staleOverAReportToCome := func(t *testing.T) (*takeHarness, uint64, int) {
@@ -501,9 +500,8 @@ func runGivenTheTakeUnderHeldWork(t *testing.T, held heldBehindTheTake) (h *take
 // Work held over a run of the host's own that the daemon gave a take, G — the stale-plugin
 // relaunch a contract raise holds for G's end, or the daemon's suspension held for it — runs once
 // the take's own turn, T, is settled by its report, in each order G's report, T's start and T's
-// report can reach the daemon (decision 8 and rule two of T3 of dispatch://INFRA-2811). pi-legion
-// starts the held text as T at G's agent_end, before it sends G's report, so the start frame and
-// the reports travel apart:
+// report can reach the daemon. The producer can start the held text at the end of G, before it
+// sends G's report, so the start frame and the reports travel apart:
 //
 //   - G's report first, ahead of T's start: the take awaits its turn again, and the held work
 //     waits for that turn (putBack), so T's start is the take's turn, and T's report finishes it;
@@ -588,9 +586,9 @@ func TestHeldWorkOverARunGivenTheTakeRunsAfterTheTakesOwnTurn(t *testing.T) {
 // A report that gives a take its turn back while work is held for that take's report — the
 // daemon's suspension, which names no deadline, or the stale-plugin relaunch — leaves that work
 // waiting for the take's own turn or for R5's second bound, armed from the put-back, whichever
-// comes first (decision 8 of dispatch://INFRA-2811): a suspension asked again meanwhile joins the
-// hold, and with no turn started by the bound the worker is charged, the take is taken back as R5
-// says, and the held work runs then: the suspension lands, or the relaunch runs, and the next
+// comes first. A suspension asked again meanwhile joins the hold, and with no turn started by
+// the bound the worker is charged, the take is taken back, and the held work runs: the suspension
+// lands, or the relaunch runs, and the next
 // process takes the task once, with no note of a cut turn, since no turn of it ran.
 //
 // The negative control is 7ade1c0c, where the put-back leaves the suspension waiting for a report
@@ -645,8 +643,7 @@ func TestAPutBackLeavesHeldWorkToTheTakesTurnOrTheSecondBound(t *testing.T) {
 // the take's own turn, whose start may be on its way, and stops it, owing the wake's launch, only
 // at R5's second bound. Where the take's own turn runs — moved to the run after the one the daemon
 // gave it — the wake ends the hold as it ends every hold over a running turn (endHeld): the turn
-// is cut off, and the task taken back with the note of a cut turn (rule one of T3 of
-// dispatch://INFRA-2811: a wake's turn that cuts a turn mid-run takes its task back with its note).
+// is cut off, and the task taken back with the note of a cut turn.
 // The wake is a replacement for a stale address, which the pacing parked over the live process
 // before the take's run started (repoint, reserveWake).
 //

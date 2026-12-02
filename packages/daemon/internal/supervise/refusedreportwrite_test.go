@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A report's finish the store refused is owed still after a daemon restart (decision 8 of
-// dispatch://INFRA-2811). The report is applied to the claim's window before its finish is
+// A report's finish the store refused is owed still after a daemon restart. The report is applied
+// to the claim's window before its finish is
 // written, so the worker's report sent again is a repeat that finishes nothing, and the daemon
 // that saw the refusal owed the finish in memory alone. The restarted daemon reads it from the
 // window — the newest applied report of the claim's generation that names the pending task's
@@ -120,8 +120,8 @@ func TestTurnOutcomeFinishTheStoreRefusedIsOwedAgainAfterADaemonRestart(t *testi
 }
 
 // A report naming the accepted take's number that comes ahead of the take's turn start, while the
-// store refuses both the start's write and the finish's, leaves the finish owed (decision 8 of
-// dispatch://INFRA-2811): the report is applied, so the worker's report sent again is a repeat,
+// store refuses both the start's write and the finish's, leaves the finish owed. The report is
+// applied, so the worker's report sent again is a repeat,
 // and nothing else would finish the task. In the daemon that received it the start stands in
 // memory, the decision goes on to the finish, and the finish's refusal arms the end-frame bound;
 // in a daemon restarted over what the store holds — the report applied, the take still awaiting
@@ -175,8 +175,8 @@ func TestTurnOutcomeAheadOfItsTurnStartIsFinishedWhenTheStoreRefusedItsStartAndF
 	}
 }
 
-// A provider error's report whose take-back the store refused still takes the task to the ladder
-// (dispatch://INFRA-956 R2, decision 8 of dispatch://INFRA-2811). The report is applied, so the
+// A provider error's report whose take-back the store refused still takes the task to the ladder.
+// The report is applied, so the
 // worker's report sent again is a repeat, and what it does to the task is done by the decision
 // that applied it or by nothing. In the daemon that received it the take-back stands in memory,
 // and the ladder's step and its wait follow it, or, for a status that holds the issue, the

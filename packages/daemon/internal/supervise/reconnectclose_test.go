@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// The tester's red tests of test round 11 of dispatch://INFRA-2811, from the reviewer's probes
-// (F1 and F2, 2026-11-23), under plan decision 8's connection rule: a close arms the reconnect
+// A close arms the reconnect
 // deadline whole from the close, and a reconnect hello bounds what it leaves before any step of it
 // that can fail.
 

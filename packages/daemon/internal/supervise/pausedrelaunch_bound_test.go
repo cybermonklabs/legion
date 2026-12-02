@@ -120,9 +120,8 @@ func (c stopOverACompaction) resumed(h *takeHarness) {
 	resumedTakeByTheOperator(h)
 }
 
-// Row 39j's bound (rule two of T3 of dispatch://INFRA-2811's plan): a relaunch the wake pacing
-// parked during a take's turn, whose wake's turn comes under a project pause after that turn ended
-// with its report still to come. The pause's stop of the claim (pauseStopDue) is held for the
+// A relaunch that the wake pacing parked during a take's turn comes due under a project pause
+// after that turn ended, with its report still to come. The pause's stop (pauseStopDue) waits for the
 // report, bounded by R5's second wait (Timeouts.TurnStart) from the stop rather than by a deadline
 // of now. With no report by that bound the task is taken back with the note of a cut turn, and the
 // suspension then runs, through the pause's stop transaction with the launch the held task owes.

@@ -1079,10 +1079,9 @@ type ClaimView struct {
 	// process retired and relaunched in one decision (chargePrompt, the registration deadline) is
 	// not stopping: its claim keeps its role.
 	Stopping bool
-	// SendInFlight is whether a prompt of the claim's pending task is on its way to the agent:
-	// the send's own goroutine is running, between startSend and the outcome that ends it
-	// (fenceOutcome), so its adoption of the working copy or its prompt frame may be running
-	// right now. The claim still reads ready or idle meanwhile, because the turn that prompt asks
+	// SendInFlight is whether a prompt is on its way to the agent (startSend) or a take is
+	// adopting the working copy before it can be accepted (takePending).
+	// The claim still reads ready or idle meanwhile, because the turn that delivery asks
 	// for has not started — but the agent is about to be in one, and the adoption the prompt goes
 	// behind is already rewriting the working copy the issue's roles share. So a reader deciding
 	// who may adopt that working copy counts a send in flight as a turn (the daemon's
@@ -1345,8 +1344,8 @@ type Deps struct {
 	// another role is in a turn moves that role's worker onto a commit of this role's
 	// (dispatch://INFRA-714), and a task that would adopt waits instead (sendPending). The daemon
 	// answers it from the state its machines publish — a claim is StateWorking from its turn's
-	// start to its turn's end, and carries a send in flight from the moment its own prompt and
-	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
+	// start to its turn's end, and carries a send in flight during a push send or a take's
+	// adoption (ClaimView.SendInFlight) — which is read without waiting on
 	// any decision in flight (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
 	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
@@ -2437,7 +2436,7 @@ type Machine struct {
 	// over the claim beside the claim (publishedView.place), so a reader takes that wake's moment
 	// from the pacer when it reads rather than as the publish found it. stopping is whether that
 	// decision is stopping the claim's process for good (ClaimView.Stopping); the send in flight
-	// is read from send itself, which only a locked section changes (ClaimView.SendInFlight).
+	// is read from send and the take's adoption, which only locked sections change.
 	view     atomic.Pointer[publishedView]
 	stopping bool
 	// deciding is the event the decision in flight handles, nil between decisions (Deciding). It
@@ -2572,7 +2571,7 @@ func (m *Machine) build(c Claim) {
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.resetTakeBuild()
-	if m.deps.TaskTakeContract != 0 && c.Locator != nil {
+	if c.Locator != nil && (pendingNumber(c.Pending) != 0 || c.Pending == nil && m.takeClaim()) {
 		// A future take in this process cannot count the turns an earlier daemon saw.
 		m.turns = turnCount{generation: c.Generation}
 		if c.Pending == nil {
@@ -2776,6 +2775,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	m.mu.Lock()
 	defer m.unlock()
+	if adopted, ok := ev.(TakeAdopted); ok && adopted.t != nil && adopted.t == m.taking {
+		// The adoption has returned even if the outcome cannot reach its table row.
+		adopted.t.adopt = nil
+	}
 	if read != nil {
 		defer read()
 	}
@@ -3669,7 +3672,8 @@ func StoredClaim(c Claim) Claim {
 // (dispatch://INFRA-5297's decision; the start and load-end lines are its record). The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	sending := m.send != nil || m.taking != nil && m.taking.adopt != nil
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: sending}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	}

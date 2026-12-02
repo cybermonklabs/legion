@@ -740,7 +740,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
 		RoundNamed: request.RoundNamed, Origin: request.Origin}
-	if takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract) {
+	if m.takeClaim() {
 		return m.queueTake(ctx, request, d)
 	}
 	if request.Row > 0 || request.Entry > 0 {
@@ -845,7 +845,7 @@ func (m *Machine) offerOrSend(ctx context.Context) error {
 		if p.Number != 0 {
 			return m.offer(ctx, false)
 		}
-		if m.send == nil && !m.awaitsResult() && takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract) {
+		if m.send == nil && !m.awaitsResult() && m.takeClaim() {
 			return m.numberAtOffer(ctx, p)
 		}
 	}
@@ -2946,6 +2946,12 @@ func (m *Machine) copyTurnNews(p *Delivery) bool {
 // that it is final.
 func (d *Delivery) credit(news []byte) {
 	d.Carried, d.Ran = news, false
+}
+
+// clearTake forgets an acceptance without changing the number of the pending task.
+func (d *Delivery) clearTake() {
+	d.ConfirmedAt, d.TakenText, d.TurnStarted, d.TakeTold = time.Time{}, "", false, Sentences{}
+	d.credit(nil)
 }
 
 // awaitResult records id as a prompt of the pending task Oh My Pi acknowledged, whose result is

@@ -6,10 +6,8 @@ import (
 	"time"
 )
 
-// The held stop (rule two of T3 of dispatch://INFRA-2811's plan; the architect's ruling
-// dispatch://INFRA-2811/comment/11ddec8c-9099-4b8c-b040-acdfcfcf0638). The stop of one agent, the
-// operator's or the controller's (stop, RequestStop.WaitForReport), that reaches it after its
-// take's turn ended and before that turn's report reached the daemon waits for the report, as a
+// An operator or controller stop that requests a report (stop, RequestStop.WaitForReport)
+// and reaches the agent after its take's turn ends waits for the report, as a
 // suspension does (holdForReport): the process ran the turn whole and is alive, and its report
 // travels over HTTP apart from the worker stream, so it can still land. Stopped at once, the
 // process would take the report with it, settle would take back as a cut turn a task whose turn

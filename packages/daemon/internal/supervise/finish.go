@@ -5,7 +5,7 @@ import (
 	"errors"
 )
 
-// What finishes a taken task (dispatch://INFRA-2811, decision 8): its turn-outcome report.
+// A taken task is finished by the turn-outcome report that names its number.
 // A finish bound retries a finish the report decided and the store refused.
 
 // startTakesTurn is the write of a turn's start that is the turn of the pending task's accepted
@@ -36,8 +36,7 @@ func (m *Machine) startTakesTurn(ctx context.Context) error {
 // bound or after one fired (armEndFrameBoundUnlessArmed: the refusal leaves a finish that bound
 // makes, the report's owed or the end frame's). A refusal of the report's own finish leaves that
 // finish owed (Machine.finishOwed), so the bound that makes it again finishes by the report,
-// whatever the claim's plugin, and each refusal of the bound's own write arms it again, until one
-// lands (decision 8 of dispatch://INFRA-2811).
+// and each refusal of the bound's own write arms it again, until one lands.
 //
 // A finish says the take's turn ran with no provider error (a report of one goes to the ladder,
 // takeProviderErrored, never here), so it makes final what the take credited of news of the approved
@@ -48,7 +47,7 @@ func (m *Machine) startTakesTurn(ctx context.Context) error {
 // so the delivery is unsaved and the next write of it folds the copy then, and the finish made
 // again writes no second mark. A task that carries no copy writes nothing more than it did.
 //
-// A finish is also the end of a turn the session finished (SessionRun, dispatch://INFRA-2045 R1):
+// A finish is also the end of a turn the session finished (SessionRun):
 // the take's turn ran with no provider error, so the session's run of ended launches starts again
 // in the retirement's own write, and the session is one that has finished a turn. A take's turn
 // end finishes no turn of the session by itself (turnEnded): its report says whether it ran clean.

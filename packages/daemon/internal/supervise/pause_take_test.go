@@ -21,10 +21,8 @@ func owePauseStop(h *takeHarness) {
 // a provider's refusal the report names takes the task back under its number for another take
 // (providerErrored), and the stop that follows keeps it and owes the role a launch for it, while
 // the ladder that would write its value again writes nothing. Stopped at the turn's end, the claim
-// left the task taken with no report to come: the role lost the task the provider refused (check
-// k1 of dispatch://INFRA-3759, role D). The worker's plugin is at TaskTakeContract (currentPlugin),
-// whose report alone finishes a take's task: an older plugin's end frame finishes it, and the hold
-// then runs at the turn's end with nothing to wait for.
+// left the task taken with no report to come: the role lost the task the provider refused.
+// This test uses a plugin that takes tasks, so only its report settles the task.
 func TestAPauseHoldWaitsForTheTurnsReportAndKeepsATaskAProviderRefused(t *testing.T) {
 	h, flag, stops := pauseTakeHarness(t, queuedClaim(), currentPlugin)
 	h.reach(StateReady)
@@ -57,8 +55,8 @@ func TestAPauseHoldWaitsForTheTurnsReportAndKeepsATaskAProviderRefused(t *testin
 	h.wantPrompts(1)
 }
 
-// No task is taken by a role but the controller while the project is paused (decision 8): the
-// task waits pending, its take refused. The resume's event writes its value again (decision 22),
+// No task is taken by a role but the controller while the project is paused: the
+// task waits pending, its take refused. The resume event writes its value again
 // once the flag is cleared, and the worker takes it.
 func TestNoTaskIsTakenWhilePausedButTheControllersAndTheResumeOffersIt(t *testing.T) {
 	t.Run("a phase worker's task waits for the resume", func(t *testing.T) {

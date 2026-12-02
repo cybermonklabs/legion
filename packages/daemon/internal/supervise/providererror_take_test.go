@@ -97,8 +97,7 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanTakenAgain(t *
 }
 
 // The sentence the next take's text carries is built from structured fields alone. A refusal's
-// own explanation is itself refused when it is sent back
-// (dispatch://INFRA-956/artifact/cause-evidence-md), so none of the provider's words are in it.
+// own explanation is itself refused when sent back, so none of the provider's words are in it.
 func TestTheTakeAfterAProviderErrorNamesTheStatusAndNoProviderText(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

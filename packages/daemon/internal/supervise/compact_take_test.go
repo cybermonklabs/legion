@@ -74,7 +74,7 @@ const handoffRefusedInATurn = "Cannot hand off while a response is in progress"
 // takenBeforeACompaction is ladderStuck, on the current plugin, with the ladder's next step come:
 // the owed task's value written again and the worker's take of it accepted, its turn still to
 // come. It answers that take. This is what a compaction finds when it is asked for after the take
-// and before its turn (departure 10 of dispatch://INFRA-2811's plan).
+// and before its turn.
 func takenBeforeACompaction(t *testing.T) (*takeHarness, taken) {
 	t.Helper()
 	notices := 0
@@ -143,7 +143,7 @@ func (h *takeHarness) reconnectLater() {
 	h.conn = fake.NewConn()
 }
 
-// Row H1 of departure 10: the worker's take of the owed task is accepted, its turn still to come,
+// The worker's take of the owed task is accepted, its turn still to come,
 // when the compaction is asked for, and the compaction's end reaches the machine before that
 // turn's start. The compaction is Oh My Pi's handoff, which aborts no turn: the pinned Oh My Pi
 // parks the text the worker hands it while the handoff runs, and starts its turn once the handoff
@@ -153,7 +153,7 @@ func (h *takeHarness) reconnectLater() {
 // daemon did around Oh My Pi's `compact`, the turn's report would name a task no take held, and
 // the task would be offered and run a second time.
 //
-// Row H5 of departure 10 is the task no take holds: a take of it while the compaction runs is
+// For a task no take holds, a take of it while the compaction runs is
 // refused, the compaction's end writes its value once, and the worker takes it once. A claim that
 // owes no task is offered nothing.
 func TestTakeAcceptedBeforeACompactionIsKeptAndRunsOnce(t *testing.T) {
@@ -253,7 +253,7 @@ func TestTakeAcceptedBeforeACompactionIsKeptAndRunsOnce(t *testing.T) {
 	})
 }
 
-// Row H2 of departure 10: the take's turn starts while the handoff still runs — Oh My Pi parked
+// The take's turn starts while the handoff still runs — Oh My Pi parked
 // the take's text and started it as the handoff ended, before the handoff's answer reached the
 // machine — so the start is the take's, decided and written as any start of a ready or idle
 // claim is (turnStarted): its line names the task, the delivery records the turn started, and the
@@ -350,7 +350,7 @@ func TestTakeWhoseTurnStartsBeforeTheCompactionEndsIsGivenThatTurn(t *testing.T)
 	})
 }
 
-// Row H3 of departure 10: the claim's view of the worker's turns is not whole when the handoff
+// The claim's view of the worker's turns is not whole when the handoff
 // starts — a hello's ask still waits for its answer — or the connection cuts while the handoff
 // runs. Nothing takes the take back, and nothing gives it a note. An answer that the agent is in
 // a turn, under the compaction, is the take's turn starting, given by the rule of every start

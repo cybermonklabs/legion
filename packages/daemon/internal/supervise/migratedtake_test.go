@@ -10,7 +10,7 @@ import (
 // finishes such a task, and the end of a run says nothing of whose run it was. The process the
 // relaunch starts takes it again behind that note. The relaunch is a repoint whose observation
 // says the daemon's own API moved, which no report can reach, so it is not held for the report
-// as every other stale address is after the take's turn ended (rule two of T3, holdReplacement).
+// as every other stale address is after the take's turn ended (holdReplacement).
 //
 // The negative control is the end frame finishing it whatever the contract (interrupted's gate
 // before this change): the task is finished, and the new process is handed nothing.

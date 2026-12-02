@@ -24,13 +24,13 @@ func TestTakeIsTakenBackAsACutTurnWhenTheAgentAnswersNothingByTheReconnectDeadli
 	number := h.takeOf("implement the plan")
 	h.reconnectLater()
 	h.helloOf(true, false)
-	if ask := h.conn.LastAsk(); ask != "ask-1" {
-		t.Fatalf("the hello's connection was asked up to %q, want the one ask the hello makes", ask)
+	if got := h.conn.StateAnswers(); got != 1 {
+		t.Fatalf("the hello's connection answered %d state asks, want the one ask the hello makes", got)
 	}
 	h.advance(deadline / 2)
 	h.observe(runtime.Alive)
-	if ask := h.conn.LastAsk(); ask != "ask-1" {
-		t.Fatalf("the connection was asked up to %q after the sweep, want no ask but the hello's", ask)
+	if got := h.conn.StateAnswers(); got != 1 {
+		t.Fatalf("the connection answered %d state asks after the sweep, want no ask but the hello's", got)
 	}
 	h.wantCalls("Resume", 0)
 
@@ -355,13 +355,13 @@ func TestTakeOfARestoredWorkingClaimIsAskedOnceAtALaterHelloUnderItsOwnDeadline(
 
 	h.helloOf(true, true)
 
-	if ask := h.conn.LastAsk(); ask != "ask-1" {
-		t.Fatalf("the later hello's connection was asked up to %q, want the one ask the hello makes", ask)
+	if got := h.conn.StateAnswers(); got != 1 {
+		t.Fatalf("the later hello's connection answered %d state asks, want the one ask the hello makes", got)
 	}
 	h.wantArmedFromNow(TimerRegistration, deadline, "at the later hello")
 	h.observe(runtime.Alive)
-	if ask := h.conn.LastAsk(); ask != "ask-1" {
-		t.Fatalf("the later hello's connection was asked up to %q after a sweep, want no ask but the hello's", ask)
+	if got := h.conn.StateAnswers(); got != 1 {
+		t.Fatalf("the later hello's connection answered %d state asks after a sweep, want no ask but the hello's", got)
 	}
 }
 
@@ -408,7 +408,7 @@ func TestTakeOfARestoredWorkingClaimAnsweredAtALaterHelloIsNotRetiredAtItsDeadli
 //     claim stored working with its take accepted and its turn not started is the record a
 //     compaction's start writes, and a handoff may still run over the take for that long with Oh
 //     My Pi answering no ask behind it, so the boot protects the take to that fixed deadline
-//     (departure 10 of dispatch://INFRA-2811's plan, handoffGuard), while a hello late enough
+//     (handoffGuard), while a hello late enough
 //     still gets its whole reconnect bound. Both orderings run. The negative control is the head
 //     before this change (2da324b8), where the hello disarmed the start's deadline and armed none,
 //     so the unanswered ask was bounded only by the sweep's repeat and the stall backstop.

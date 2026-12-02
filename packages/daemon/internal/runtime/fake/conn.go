@@ -125,6 +125,11 @@ func (c *Conn) TakePromptResult() (string, bool) {
 }
 
 func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
+	return c.GetStateForTurn(ctx, "")
+}
+
+// GetStateForTurn records the ask with the answer so tests can post the matching turn event.
+func (c *Conn) GetStateForTurn(ctx context.Context, ask string) (runtime.ConnState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if gate := c.stateGate; gate != nil {
@@ -144,7 +149,10 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 		return runtime.ConnState{}, err
 	}
 	c.askCount++
-	c.lastAsk = "ask-" + strconv.FormatUint(c.askCount, 10)
+	if ask == "" {
+		ask = "ask-" + strconv.FormatUint(c.askCount, 10)
+	}
+	c.lastAsk = ask
 	state := c.state
 	state.Ask = c.lastAsk
 	return state, nil
@@ -171,6 +179,13 @@ func (c *Conn) LastAsk() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lastAsk
+}
+
+// StateAnswers counts successful state reads, independent of how their IDs were chosen.
+func (c *Conn) StateAnswers() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.askCount
 }
 
 func (c *Conn) Shutdown(_ context.Context) error {

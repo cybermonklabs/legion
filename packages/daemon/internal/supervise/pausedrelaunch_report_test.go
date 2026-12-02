@@ -9,10 +9,10 @@ import (
 // relaunch of a hello no answer followed) whose wake's turn comes under a project pause, after that
 // turn ended with its report still to come. The take's turn ran whole and its live process's
 // report is still coming, so the take must stand for that report, as the pause's own stop row
-// holds it (rule two of T3, the first case below): the report finishes the task once, and the
+// holds it (the first case below): the report finishes the task once, and the
 // pause's stop runs then. The relaunched or resumed process must not run the task again.
 //
-// Test round 13 (the tester's class search for test round 12's c3 at 087ec137): the pause's gate
+// In the second case, the pause's gate
 // holds the parked launch (wakeNow, pauseGate), and its stop (pauseStopDue) suspends the claim with
 // a Deadline of now, so the held suspension's timer fires at once (holdSuspension,
 // suspendAtTimeout) and the task is taken back with the note of a cut turn while its report is

@@ -5,8 +5,7 @@ import (
 )
 
 // controllerUp is the project controller's claim brought up on its session and through one
-// finished turn, which makes it a session that has worked (SessionRun.TurnFinished): the shape
-// every replaced session had in the outages of dispatch://INFRA-2045.
+// finished turn, which makes it a session that has worked (SessionRun.TurnFinished).
 func controllerTakeUp(t *testing.T) *takeHarness {
 	t.Helper()
 	h := newTakeHarnessOf(t, controllerClaim())
@@ -17,10 +16,10 @@ func controllerTakeUp(t *testing.T) *takeHarness {
 	return h
 }
 
-// The run of the controller session's ended launches (SessionRun, dispatch://INFRA-2045 R1) read
-// on the take model (dispatch://INFRA-2811): a turn of a take is finished by the turn-outcome
-// report that finishes the take's task (finishTask), not by the turn's end, and a turn that ran no
-// take by its end (turnEnded); a report that carries a provider error finishes no turn
+// For the controller session's run of ended launches (SessionRun), a turn of a take is finished
+// by the turn-outcome report that finishes the task (finishTask), not by the turn's end.
+// A turn that ran no take finishes at its end (turnEnded); a report with a provider error
+// finishes no turn
 // (providerErrored). Every end the machine charges counts, the reconnect deadline's retirement of
 // a restored controller whose shim never says hello among them (retireNeverReady). The control:
 // with the run reset at every turn's end, as main's turnEnded resets it, the first two rows fail.

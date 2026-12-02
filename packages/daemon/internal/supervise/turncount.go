@@ -61,13 +61,10 @@ const heldPassedOverLine = "supervise: a turn started that the producer said ran
 // heldUnrun is a report read while the claim's count of its process's turns is not known
 // (notTheTakesTurn), for what the producer said of the pending take: the take's text was still
 // held unrun at the end of the report's turn (RequestTurnOutcome.Held). The producer holds the
-// text from the take's answer until the text starts a turn of its own — pi-shared's take holds it
-// through the run going when the answer came (task-take.ts, Accepted "held"), the Claude bridge
-// through the turn running then (take.go, bridge.held) — and a report sent before the answer
-// reached it names nothing held; the Claude bridge names the take held, too, for a turn it began
-// with the text that Claude Code never took, a text it writes again only at the value's next
-// revision (take.go). So every report naming the take held is of a turn that ended before the
-// take's own turn began, and none is of a turn that ran the text, whatever the count says or
+// text from the take's answer until the text starts a turn of its own. A report sent before the
+// answer names nothing held. If the host never takes the text, the producer may also report it as
+// held. So every report naming the take held is of a turn that ended before the take's own turn
+// began, and none is of a turn that ran the text, whatever the count says or
 // whenever the report comes: that is what makes the word exact, where a count lost to a restart
 // is a guess.
 //

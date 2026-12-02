@@ -17,7 +17,7 @@ import (
 // far side's answer about this workspace and spends the prompt budget, while a transport failure
 // under the call and a failure to mint the role's App identity — which never leaves the daemon,
 // and is an outage of the App rather than a fault of this workspace — spend nothing and are
-// offered again for ever (INFRA-1480).
+// offered again until the call succeeds.
 func TestTakeAdoptsTheRoleIdentityBeforeItIsAccepted(t *testing.T) {
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	for _, tc := range []struct {

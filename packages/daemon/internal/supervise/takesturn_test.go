@@ -11,9 +11,7 @@ import (
 // task's: that run was not the take's. The take awaits its turn again, with the text it was
 // answered, in memory and in the store, and nothing finishes the task meanwhile, since only a
 // report naming its number finishes such a claim's task; the turn that starts next is the
-// take's, and its report finishes the task. A worker whose plugin is older than the take names no
-// number in any report, so its claim keeps the end-frame finish, which is what finishes a
-// migrated old worker's task (decision 8).
+// take's, and its report finishes the task.
 //
 // The negative control is the report's give-back taken out (notTheTakesTurn): the take then
 // stays on the run that was not its own, and the next turn, the held text's, is no take's.
@@ -84,9 +82,6 @@ func TestChargeTheSecondWaitOnATakeAReportGaveItsTurnBack(t *testing.T) {
 // turn is charged one second bound after the report. The process ran a task before the restart
 // and one after it, as a live worker does across a daemon deploy, and a run of its own (a
 // background job's end, an Envoy turn) starts between the accepted take and the take's own turn.
-// The seventh testing round of dispatch://INFRA-2811 saw this on the real stack (the tester's
-// adversarial drive, step a10, after the daemon restart of step a9 and two tasks run and reported
-// since): no charge came, and the take held a turn that had ended.
 //
 // The negative control is the head this test was written at (2a1a0831), where a restart builds
 // the machine with its count not known for the rest of the process's launch generation, whatever
@@ -213,9 +208,8 @@ func TestTurnOutcomeSentAgainToARestartedDaemonReachesItsTask(t *testing.T) {
 }
 
 // A claim whose plugin names its task's number has its task finished by the report that names
-// it and by nothing else (decision 8 of dispatch://INFRA-2811): the end of the take's
-// turn arms no bound, so a report that comes long after the end, in the same daemon or across a
-// restart, still finds the task and finishes it.
+// it. The turn's end does not finish the take, so a report that comes long after the end, in the
+// same daemon or across a restart, still finds the task and finishes it.
 //
 // The negative control is the end-frame bound armed for such a claim again (armEndFrameBound
 // arming whatever the plugin): the task is then finished by the end of its turn, and the report
@@ -251,7 +245,7 @@ func TestTurnOutcomeAloneFinishesTheTaskOfAPluginThatNamesItsNumber(t *testing.T
 
 // An end report sent again after its first attempt finished its task — the worker heard no
 // answer — is answered as the first was, with no failure for the worker, and applies nothing
-// again (decision 8 of dispatch://INFRA-2811): the task it named stays finished once,
+// again. The task it named stays finished once,
 // and the claim's next task, whose take's turn has started since, is not touched, though the
 // report names a number no take of the claim holds now.
 //

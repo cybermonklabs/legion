@@ -18,10 +18,8 @@ import (
 // the report that the replayed end armed. The orders are where the newer take, and its own report,
 // stand against the replay.
 //
-// The architect asked for this proof in test round 12 (implement handoff v18's openQuestions,
-// "reportedAhead"); the tester's real-stack drive runs the same three orders (steps a10l, a10m and
-// a10n). Its negative control is the head ba2fbe5f with reportWaitNow's in-turn check removed
-// (reportwait.go:221-226): the bound passing while the newer take's own turn runs takes that task
+// Removing reportWaitNow's in-turn check is the negative control: the bound passing while the
+// newer take's own turn runs takes that task
 // back, and the first two orders fail.
 func TestTakeAfterADaemonRestartOverTheReplayOfATurnReportedAheadRunsEachTaskOnce(t *testing.T) {
 	for _, tc := range []struct {

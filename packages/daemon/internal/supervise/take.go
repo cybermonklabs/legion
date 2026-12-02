@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A claim's task reaches its worker as a value the worker takes (dispatch://INFRA-2811). The
-// record queues a task under a number (queue), writes the claim's value in the task bucket under
+// A claim's task reaches its worker as a value the worker takes. The record queues the task under
+// a number (queue), writes the claim's value in the task bucket under
 // that number (TaskValues, taskvalue.go), and the worker, once its host is idle, asks to take the
 // number it was handed (RequestTake). The answer is decided here, from the record: accepted with
 // the text to run, refused naming the hold that stands, or dropped with the value deleted. The
@@ -23,9 +23,13 @@ import (
 // task is finished by the turn-outcome report that names its number.
 
 // takesTasks reports whether takes are enabled and the plugin meets their contract.
-// Only row creation, conversion, and restoration without a pending row use the contract.
 func takesTasks(pluginContract, takeContract int) bool {
 	return takeContract != 0 && pluginContract >= takeContract
+}
+
+// takeClaim reports whether the claim's recorded plugin contract can take tasks.
+func (m *Machine) takeClaim() bool {
+	return takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract)
 }
 
 // The origins of a task: the source that queued it (Delivery.Origin). A request names its own
@@ -33,7 +37,7 @@ func takesTasks(pluginContract, takeContract int) bool {
 // silence repair's (workflow's repairSilence), whichever task it writes — the work of an owed
 // entry or the phase's resume task — so its writes are counted apart from a resume's: the repair
 // is the backstop of a worker whose own report does not explain its quiet, not a relaunch's
-// resume (dispatch://INFRA-2811). OriginNews is a task queued for news of the approved design
+// resume. OriginNews is a task queued for news of the approved design
 // alone (RequestDeliver.NewsOnly, the daemon's news-only start), whose writes are counted apart
 // too: it hands the worker no work of its phase, only what changed in the design it stands on, so
 // its writes are neither a phase start's nor a notice's.
@@ -50,10 +54,9 @@ const (
 )
 
 // originOf is the origin a queued task is recorded under: the request's own, or, for a request
-// that names none, the news origin where it is queued for news alone (RequestDeliver.NewsOnly, a
-// start row of main's #3995, which named no origin), a phase start where it names a phase and the
-// operator's otherwise — the reading of a row written before the origin was recorded
-// (dispatch://INFRA-2811).
+// that names none, the news origin where the request is for news alone (RequestDeliver.NewsOnly),
+// a phase start where it names a phase, and the operator's otherwise. This also reads rows
+// written before the origin was recorded.
 func originOf(request RequestDeliver) string {
 	switch {
 	case request.Origin != "":
@@ -135,8 +138,7 @@ const (
 	// answer the hold of (holdRecorded): another claim recorded a name of it first, or two did.
 	HoldSessionNotHeld = "session-not-held"
 	// HoldProjectPaused is the project's pause holding the claim (pauseHolds): while the project
-	// is paused no task is taken by any role but the controller (decision 8 of
-	// dispatch://INFRA-3759's plan).
+	// is paused no task is taken by any role but the controller.
 	HoldProjectPaused = "project-paused"
 	// HoldAdoption is a working copy the shim did not adopt, or a role identity the daemon could
 	// not mint for it (adopt).
@@ -218,7 +220,7 @@ const (
 // decision ended in. The take's two events carry it (RequestTake.t, TakeAdopted.t), so a row
 // writes what it decided on the take it decides, and Machine.Take returns it from there. done
 // closes when the answer is in, so a second take of the same claim that arrives meanwhile waits
-// for it and answers from it (dispatch://INFRA-2811).
+// for it and gets the same answer.
 type taking struct {
 	request RequestTake
 	answer  TakeAnswer
@@ -285,6 +287,10 @@ func (m *Machine) Take(ctx context.Context, request RequestTake) (TakeAnswer, er
 	defer func() {
 		m.mu.Lock()
 		m.taking = nil
+		if t.adopt != nil && m.rereadOwed == "" {
+			// The first decision failed after scheduling adoption. No outcome event will clear it.
+			m.publish()
+		}
 		m.mu.Unlock()
 		close(t.done)
 	}()
@@ -382,9 +388,8 @@ func (m *Machine) refuseTake(ctx context.Context, take RequestTake, hold string)
 // (accept), the write of the worker's word that a claim a restart restored working is idle
 // (takeInTurn). The take route answers such a take with a coded failure (internal/api's
 // taskRefusal, CLAIM_WRITE_FAILED), and no worker sends a take again after an answer that carries
-// a code: the plugin and the bridge ask again only at a newer revision of the value (departure 7
-// of dispatch://INFRA-2811). The record still owes the task, so the take is recorded refused at
-// its revision, as a hold's refusal is, and the write a refused take waits on (offer)
+// a code: the worker asks again only at a newer revision of the value. The record still owes the
+// task, so it records the take refused at its revision, as it does for a hold. The next offer
 // writes the value again under its number where the task is free to take: at the claim's next
 // chance, the sweep's observation at the latest, once the store answers the reads takeable makes.
 // That newer revision is the worker's signal to ask again. Neither of R5's waits charges the
@@ -452,7 +457,7 @@ func (c *Claim) recordTake(take RequestTake, state TakeState) bool {
 // which the record kept (Delivery.TakenText), and applies nothing a second time — no adoption,
 // no write, no telling. A run that started meanwhile and was given to the take (turnStarted) may
 // be a run no take started, and the worker that asks again holds no text to run, so a refusal
-// in-turn there would leave the text never run (dispatch://INFRA-2811); the report of that run,
+// in-turn there would leave the text never run; the report of that run,
 // which names no task, then gives the take back its turn (notTheTakesTurn). And a number taken
 // whose take kept no text — a take a migration filled from an earlier release, which answered
 // none — is refused in-turn.
@@ -573,6 +578,9 @@ func adopted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if hold := m.claimHold(); hold != "" {
 		return m.refuseTake(ctx, request, hold)
+	}
+	if _, inTurn := m.adoptionWaits(); inTurn {
+		return m.refuseTake(ctx, request, HoldIssueInTurn)
 	}
 	return m.undecided(ctx, request, m.accept(ctx, request))
 }
@@ -855,12 +863,12 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 		return "", true, m.queueRelaunch(ctx)
 	}
 	p = m.claim.Pending
-	// Nothing is taken by a process under a session its claim does not hold (holdRecorded, plan
-	// E's t-e-54): a claim the boot could not suspend, its stop refused, keeps its live process, and
-	// a task it took would put that process to work under another claim's session, or one no claim
-	// holds (review round 12 of #4220). The task waits, untaken and charged nothing, and the next
-	// hold's end asks again (offer, at every sweep among them), so an operator's settle of
-	// the name writes the value for the worker to take. A store that does not answer lets nothing
+	// Nothing is taken by a process under a session its claim does not hold (holdRecorded). A claim
+	// whose stop was refused at boot keeps its live process; giving it a task could put that
+	// process to work under another claim's session, or one no claim holds.
+	// The task waits, untaken and charged nothing. An offer asks again at the end of a hold or at
+	// a sweep, so after an operator settles the name the value is written again. A store that does
+	// not answer lets nothing
 	// be taken either. For a claim holding its session this asks the store once per session
 	// (Machine.heldNames).
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
@@ -999,9 +1007,8 @@ func (m *Machine) dropUnowedTake(ctx context.Context, p *Delivery, drop taskDrop
 // with the lock let go (adopted).
 //
 // Five of them hold the task instead of dropping it, each for a reason of its own: while the
-// project is paused no task is taken by any role but the controller (decision 8 of
-// dispatch://INFRA-3759's plan), so the task stays pending, decided nothing about and dropped for
-// nothing, and the resume's event writes its value again once the pause is over (resumePause,
+// project is paused no task is taken by any role but the controller. The task stays pending, and
+// the resume event writes its value again once the pause is over (resumePause,
 // offer); a worker that answered its round is about to lose its process, and so is one
 // whose launch waits its turn, and a task started there would be retired as served at a turn it
 // never finished; a stale plugin's every call is refused, so a task taken there buys a model turn

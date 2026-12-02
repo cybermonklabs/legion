@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// R5's two waits (dispatch://INFRA-2811). The daemon charges a worker only in a state it sees
-// itself, and judges two waits, each with a bound of its own.
+// The daemon charges a worker only in a state it sees itself. It judges two waits, each with a
+// bound of its own.
 //
 // The first wait is for a take of a value the worker reported seeing: the claim is ready or idle,
 // no hold stands, its latest written revision is the one the worker reported seen, and no take
@@ -198,13 +198,12 @@ func (m *Machine) firstWaitNow() (firstWait, bool) {
 // over it (for the in-turn hold, the end of that turn), the worker's first act after a daemon
 // start (awaitsAct), and the point the connection's view is whole again after a cut or a daemon
 // start (connview.go); no time inside a hold, inside a run the daemon gave the take, or while the
-// daemon could not see the worker's frames is charged (dispatch://INFRA-2811, R5 and decision 8's
-// put-back and connection rule). The moment is recorded where the bound is armed, as the first
-// wait's restart is (Machine.timers, TimerTurnStart).
+// daemon could not see the worker's frames is charged. The moment is recorded where the bound is
+// armed (Machine.timers, TimerTurnStart).
 //
 // One hold does not stop it: work that waits behind a take a report put back, a held suspension
 // or a held stale-plugin relaunch (reportwait.go, waitTake). That work is no hold over the take
-// but waits on it, for its own turn or for this bound, whichever is first (decision 8), so the
+// but waits on it, for its own turn or for this bound, whichever is first, so the
 // bound is armed from the put-back as for any take awaiting its turn, and it runs the work once it
 // has taken the take back (turnStartBoundOver). Left unarmed, as for a hold, the daemon's own
 // suspension, which names no deadline, would wait for a turn the worker may never start. The
@@ -239,9 +238,9 @@ func (m *Machine) secondWaitNow() (time.Time, bool) {
 // record no longer owes is dropped here, as a take would drop it.
 //
 // A seen report this daemon read from the store, and never received itself, charges nobody
-// either (decision 20 of dispatch://INFRA-2811): a take of that revision may have failed on its
-// first store write under the daemon that stopped, and that process's worker asks once per
-// revision, so it will not ask at it again. The value is written again under its number instead,
+// either: a take of that revision may have failed on its first store write under the previous
+// daemon. The worker asks once per revision, so it will not ask at that revision again.
+// The value is written again under its number instead,
 // as for a value nobody reported seeing, and the mark goes with the write (seenFromStore,
 // putValue): a worker that then reports the new revision seen and leaves it untaken is charged one
 // bound after that report, and one that reports nothing holds a value nobody reported seeing.

@@ -6,9 +6,9 @@ import (
 )
 
 // A report's finish the store refused is made again by the end-frame bound, armed wherever the
-// report arrived, and armed again after every write the store refuses, until one lands
-// (decision 8 of dispatch://INFRA-2811): across a store outage of several bounds the
-// task is finished once the store answers, once, by the report. The report can come after its
+// report arrived. The bound is armed again after every refused write until one lands. Across a
+// store outage of several bounds, the report finishes the task once the store answers.
+// The report can come after its
 // turn's end frame, ahead of it — while the claim is still working, where the bound is armed at
 // the turn's end — during a compaction with no turn under it, begun after that end, where the
 // bound is armed at the compaction's end (compactEnded), or, for a plugin that names no number,

@@ -13,7 +13,7 @@ import (
 // told, so the task after it is the task alone. A take of the same number sent again is answered
 // the same text, sentence and all, and marks nothing again. Marking it where a take was refused
 // instead would leave the first task the fresh session actually read without the branch, the
-// handoffs and the sentence that says an older session existed at all (dispatch://INFRA-714).
+// handoffs and the sentence that says an older session existed at all.
 func TestTakeRefusedLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	h := newTakeHarness(t)
 	refusal := h.abandonSession()
@@ -114,7 +114,7 @@ func TestAnAbandonedSessionsSentenceIsToldAtTheAcceptedTake(t *testing.T) {
 // starts and its process dies in it, so that turn ran the text and the telling stands. Take 2,
 // made by the relaunched process, carries nothing of it, and is given back before its turn starts:
 // its own process dies first. Take 3 must not tell the session again, since take 2 told nothing
-// to give back (departure 11: told once).
+// to give back.
 //
 // The negative control is the give-back keyed on the delivery's id alone (untell before this
 // change): take 2's give-back then untells what take 1 told, and take 3 carries the sentence a
@@ -152,7 +152,7 @@ func TestAbandonedSessionToldByACutOffTurnIsNotToldAgainWhenALaterTakeIsGivenBac
 // sentence; its turn starts and its process dies in it, so that turn ran the text and the telling
 // stands. Take 2, made by the relaunched process, carries nothing of it. The daemon restarts, and
 // take 2 is given back before its turn starts: its own process dies first. Nothing goes back to
-// untold, and take 3 does not tell the session again (departure 11: told once). The other way
+// untold, and take 3 does not tell the session again. The other way
 // round, a take that told the session, accepted before the restart and given back before its
 // turn, gives the telling back, so the next take tells the session rather than lose it.
 //

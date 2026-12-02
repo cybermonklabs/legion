@@ -399,7 +399,7 @@ func TestChargeResetByATurnStartAndATurnEndNotByATake(t *testing.T) {
 // at the agent's answer to the ask the shim's reconnect hello makes (connview.go), and nobody is
 // charged until one whole bound has passed after it — in the first wait and in the second. In the
 // first wait the seen report the started daemon holds is the store's, so that bound's end writes
-// the value again and charges nobody (decision 20); the charge comes one bound after the worker
+// the value again and charges nobody; the charge comes one bound after the worker
 // reports the new revision seen.
 func TestChargeNoneAfterADaemonRestartUntilABoundAfterTheReconnectHello(t *testing.T) {
 	t.Run("the first wait", func(t *testing.T) {
@@ -450,9 +450,9 @@ func TestChargeNoneAfterADaemonRestartUntilABoundAfterTheReconnectHello(t *testi
 // answers the ask the hello makes that it is in no turn, is charged one bound after that answer in
 // the second wait, and its third charge retires it: the clock's restart spares the daemon's
 // outage, and nothing more. In the first wait the seen report the started daemon holds is the
-// store's, so the first bound after the answer writes the value again and charges nobody
-// (decision 20); a worker that then reports the new revision seen and takes nothing is charged one
-// bound after that report, and its third charge retires it.
+// store's, so the first bound after the answer writes the value again and charges nobody. A
+// worker that then reports the new revision seen but does not take it is charged one bound after
+// that report, and its third charge retires it.
 func TestSilentWorkerAfterItsReconnectIsChargedOneBoundAfterItAndRetiredAtTheThird(t *testing.T) {
 	t.Run("the first wait", func(t *testing.T) {
 		h := waitsHarness(t)
@@ -553,7 +553,7 @@ func TestChargeNoneForATakeWhoseAcceptTheStoreRefused(t *testing.T) {
 // report no worker made to it: a take of that revision may have failed on its first store write
 // under the daemon that stopped, and that process's worker asks once per revision. The first
 // expiry of the first wait after the start writes the value again, under the same number at a
-// newer revision, and charges nobody (decision 20 of dispatch://INFRA-2811). A worker that then
+// newer revision, and charges nobody. A worker that then
 // reports the new revision seen and does not take it is charged one bound after that report; one
 // that reports nothing more holds a value nobody reported seeing, which charges nobody, is written
 // again once per bound and is listed unseen.

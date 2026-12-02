@@ -10,20 +10,13 @@ import (
 // report of that turn reached the daemon: the turn ran whole, and the process that ran it is
 // alive, so its report, which travels over HTTP apart from the worker stream and is sent again
 // until the daemon answers, lands after the stale observation. The task must run once: the report
-// of the turn that ran it finishes it, and the relaunched process is not handed it again. The plan
-// accepts a second run only for a process that dies before its report (decision 8, "this
-// take-back runs a task twice only in the accepted case"), and holds every other let-go at a
-// turn's end for the take's report (rule two, review round 2's R2-1); this let-go is of a live
-// process. The architect's decision (dispatch://INFRA-2811/comment/5e8de1a8-c2ec-473e-8831-8bb851828198):
-// repoint holds the relaunch for the owed report, bounded by R5's second wait, as rule two holds
-// the stale-plugin relaunch; a repoint during a running turn stays as it is.
+// of the turn that ran it finishes it, and the relaunched process is not handed it again.
+// Repoint holds the live process for the owed report, bounded by the turn-start timeout, just
+// as a stale-plugin relaunch does. A repoint during a running turn still cuts it off.
 //
-// Test round 12 (the tester's class search for R2-1 at ba2fbe5f, packages/daemon/internal/supervise/
-// repoint.go:42 through replaceProcess and interrupted, delivery.go:1462-1467): at ba2fbe5f the
-// repoint takes the task back at once as a cut turn, the report of the earlier generation then
-// finishes nothing, and the relaunched process takes the task again, a second run; the tester's
-// real-stack drive shows the same (step a10q: the old process's report refused, the relaunched
-// process handed the task at its registration with the note of an interrupted turn).
+// With an immediate repoint, the take goes back as a cut turn before the report arrives.
+// The earlier generation's report then finishes nothing and the relaunched process takes
+// the task a second time.
 func TestARelaunchForAStaleAddressAfterAnEndFrameAndBeforeItsReportRunsItsTaskOnce(t *testing.T) {
 	h := waitsHarness(t)
 	h.manualTakes()

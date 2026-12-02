@@ -213,7 +213,7 @@ func TestTakeWhoseTurnEndedIsStoppedAtOnceByEveryOtherStop(t *testing.T) {
 	}
 }
 
-// The held stop's order beside a held suspension (rule two of T3; settleThenAfterTurn, afterTurn):
+// The held stop's order beside a held suspension (settleThenAfterTurn, afterTurn):
 // a take's turn ended with its report still to come, the operator's suspension is held for that
 // report, and the operator's stop is then held with it, the stop route answering 202. The report
 // finishes the task once, and the stop runs first: the claim retired, its process released and

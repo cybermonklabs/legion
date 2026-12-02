@@ -9,10 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The bounds and the connection (dispatch://INFRA-2811, decision 8). Three
-// bounds judge the worker by the frames its connection carries: R5's second wait (TimerTurnStart),
-// the bound of the wait for a take's report (TimerReport), with nothing held as with work held,
-// and R5's first wait over a value the worker reported seeing (TimerTake). Each runs only while
+// Three bounds judge the worker by the frames its connection carries: the wait for a turn to
+// start after a take (TimerTurnStart), the wait for the take's report (TimerReport), with nothing
+// held as with work held, and the wait for a take after the worker reports seeing its value
+// (TimerTake). Each runs only while
 // the connection shows the machine every frame of the worker's turns (viewWhole): a close disarms
 // all three (closeView), none fires while no connection stands, and each is armed again whole,
 // never from what was left of it, once the view is whole again. A remainder carried across a cut
@@ -328,7 +328,7 @@ func (m *Machine) helloView() (served bool) {
 // A hello with no task ends a restore deadline and leaves the next task with a
 // connected view. There is no take ask; the push handlers still own their asks.
 func (m *Machine) helloWithoutTask(hello StreamHello) {
-	if m.claim.Pending != nil || m.deps.TaskTakeContract == 0 {
+	if m.claim.Pending != nil || !m.takeClaim() {
 		return
 	}
 	readBacklog := m.reconnectEligible() || m.claim.TaskWritten != 0
@@ -447,8 +447,8 @@ func (m *Machine) setTurnUnseen(unseen bool) { m.turnUnseen = unseen }
 // A turn running over a claim whose session is being compacted with no turn started under the
 // compaction is a turn's start too, by the rule of every start (turnStartedWhileBusy): the
 // compaction took the claim from ready or idle, so the turn the answer reports began under it, and
-// the first such turn after an accepted take is the take's (departure 10 of dispatch://INFRA-2811's
-// plan). A claim a daemon start restored working over a take a handoff may still run over
+// the first such turn after an accepted take is the take's. A claim a daemon start restored
+// working over a take a handoff may still run over
 // (Machine.restoredHandoff) is not read so: the stored working state cannot tell a take whose text
 // Oh My Pi parked from a foreign turn the take was put back behind (notTheTakesTurn), so the answer
 // gives no task the turn there, and only an explicit start frame (turnStartedWhileBusy) or the
@@ -604,7 +604,7 @@ func (m *Machine) reconnectEligible() bool {
 	if m.helloAsked && (m.connSeen == viewAsked || m.askTurn && !m.askedAt.IsZero()) {
 		return true
 	}
-	return m.connSeen == viewNoHello && takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract)
+	return m.connSeen == viewNoHello && m.takeClaim()
 }
 
 func (m *Machine) retryReconnect() {
@@ -624,15 +624,9 @@ func (m *Machine) streamingTake(ctx context.Context, conn runtime.Conn) (runtime
 	return state, true
 }
 
-// The stream can publish a state answer in wire order. Other connections
-// (including the fake) may report the state directly.
+// getTakeState asks for an answer ordered with the worker's turn frames.
 func getTakeState(ctx context.Context, conn runtime.Conn) (runtime.ConnState, error) {
-	if ordered, ok := conn.(interface {
-		GetStateForTurn(context.Context, string) (runtime.ConnState, error)
-	}); ok {
-		return ordered.GetStateForTurn(ctx, rand.Text())
-	}
-	return conn.GetState(ctx)
+	return conn.GetStateForTurn(ctx, rand.Text())
 }
 
 func (m *Machine) markRestoredTurnUnseen() {

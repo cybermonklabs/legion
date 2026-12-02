@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The claim's value in the task bucket (dispatch://INFRA-2811): the record writes it under the
-// pending task's number (writeValue, putValue) and deletes it once the record owes that task no
+// The record writes a claim's bucket value under the pending task's number (writeValue, putValue)
+// and deletes it once the record owes that task no
 // more (deleteValue, dropPending), writes it again where the worker asked at the latest revision
 // and the task is free to take (offer), compares it with the bucket at the daemon's boot
 // and at each change its watch hands over (valueRead), records the newest revision the worker
@@ -36,7 +36,7 @@ func (r TaskRevision) before(o TaskRevision) bool {
 // every claim when the bucket was created again, and from then on at each change its watch of the
 // whole bucket hands over on a key of this daemon's project. The machine compares it with the
 // record and writes the record's value again where the two differ (valueRead), so the record
-// stays the one truth and the bucket its delivered copy (R3 of dispatch://INFRA-2811).
+// stays the source of truth and the bucket carries its delivered copy.
 //
 // Value is the bucket's entry: the task its value names, the bucket's epoch, and the entry's
 // revision. Held is false where the bucket holds no value for the key: one deleted, whose
@@ -225,9 +225,8 @@ func (m *Machine) putValue(ctx context.Context, d Delivery, cause string) (TaskR
 
 // finishedLastTask is whether the claim had finished the last task written to it, in the session
 // it runs now: the record has written it a task, the last task it finished is that one, and the
-// session it finished it in is the session it holds (dispatch://INFRA-2811 R7, the waited figure
-// of R9). A task written to such a claim is written to a worker whose phase stood waiting, which
-// the state reads the corresponding fact for a claim that holds no task.
+// session it finished it in is the session it holds. A task written to such a claim is written
+// to a worker whose phase stood waiting. The state exposes that fact for claims with no task.
 func (c Claim) finishedLastTask() bool {
 	return c.TaskWritten != 0 && c.TaskFinished == c.TaskWritten && c.TaskFinishedSession == c.Session
 }

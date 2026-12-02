@@ -78,7 +78,7 @@ func TestTakeWhoseTurnEndedDropsTheControllersHeldStopForTheOperatorsSuspension(
 // starts a process that takes it once.
 //
 // The negative control is holdSuspension's deadline read for the operator alone (By ==
-// SuspendedByOperator, before #4065): the controller's suspension then has no deadline, and the
+// SuspendedByOperator): the controller's suspension then has no deadline, and the
 // second case's stop never runs at the stop timeout.
 func TestTakeWhoseTurnEndedHoldsTheControllersSuspensionForItsReport(t *testing.T) {
 	t.Run("then the report", func(t *testing.T) {

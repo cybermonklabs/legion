@@ -137,6 +137,10 @@ type Conn interface {
 	// a turn is in flight, which is how a restart tells a delivery already in progress from one
 	// that never arrived.
 	GetState(ctx context.Context) (ConnState, error)
+	// GetStateForTurn asks the same question. For a non-empty ask, it also publishes the
+	// answer after the earlier stream frames. The answer and event carry the same ask id,
+	// and the caller's context bounds the wait instead of the default RPC timeout.
+	GetStateForTurn(ctx context.Context, ask string) (ConnState, error)
 	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error
 	// AdoptWorkingCopy makes the agent's side set the author of the working copy of the task

@@ -294,8 +294,7 @@ func TestTakeWhoseFinishIsOwedAcrossARestartIsFinishedByItsCleanReportNotALaterP
 // Two cases are live. A newer task queued over a take whose turn ran and whose finish is owed
 // retired the task unfinished, the owed finish dropped (retirePending). And the operator's
 // compaction of a migrated worker's take awaiting its turn, whose phase is no wait's (waitNone),
-// keeps that take, as it keeps every take awaiting its turn (departure 10: the handoff aborts no
-// turn), and logs no take-back (compactStart).
+// keeps that take and logs no take-back (compactStart), as the handoff aborts no turn.
 //
 // The negative control is the commit under this change, where each reader asked whether the
 // take's turn started alone (Delivery.awaitsStart, Delivery.startRecorded), and the compaction's

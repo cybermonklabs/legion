@@ -101,7 +101,7 @@ func (h *takeHarness) inPod(pod string) {
 // the claim is still in the round, and the take its worker makes at the ready is dropped rather
 // than accepted. The drop leaves the claim holding nothing while the record of what the death
 // ended tells of the turn it cut off, so the claim is given the daemon's own delivery of that
-// record in its place (takeable, queueRelaunch, dispatch://INFRA-3276 R3), which the worker
+// record in its place (takeable, queueRelaunch), which the worker
 // takes next.
 func TestTakeBackOfAnAskKeepsItsRound(t *testing.T) {
 	h := updateTakeHarness(t, PodUpdateContract)
@@ -204,9 +204,9 @@ func TestTakeOfAnAskOfARoundTheClaimLeftIsDroppedAndItsValueDeleted(t *testing.T
 // An open round refuses the take of a task only once its worker has answered it (claimHold's
 // answeredOpenRound), so only then is a task held back from the claim. A claim that has not
 // answered — here one whose turn of an older daemon's ask ended with no call, which is no answer
-// (dispatch://INFRA-2981 R9) — is a claim whose worker takes its task, and INFRA-264 is what
-// refusing its completion looks like — a tester whose first turn an Envoy message started ran its
-// whole phase and was answered that it belonged to no run.
+// — is a claim whose worker takes its task. If the take is refused, the worker may still run its
+// phase in a turn an Envoy message starts, but the daemon would refuse its completion as not
+// belonging to a run.
 //
 // The third shape, an open round nobody has answered with a phase task pending, holds nothing
 // back either: the hold reads the worker's answer alone, and the round's ask is a message on the

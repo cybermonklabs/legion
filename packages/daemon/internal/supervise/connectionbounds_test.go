@@ -1,7 +1,6 @@
 package supervise
 
-// The bounds and the connection (decision 8 of dispatch://INFRA-2811, its state table). Three
-// bounds judge the worker by the frames its connection carries: R5's second wait (TimerTurnStart),
+// Three bounds judge the worker by the frames its connection carries: the turn-start wait (TimerTurnStart),
 // the wait for a take's report (TimerReport), with nothing held as with work held, and R5's first
 // wait over a value the worker reported seeing (TimerTake). Each runs only while the claim's
 // connection shows the machine every frame of its turns: a close disarms all three, none fires
@@ -131,7 +130,7 @@ func retriedAfterRetirement(h *takeHarness) {
 
 // compactedByTheOperator is the operator's compaction of the claim's session (compactStart), run
 // to its end (compactEnded). It keeps the process, and it takes back no take awaiting its turn:
-// it is Oh My Pi's handoff, which aborts no turn (departure 10 of dispatch://INFRA-2811's plan).
+// it is Oh My Pi's handoff, which aborts no turn.
 func compactedByTheOperator(t *testing.T, h *takeHarness) {
 	t.Helper()
 	if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
@@ -149,7 +148,7 @@ func compactedByTheOperator(t *testing.T, h *takeHarness) {
 // takes it back. A stale plugin's relaunch waits for a whole view (row 29) and runs over a cut one
 // only at the reconnect deadline, whose take-back
 // TestAStaleRelaunchBehindABacklogCutTakesTheTakeBackAsACutTurn holds. The operator's compaction
-// takes no take back (departure 10): it is Oh My Pi's handoff, which aborts no turn
+// takes no take back: it is Oh My Pi's handoff, which aborts no turn
 // (TestTakeKeptByACompactionOverACutViewIsGivenTheTurnTheAnswerReports). The negative control is
 // the commit under this change, where each let-go gave the take back unstarted with no note: only
 // the reconnect deadline marked such a take (turnUnseen), the close probed its process before it
@@ -591,7 +590,7 @@ var handoffAnswerLost = errors.New("worker-stream: handoff: worker stream closed
 // shortTurnStart is a second wait configured far shorter than a handoff can take.
 func shortTurnStart(d *Deps) { d.Timeouts.TurnStart = 30 * time.Second }
 
-// Row H4 of departure 10: the take awaits its turn when the handoff is asked for, and the
+// The take awaits its turn when the handoff is asked for, and the
 // handoff's answer is lost with the connection: the handoff may still run in the session, up to
 // runtime.CompactTimeout from the ask, and Oh My Pi answers no ask whether it is in a turn until it
 // is over, since the handoff and get_state share its serial queue. So the take is protected until

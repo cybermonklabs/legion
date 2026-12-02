@@ -83,12 +83,12 @@ func TestAReportNeverAppliedOfAnEarlierGenerationIsTakenOutOfTheWindow(t *testin
 
 // Both producers report a turn a provider failed as refused, with the failure beside it
 // (pi-legion's turn-outcome, the Claude bridge's turnEnded). Such a turn of the take's task is the
-// provider-error ladder's, which has no attempt limit (dispatch://INFRA-956 R2): a run of them
+// provider-error ladder's, which has no attempt limit: a run of them
 // longer than the launch failure limit never fails the claim, the window's run of refused turns
 // counts each up to that limit and decides nothing, and every one of them takes the task back and
 // writes it again after the ladder's wait, until the run reaches the turn the project's controller
 // is told at (providerErrorRunTold). A refused turn that names no task and carries no status fails
-// nothing either (dispatch://INFRA-4508): it is judged as a turn that was not the take's, by a
+// nothing either: it is judged as a turn that was not the take's, by a
 // status that can clear, and counts in the same run of provider-error turns.
 func TestTurnOutcomeAProviderErrorTurnIsNoLaunchFailure(t *testing.T) {
 	h := workingTakeClaim(t)
@@ -138,7 +138,7 @@ func TestTurnOutcomeAProviderErrorTurnIsNoLaunchFailure(t *testing.T) {
 // names no task, or a number no take of the claim holds, as a reminder's, a card's or a background
 // result's turn does — is judged from its report alone (unpromptedTurnEnded): it counts toward the
 // refused run and in the claim's run of provider-error turns, and a status that can clear fails
-// nothing, however long the run (dispatch://INFRA-4508). A provider error on the turn of the task
+// nothing, however long the run. A provider error on the turn of the task
 // the claim's take holds stays the ladder's (TestTurnOutcomeAProviderErrorTurnIsNoLaunchFailure).
 //
 // The negative control is every provider error left uncounted (turnOutcome's refused before this
@@ -229,7 +229,7 @@ func TestTurnOutcomeRepeatedAfterARestartIsAppliedOnce(t *testing.T) {
 // repeat all the same (the window's watermark, recordTurnOutcome). Report k took its task back
 // for a provider error; reports k+1 to k+3, clean reports of turns no take started, leave the
 // window holding them alone and end the run of provider errors, since a clean report ends it
-// whoever ran the turn (providerErrorRunOver, dispatch://INFRA-4508); the ladder's wait gives the
+// whoever ran the turn (providerErrorRunOver); the ladder's wait gives the
 // task again and the worker takes it. Report k sent again then changes nothing: its provider
 // error is not counted again, the run stays ended, the take stands, and the window is as it was.
 // So in the daemon that applied k, and in one restarted over what the store holds.

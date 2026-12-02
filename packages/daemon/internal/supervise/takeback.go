@@ -4,10 +4,7 @@ package supervise
 // a reason that keeps the process (takeBack) or for a let-go that stops it (takeBackUnstarted), and
 // what the take recorded goes back with it (giveBackTake, dropTake).
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
 // takeBack returns a taken task to waiting under the number it has, for a reason that keeps the
 // process: a provider error's turn and the second wait. The take goes (ConfirmedAt,
@@ -84,7 +81,7 @@ func (m *Machine) takeBackInMemory(cause string) (claimMoved bool) {
 //     the take's entry (EntryHandshake.unconfirmed), read before the take's ConfirmedAt is
 //     cleared: a take is the worker's own word that it took the entry, but one whose text no turn
 //     ran is no proof the worker read it, and the state would give an `entryConfirmedAt` for an
-//     entry the worker never ran (dispatch://INFRA-2614 R6). A provider error's turn started on the
+//     entry the worker never ran. A provider error's turn started on the
 //     take's text, so the handshake keeps it.
 //
 // It answers whether the claim changed, which is whether the caller's write of the take-back must
@@ -216,7 +213,7 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 // cut a turn of it off, and where the take awaits its turn and that turn may have run with no
 // frame of it reaching the machine (turnMayHaveRunUnseen: the claim's connection does not show
 // every frame of its turns, or the take is marked so), for every take-back that keeps the task
-// pending (dispatch://INFRA-2811, decision 8, row 26). That is read off the pending take, so d is
+// pending. That is read off the pending take, so d is
 // that take, or a copy of it no step has cleared yet.
 //
 // A take that goes back as a cut turn before the let-go of the claim's process records anything
@@ -229,8 +226,7 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 // mark set there would stand into the let-go of the next process.
 func (m *Machine) dropTake(d *Delivery, inTurn, outOfMemory bool) (cut bool) {
 	cut = inTurn || m.turnMayHaveRunUnseen()
-	d.ConfirmedAt, d.TakenText, d.TurnStarted, d.TakeTold = time.Time{}, "", false, Sentences{}
-	d.credit(nil)
+	d.clearTake()
 	if cut {
 		d.Interrupted, d.OutOfMemory = true, outOfMemory
 	}

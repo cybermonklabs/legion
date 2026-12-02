@@ -76,11 +76,9 @@ func (h *takeHarness) cutHello() {
 }
 
 // A take whose counted turn has ended, and whose report naming its number never comes, is taken
-// back at R5's second bound from that turn's end with nothing held (decision 8 of
-// dispatch://INFRA-2811; reportwait.go): its text was dropped — Claude Code never took it, or Oh
-// My Pi's sendUserMessage refused it — and the producer reports the turn as no task's: Oh My Pi,
-// holding no take, names nothing held, and the Claude bridge names the number held. Without the
-// bound such a take keeps a turn that ran nothing of it, the worker sees no newer revision, and
+// back at the report bound from that turn's end even with nothing held (reportwait.go). The
+// host dropped the text and the producer reports the turn as no task's, with or without naming
+// the held text. Without the bound, the worker sees no newer revision for the take, and
 // the task never runs. The orders the bridge's worker found:
 //
 //   - A, the count not known after a restart: a run of the host's own (an Envoy card's) starts

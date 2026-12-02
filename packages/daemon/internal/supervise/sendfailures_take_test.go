@@ -22,7 +22,7 @@ const takeAdoptRefusedText = "supervise: the shim refused to adopt the working c
 // any call left it, say nothing about the workspace or the agent, cost nothing, and the value is
 // written again for as long as they keep failing. Charging them would retire a healthy worker for
 // its cluster's weather; charging none leaves a claim refused for ever, which is what held two
-// planning tasks 31 and 33 hours (INFRA-1480). Each take is refused with the adoption's hold.
+// planning tasks for 31 and 33 hours. Each take is refused with the adoption's hold.
 //
 // Each row names its own failure in the log, the uncharged ones included: an operator reading a
 // claim that waits is told whether the adoption was lost on the way or the GitHub App would mint
@@ -119,7 +119,7 @@ func TestTakeWhoseAdoptionFailsIsRefusedAndOnlyTheShimsRefusalIsCharged(t *testi
 	// is only a diagnosis, so a record the store will not take decides nothing about the charge.
 	// The write of that record used to return before the split that charges, and a refused
 	// adoption whose text the store refused was then charged nothing and offered again with no
-	// bound — the very stall the split exists to end (INFRA-1480). The store refuses the write
+	// bound. The store refuses the write
 	// itself here, rather than the text being one a UTF8 server rejects, so the claim holds for
 	// every reason a write can fail and not for one encoding's quirk.
 	t.Run("a refused adoption is charged though its record is not written", func(t *testing.T) {

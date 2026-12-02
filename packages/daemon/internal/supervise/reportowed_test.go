@@ -16,7 +16,7 @@ func (h *takeHarness) wantReportOwed(want bool, when string) {
 	}
 }
 
-// Row 39k of dispatch://INFRA-2811's plan: the claim a machine publishes says whether the report of
+// The claim a machine publishes says whether the report of
 // its take's turn is owed (Claim.ReportOwed), which a pod update round reads to hold its early end
 // for that report (internal/daemon's reportingClaims). It says so in waitReport alone, the take's
 // turn over and its report not come, and for every harness: Oh My Pi, and Claude Code, whose
