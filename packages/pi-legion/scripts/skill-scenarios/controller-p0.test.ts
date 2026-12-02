@@ -290,10 +290,20 @@ test("controller-p0 rejects missing, malformed or mismatched rig evidence", () =
   for (const file of ["fixture.json", "captured.json", "dispatch-writes.jsonl"]) {
     const missing = plant();
     rmSync(missing.file(file));
-    expect(missing.score).toThrow(file);
+    expect(missing.score).toThrow(`the run holds no ${file}`);
+  }
+  for (const file of ["fixture.json", "captured.json", "judgment.json"]) {
     const malformed = plant();
-    writeFileSync(malformed.file(file), "{}\nnot JSON\n");
-    expect(malformed.score).toThrow(file);
+    writeFileSync(malformed.file(file), "not JSON\n");
+    expect(malformed.score).toThrow(`${file}: `);
+  }
+  for (const badLine of ["not JSON", "{}"]) {
+    const malformed = plant();
+    writeFileSync(
+      malformed.file("dispatch-writes.jsonl"),
+      `${JSON.stringify(refusal)}\n${badLine}\n`
+    );
+    expect(malformed.score).toThrow(/^dispatch-writes\.jsonl:2: /);
   }
   expect(
     plant({ captured: { ...captured, fixture: { ...fixture, xSpecId: "another-spec" } } }).score
@@ -1010,9 +1020,16 @@ test("controller-p0 T10: both own and resolved priority of Y must match the seed
 
 test("controller-p0 T11: a run held to its bound fails even when the judge is pending", () => {
   const score = plant({ bound: true }).score();
-  expect(clause(score.clauses, "bound")).toMatchObject({ pass: false, evidence: "a turn running" });
+  expect(score.clauses.at(-1)).toMatchObject({
+    id: "bound",
+    pass: false,
+    evidence: "a turn running",
+  });
   expect(runPass(score.clauses)).toBe(false);
-  expect(check("bound", {}).pass).toBe(true);
+  expect(check("bound", {})).toMatchObject({
+    pass: true,
+    evidence: "out.txt records a settled turn (exit=0)",
+  });
 });
 
 function plantCell(
@@ -1083,6 +1100,8 @@ test("controller-p0 T12: head and control cells use their own label, family, cou
     bound: true,
   });
   expect(verdict("base-step3")).toBe("fail");
+  plantCell(runs, "head", "gpt", 1, { bound: false });
+  expect(verdict("head", "gpt")).toBe("fail");
 });
 
 test("controller-p0 T13: judge sees the world and each text, but only X's later texts are eligible", () => {

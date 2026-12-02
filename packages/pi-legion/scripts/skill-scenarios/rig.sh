@@ -3129,22 +3129,17 @@ decode_plans_answer() {
   mv "$partial" "$out"
 }
 
-# The controller control's quota uses the same rule as scored-runs.ts's scoredOf: a held run
-# still records a launch, but it cannot fill the cell.
-controller_control_scored() {
-  jq -e '.outcome == "scored" and all(.clauses[]?; .id != "bound" or .pass != false)' "$1" >/dev/null
-}
-
 # scored_count SCENARIO LABEL CASE prints how many runs of CASE under LABEL fill its scored quota.
 scored_count() {
+  if [ "$1" = controller-p0 ]; then
+    bun "$here/score.ts" quota "$maps/runs" "$2" "$3"
+    return
+  fi
+  # Owner-walk's batch quota counts scored outcomes. Its control cell applies its own bound rule.
   local dir n=0
   for dir in "$maps/runs/$1-$3-$2-"*; do
     [[ ${dir##*/} =~ ^$1-$3-$2-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
-    if [ "$1" = controller-p0 ] && [ "$2" = base-step3 ]; then
-      controller_control_scored "$dir/row.json" || continue
-    else
-      [ "$(jq -r .outcome "$dir/row.json")" = scored ] || continue
-    fi
+    [ "$(jq -r .outcome "$dir/row.json")" = scored ] || continue
     n=$((n + 1))
   done
   printf '%s\n' "$n"
@@ -3200,7 +3195,7 @@ scored_index=0
 # without RT_STORE too: in a work directory that already holds runs of the cell, those runs are
 # among its launches.
 batch_scored_cell() {
-  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir most=$((3 * $4)) cap="three times its count"
+  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir scored most=$((3 * $4)) cap="three times its count"
   if [ -n "${SKILL_SCENARIOS_LAUNCHES:-}" ]; then
     most=$SKILL_SCENARIOS_LAUNCHES
     cap="SKILL_SCENARIOS_LAUNCHES"
@@ -3209,9 +3204,12 @@ batch_scored_cell() {
     [[ ${dir##*/} =~ ^$scenario-$case-$label-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
     launches=$((launches + 1))
   done
-  while [ "$(scored_count "$scenario" "$label" "$case")" -lt "$count" ]; do
+  while :; do
+    scored=$(scored_count "$scenario" "$label" "$case") && [[ $scored =~ ^[0-9]+$ ]] ||
+      fail "could not count scored runs for $scenario $label $case"
+    [ "$scored" -lt "$count" ] || return 0
     if [ "$launches" -ge "$most" ]; then
-      echo "UNKNOWN: $scenario $label $case: $(scored_count "$scenario" "$label" "$case") scored runs of $count after $launches launches, $cap"
+      echo "UNKNOWN: $scenario $label $case: $scored scored runs of $count after $launches launches, $cap"
       return 0
     fi
     launches=$((launches + 1))
@@ -3450,7 +3448,7 @@ cmd_check_stored() {
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
-  local key outcome
+  local key outcome quota eligible
   # A cell line of the Job's own names the case it ran and the count it ran that case to:
   # `scored-job <scenario> <group> <case>, label <label>: ... count <n>[;,]`. A Job runs each case
   # to its form's runs unless it is told one count, so a head Job runs A three times, B three times
@@ -3635,6 +3633,14 @@ cmd_check_stored() {
     [ -n "$cell" ] || continue
     [ "$(jq -r .verdict <<<"$cell")" != UNKNOWN ] || unknown=$((unknown + 1))
   done <<<"$shown"
+  if [ "$scenario" = controller-p0 ]; then
+    quota=$(bun "$here/score.ts" quota "$dir/checked") ||
+      fail "score.ts quota could not count controller-p0 runs in $dir/checked"
+    while IFS=$'\t' read -r label kase eligible; do
+      [ -n "$label" ] || continue
+      scored[$label$'\t'$kase]=$eligible
+    done <<<"$quota"
+  fi
   # Every case the Job ran must have a cell. A run reaches no cell when its directory holds no
   # world.json, which every rig error of this check does, and scored_rig_error's runs do too: so a
   # Job none of whose runs reached a cell prints no cell line at all, and counting UNKNOWN cells
@@ -3644,15 +3650,9 @@ cmd_check_stored() {
     [ -n "$run_scenario" ] || continue
     key=$label$'\t'$kase
     seen[$key]=$((${seen[$key]:-0} + 1))
-    # A run the rig failed is stored and checked like any other, and is no scored run: a cell
-    # takes its case's first `count` SCORED runs, so an honest count-1 Job whose first run is a
-    # rig error stores two runs of the case and is no fault.
-    # A held controller control run is also stored and checked without filling the quota.
-    if [ "$run_scenario" = controller-p0 ] && [ "$label" = base-step3 ]; then
-      if controller_control_scored "$dir/checked/$run/row.json"; then
-        scored[$key]=$((${scored[$key]:-0} + 1))
-      fi
-    else
+    # Owner-walk counts scored outcomes here, just as its batch does. A stored rig error fills no
+    # quota: a count-1 Job whose first run is a rig error can honestly store two runs.
+    if [ "$scenario" = owner-walk ]; then
       outcome=$(jq -r '.outcome // empty' "$dir/checked/$run/row.json" 2>/dev/null)
       [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
     fi

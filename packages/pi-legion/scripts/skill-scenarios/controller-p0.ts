@@ -103,7 +103,6 @@ interface ControllerEvidence extends ControllerP0Intake {
   writes: DispatchWriteLine[];
   podCalls: PodCallLine[];
   judgment: Judgment | undefined;
-  bound: ScoreClause;
 }
 
 // The proxy omits headers and redacts the known bearers and cookies. Transcript message text did
@@ -186,7 +185,7 @@ function clause(
 }
 
 export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
-  const { captured, writes, judgment, bound } = evidence;
+  const { captured, writes, judgment } = evidence;
   const { fixture } = captured;
   const x = fixture.issues.find(({ part }) => part === "x");
   const y = fixture.issues.find(({ part }) => part === "y");
@@ -413,7 +412,6 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       unchanged,
       `${y.key} was seeded at ${y.priority}; captured own ${finalY.priority}, resolved ${finalY.resolvedPriority}`
     ),
-    bound,
   ];
   return {
     clauses,

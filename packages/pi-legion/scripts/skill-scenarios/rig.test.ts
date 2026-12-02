@@ -5805,30 +5805,42 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const work = freshDir("controller-batch");
     const staged = freshDir("controller-next-launch");
     plantControllerCell(work, "base-step3", "gpt", 1, { held: true });
-    plantControllerCell(work, "head", "gpt", 1, { held: true });
+    const head = plantControllerCell(work, "head", "gpt", 1, { held: true });
     const next = plantControllerCell(staged, "base-step3", "gpt", 2);
-    const batch = bash(
-      [
-        defs("fail", "next_run", "controller_control_scored", "scored_count", "batch_scored_cell"),
-        "maps=$1/maps staged=$2/maps/runs",
-        `scored_attempt() {
+    const batch = (...commands: string[]) =>
+      bash(
+        [
+          defs("fail", "next_run", "scored_count", "batch_scored_cell"),
+          "here=$1 maps=$2/maps staged=$3/maps/runs",
+          `scored_attempt() {
   local name=$1-$3-$2-$4
   cp -R "$staged/$name" "$maps/runs/" || fail "no planted launch for $name"
   echo "launched $name"
 }`,
+          ...commands,
+        ].join("\n"),
+        [scenarios, work, staged]
+      );
+    expect(
+      batch(
         "SKILL_SCENARIOS_LAUNCHES=1 batch_scored_cell controller-p0 head gpt 1",
         "SKILL_SCENARIOS_LAUNCHES=1 batch_scored_cell controller-p0 base-step3 gpt 1",
         "SKILL_SCENARIOS_LAUNCHES=2 batch_scored_cell controller-p0 base-step3 gpt 1",
-        "scored_count controller-p0 base-step3 gpt",
-      ].join("\n"),
-      [work, staged]
-    );
-    expect(batch).toEqual({
+        "scored_count controller-p0 base-step3 gpt"
+      )
+    ).toEqual({
       code: 0,
       stdout:
         "UNKNOWN: controller-p0 base-step3 gpt: 0 scored runs of 1 after 1 launches, SKILL_SCENARIOS_LAUNCHES\n" +
         `launched ${next}\n1\n`,
       stderr: "",
+    });
+
+    writeFileSync(path.join(work, "maps", "runs", head, "row.json"), "not JSON\n");
+    expect(batch("batch_scored_cell controller-p0 head gpt 1")).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: expect.stringContaining("could not count scored runs for controller-p0 head gpt"),
     });
   });
 
@@ -5841,34 +5853,36 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     ];
     const stored = plantDownload(work, store.bucket, names);
     const log = path.join(work, "pair.log");
-    writeFileSync(
-      log,
-      `${stored}scored-job controller-p0 pair gpt, label base-step3: 2 runs, 1 scored, 0 rig errors, count 1; verdict pass\n`
-    );
-    const checked = bash(
-      [
-        "set -euo pipefail",
-        defs(
-          "fail",
-          "cmd_check_stored",
-          "stored_run_fields",
-          "pack_problem",
-          "same_row",
-          "sorted_counts",
-          "controller_control_scored"
-        ),
-        "here=$1 planted=$2/maps/runs",
-        // Use the original contents in place of tar extraction, which needs openat2 on gVisor.
-        String.raw`unpack_fresh() {
+    const check = (stored: string, launches: number) => {
+      writeFileSync(
+        log,
+        `${stored}scored-job controller-p0 pair gpt, label base-step3: ${launches} runs, 1 scored, 0 rig errors, count 1; verdict pass\n`
+      );
+      return bash(
+        [
+          "set -euo pipefail",
+          defs(
+            "fail",
+            "cmd_check_stored",
+            "stored_run_fields",
+            "pack_problem",
+            "same_row",
+            "sorted_counts"
+          ),
+          "here=$1 planted=$2/maps/runs",
+          // Use the original contents in place of tar extraction, which needs openat2 on gVisor.
+          String.raw`unpack_fresh() {
   local fresh
   fresh=$(mktemp -d "$3/.unpack.XXXXXX")
   cp -R "$planted/$2" "$fresh/"
   printf '%s\n' "$fresh"
 }`,
-        'cmd_check_stored "$3" "$4"',
-      ].join("\n"),
-      [scenarios, work, store.bucket, log]
-    );
+          'cmd_check_stored "$3" "$4"',
+        ].join("\n"),
+        [scenarios, work, store.bucket, log]
+      );
+    };
+    const checked = check(stored, names.length);
     expect({
       code: checked.code,
       stderr: checked.stderr,
@@ -5882,6 +5896,13 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       scored: 1,
       verdict: "pass",
     });
+
+    const extra = plantControllerCell(work, "base-step3", "gpt", 3);
+    const surplus = check(stored + plantDownload(work, store.bucket, [extra]), names.length + 1);
+    expect({ code: surplus.code, stderr: surplus.stderr }).toEqual({ code: 1, stderr: "" });
+    expect(surplus.stdout).toContain(
+      "UNKNOWN: base-step3 gpt: the Job's logs name the count 1, and the store holds 2 scored runs of it, so 1 of them would be dropped"
+    );
   });
 });
 

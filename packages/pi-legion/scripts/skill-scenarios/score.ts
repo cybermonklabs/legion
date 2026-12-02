@@ -36,6 +36,9 @@
 //     The one line of the cell of <case> under <label> (scored-runs.ts caseCell), which rig.sh cell
 //     prints: a case form's at <count>, and a control form's the control's own over every owner,
 //     with the verdict cells gives it. Exit 2 for a count that is no whole number above 0.
+//   score.ts quota <runs dir> [<label> <case>]
+//     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
+//     or one tab-separated label, case and count per group with a row.json.
 import {
   existsSync,
   readdirSync,
@@ -83,6 +86,7 @@ import {
 import {
   caseCell,
   cells,
+  controllerQuota,
   modelProblem,
   ownerWalk,
   scoreControllerP0Run,
@@ -3955,6 +3959,19 @@ if (import.meta.main) {
       process.exit(2);
     }
     scoreRuns(rest[0] ?? "", rest[1]);
+  } else if (command === "quota" && (rest.length === 1 || rest.length === 3)) {
+    const [runsDir = "", label, family] = rest;
+    try {
+      if (label !== undefined && family !== undefined) {
+        console.log(controllerQuota(runsDir, { label, family })[0]?.scored ?? 0);
+      } else {
+        for (const { label, family, scored } of controllerQuota(runsDir))
+          console.log(`${label}\t${family}\t${scored}`);
+      }
+    } catch (error) {
+      console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
   } else if (command === "cells" && (rest.length === 2 || rest.length === 3)) {
     // The counts of `<label>\t<case>` keys, as JSON: rig.sh check-stored reads them from the Job's
     // own cell lines, one count a case, since a Job runs each case to its form's runs. Anything
@@ -4002,7 +4019,7 @@ if (import.meta.main) {
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | quota <runs dir> [<label> <case>]"
     );
     process.exit(2);
   }
