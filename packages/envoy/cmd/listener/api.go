@@ -846,12 +846,19 @@ var listenerSendRequestBudget = listenerBuildDuration("sendRequestBudgetBuild", 
 // shorter budget scales each bound down (350 ms: by a tenth), and a longer one scales each up (2 h:
 // by about 2,057, so each bound of a second or more is past 30 minutes there). A bound that a route
 // does not wrap keeps its production value in such a build. With the production budget it returns
-// bound exactly.
+// bound exactly (boundScaledTo).
 func sendRequestBound(bound time.Duration) time.Duration {
-	if listenerSendRequestBudget == sendRequestBudget {
+	return boundScaledTo(bound, listenerSendRequestBudget)
+}
+
+// boundScaledTo is bound scaled by the factor of budget over sendRequestBudget, and at least a
+// nanosecond. At production's budget it is bound itself, with no arithmetic between, so every
+// deployed build keeps each bound to the nanosecond.
+func boundScaledTo(bound, budget time.Duration) time.Duration {
+	if budget == sendRequestBudget {
 		return bound
 	}
-	return max(time.Nanosecond, time.Duration(float64(bound)*float64(listenerSendRequestBudget)/float64(sendRequestBudget)))
+	return max(time.Nanosecond, time.Duration(float64(bound)*float64(budget)/float64(sendRequestBudget)))
 }
 
 // sendSessionReadTimeout bounds the send route's read of the target session from the bucket, so a
