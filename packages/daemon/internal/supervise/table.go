@@ -3455,6 +3455,8 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 // its launch, which the wake pacing may park and a refused lifecycle recheck may leave
 // unwritten. The claim being run again is what clears the record; the launch clearing it a
 // second time (launchTries) costs nothing.
+// An admitted retry resets the run of provider errors so the next run counts from its first turn
+// and can send its notice on the sixth.
 //
 // Nothing is cleared before Store.AdmitClaim admits the claim, because the admission can refuse
 // — the tree's cleanup is reserved — and a refused admission runs the claim no more than a
@@ -3523,6 +3525,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+		m.claim.ProviderErrorRun = 0
 		m.claim.LeakCheckCause = ""
 	})
 }

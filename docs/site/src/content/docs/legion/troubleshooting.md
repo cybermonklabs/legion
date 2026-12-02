@@ -820,12 +820,14 @@ The controller reads the cause in the notice:
 
 A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session` instead.
 
-The run goes back to zero three ways: at a turn of that claim that ends with no provider error, at
+The run goes back to zero four ways: at a turn of that claim that ends with no provider error, at
 a compaction of its session that ran (`legion claims compact`, or the controller's `compact`; one
-Oh My Pi refused or skipped resets nothing, since the session is as it was), and when the claim's
-recorded session is forgotten, by
+Oh My Pi refused or skipped resets nothing, since the session is as it was), when the claim's
+recorded session is forgotten (by
 `legion claims retry --fresh-session`, the controller's `fresh_session`,
-`legion claims forget-session`, or any new launch of the agent of a claim held for `cyber_policy`.
+`legion claims forget-session`, or any new launch of the agent of a claim held for `cyber_policy`),
+or when the daemon admits a retry of the claim (`legion claims retry`, the controller's `retry`,
+or the workflow's retry of a held issue).
 Only after one of those can another notice go. The notice is the claim's own — the issue and the
 role that names it — so two claims of one issue each get a notice of their own, and in a provider
 outage every claim that reaches six is told.
