@@ -229,6 +229,7 @@ func agentEnvironment(chat answererConfig, socket string, limits agentMemory, tr
 		set("DISPATCH_CHAT_ENDPOINT", chat.Endpoint)
 		set("DISPATCH_CHAT_MODEL", chat.Model)
 		set("DISPATCH_CHAT_TOKEN_FILE", chat.TokenFile)
+		set("DISPATCH_CHAT_TOKENS_PER_MINUTE", strconv.Itoa(chat.TokensPerMinute))
 	}
 	return env
 }

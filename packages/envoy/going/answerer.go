@@ -49,10 +49,10 @@ const answerStreamLimit = 4 << 20
 // calls.
 const answerAskAgain = 1
 
-// answerQuotaShare is the server's share of the chat deployment's tokens a minute
-// (DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE), which its short answers are paced to: the agent's runs
-// take the other 75% with a pacer of their own (going/agent), so a deployment with a smaller quota
-// keeps the same split.
+// answerQuotaShare is the server's share of the chat model's tokens a minute
+// (DISPATCH_CHAT_TOKENS_PER_MINUTE or DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE, whichever answerer
+// runs), which its short answers are paced to: the agent's runs take the other 75% with a pacer of
+// their own (going/agent), so a deployment with a smaller quota keeps the same split.
 const answerQuotaShare = 0.25
 
 // answerRules is the system message every run sends: the rules an answer keeps, stated once
@@ -376,8 +376,8 @@ type AnswererConfig struct {
 	// Model is the model that answers, at its endpoint; required. Its endpoint's Token is
 	// read for every HTTP attempt, after the quota paced it.
 	Model agentloop.Model
-	// TokensPerMinute is the deployment's quota, of which this process's calls are paced to
-	// answerQuotaShare. Zero or less is no pacing: the endpoint form names no quota.
+	// TokensPerMinute is the chat model's quota, of which this process's calls are paced to
+	// answerQuotaShare. Zero or less is no pacing.
 	TokensPerMinute int
 	// Now replaces time.Now; a test drives the pacer with it.
 	Now func() time.Time

@@ -2008,14 +2008,20 @@ credential is the shared keyless sign-in, `azureTenantId` with `azureClientId`: 
 form takes no API key, so the endpoint is refused without them, and a deployment that embeds on
 Bedrock and answers on Azure is what that sharing is for. `chatEndpoint` is the other form, any
 OpenAI-shaped chat completions service: `DISPATCH_ANSWERER=endpoint` and `DISPATCH_CHAT_ENDPOINT`,
-with `chatModel` (plain, `DISPATCH_CHAT_MODEL`, the model each request names) and
+which Dispatch takes as an https URL, or as an http one whose host is cluster-local (localhost, a
+loopback address, or a name ending `.svc` or `.cluster.local`), such as a model gateway's Service
+in the cluster. It comes with `chatModel` (plain, `DISPATCH_CHAT_MODEL`, the model each request
+names), `chatTokensPerMinute` (plain, a positive integer, the chat model's quota, rendered as
+`DISPATCH_CHAT_TOKENS_PER_MINUTE`) and
 `chatTokenSecret`, this group's one secret input: a Secret Manager secret's resource path whose
 value is the bearer token every call presents, read at run time as the Azure key is, through the
 SecretProviderClass `<hostname>-chat-token` and its own CSI volume, mounted read-only at
 `/var/run/secrets/chat-token`, whose file `token` `DISPATCH_CHAT_TOKEN_FILE` names, under a grant
 of its own (`<hostname>-chat-token-accessor`) the app Deployment waits for. Dispatch re-reads that
-file on every call, so a new token version needs no restart. The two endpoints, the Azure chat
-deployment and the token's secret path are Pulumi inputs and may be another resource's outputs.
+file on every call, so a new token version needs no restart. Either form's quota paces the chat
+model's calls: the agent process's runs take 75% of it and the server's short answers 25%. The
+two endpoints, the Azure chat deployment and the token's secret path are Pulumi inputs and may be
+another resource's outputs.
 With neither endpoint nothing of this group renders: Dispatch then configures no model, and its
 server starts and says so.
 
@@ -2085,8 +2091,9 @@ empty, and any of the three without `azureEmbedEndpoint` and `azureChatEndpoint`
 sign-in is shared; and, of the answerer's group, any `azureChat` input without
 `azureChatEndpoint` and any `chat` input without `chatEndpoint`, the two endpoints together, an
 `azureChatEndpoint` without `azureChatTokensPerMinute` (or with one below 1), without
-`azureChatDeployment` or without the keyless sign-in, a `chatEndpoint` without `chatTokenSecret`
-or `chatModel`, and an empty `azureChatApiVersion`, `azureChatScope` or `chatModel`.
+`azureChatDeployment` or without the keyless sign-in, a `chatEndpoint` without `chatTokenSecret`,
+`chatModel` or `chatTokensPerMinute` (or with one below 1), and an empty `azureChatApiVersion`,
+`azureChatScope` or `chatModel`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:

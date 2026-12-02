@@ -24,9 +24,10 @@ type decisionConfig struct {
 // resolveDecisionModel reads the three decision-model settings and refuses, naming the one
 // missing, an endpoint without its token file or a token file without its endpoint: the two are
 // set together or not at all. The model is optional, as a deployment renders the endpoint and the
-// file before it names a model. The endpoint is refused as the chat endpoints are (httpsBaseURL):
-// a user name, a password, an "@" past the host, a query or a fragment by the setting alone, and
-// any other value that is not an absolute https URL with a host quoted through redact.URL. It
+// file before it names a model. The endpoint is refused as the Azure chat endpoint is
+// (httpsBaseURL): a user name, a password, an "@" past the host, a query or a fragment by the
+// setting alone, and any other value that is not an absolute https URL with a host quoted through
+// redact.URL; unlike the endpoint form's chat endpoint, it takes no cluster-local http URL. It
 // calls nothing and reads no file, so an endpoint that is down, or a token file not written yet,
 // never refuses boot.
 func resolveDecisionModel(env settingValues) (decisionConfig, error) {

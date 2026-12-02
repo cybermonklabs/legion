@@ -871,8 +871,9 @@ func requireTheLevelsBudgets(t *testing.T) {
 // requireOneModelCallsBounds: a model call's response is read up to 8 MiB and the reply it builds
 // up to 512 KiB, past which the run fails and says why; a 429 of the model is tried again after
 // the time it names; and the agent and the API each pace to their share of the quota, which a
-// server of its own on the Azure form reads off their lines: the agent's start line names 75% of
-// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE, and a short answer's steps line 25%.
+// server of its own on each form reads off their lines: the agent's start line names 75% of
+// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE or DISPATCH_CHAT_TOKENS_PER_MINUTE, and a short answer's
+// steps line 25%.
 func requireOneModelCallsBounds(t *testing.T) {
 	server := startModelServer(t, nil)
 	server.waitForAgentRenewal(t)
@@ -908,41 +909,58 @@ func requireOneModelCallsBounds(t *testing.T) {
 		}
 	})
 	t.Run("the agent and the API each pace to their share of the quota", func(t *testing.T) {
-		// The Azure form is the one that names a quota. Its sign-in's token file does not exist,
-		// so each model call fails as it reads the file, before any request leaves the test
-		// (embed.EntraTokenSource.exchange), and each pacer's budget is logged all the same.
-		const quota, words = 100_000, "how the chat quota is split"
-		own := startAgentServer(t, map[string]string{
-			"DISPATCH_ANSWERER":                     "azure",
-			"DISPATCH_AZURE_CHAT_ENDPOINT":          server.fake.URL(),
-			"DISPATCH_AZURE_CHAT_DEPLOYMENT":        agenttest.ModelID,
-			"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": fmt.Sprint(quota),
-			"DISPATCH_AZURE_TENANT_ID":              "tenant-id",
-			"DISPATCH_AZURE_CLIENT_ID":              "client-id",
-			"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":   filepath.Join(t.TempDir(), "no-federated-token"),
-		})
-		// paced waits for the first line of own's that holds message, and fails the test unless
-		// its pacer_tokens_a_minute is want.
-		paced := func(t *testing.T, whose, message string, want int) {
-			t.Helper()
-			own.waitForLog(t, time.Minute, message)
-			line := own.logLines(message)[0]
-			got := "none"
-			if _, after, found := strings.Cut(line, " pacer_tokens_a_minute="); found {
-				got, _, _ = strings.Cut(after, " ")
-			}
-			if got != fmt.Sprint(want) {
-				t.Errorf("%s line reads pacer_tokens_a_minute=%s, want %d, %d%% of the quota of %d:\n%s", whose, got, want, want*100/quota, quota, line)
-			}
+		// Each form names a quota. Each form's credential file does not exist - the Azure
+		// sign-in's token file, the endpoint's bearer file - so each model call fails as it reads
+		// the file, before any request leaves the test (embed.EntraTokenSource.exchange,
+		// going.FileTokenSource), and each pacer's budget is logged all the same.
+		const quota = 100_000
+		for _, form := range []struct {
+			name, words string
+			env         map[string]string
+		}{
+			{"the Azure form", "how the Azure chat quota is split", map[string]string{
+				"DISPATCH_ANSWERER":                     "azure",
+				"DISPATCH_AZURE_CHAT_ENDPOINT":          server.fake.URL(),
+				"DISPATCH_AZURE_CHAT_DEPLOYMENT":        agenttest.ModelID,
+				"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": fmt.Sprint(quota),
+				"DISPATCH_AZURE_TENANT_ID":              "tenant-id",
+				"DISPATCH_AZURE_CLIENT_ID":              "client-id",
+				"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":   filepath.Join(t.TempDir(), "no-federated-token"),
+			}},
+			{"the endpoint form", "how the endpoint chat quota is split", map[string]string{
+				"DISPATCH_ANSWERER":               "endpoint",
+				"DISPATCH_CHAT_ENDPOINT":          server.fake.URL(),
+				"DISPATCH_CHAT_MODEL":             agenttest.ModelID,
+				"DISPATCH_CHAT_TOKEN_FILE":        filepath.Join(t.TempDir(), "no-chat-token"),
+				"DISPATCH_CHAT_TOKENS_PER_MINUTE": fmt.Sprint(quota),
+			}},
+		} {
+			t.Run(form.name, func(t *testing.T) {
+				own := startAgentServer(t, form.env)
+				// paced waits for the first line of own's that holds message, and fails the test
+				// unless its pacer_tokens_a_minute is want.
+				paced := func(t *testing.T, whose, message string, want int) {
+					t.Helper()
+					own.waitForLog(t, time.Minute, message)
+					line := own.logLines(message)[0]
+					got := "none"
+					if _, after, found := strings.Cut(line, " pacer_tokens_a_minute="); found {
+						got, _, _ = strings.Cut(after, " ")
+					}
+					if got != fmt.Sprint(want) {
+						t.Errorf("%s line reads pacer_tokens_a_minute=%s, want %d, %d%% of the quota of %d:\n%s", whose, got, want, want*100/quota, quota, line)
+					}
+				}
+				paced(t, "the agent's start", `msg="agent: paces its runs' model calls to its share of the chat quota"`, quota*3/4)
+				body, _ := json.Marshal(map[string]any{"words": form.words})
+				if answer := own.send(t, http.MethodPost, "/api/v1/going/requests", string(body), asUser("alice")); answer.status != http.StatusCreated {
+					t.Fatalf("alice asked %q: %d %s", form.words, answer.status, answer.body)
+				}
+				// Alice's is the one short answer this server runs, so the steps line it writes is
+				// that run's.
+				paced(t, "the short answer's steps", `msg="going: the short answer's steps"`, quota/4)
+			})
 		}
-		paced(t, "the agent's start", `msg="agent: paces its runs' model calls to its share of the chat quota"`, quota*3/4)
-		body, _ := json.Marshal(map[string]any{"words": words})
-		if answer := own.send(t, http.MethodPost, "/api/v1/going/requests", string(body), asUser("alice")); answer.status != http.StatusCreated {
-			t.Fatalf("alice asked %q: %d %s", words, answer.status, answer.body)
-		}
-		// Alice's is the one short answer this server runs, so the steps line it writes is that
-		// run's.
-		paced(t, "the short answer's steps", `msg="going: the short answer's steps"`, quota/4)
 	})
 }
 

@@ -60,18 +60,30 @@ test(
       "these settings of theirs are missing: DISPATCH_AZURE_CHAT_DEPLOYMENT; DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE; DISPATCH_AZURE_TENANT_ID; DISPATCH_AZURE_CLIENT_ID; DISPATCH_AZURE_FEDERATED_TOKEN_FILE; DISPATCH_DECISION_MODEL_ENDPOINT; DISPATCH_DECISION_MODEL_TOKEN_FILE"
     );
 
+    // The endpoint form without the chat model's quota names it, as the server would refuse to
+    // start without it.
+    const endpointModel = {
+      DISPATCH_ANSWERER: "endpoint",
+      DISPATCH_CHAT_ENDPOINT: "http://chat.models.svc.cluster.local:4000",
+      DISPATCH_CHAT_MODEL: "a-chat-model",
+      DISPATCH_CHAT_TOKEN_FILE: "/run/secrets/chat-token",
+    };
+    const noQuota = await runReal({ ...decisionModel, ...endpointModel });
+    expect(noQuota.code).toBe(2);
+    expect(noQuota.stderr).toContain(
+      "these settings of theirs are missing: DISPATCH_CHAT_TOKENS_PER_MINUTE"
+    );
+
     // Every setting given, the check passes and the run goes on to the server binary.
     const whole = await runReal({
       ...decisionModel,
-      DISPATCH_ANSWERER: "endpoint",
-      DISPATCH_CHAT_ENDPOINT: "https://chat.example",
-      DISPATCH_CHAT_MODEL: "a-chat-model",
-      DISPATCH_CHAT_TOKEN_FILE: "/run/secrets/chat-token",
+      ...endpointModel,
+      DISPATCH_CHAT_TOKENS_PER_MINUTE: "200000",
     });
     expect(whole.stderr).not.toContain("missing");
     expect(whole.stderr).toContain(
       "DISPATCH_E2E_SERVER_BIN=/nonexistent/envoy-dispatch is not an executable file"
     );
   },
-  rowLimit("short", "short", "short")
+  rowLimit("short", "short", "short", "short")
 );

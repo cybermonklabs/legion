@@ -6,13 +6,13 @@
 # frame of GET /api/v1/going/requests/{id}/stream as `<elapsed ms> <event> <data>`, so two builds'
 # runs diff and the first text frame's arrival is a number on its own line.
 #
-# The model is a fake and no cloud model is ever called. It serves TLS, because
-# DISPATCH_CHAT_ENDPOINT is an absolute https URL with a host and no query or fragment
-# (cmd/dispatch/answerer.go, chatEndpoint): the script makes a self-signed certificate for
-# 127.0.0.1 with the IP in a subject alternative name, serves it from a small python3 server, and
-# gives the server SSL_CERT_FILE, which Go's crypto/x509 reads. The fake refuses any call that does
-# not present the bearer DISPATCH_CHAT_TOKEN_FILE holds, so a run that reports OK is one whose
-# token file reached the model.
+# The model is a fake and no cloud model is ever called. It serves TLS, so the server's call takes
+# the https path a chat endpoint outside the cluster takes (DISPATCH_CHAT_ENDPOINT takes plain http
+# only on a cluster-local host; cmd/dispatch/answerer.go, chatEndpoint): the script makes a
+# self-signed certificate for 127.0.0.1 with the IP in a subject alternative name, serves it from a
+# small python3 server, and gives the server SSL_CERT_FILE, which Go's crypto/x509 reads. The fake
+# refuses any call that does not present the bearer DISPATCH_CHAT_TOKEN_FILE holds, so a run that
+# reports OK is one whose token file reached the model.
 #
 # The server runs with a throwaway HOME, a made-up agent token and a trusted identity header, so it
 # reads no operator configuration and holds no credential; NATS is off. DATABASE_URL names the
@@ -364,11 +364,13 @@ settings=(
   DISPATCH_LISTEN_HOST=127.0.0.1
 )
 if ((no_model == 0)); then
+  # A quota no smoke run spends, so the pacer never holds a call.
   settings+=(
     DISPATCH_ANSWERER=endpoint
     "DISPATCH_CHAT_ENDPOINT=${model_origin}"
     DISPATCH_CHAT_MODEL=going-smoke-fake
     "DISPATCH_CHAT_TOKEN_FILE=${workdir}/chat-token"
+    DISPATCH_CHAT_TOKENS_PER_MINUTE=10000000
   )
 fi
 (

@@ -189,11 +189,13 @@ func setAzureChat(a *gcp.DispatchArgs) {
 	setAzureSignIn(a)
 }
 
-// setChatEndpoint sets the answerer's other form: the base URL, the model each request names, and
-// the Secret Manager secret whose value the pod mounts as the bearer token file.
+// setChatEndpoint sets the answerer's other form: the base URL, the model each request names, the
+// chat model's quota, and the Secret Manager secret whose value the pod mounts as the bearer
+// token file.
 func setChatEndpoint(a *gcp.DispatchArgs) {
 	a.ChatEndpoint = pulumi.String(chatEndpointURL)
 	a.ChatModel = pulumi.StringRef("example-chat-model")
+	a.ChatTokensPerMinute = pulumi.IntRef(120000)
 	a.ChatTokenSecret = pulumi.String(chatTokenSecret)
 }
 
@@ -730,6 +732,7 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an Azure chat scope without the chat endpoint", input: "azureChatScope", edit: func(a *gcp.DispatchArgs) { a.AzureChatScope = pulumi.StringRef("https://ai.azure.com/.default") }, err: []string{"azureChatEndpoint is required when azureChatScope is set"}},
 		{name: "an Azure chat quota without the chat endpoint", input: "azureChatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureChatTokensPerMinute = pulumi.IntRef(120000) }, err: []string{"azureChatEndpoint is required when azureChatTokensPerMinute is set"}},
 		{name: "a chat model without the chat endpoint", input: "chatModel", edit: func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }, err: []string{"chatEndpoint is required when chatModel is set"}},
+		{name: "a chat quota without the chat endpoint", input: "chatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.ChatTokensPerMinute = pulumi.IntRef(120000) }, err: []string{"chatEndpoint is required when chatTokensPerMinute is set"}},
 		{name: "a chat token without the chat endpoint", input: "chatTokenSecret", edit: func(a *gcp.DispatchArgs) { a.ChatTokenSecret = pulumi.String(chatTokenSecret) }, err: []string{"chatEndpoint is required when chatTokenSecret is set"}},
 		{name: "both answerer forms", input: "chatEndpoint", edit: func(a *gcp.DispatchArgs) {
 			setAzureChat(a)
@@ -769,6 +772,12 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setChatEndpoint(a)
 			a.ChatModel = pulumi.StringRef("")
 		}, err: []string{"chatModel is empty"}},
+		{name: "a chat endpoint without its quota", input: "chatTokensPerMinute", edit: func(a *gcp.DispatchArgs) {
+			setChatEndpoint(a)
+			a.ChatTokensPerMinute = nil
+		}, err: []string{"chatTokensPerMinute is required when chatEndpoint is set"}},
+		{name: "a zero chat quota", input: "chatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setChatEndpoint(a); a.ChatTokensPerMinute = pulumi.IntRef(0) }, err: []string{"chatTokensPerMinute 0", "positive integer"}},
+		{name: "a negative chat quota", input: "chatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setChatEndpoint(a); a.ChatTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"chatTokensPerMinute -1", "positive integer"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -3044,9 +3053,9 @@ func TestDispatchPodWithAzureAnswererMatchesGolden(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-azure-answerer.golden")
 }
 
-// The answerer's other form: the pod carries DISPATCH_ANSWERER=endpoint, the endpoint, the model
-// and DISPATCH_CHAT_TOKEN_FILE naming the bearer token mounted from its own SecretProviderClass,
-// and no Azure variable at all.
+// The answerer's other form: the pod carries DISPATCH_ANSWERER=endpoint, the endpoint, the model,
+// the chat model's quota as DISPATCH_CHAT_TOKENS_PER_MINUTE and DISPATCH_CHAT_TOKEN_FILE naming
+// the bearer token mounted from its own SecretProviderClass, and no Azure variable at all.
 func TestDispatchPodWithChatEndpointMatchesGolden(t *testing.T) {
 	args := dispatchArgs()
 	setChatEndpoint(args)

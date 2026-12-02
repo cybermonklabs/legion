@@ -16,22 +16,23 @@ import (
 // (Answerer.faultCode), and the agent's step waits and is made again (going/agent).
 var ErrQuotaPastDeadline = fmt.Errorf("going: the quota cannot pace this call inside the time left: %w", context.DeadlineExceeded)
 
-// Pacer paces one process's model calls to its share of the chat deployment's tokens a minute
-// (DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE): one rate.Limiter of the share's tokens a second with a
-// burst of a minute's share. Each HTTP attempt draws the estimate of what it sends before it is
-// made (Paced), and each model call that ended is charged the tokens it spent past what its
-// attempts drew (Owe), so the calls stay within the share where they spend more than their
-// estimates. The agent's runs (going/agent) and the server's short answers (Answerer) each pace
-// their own share with one. A nil Pacer paces nothing.
+// Pacer paces one process's model calls to its share of the chat model's tokens a minute
+// (DISPATCH_CHAT_TOKENS_PER_MINUTE or DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE, whichever answerer
+// runs): one rate.Limiter of the share's tokens a second with a burst of a minute's share. Each
+// HTTP attempt draws the estimate of what it sends before it is made (Paced), and each model call
+// that ended is charged the tokens it spent past what its attempts drew (Owe), so the calls stay
+// within the share where they spend more than their estimates. The agent's runs (going/agent) and
+// the server's short answers (Answerer) each pace their own share with one. A nil Pacer paces
+// nothing.
 type Pacer struct {
 	limiter *rate.Limiter
 	now     func() time.Time
 }
 
 // NewPacer is the pacer of share, a fraction, of a deployment whose quota is tokensPerMinute,
-// which reads the time from now, time.Now where now is nil; nil for a quota of none (the endpoint
-// form names none). The share is at least one token a minute: a quota of a few tokens a minute
-// paces each call to one a minute rather than refusing every call.
+// which reads the time from now, time.Now where now is nil; nil for a quota of none, which paces
+// nothing. The share is at least one token a minute: a quota of a few tokens a minute paces each
+// call to one a minute rather than refusing every call.
 func NewPacer(tokensPerMinute int, share float64, now func() time.Time) *Pacer {
 	if tokensPerMinute <= 0 {
 		return nil
@@ -102,7 +103,7 @@ func (p *Pacer) draws(tokens int) int {
 
 // PerMinute is the pacer's share of tokens a minute, the limiter's burst (NewPacer), which the
 // agent's start line and each short answer's steps line name; 0 for a nil Pacer, whose quota of
-// none (the endpoint form) paces nothing.
+// none paces nothing.
 func (p *Pacer) PerMinute() int {
 	if p == nil {
 		return 0

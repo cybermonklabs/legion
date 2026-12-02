@@ -100,8 +100,9 @@ func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
 
 // The endpoint and the token file are set together or not at all, the refusal naming the one
 // missing; the model may be left out; and the endpoint is an absolute https base URL, refused as
-// the chat endpoints are (httpsBaseURL): a query or a fragment by the setting alone, and any other
-// shape with the value quoted through redact.URL, which prints one with no scheme or no host as
+// the Azure chat endpoint is (httpsBaseURL), with no cluster-local http URL taken as the endpoint
+// form's chat endpoint takes one: a query or a fragment by the setting alone, and any other shape
+// with the value quoted through redact.URL, which prints one with no scheme or no host as
 // redact.NotPrinted.
 func TestDecisionModelRefusesAShapeItCannotUse(t *testing.T) {
 	refusedWith(t, decisionEnvironment(map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": ""}),

@@ -240,13 +240,14 @@ fi
 # (cmd/dispatch/answerer.go), and the System One decision model with its endpoint and token file
 # (cmd/dispatch/decision.go). The decision model is the one the committed record marks chosen
 # (packages/envoy/going/decision_models.json), read here rather than written, so the server decides
-# with that entry's model and every row reads the same one (e2e/fake-models-helpers.ts). The server
-# takes only https endpoints, and both fakes serve the certificate DISPATCH_E2E_MODELS_DIR holds,
-# which the harness made for this stack beside one bearer token per fake; Go's crypto/x509 reads
-# its roots from SSL_CERT_FILE, which is how this server trusts that certificate and nothing else,
-# as packages/envoy/scripts/going-smoke.sh trusts its own. DISPATCH_TEST_HOOKS=1 below is what the
-# lane's new-issue settings hook (POST /api/v1/settings/new-issue/_test) needs, and every run sets
-# it.
+# with that entry's model and every row reads the same one (e2e/fake-models-helpers.ts). The
+# decision model's endpoint takes https alone, so both fakes serve https, with the certificate
+# DISPATCH_E2E_MODELS_DIR holds, which the harness made for this stack beside one bearer token per
+# fake; Go's crypto/x509 reads its roots from SSL_CERT_FILE, which is how this server trusts that
+# certificate and nothing else, as packages/envoy/scripts/going-smoke.sh trusts its own. The fake
+# chat model's quota, DISPATCH_CHAT_TOKENS_PER_MINUTE, is one no row spends, so the pacer holds no
+# fake call. DISPATCH_TEST_HOOKS=1 below is what the lane's new-issue settings hook
+# (POST /api/v1/settings/new-issue/_test) needs, and every run sets it.
 models_env=()
 if [ "${DISPATCH_E2E_MODELS:-}" = "fake" ]; then
   : "${FAKE_CHAT_MODEL_PORT:?FAKE_CHAT_MODEL_PORT must name the fake chat model (e2e/fake-chat-model.ts) that DISPATCH_E2E_MODELS=fake answers through}"
@@ -269,6 +270,7 @@ PY
     DISPATCH_CHAT_ENDPOINT="https://127.0.0.1:$FAKE_CHAT_MODEL_PORT"
     DISPATCH_CHAT_MODEL=e2e-fake-chat
     DISPATCH_CHAT_TOKEN_FILE="$DISPATCH_E2E_MODELS_DIR/chat-token"
+    DISPATCH_CHAT_TOKENS_PER_MINUTE=10000000
     DISPATCH_DECISION_MODEL="$decision_model"
     DISPATCH_DECISION_MODEL_ENDPOINT="https://127.0.0.1:$FAKE_DECISION_MODEL_PORT"
     DISPATCH_DECISION_MODEL_TOKEN_FILE="$DISPATCH_E2E_MODELS_DIR/decision-token"
@@ -295,7 +297,7 @@ elif [ "${DISPATCH_E2E_MODELS:-}" = "real" ]; then
       needed=(DISPATCH_AZURE_CHAT_ENDPOINT DISPATCH_AZURE_CHAT_DEPLOYMENT DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE
         DISPATCH_AZURE_TENANT_ID DISPATCH_AZURE_CLIENT_ID DISPATCH_AZURE_FEDERATED_TOKEN_FILE)
       ;;
-    endpoint) needed=(DISPATCH_CHAT_ENDPOINT DISPATCH_CHAT_MODEL DISPATCH_CHAT_TOKEN_FILE) ;;
+    endpoint) needed=(DISPATCH_CHAT_ENDPOINT DISPATCH_CHAT_MODEL DISPATCH_CHAT_TOKEN_FILE DISPATCH_CHAT_TOKENS_PER_MINUTE) ;;
     *)
       missing+=("DISPATCH_ANSWERER (azure, with the DISPATCH_AZURE_CHAT_* settings and the Azure sign-in, or endpoint, with the DISPATCH_CHAT_* settings)")
       needed=()

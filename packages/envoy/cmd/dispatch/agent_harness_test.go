@@ -366,16 +366,21 @@ func newFakeModel(t *testing.T) (*agenttest.Model, *modelScript) {
 	return fake, script
 }
 
+// fakeModelTokensPerMinute is the fake chat model's quota: so large that no test waits on the
+// pacer, whose shares of it are 75 and 25 million tokens a minute.
+const fakeModelTokensPerMinute = "100000000"
+
 // modelEnv is the environment of a server whose agent calls fake, with the agent's test hooks on.
 func modelEnv(t *testing.T, fake *agenttest.Model) map[string]string {
 	t.Helper()
 	return map[string]string{
-		"DISPATCH_ANSWERER":         "endpoint",
-		"DISPATCH_CHAT_ENDPOINT":    fake.URL(),
-		"DISPATCH_CHAT_MODEL":       agenttest.ModelID,
-		"DISPATCH_CHAT_TOKEN_FILE":  agenttest.TokenFile(t),
-		"SSL_CERT_FILE":             fake.CertFile(t),
-		"DISPATCH_TEST_AGENT_HOOKS": "1",
+		"DISPATCH_ANSWERER":               "endpoint",
+		"DISPATCH_CHAT_ENDPOINT":          fake.URL(),
+		"DISPATCH_CHAT_MODEL":             agenttest.ModelID,
+		"DISPATCH_CHAT_TOKEN_FILE":        agenttest.TokenFile(t),
+		"DISPATCH_CHAT_TOKENS_PER_MINUTE": fakeModelTokensPerMinute,
+		"SSL_CERT_FILE":                   fake.CertFile(t),
+		"DISPATCH_TEST_AGENT_HOOKS":       "1",
 	}
 }
 

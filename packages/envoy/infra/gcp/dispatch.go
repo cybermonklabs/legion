@@ -717,16 +717,20 @@ type DispatchArgs struct {
 
 	// ChatEndpoint is the answerer's other form, any OpenAI-shaped chat completions service:
 	// DISPATCH_ANSWERER=endpoint and DISPATCH_CHAT_ENDPOINT, the base URL /chat/completions is
-	// appended to. ChatModel (DISPATCH_CHAT_MODEL, the model each request names) and
-	// ChatTokenSecret come with it, and the form is refused together with AzureChatEndpoint: one
-	// deployment names one answerer. ChatTokenSecret is the Secret Manager secret's resource path
-	// (projects/<project>/secrets/<id>) whose value is the bearer token every call to that endpoint
-	// presents, the one secret of this group: it is mounted through the Secret Manager CSI driver
-	// as the file DISPATCH_CHAT_TOKEN_FILE names, which Dispatch re-reads on every call, so the
-	// token never enters the component or its state. Every other chat input needs the endpoint.
-	ChatEndpoint    pulumi.StringInput `pulumi:"chatEndpoint,optional"`
-	ChatModel       *string            `pulumi:"chatModel,optional"`
-	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
+	// appended to, which Dispatch takes as https, or as http on a cluster-local host such as a
+	// model gateway's Service. ChatModel (DISPATCH_CHAT_MODEL, the model each request names),
+	// ChatTokensPerMinute (DISPATCH_CHAT_TOKENS_PER_MINUTE, the chat model's quota, a positive
+	// integer, which paces the chat model's calls) and ChatTokenSecret come with it, and the form
+	// is refused together with AzureChatEndpoint: one deployment names one answerer. ChatTokenSecret
+	// is the Secret Manager secret's resource path (projects/<project>/secrets/<id>) whose value is
+	// the bearer token every call to that endpoint presents, the one secret of this group: it is
+	// mounted through the Secret Manager CSI driver as the file DISPATCH_CHAT_TOKEN_FILE names,
+	// which Dispatch re-reads on every call, so the token never enters the component or its state.
+	// Every other chat input needs the endpoint.
+	ChatEndpoint        pulumi.StringInput `pulumi:"chatEndpoint,optional"`
+	ChatModel           *string            `pulumi:"chatModel,optional"`
+	ChatTokensPerMinute *int               `pulumi:"chatTokensPerMinute,optional"`
+	ChatTokenSecret     pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
 	// The embedder's endpoint takes exactly one credential. AzureEmbedKeySecret is the key form:
 	// the Secret Manager secret's resource path (projects/<project>/secrets/<id>) holding the
@@ -1159,10 +1163,11 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 
 // dispatchAnswerer is where Dispatch's server generates text, as newDispatchAnswerer checked it:
 // place is "" (no model configured and no DISPATCH_ANSWERER rendered), dispatchAnswererAzure or
-// dispatchAnswererEndpoint. tokensPerMinute, apiVersion and scope belong to the azure place alone,
-// each of the last two "" when its input is unset, where the component renders no such variable
-// and Dispatch takes its own default; model is the endpoint place's chatModel, since the azure
-// place's deployment name is an Input the rendering reads itself.
+// dispatchAnswererEndpoint. tokensPerMinute, the chat model's quota, belongs to both places;
+// apiVersion and scope belong to the azure place alone, each "" when its input is unset, where
+// the component renders no such variable and Dispatch takes its own default; model is the
+// endpoint place's chatModel, since the azure place's deployment name is an Input the rendering
+// reads itself.
 type dispatchAnswerer struct {
 	place           string
 	tokensPerMinute int
@@ -1191,6 +1196,7 @@ func newDispatchAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, er
 	if args.ChatEndpoint == nil {
 		if err := refuseDispatchInputsWithout("chatEndpoint", "every chat input configures the endpoint answerer, which the endpoint turns on", []dispatchInput{
 			{"chatModel", args.ChatModel != nil},
+			{"chatTokensPerMinute", args.ChatTokensPerMinute != nil},
 			{"chatTokenSecret", args.ChatTokenSecret != nil},
 		}); err != nil {
 			return dispatchAnswerer{}, err
@@ -1241,9 +1247,9 @@ func newDispatchAzureAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswere
 	return answerer, nil
 }
 
-// newDispatchEndpointAnswerer is newDispatchAnswerer for chatEndpoint: the bearer token's secret
-// and the model come with the endpoint, and the token is the one secret of the group, read from
-// Secret Manager at run time rather than carried as a value.
+// newDispatchEndpointAnswerer is newDispatchAnswerer for chatEndpoint: the bearer token's secret,
+// the model and the quota come with the endpoint, and the token is the one secret of the group,
+// read from Secret Manager at run time rather than carried as a value.
 func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 	answerer := dispatchAnswerer{place: dispatchAnswererEndpoint}
 	if args.ChatTokenSecret == nil {
@@ -1256,6 +1262,13 @@ func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is empty; it is the model each request names")
 	}
 	answerer.model = *args.ChatModel
+	if args.ChatTokensPerMinute == nil {
+		return dispatchAnswerer{}, core.InputErrorf("chatTokensPerMinute", "chatTokensPerMinute is required when chatEndpoint is set: the chat model's tokens-per-minute quota, which Dispatch paces its answers by")
+	}
+	if *args.ChatTokensPerMinute <= 0 {
+		return dispatchAnswerer{}, core.InputErrorf("chatTokensPerMinute", "chatTokensPerMinute %d must be a positive integer", *args.ChatTokensPerMinute)
+	}
+	answerer.tokensPerMinute = *args.ChatTokensPerMinute
 	return answerer, nil
 }
 
@@ -1441,6 +1454,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"azureChatTokensPerMinute", args.AzureChatTokensPerMinute != nil},
 		{"chatEndpoint", args.ChatEndpoint != nil},
 		{"chatModel", args.ChatModel != nil},
+		{"chatTokensPerMinute", args.ChatTokensPerMinute != nil},
 		{"chatTokenSecret", args.ChatTokenSecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
 		{"replaceUnderHold", args.ReplaceUnderHold},

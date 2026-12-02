@@ -1878,8 +1878,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": " https://Chat.Example/v1 "})); boot.Answerer.Endpoint != "https://Chat.Example/v1" {
 				t.Errorf("Endpoint = %q, want the trimmed URL", boot.Answerer.Endpoint)
 			}
+			if boot := resolveWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": " http://chat.models.svc.cluster.local:4000 "})); boot.Answerer.Endpoint != "http://chat.models.svc.cluster.local:4000" {
+				t.Errorf("Endpoint = %q, want the trimmed http URL on its cluster-local host", boot.Answerer.Endpoint)
+			}
 			refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": ""}), "DISPATCH_CHAT_ENDPOINT is required")
-			refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": "http://chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT=")
+			refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": "http://chat.example/v1"}), `DISPATCH_CHAT_ENDPOINT="http://chat.example/v1" (an http URL is taken only on a cluster-local host`)
 			refusedWith(t, map[string]string{"DISPATCH_CHAT_ENDPOINT": "https://chat.example/v1"}, "DISPATCH_CHAT_ENDPOINT set, but DISPATCH_ANSWERER is unset")
 			refusedWith(t, azureChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": "https://chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT set, but DISPATCH_ANSWERER is azure")
 		},
@@ -1898,6 +1901,15 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_MODEL": ""}), "DISPATCH_CHAT_MODEL is required")
 			refusedWith(t, map[string]string{"DISPATCH_CHAT_MODEL": "llama-3-70b"}, "DISPATCH_CHAT_MODEL set, but DISPATCH_ANSWERER is unset")
+		},
+		"DISPATCH_CHAT_TOKENS_PER_MINUTE": func(t *testing.T) {
+			if boot := resolveWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKENS_PER_MINUTE": " 90000 "})); boot.Answerer.TokensPerMinute != 90_000 {
+				t.Errorf("TokensPerMinute = %d, want 90,000", boot.Answerer.TokensPerMinute)
+			}
+			refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKENS_PER_MINUTE": ""}), "DISPATCH_CHAT_TOKENS_PER_MINUTE is required")
+			refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKENS_PER_MINUTE": "0"}), `DISPATCH_CHAT_TOKENS_PER_MINUTE="0"`)
+			refusedWith(t, map[string]string{"DISPATCH_CHAT_TOKENS_PER_MINUTE": "90000"}, "DISPATCH_CHAT_TOKENS_PER_MINUTE set, but DISPATCH_ANSWERER is unset")
+			refusedWith(t, azureChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKENS_PER_MINUTE": "90000"}), "DISPATCH_CHAT_TOKENS_PER_MINUTE set, but DISPATCH_ANSWERER is azure")
 		},
 		"DISPATCH_GOING_RUN_WINDOW": func(t *testing.T) {
 			// Unset or empty, the window is contracts.GoingRunWindow; a Go duration, trimmed, is

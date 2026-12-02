@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A Dispatch deployment with `DISPATCH_ANSWERER=endpoint` now sets
+  `DISPATCH_CHAT_TOKENS_PER_MINUTE`, the chat model's tokens-per-minute quota, a positive integer:
+  the server refuses to start without it, or with a value that is not a positive integer, naming
+  the setting, as `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` is required with `azure`. The agent
+  process paces its runs' model calls to 75% of it and the server its short answers' calls to 25%.
+  `DISPATCH_CHAT_ENDPOINT` now also takes an http URL whose host is cluster-local (localhost, a
+  loopback address, or a name ending `.svc` or `.cluster.local`), such as a model gateway's Service
+  in the cluster; an http URL on any other host is refused, naming the setting, and
+  `DISPATCH_AZURE_CHAT_ENDPOINT` still takes https alone. The `gcp:Dispatch` component takes the
+  quota as `chatTokensPerMinute`, required with `chatEndpoint` and rendered as
+  `DISPATCH_CHAT_TOKENS_PER_MINUTE`.

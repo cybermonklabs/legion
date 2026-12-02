@@ -2252,7 +2252,8 @@ CI never runs it: the test skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is un
 
 Proves, on a booted server, that the real `envoy-dispatch` binary answers a question over HTTP and
 streams it. It builds `./cmd/dispatch`, starts the fake chat-completions model it serves itself,
-boots the binary against `DATABASE_URL` with `DISPATCH_ANSWERER=endpoint` pointed at that model,
+boots the binary against `DATABASE_URL` with `DISPATCH_ANSWERER=endpoint` pointed at that model
+and `DISPATCH_CHAT_TOKENS_PER_MINUTE` a quota no run spends, so the pacer holds no call,
 reads `GET /api/v1/going/capability` and refuses it unless the answering model reads configured
 under the fake's name (`answer.configured` true, `answer.model` `going-smoke-fake`) and the
 decision model, the session and the label, none of which the run configures, read unset, seeds a
@@ -2266,18 +2267,19 @@ frame, and the first `text` frame arrived before the stream ended; any refusal n
 missing and prints the server's and the model's logs. It needs `curl`, `jq`, `python3`, `openssl`
 and `psql`, and names the one it cannot find.
 
-No cloud model is called: the model is a fake the script starts. It serves TLS, because
-`DISPATCH_CHAT_ENDPOINT` is an absolute https URL with a host and no query or fragment
-(`cmd/dispatch/answerer.go`, `chatEndpoint`), so the run makes a self-signed certificate for
-`127.0.0.1` with the IP in a subject alternative name, serves it from a small `python3` server and
-hands the binary `SSL_CERT_FILE`, which Go's `crypto/x509` reads — no setting of Dispatch's own is
-bent to admit a plain-http endpoint. The fake answers a streamed completion that links the seeded
-issue by the href the server gave it, in several frames with a pause between them, and refuses any
-call that does not present the bearer `DISPATCH_CHAT_TOKEN_FILE` holds, so a run that reports OK is
-one whose token file reached the call. The server runs with a throwaway `HOME`, a made-up agent
-token and a trusted identity header, so it reads no operator configuration and holds no credential,
-and with NATS off. `DATABASE_URL` names the Postgres server rather than one database: the run makes
-a database of its own on it, which the binary migrates as every start does, and drops it at the end.
+No cloud model is called: the model is a fake the script starts. It serves TLS, so the server's
+call takes the https path a chat endpoint outside the cluster takes (`DISPATCH_CHAT_ENDPOINT`
+takes plain http only on a cluster-local host: `cmd/dispatch/answerer.go`, `chatEndpoint`): the
+run makes a self-signed certificate for `127.0.0.1` with the IP in a subject alternative name,
+serves it from a small `python3` server and hands the binary `SSL_CERT_FILE`, which Go's
+`crypto/x509` reads — no setting of Dispatch's own is bent to admit it. The fake answers a
+streamed completion that links the seeded issue by the href the server gave it, in several frames
+with a pause between them, and refuses any call that does not present the bearer
+`DISPATCH_CHAT_TOKEN_FILE` holds, so a run that reports OK is one whose token file reached the
+call. The server runs with a throwaway `HOME`, a made-up agent token and a trusted identity
+header, so it reads no operator configuration and holds no credential, and with NATS off.
+`DATABASE_URL` names the Postgres server rather than one database: the run makes a database of its
+own on it, which the binary migrates as every start does, and drops it at the end.
 
 ```bash
 legion-testpg ensure
