@@ -1,8 +1,7 @@
-// Package testgolden holds the one golden-file check the daemon's tests share: Go writes a value's
-// indented JSON to a file with the calling package's `-update` flag, and a test fails where the
-// file differs from what Go writes now, naming the first line that differs and the command that
-// writes the file again. The comparison is byte for byte: nothing is normalised, so a fixture
-// another language's test reads is exactly what Go wrote.
+// Package testgolden holds the one golden-file check the daemon's tests share. With the calling
+// package's -update flag, it writes indented JSON or raw bytes. Otherwise it compares the file
+// byte for byte, naming the first differing line and the command to rewrite the file.
+// Nothing is normalised, so a fixture another language's test reads is exactly what Go wrote.
 package testgolden
 
 import (
@@ -18,12 +17,17 @@ import (
 // writes the file again, which the failure names.
 func Check(t testing.TB, path string, value any, update bool, rewrite string) {
 	t.Helper()
-	encoded := Encode(t, path, value)
+	CheckBytes(t, path, Encode(t, path, value), update, rewrite)
+}
+
+// CheckBytes is Check for content that needs no JSON encoding.
+func CheckBytes(t testing.TB, path string, content []byte, update bool, rewrite string) {
+	t.Helper()
 	if update {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatalf("create the directory of %s: %v", path, err)
 		}
-		if err := os.WriteFile(path, encoded, 0o644); err != nil {
+		if err := os.WriteFile(path, content, 0o644); err != nil {
 			t.Fatalf("write %s: %v", path, err)
 		}
 		return
@@ -32,8 +36,8 @@ func Check(t testing.TB, path string, value any, update bool, rewrite string) {
 	if err != nil {
 		t.Fatalf("read %s (run `%s`): %v", path, rewrite, err)
 	}
-	if !bytes.Equal(encoded, held) {
-		line, file, written := FirstDifference(held, encoded)
+	if !bytes.Equal(content, held) {
+		line, file, written := FirstDifference(held, content)
 		t.Fatalf("%s is stale (run `%s`): line %d of the file holds %q, and Go writes %q", path, rewrite, line, file, written)
 	}
 }

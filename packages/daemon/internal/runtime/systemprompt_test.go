@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the prompt goldens this package pins")
@@ -121,22 +123,7 @@ func composeGolden(t *testing.T, name string, parts PromptParts) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(resumePromptDir, "golden", name+".md")
-	if *updateGolden {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return text
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read golden (run `go test ./internal/runtime/ -run '^TestComposePromptResumeGoldens$' -update`): %v", err)
-	}
-	if string(want) != text {
-		t.Fatalf("%s is stale\n got: %q\nwant: %q", path, text, want)
-	}
+	testgolden.CheckBytes(t, path, []byte(text), *updateGolden, "go test ./internal/runtime/ -run '^TestComposePromptResumeGoldens$' -update")
 	return text
 }
 
