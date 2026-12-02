@@ -1340,7 +1340,7 @@ var forgetNothing KeptForget = func(context.Context, pgx.Tx, string, KeptDecisio
 // Each step a role runs has a row of its own: the phases row is keyed by the issue, the role and
 // the step, so a later step of the role, or the implementer's retro at place 0, leaves the earlier
 // one's report standing. A second write of one step's row updates that row alone. An issue with no
-// plan rows keeps one row for each role, at no step, as before.
+// plan rows keeps one row for each role, at no step.
 func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1383,8 +1383,8 @@ func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
 // A new generation clears the step each row ran, so the rows of one role's steps would share one
 // key: the clear folds them first, keeping the row PhaseRowOf picks, the highest entry and of two
 // on one entry the later step, which holds the number the role's next entry rises above, and then
-// clears it as before. The other rows are the last generation's steps, whose reports go with the
-// generation. A tree's new generation folds the rows of each of its issues the same way.
+// clears its step and its report. The other rows are the last generation's steps, whose reports go
+// with the generation. A tree's new generation folds the rows of each of its issues the same way.
 func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

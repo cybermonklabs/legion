@@ -1193,12 +1193,13 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 	return nil
 }
 
-// MovePhaseToStep writes task and place on role's row of no step on issue, where the role has one
-// and no row of that step stands; it writes nothing otherwise.
+// MovePhaseToStep writes task and place on role's row of no step on issue, where the role has one,
+// and writes nothing where it has none. Where a row of that step stands beside it, which no entry
+// leaves, the primary key refuses the move, so the entry fails rather than leave a second row of
+// the role beside the step's.
 func (s *Postgres) MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error {
 	tag, err := tx.Exec(ctx, `update phases set step_task = $3, step_place = $4
-		where issue = $1 and role = $2 and step_task = '' and step_place = 0
-		and not exists (select 1 from phases where issue = $1 and role = $2 and step_task = $3 and step_place = $4)`,
+		where issue = $1 and role = $2 and step_task = '' and step_place = 0`,
 		issue, string(role), task, place)
 	if err != nil {
 		return fmt.Errorf("move the %s's row of no step on %s to step %d of task %s: %w", role, issue, place, task, err)

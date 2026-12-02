@@ -467,7 +467,7 @@ const (
 // that run.
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check. w is the walk of
-// issue's run and row the role's row where its task stands, as handoff read them (pastCompletion).
+// issue's run and row the role's row where its task stands, as the caller read them.
 func (e *Engine) pastReportOf(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) pastReport {
 	switch {
 	case e.leftItsPhase(issue, row, fact.Role, fact.Claim):
@@ -491,7 +491,8 @@ func (e *Engine) pastReportOf(issue record.Issue, w Walk, row record.PhaseRow, f
 // gone; one of the retro or the merge; one of a task whose issue left the workflow
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff). w and row are pastReportOf's.
+// handoff record (spendLateHandoff). w is the walk of issue's run and row the role's row where its
+// task stands, as the caller read them.
 func (e *Engine) lateReport(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	if past != stoppedStepReported || !w.Stored {
 		return nil

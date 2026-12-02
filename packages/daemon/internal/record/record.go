@@ -2946,9 +2946,9 @@ type Store interface {
 	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
-	// ""), the row a new generation cleared or the release before wrote, where no row of that step
-	// stands, so the step's entry raises that row as the role's one row was raised, rather than a
-	// second row beside it (workflow's enter).
+	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises
+	// that row rather than a second row beside it. A row of that step standing beside the row of no
+	// step fails the move on the primary key.
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
 	// PullRequest, PullRequestByBranch and PullRequestByNumber read one pull request whole, what it
 	// remembers of its settled heads with it, for a fact's handling that may write the record back
@@ -4172,12 +4172,14 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // work on, which stands on no entry, names no handoff and holds no claim. The phases table keys a
 // row by its issue, its role and its step (PhaseRow.StepTask, StepPlace), so a role has a row for
 // each step it ran and the implementer one for its retro beside them, and a step's start raises
-// its entry above every row of its role (workflow's enter): the row with the highest entry is the
-// row of the step the role works now or worked last, the row PhaseRowAt gives where the task
-// stands. Rows level on one entry, which only a release before that rule wrote, are told apart by
-// their step, the later first, by task and then place (rowAbove). The statements that pick a
-// role's row among many issues' rows, and the fold of a new generation, state the same order
-// (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
+// its entry above every row of its role: the row with the highest entry is the row of the step the
+// role works now or worked last. That is the row PhaseRowAt gives where the task stands while the
+// role works there, and need not be after the task moves on: a move back out of the retro to a
+// step of another role leaves PhaseRowAt the implementer's row of its step before it, and this the
+// retro's row. Rows level on one entry, which only a release before that rule wrote, are told
+// apart by their step, the later first, by task and then place (rowAbove). The statements that
+// pick a role's row among many issues' rows, and the fold of a new generation, state the same
+// order (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 	if i := PhaseRowIndex(rows, role); i >= 0 {
 		return rows[i]

@@ -297,7 +297,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	role := phase.RoleFor(phase.Retro)
-	if err := e.clearHandoff(ctx, tx, parent, w, role); err != nil {
+	if _, err := e.clearHandoff(ctx, tx, parent, w, role); err != nil {
 		return false, err
 	}
 	if err := e.start(ctx, tx, parent, w, role, func(at Standing) string {

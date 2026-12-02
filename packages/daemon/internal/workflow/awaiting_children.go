@@ -672,7 +672,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	e.logOnCommit(ctx, "workflow: a parent's open children are finished, so it goes back to the step its return takes", "issue", issue.Key,
 		"tree", issue.Tree, "held", held.Start, "to", back.Phase, "merged", merged)
-	if err := e.clearHandoff(ctx, tx, back, w, role); err != nil {
+	if _, err := e.clearHandoff(ctx, tx, back, w, role); err != nil {
 		return err
 	}
 	if err := e.start(ctx, tx, back, w, role, func(Standing) string { return work }, phase.AwaitingChildren, true); err != nil {

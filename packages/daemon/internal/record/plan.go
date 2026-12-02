@@ -153,7 +153,7 @@ func (p TaskPlace) Started() bool {
 }
 
 // Rank orders the places of one task's line: no act first, then each step by its place, then the
-// retro, then the merge. The place of a role nearest where a task stands is read by it (nearest).
+// retro, then the merge.
 func (p TaskPlace) Rank() int {
 	switch p.Kind {
 	case PlaceStep:
@@ -169,8 +169,8 @@ func (p TaskPlace) Rank() int {
 // nearest folds the places of a role seen in line order into the one nearest the place whose Rank
 // is rank: the latest at or before it, else the first after it; ok is false while it has seen
 // none. A role can stand at two places of a task, and the one a reader with no run to go by means
-// is the one the task stands at or left last, or, before the first, the first: where a role's row
-// is read and written (rolePlace).
+// is the one the task stands at or left last, or, before the first, the first: the place of the
+// role's row where the task stands.
 type nearest struct {
 	rank  int
 	place TaskPlace

@@ -1061,7 +1061,7 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // role that works the phase it stands at is none of a phase that role has left, so it is answered
 // as the run the stop ended (pastReportOf). A task with plan rows takes it the same way, whatever
 // step it stands at now; the test of the run itself is ranUnreported, on row, role's row where the
-// task stands as handoff read it in this transaction.
+// task stands as the caller read it in this transaction.
 func (e *Engine) leftItsPhase(issue record.Issue, row record.PhaseRow, role claim.Role, token claim.Token) bool {
 	at := issue.Phase
 	if record.HeldForChildren(issue) || record.HeldFor(issue, record.HoldTaskStopped) {
@@ -1096,8 +1096,8 @@ func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, token cl
 // lingering tree's, for a task with plan rows whose stop ended the step's run (lateReport); or
 // neither, where handoff records the completion of a run the daemon moved the issue on from
 // without it (leftPhaseReported), on its own row, moving nothing, with or without plan rows. w is
-// the walk of issue's run and row the role's row where its task stands, as handoff read them in
-// this transaction, which nothing has written since.
+// the walk of issue's run and row the role's row where its task stands, as the caller read them
+// in this transaction, which nothing has written since.
 func (e *Engine) pastCompletion(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (now, late *intake.Refusal) {
 	past := e.pastReportOf(issue, w, row, fact, reported)
 	late = e.lateReport(issue, w, row, fact, reported, past)
@@ -1108,7 +1108,7 @@ func (e *Engine) pastCompletion(issue record.Issue, w Walk, row record.PhaseRow,
 }
 
 // returnToOf is the phase of the earlier step a failed step's report names as the one its task
-// returns to (fact.ReturnTo) on w, the walk of issue's run as handoff read it, "" where it names
+// returns to (fact.ReturnTo) on w, the walk of issue's run as the caller read it, "" where it names
 // none, or the refusal of the step it names (returnStep). It is judged before anything is written,
 // so a refusal moves nothing and leaves the handoff record the report names unused
 // (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps the
@@ -3185,7 +3185,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// starting is the role the move starts (record.Issue.RoleAt), read after arrive, on the issue
 	// moveTask moved, as startAgent reads the role whose token it names.
 	starting := issue.RoleAt(issue.Phase)
-	if err := e.clearHandoff(ctx, tx, issue, w, starting); err != nil {
+	if _, err := e.clearHandoff(ctx, tx, issue, w, starting); err != nil {
 		return err
 	}
 	// The move out of admitted is where the run's work starts, and so where the plan it carries
@@ -3552,13 +3552,13 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// phaseRow is role's phases row of issue where its task stands (Walk.rowRead, record.PhaseRowAt),
-// and the zero row stamped with the issue, the role and the step it stands at where the record
-// holds none: every caller that writes the row back writes the row of that role's step, and a
-// caller that only reads it reads the zero value of each field. The run of each step a role runs
-// keeps a row of its own, the implementer's retro one beside its step's, so the walk decides which:
-// the role's step where the task stands, else its place nearest it. An issue with no plan rows
-// reads the role's one row. issue is the record as the caller read it in tx.
+// phaseRow is role's phases row of issue where its task stands (roleRowIn), stamped with the issue
+// and the role, and the zero row stamped with them and the step it would be of where the record
+// holds none: every caller that writes the row back writes the row the role's next entry raises,
+// and a caller that only reads it reads the zero value of each field. The run of each step a role
+// runs keeps a row of its own, the implementer's retro one beside its step's, so the walk decides
+// which: the role's step where the task stands, else its place nearest it. An issue with no plan
+// rows reads the role's one row. issue is the record as the caller read it in tx.
 func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
@@ -3580,10 +3580,21 @@ func (e *Engine) phaseRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // phaseRowIn is phaseRowOn on rows, issue's phases rows as the caller read them in tx, so a caller
 // that reads two rows, or the rows for something else too, reads them once.
 func phaseRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) record.PhaseRow {
-	task, at := w.rowRead(record.StandsAt(issue))
-	row := record.PhaseRowAt(rows, role, task, at, w.Steps)
+	row, _, _ := roleRowIn(rows, issue, w, role)
 	row.Issue, row.Role = issue.Key, role
 	return row
+}
+
+// roleRowIn is role's row among rows, issue's phases rows, where the task of w, the walk of
+// issue's run, stands, with its place in the task and how it was found (record.RoleRowAt): the one
+// rule of the row every read and write of a role on a walk reads and every entry of a role raises.
+// A walk with no plan rows reads no task, so each role reads its one row (record.RowNow).
+func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, int, record.RowFound) {
+	var task string
+	if w.Stored {
+		task = w.Task
+	}
+	return record.RoleRowAt(rows, role, task, w.Place, w.Steps, record.StandsAt(issue))
 }
 
 // issueForBranch is the issue whose branch (claim.IssueBranch) branch is, when it is recorded on

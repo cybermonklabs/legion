@@ -316,7 +316,7 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // GitHub had already made when the issue reached merging, which started no merger: an entry never
 // raised, or one raised before the retro's completion that brought the issue there, the one move
 // into merging (the table's retro row), which is an earlier visit's. w is the walk of issue's run
-// as its caller read it (OpenUncountedRuns), and the rows of both roles are read once.
+// as the caller read it, and the rows of both roles are read once.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, at phase.Phase) (claim.Token, time.Time, error) {
 	worker := issue.RoleAt(at)
 	if worker == claim.RoleArchitect {
