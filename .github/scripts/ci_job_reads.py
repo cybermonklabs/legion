@@ -775,10 +775,10 @@ CISTORE_MEMORY_STEP = "Memory tests of the CI store"
 CISTORE_MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
 {gotestsum_prefix('dispatch-memory-cistore', verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
-# The memory-group test of c20 (ci-job-dispatch-memory.yaml's dispatch-memory-group
-# job, which its `uses:` in ci.yaml sends there): one untagged test of ./cmd/dispatch, named by an anchored
-# -run, which is outside the simple form, so the step is pinned whole. envoy-go's unit step
-# compiles the same package and the test skips there.
+# The memory-group test of c20 (ci-job-dispatch-memory.yaml's dispatch-memory-group job, which
+# its `.github/workflows/ci.yaml#uses:` sends there): one untagged test of ./cmd/dispatch, named
+# by an anchored -run, which is outside the simple form, so the step is pinned whole. envoy-go's
+# unit step compiles the same package and the test skips there.
 MEMORY_GROUP_STEP = "The server ends its agent before the kernel"
 MEMORY_GROUP_SCRIPT = f"{gotestsum_prefix('dispatch-memory-group', verbose=True)} -count=1 -timeout 15m -v -run '^TestTheServerEndsTheAgentBeforeTheKernel$' ./cmd/dispatch"
 DISPATCH_MP_STEP = "Two-process tests of the Dispatch server"
