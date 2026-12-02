@@ -248,6 +248,7 @@ It blocks nothing: a browser sends each thing the policy would refuse to `POST /
 A later change enforces the policy once the reports show what Dispatch's own pages need.
 
 Every page refuses to be shown in a frame of any site, with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
+Dispatch matches that page on the path as the browser sent it, so a path that only cleans to it, with a trailing slash, an encoded slash or dot segments, is another page and refuses every frame.
 `DISPATCH_CONVERSATION_FRAME_ORIGINS` names the sites that may frame it, comma-separated, such as `https://evals.example,https://dashboards.example`.
 That page then carries `frame-ancestors` with those origins alone and no `X-Frame-Options`, which can name no site.
 Unset or empty, the conversation page carries no frame protection, as it did before any page carried one, and every other page still refuses every frame.

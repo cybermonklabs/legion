@@ -5918,6 +5918,7 @@ The policy names its route with `report-uri` alone, and no page carries `Reporti
 The frame protection is enforced from the start: every page but an issue's conversation page carries `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`.
 An issue's conversation page, `/issues/<key>/conversation` with nothing after it and any query, the path the web app's `parseIssuePath` reads as the conversation route, carries `Content-Security-Policy: frame-ancestors` and the origins `DISPATCH_CONVERSATION_FRAME_ORIGINS` names, in its order, and no `X-Frame-Options`, which cannot name a site;
 with the setting unset or empty it carries neither, as before any page carried a frame protection.
+The page is matched on the path as the browser sent it, never the cleaned path the file lookup reads, since the web app routes on the path the browser keeps: a path that only cleans to it, with a trailing slash, an encoded slash or dot segments (`/credentials/..%2fissues%2fACME-1%2fconversation`), is another page and refuses every frame.
 Every file the dashboard serves, under `/assets` or not, and its `404` carry `X-Content-Type-Options: nosniff` from the router itself.
 A browser reports what the report-only policy would block to `POST /api/csp-reports` (below) and blocks nothing; INFRA-7181 enforces the policy later.
 

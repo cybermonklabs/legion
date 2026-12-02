@@ -1939,10 +1939,13 @@ func TestThePagePolicyFollowsTheBuildItServes(t *testing.T) {
 // policy with no X-Frame-Options, which names no site; every other page - the root, the page by
 // its file name, the issue's page, another tab of it, a path below the conversation page, a
 // project's page and the sign-in callback's refusal page - refuses every frame, with
-// frame-ancestors 'none' and DENY. A server that names no such site leaves the conversation page
-// with no frame protection, as before any page carried one, and every other page still refuses
-// every frame. BuildAppContext refuses a site that is no https origin, naming its place in the
-// list.
+// frame-ancestors 'none' and DENY. So does each path that only cleans to the conversation page:
+// with a trailing slash, an encoded slash, or dot segments behind encoded slashes, which the mux
+// leaves alone. The web app routes on the path the browser keeps and draws another page there
+// (the inbox under /credentials/, a person's page under /people/), so the rule reads the path as
+// sent. A server that names no such site leaves the conversation page with no frame protection,
+// and every other page still refuses every frame. BuildAppContext refuses a site that is no https
+// origin, naming its place in the list.
 func TestOnlyAnIssuesConversationPageNamesFramingSites(t *testing.T) {
 	t.Parallel()
 	webDist := t.TempDir()
@@ -1976,6 +1979,10 @@ func TestOnlyAnIssuesConversationPageNamesFramingSites(t *testing.T) {
 				{"/issues/ACME-1/spec", framedByNoSite},
 				{"/issues/ACME-1/conversation/extra", framedByNoSite},
 				{"/projects/ACME", framedByNoSite},
+				{"/issues/ACME-1/conversation/", framedByNoSite},
+				{"/issues/ACME-1%2Fconversation", framedByNoSite},
+				{"/credentials/..%2fissues%2fACME-1%2fconversation", framedByNoSite},
+				{"/people/x%2f..%2f..%2fissues%2fACME-1%2fconversation", framedByNoSite},
 			} {
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test"+page.path, nil))

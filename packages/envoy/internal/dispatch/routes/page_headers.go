@@ -17,9 +17,8 @@ import (
 // Every HTML page the router serves - the dashboard's pages (servePage) and the sign-in callback's
 // refusal (writeSignInRefusedPage) - carries the headers setPageHeaders sets, as every answer of
 // the secrets broker's approval page carries its own (internal/cipher/approval's setHeaders). The
-// policy that restricts what a page loads and runs is report-only for now: a browser reports what
-// it would block to POST /api/csp-reports (takeCSPReports) and blocks nothing. INFRA-7181
-// enforces it.
+// policy that restricts what a page loads and runs is report-only: a browser reports what it would
+// block to POST /api/csp-reports (takeCSPReports) and blocks nothing.
 const (
 	// framedByNone is the enforced policy of every page but an issue's conversation page, beside
 	// its report-only one: a browser ignores frame-ancestors in a report-only policy, so the
@@ -34,10 +33,12 @@ const (
 	maxPagePolicies = 64
 )
 
-// conversationPagePath is the cleaned path of an issue's conversation page, as the dashboard reads
-// its conversation route (parseIssuePath, packages/dispatch/web/src/features/refs/page-routes.ts):
-// /issues/, an issue key as that file's issueKeyPattern writes one, and /conversation, with
-// nothing after it.
+// conversationPagePath is the path of an issue's conversation page as the browser sent it
+// (req.URL.EscapedPath()), as the dashboard reads its conversation route (parseIssuePath,
+// packages/dispatch/web/src/features/refs/page-routes.ts): /issues/, an issue key as that file's
+// issueKeyPattern writes one, and /conversation, with nothing after it, not even a slash. The web
+// app routes on the path the browser keeps, so a path that only cleans to this one, with an
+// encoded slash or dot segments, is another page and does not match.
 var conversationPagePath = regexp.MustCompile(`^/issues/[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/conversation$`)
 
 // unscriptedPagePolicy is the report-only policy of a page that holds no script, the sign-in
@@ -61,11 +62,12 @@ func setPageHeaders(h http.Header, policy, frame string) {
 	h.Set("X-Content-Type-Options", "nosniff")
 }
 
-// pageFramePolicy is the enforced frame protection of the dashboard page at normalized, a cleaned
-// request path: conversation (AppContext.conversationFrame) on an issue's conversation page
-// (conversationPagePath), and framedByNone on every other page.
-func pageFramePolicy(normalized, conversation string) string {
-	if conversationPagePath.MatchString(normalized) {
+// pageFramePolicy is the enforced frame protection of the dashboard page at sent, the request path
+// as the browser sent it, never the cleaned path the file lookup reads: conversation
+// (AppContext.conversationFrame) on an issue's conversation page (conversationPagePath), and
+// framedByNone on every other page.
+func pageFramePolicy(sent, conversation string) string {
+	if conversationPagePath.MatchString(sent) {
 		return conversation
 	}
 	return framedByNone
@@ -73,9 +75,9 @@ func pageFramePolicy(normalized, conversation string) string {
 
 // conversationFramePolicy is the enforced frame protection of an issue's conversation page:
 // frame-ancestors and each of origins, ConversationFrameOrigins, in the order given, or "" for
-// none, which leaves the page with no frame protection, as it had before any page carried one.
-// Each entry is an https origin weborigin.Parse takes (tableOrigins); BuildAppContext refuses any
-// other, naming its place in the list.
+// none, which leaves the page with no frame protection. Each entry is an https origin
+// weborigin.Parse takes (tableOrigins); BuildAppContext refuses any other, naming its place in the
+// list.
 func conversationFramePolicy(origins []string) (string, error) {
 	if len(origins) == 0 {
 		return "", nil

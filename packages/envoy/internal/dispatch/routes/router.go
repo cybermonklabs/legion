@@ -248,7 +248,7 @@ type AppContextOptions struct {
 	// (cmd/dispatch: DISPATCH_CONVERSATION_FRAME_ORIGINS), each an https origin written as
 	// weborigin.Parse returns it: that page answers Content-Security-Policy: frame-ancestors and
 	// these origins, in this order, and no X-Frame-Options. None leaves that page with no frame
-	// protection, as it had before; every other page refuses every frame (setPageHeaders).
+	// protection; every other page refuses every frame (setPageHeaders).
 	ConversationFrameOrigins []string
 }
 
@@ -782,7 +782,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	info, err := os.Stat(candidate)
 	if err == nil && !info.IsDir() {
 		if filepath.Ext(candidate) == ".html" {
-			r.servePage(w, req, candidate, normalized)
+			r.servePage(w, req, candidate)
 			return
 		}
 		if isReservedPath(normalized, assetRoots) {
@@ -810,7 +810,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
-	r.servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), normalized)
+	r.servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"))
 }
 
 // isMissingFile reports whether os.Stat's err means no file is there: the path does not exist,
@@ -1017,9 +1017,10 @@ func isReservedPath(normalized string, roots []string) bool {
 // build's assets. The page carries an ETag of its bytes and no Last-Modified, so a browser holding
 // another build's page, or one cached before this, gets the page this server has. It carries the
 // page headers (setPageHeaders), set before http.ServeContent so a 304 keeps them too: the
-// report-only policy of this page's bytes (pagePolicies), and the frame protection of normalized,
-// the cleaned request path it answers (pageFramePolicy).
-func (r *router) servePage(w http.ResponseWriter, req *http.Request, path, normalized string) {
+// report-only policy of this page's bytes (pagePolicies), and the frame protection of the request
+// path as the browser sent it (pageFramePolicy): the web app routes on that path, so the cleaned
+// path the file lookup reads never chooses a page's frame protection.
+func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string) {
 	page, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
@@ -1030,7 +1031,7 @@ func (r *router) servePage(w http.ResponseWriter, req *http.Request, path, norma
 		return
 	}
 	tag := pageTag(page)
-	setPageHeaders(w.Header(), r.pagePolicies.policy(tag, page), pageFramePolicy(normalized, r.ctx.conversationFrame))
+	setPageHeaders(w.Header(), r.pagePolicies.policy(tag, page), pageFramePolicy(req.URL.EscapedPath(), r.ctx.conversationFrame))
 	w.Header().Set("Content-Type", contentType(path))
 	w.Header().Set("Cache-Control", pageCacheControl)
 	w.Header().Set("ETag", `"`+tag+`"`)
