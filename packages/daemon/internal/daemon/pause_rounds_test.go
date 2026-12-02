@@ -567,8 +567,9 @@ func (r *podUpdateRig) wantRefusedUnderTurn(line, reason string) {
 // longer passes over the reviewer (podHolds.owes). The last word refuses the replacement because
 // the reviewer has not answered, and the next sweeps keep the pod.
 //
-// Where the last word reads the holds the sweep read, the round still passes over the reviewer,
-// and the replacement deletes the pod that the pause keeps for the reviewer's work.
+// Where the last word reads the holds read before the pod's launch turn, the round still passes
+// over the reviewer, and the replacement deletes the pod that the pause keeps for the reviewer's
+// work.
 func TestPodUpdateReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testing.T) {
 	t.Parallel()
 	const woken = claim.RoleReviewer
@@ -605,8 +606,8 @@ func TestPodUpdateReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testin
 // refuses the replacement and names that launch, and the next sweeps ask for no replacement by
 // issue.
 //
-// Where the last word reads the holds the sweep read, nothing holds the pod, and the replacement
-// by issue deletes the pod that the pause keeps for the implementer's work.
+// Where the last word reads the holds read before the pod's launch turn, nothing holds the pod, and
+// the replacement by issue deletes the pod that the pause keeps for the implementer's work.
 func TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testing.T) {
 	t.Parallel()
 	const woken = pauseStoppedRole
@@ -632,12 +633,14 @@ func TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testi
 }
 
 // dispatch://INFRA-4109 review round 6: each last word on a replacement reads whether a project's
-// pause holds the pod from the holds it reads again under the pod's launch turn (clockUnderTurn,
-// roundClock.held). It makes no other read of the hold. A hold that stands on the pod refuses the
-// replacement whatever the clock says (decision 12 of dispatch://INFRA-3759). In each case no
-// pause holds the pod when the sweep reads the holds, so the sweep goes to the replacement. While
-// the runtime waits for the pod's launch turn, a project's pause opens and holds the pod
-// (holdPodUnderLaunchTurn). Only the last word can see that hold.
+// pause holds the pod from the holds it reads again under the pod's launch turn
+// (clockWithHoldsNow, roundClock.held). It makes no other read of the hold. A hold that stands on
+// the pod refuses the replacement whatever the clock says (decision 12 of dispatch://INFRA-3759).
+// In each case no pause holds the pod when the sweep reads the holds, nor when the replacement
+// reads them again after the claims (replacePodForRound, replaceIssuePodForRound), so the sweep
+// goes to the replacement and the replacement to the runtime. While the runtime waits for the
+// pod's launch turn, a project's pause opens and holds the pod (holdPodUnderLaunchTurn). Only the
+// last word can see that hold.
 func TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod(t *testing.T) {
 	t.Parallel()
 	// The last word on a replacement through a process (replacementDue). The implementer is the
@@ -692,6 +695,107 @@ func TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod(t *testing.T) {
 		}
 		if replaced := rig.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(replaced) != 0 {
 			t.Fatalf("a launch replaced the round's pod %+v, which the pause holds", replaced)
+		}
+	})
+}
+
+// holdPodAfterTheSweepsRead has a project's pause hold the issue's pod right after the next read of
+// the pause's holds returns from the store (supervision.afterPauseHoldsRead): the read the next
+// sweep's walk makes before it reads the claims (walkPodUpdates). A pause of LEGION opens there,
+// and it holds the pod at the rig's clock, as holdPodUnderLaunchTurn lands one under the launch
+// turn. The seam clears itself before the hold is written, so every later read of the holds, the
+// replacement's own among them, finds the hold standing. The sweep runs on the test's goroutine,
+// and no launch reads the holds in the cases that set it, so the walk's read is the one it follows.
+func (r *podUpdateRig) holdPodAfterTheSweepsRead() {
+	r.t.Helper()
+	r.s.afterPauseHoldsRead = func() {
+		r.s.afterPauseHoldsRead = nil
+		pause := openLegionPause(r.t, r.pool, r.clock.Now())
+		holdLegionPod(r.t, r.st, pause, podUpdateIssue, r.clock.Now())
+	}
+}
+
+// CI run 46793813311 of TestPauseKeepsThePods: a replacement the sweep's walk leaves for after it
+// reads the project pause's holds of the pod again, after its own read of the claims
+// (clockWithHoldsNow). In that run a pause stopped the idle worker of a pod an update round was
+// open over, and its stop wrote the stopped claim and the pod's hold in one transaction
+// (supervise.Deps.PauseStopped). The walk read the holds before that transaction committed and the
+// claims after the worker's process had ended, so it found no process and no hold, and it left a
+// replacement by issue. That replacement read the claims again, kept the walk's holds, and read the
+// workspace of the pod the pause held, which a paused project's pod must not have read; only the
+// last word under the pod's launch turn read the hold and refused.
+//
+// In each case the walk goes to the replacement, and a project's pause opens and holds the pod
+// right after the walk's read of the holds (holdPodAfterTheSweepsRead). The replacement's own read
+// of the holds finds that hold, and the replacement gives itself up before it reads anything of
+// the pod: it says the pause holds the pod, no read of the workspace is made, the runtime is asked
+// for no replacement, and the next sweeps keep the pod.
+//
+// Where the replacement reads the holds the walk read, it reads the workspace of the pod the pause
+// holds, and asks the runtime for the replacement, which only the last word refuses.
+func TestAReplacementReadsThePauseHoldsAgainAfterItsReadOfTheClaims(t *testing.T) {
+	t.Parallel()
+	// The replacement by issue (replaceIssuePodForRound), which reads the hold among what keeps the
+	// pod (issuePodKept, roundPodEnds). The members are those of the by-issue case above: the
+	// implementer, which an idle release suspended before the round's ask reached it, and the
+	// tester, which answered and which the daemon then suspended, so no process runs in the pod.
+	// The round records its reasons as this daemon records a drift that breaks the pod
+	// (recordedReasons), so the walk's first reading of the round writes nothing again
+	// (podlessBootReading) and posts nothing to the members: no machine is in a decision when the
+	// replacement reads the claims (sweepSettled), and only the pause's hold can keep the pod there.
+	t.Run("by issue", func(t *testing.T) {
+		members := []podUpdateRole{releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester)}
+		for i := range members {
+			members[i].reasons = recordedReasons(podUpdateDrift)
+		}
+		rig := newPodUpdateRig(t, members...)
+		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+
+		rig.holdPodAfterTheSweepsRead()
+		rig.sweepSettled()
+
+		if reads := rig.workspaceReads(); reads != 0 {
+			t.Errorf("the pod's workspace was read %d times, want none: a project's pause holds the pod", reads)
+		}
+		if asked := rig.byIssueAsks(); len(asked) != 0 {
+			t.Errorf("the runtime was asked to replace the pod by issue %+v, want no ask: a project's pause holds the pod", asked)
+		}
+		if kept := loggedMessages(t, rig.logs.String(), podlessKeptLine); len(kept) != 1 ||
+			!strings.Contains(fmt.Sprint(kept[0]["reason"]), "a project's pause holds the pod") {
+			t.Errorf("the replacement by issue logged %+v, want one line that a project's pause holds the pod", kept)
+		}
+		rig.wantPodKept("the end of the pause's hold")
+		if reads := rig.workspaceReads(); reads != 0 {
+			t.Fatalf("the pod's workspace was read %d times by the next sweeps, want none: a project's pause holds the pod", reads)
+		}
+	})
+
+	// The replacement through a process (replacePodForRound), which reads the hold among the
+	// readings that hold a replacement back (readReplacement's waitsForPause). The implementer is
+	// the round's one member. It answers, and the round is complete when the walk reads it.
+	t.Run("through a process", func(t *testing.T) {
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+		rig.signal(claim.RoleImplementer, "a1b2c3d")
+
+		rig.holdPodAfterTheSweepsRead()
+		rig.sweepSettled()
+
+		if reads := rig.workspaceReads(); reads != 0 {
+			t.Errorf("the pod's workspace was read %d times, want none: a project's pause holds the pod", reads)
+		}
+		if asked := append(rig.replacements(), rig.rt.CallsOf("ReplacePodNotDue")...); len(asked) != 0 {
+			t.Errorf("the runtime was asked to replace the pod %+v, want no ask: a project's pause holds the pod", asked)
+		}
+		const heldLine = "supervise: a project's pause holds this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open"
+		if kept := loggedMessages(t, rig.logs.String(), heldLine); len(kept) != 1 {
+			t.Errorf("the replacement through a process logged %+v, want one line that a project's pause holds the pod", kept)
+		}
+		rig.wantPodKept("the end of the pause's hold")
+		if reads := rig.workspaceReads(); reads != 0 {
+			t.Fatalf("the pod's workspace was read %d times by the next sweeps, want none: a project's pause holds the pod", reads)
 		}
 	})
 }
