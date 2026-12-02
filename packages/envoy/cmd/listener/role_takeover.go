@@ -696,6 +696,17 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return written(record, true, nil)
 	}
+	recoveryDeadline, committed, err := takeoverRecoveryDeadline(ctx, cfg, stored)
+	if err != nil {
+		return result, fmt.Errorf("read recovery binding for role %s: %w", record.Role, err)
+	}
+	if !committed {
+		cfg.logger.Warn("listener takeover pass could not resolve the recovery binding of its record",
+			slog.String("role", record.Role),
+			slog.String("record", stored.Subject))
+		result.done = true
+		return result, nil
+	}
 	agent := contracts.LegacyAgentSubject(record.Previous)
 	bounded := lifeOver && !handover
 	var last uint64
@@ -729,17 +740,6 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	if verdict != passCopies {
 		return setBack(verdict, 0, 0)
-	}
-	recoveryDeadline, committed, err := takeoverRecoveryDeadline(ctx, cfg, stored)
-	if err != nil {
-		return result, fmt.Errorf("read recovery binding for role %s: %w", record.Role, err)
-	}
-	if !committed {
-		cfg.logger.Warn("listener takeover pass could not resolve the recovery binding of its record",
-			slog.String("role", record.Role),
-			slog.String("record", stored.Subject))
-		result.done = true
-		return result, nil
 	}
 	since := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt)).Add(-roleKeepWindow)
 	next := record.Next
