@@ -21,8 +21,10 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { isLive, type Write, writesOf } from "../writes/write-store";
 import {
+  dropSpotAt,
   groupIssuesByStatus,
   type IssueStatus,
+  insertionIndexAt,
   isIssueStatus,
   moveIssue,
   moveIssueToLane,
@@ -34,8 +36,9 @@ import {
   PlaceNotKept,
   type PressedCard,
   placeAttempt,
+  type UnplannedWhy,
 } from "./board-place";
-import { boardMovesOf, type MovePlan } from "./card-moves";
+import { boardMovesOf, type MovePlan, UNANCHORED } from "./card-moves";
 import { compareRankOrder } from "./issues-table-model";
 
 export const staleBoardMessage =
@@ -362,17 +365,18 @@ export function useBoardMoves(
       },
     [placeInTurn, placedMove]
   );
-  /** The ending of a place that could plan nothing because the board's list was gone: taken out
+  /** The ending of a place that could plan nothing (`why`): the board's list was gone, taken out
    *  by the end of the person's session while the place waited its turn (`app.tsx`'s
-   *  `removeQueries`), or not read at a late place's landing. It still goes, as a place of its
-   *  own that is refused before anything goes out (`unlisted`, `placeAttempt`), so the board says
-   *  it was not kept while it is drawn and the shell's Pending changes says it once the board has
-   *  gone, with Discard and no Retry, since it records no standing (`at` is `null`,
+   *  `removeQueries`) or not read at a late place's landing (`unlisted`), or both cards its drop
+   *  fell between had left the cell (`unanchored`, `insertionIndexAt`). It still goes, as a place
+   *  of its own that is refused before anything goes out (`unplanned`, `placeAttempt`), so the
+   *  board says it was not kept while it is drawn and the shell's Pending changes says it once the
+   *  board has gone, with Discard and no Retry, since it records no standing (`at` is `null`,
    *  `boardPlaceWrite`'s `retries`). No place ends with nothing said. */
-  const placeUnlisted = useCallback(
-    async (key: string) => {
+  const placeUnplanned = useCallback(
+    async (key: string, why: UnplannedWhy) => {
       try {
-        await placeInTurn({ at: null, input: {}, key, unlisted: true });
+        await placeInTurn({ at: null, input: {}, key, unplanned: why });
       } catch (cause) {
         setError(moveFailure(cause, key));
       }
@@ -388,8 +392,9 @@ export function useBoardMoves(
    *  two and nothing of it went. Its landing leaves `error` as it stands: the press of the move
    *  cleared it (`commit`), so what it says now came after that press, and stays. Answers
    *  whether anything of the move landed - that status counts, so the lists are read again for
-   *  it (`refetch`) - and the refusal. A list gone by the time the place is planned ends it as
-   *  not kept (`placeUnlisted`). */
+   *  it (`refetch`) - and the refusal. A list gone by the time the place is planned, or a plan
+   *  whose drop has neither of its cards left (`UNANCHORED`), ends it as not kept
+   *  (`placeUnplanned`). */
   const place = useCallback(
     async (
       key: string,
@@ -399,11 +404,15 @@ export function useBoardMoves(
     ): Promise<{ landed: boolean; refusal?: unknown }> => {
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
       if (previous === undefined) {
-        await placeUnlisted(key);
+        await placeUnplanned(key, "unlisted");
         return { landed: false };
       }
       const moved = plan(previous);
       if (moved === undefined) {
+        return { landed: false };
+      }
+      if (moved === UNANCHORED) {
+        await placeUnplanned(key, "unanchored");
         return { landed: false };
       }
       // Not awaited: the cancel takes effect synchronously, and the write must land in this
@@ -438,7 +447,7 @@ export function useBoardMoves(
         return { landed: landedStatus !== undefined, refusal: cause };
       }
     },
-    [placeUnlisted, queryClient, queryKey]
+    [placeUnplanned, queryClient, queryKey]
   );
   /** Once a chosen status change landed: the card's place - its `rank`, and its `priority` for a
    *  lane move - as a PATCH of its own, with the status taken out. The card is placed among each
@@ -464,7 +473,7 @@ export function useBoardMoves(
         key,
         (issues) => {
           const moved = plan(withStatusChange(issues, key, answer, heldByWrites(queryClient)));
-          if (moved === undefined) return undefined;
+          if (moved === undefined || moved === UNANCHORED) return moved;
           const { status: _status, ...input } = moved.input;
           return Object.keys(input).length === 0 ? undefined : { ...moved, input };
         },
@@ -519,7 +528,7 @@ export function useBoardMoves(
    *  `removeQueries`, at a sign-out or a lapse); a list taken out so is read again at the landing,
    *  before the turn, since a read of the list waits for every turn of the board's scope. Where
    *  that read fails, or the list is gone again by the place's turn, the place ends as not kept,
-   *  which the board says while it is drawn and Pending changes once it is gone (`placeUnlisted`):
+   *  which the board says while it is drawn and Pending changes once it is gone (`placeUnplanned`):
    *  no place ends with nothing written and nothing said, but one that gives way to the reader's
    *  own newer move of the card, which places the card itself.
    *
@@ -559,7 +568,7 @@ export function useBoardMoves(
               try {
                 await queryClient.ensureQueryData(listQuery);
               } catch {
-                if (newest()) await placeUnlisted(key);
+                if (newest()) await placeUnplanned(key, "unlisted");
                 return;
               }
             }
@@ -592,7 +601,7 @@ export function useBoardMoves(
           .finally(held);
       }
     },
-    [inScope, labels, placeAfterChange, placeUnlisted, project, queryClient, queryKey, sendPlace]
+    [inScope, labels, placeAfterChange, placeUnplanned, project, queryClient, queryKey, sendPlace]
   );
   /** The question for a move Dispatch refused under the rule, and the card's place once a
    *  choice landed. */
@@ -664,10 +673,11 @@ export function useBoardMoves(
   const commit = useCallback(
     async (key: string, plan: MovePlan, onPlaced?: OnPlaced) => {
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
-      // A plan places no card the list has none of, so a move that is made has one.
+      // A plan places no card the list has none of, so a move that is made has one; and a plan
+      // made at the press finds the cards its drop fell between in this very list.
       const card = previous?.find((issue) => issue.key === key);
       const moved = previous === undefined || card === undefined ? undefined : plan(previous);
-      if (moved === undefined || card === undefined) {
+      if (moved === undefined || moved === UNANCHORED || card === undefined) {
         onPlaced?.();
         return;
       }
@@ -711,14 +721,41 @@ export function useBoardMoves(
     },
     [asked, checked, inScope, patchMove, place, queryClient, queryKey, refetch]
   );
+  /** A drop's plan places the card between the cards it fell between, by their keys
+   *  (`dropSpotAt`, read from the list at the press), not at its index: a plan made after
+   *  waiting - the place a chosen change makes, with its question open or once it closed - reads
+   *  the list as it is then, and the issues the change moved into the cell take indexes the
+   *  reader never dropped at. Where both cards have left the cell, the plan is `UNANCHORED`. A
+   *  board with lanes names the drop's `lane`; one without names none. */
+  const planDrop = useCallback(
+    (
+      key: string,
+      targetStatus: IssueStatus,
+      lane: PriorityLane | undefined,
+      insertionIndex: number
+    ): MovePlan => {
+      const spot = dropSpotAt(
+        queryClient.getQueryData<IssueSummary[]>(queryKey) ?? [],
+        key,
+        targetStatus,
+        lane,
+        insertionIndex,
+        isVisible
+      );
+      return (issues) => {
+        const index = insertionIndexAt(issues, key, targetStatus, lane, spot, isVisible);
+        if (index === undefined) return UNANCHORED;
+        return lane === undefined
+          ? moveIssue(issues, key, targetStatus, index, isVisible)
+          : moveIssueToLane(issues, key, targetStatus, lane, index, isVisible);
+      };
+    },
+    [isVisible, queryClient, queryKey]
+  );
   const moveCard = useCallback(
     (key: string, targetStatus: IssueStatus, insertionIndex: number, onPlaced?: OnPlaced) =>
-      commit(
-        key,
-        (issues) => moveIssue(issues, key, targetStatus, insertionIndex, isVisible),
-        onPlaced
-      ),
-    [commit, isVisible]
+      commit(key, planDrop(key, targetStatus, undefined, insertionIndex), onPlaced),
+    [commit, planDrop]
   );
   const moveCardToLane = useCallback(
     (
@@ -727,14 +764,8 @@ export function useBoardMoves(
       targetLane: PriorityLane,
       insertionIndex: number,
       onPlaced?: OnPlaced
-    ) =>
-      commit(
-        key,
-        (issues) =>
-          moveIssueToLane(issues, key, targetStatus, targetLane, insertionIndex, isVisible),
-        onPlaced
-      ),
-    [commit, isVisible]
+    ) => commit(key, planDrop(key, targetStatus, targetLane, insertionIndex), onPlaced),
+    [commit, planDrop]
   );
   return { error, moveCard, moveCardToLane, question: parentStatus.question };
 }

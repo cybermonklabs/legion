@@ -3,10 +3,15 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
 
 /** A move as the board makes it of the list it reads: the list with the card placed, and the
- *  change the PATCH sends; undefined when the card is unknown or would not move. */
+ *  change the PATCH sends; `UNANCHORED` where both cards its drop fell between have left the cell
+ *  (`insertionIndexAt`), so no place is the one the reader chose; undefined when the card is
+ *  unknown or would not move. */
 export type MovePlan = (
   issues: readonly IssueSummary[]
-) => { issues: IssueSummary[]; input: UpdateIssueInput } | undefined;
+) => { issues: IssueSummary[]; input: UpdateIssueInput } | typeof UNANCHORED | undefined;
+
+/** What a move's plan answers where both cards its drop fell between have left the cell. */
+export const UNANCHORED = Symbol("unanchored");
 
 /** The board's moves of each card, by its issue key, as one client keeps them (`boardMovesOf`). */
 export interface CardMoves {

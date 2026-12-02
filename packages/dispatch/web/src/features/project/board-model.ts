@@ -188,6 +188,70 @@ function placeInColumn(
   return { issues: moved, rank };
 }
 
+/** Where a drop lands in its cell, by the visible cards it fell between rather than by its index:
+ *  the key of the card above it, or `null` at the head of the cell, and the key of the card below
+ *  it, or `null` at its foot. A plan made from a list read later places the card between those
+ *  same cards, whatever has come into the cell since (`insertionIndexAt`). */
+export interface DropSpot {
+  readonly above: string | null;
+  readonly below: string | null;
+}
+
+/** The visible cards of the cell a drop of `key` lands in, `key` left out, as `placeInColumn`
+ *  counts its `insertionIndex`: the `status` column, in `lane` where the board has lanes. */
+function dropCell(
+  issues: readonly IssueSummary[],
+  key: string,
+  status: IssueStatus,
+  lane: PriorityLane | undefined,
+  isVisible: (issue: IssueSummary) => boolean
+): IssueSummary[] {
+  return issues.filter(
+    (issue) =>
+      issue.key !== key &&
+      issue.status === status &&
+      (lane === undefined || issuePriority(issue).level === lane) &&
+      isVisible(issue)
+  );
+}
+
+/** The spot of a drop of `key` at `insertionIndex` of its cell as `issues` reads at the press:
+ *  the `status` column, in `lane` where the board has lanes. */
+export function dropSpotAt(
+  issues: readonly IssueSummary[],
+  key: string,
+  status: IssueStatus,
+  lane: PriorityLane | undefined,
+  insertionIndex: number,
+  isVisible: (issue: IssueSummary) => boolean
+): DropSpot {
+  const cell = dropCell(issues, key, status, lane, isVisible);
+  const index = Math.min(Math.max(insertionIndex, 0), cell.length);
+  return { above: cell[index - 1]?.key ?? null, below: cell[index]?.key ?? null };
+}
+
+/** The `insertionIndex` of the drop at `spot` in its cell as `issues` reads now. A drop at the
+ *  head or the foot of the cell goes there, an end every cell has. A drop between two cards goes
+ *  just above the one below it, or, where that card has left the cell, just below the one above
+ *  it, the nearest card that is still there. Undefined where both have left: no place is the one
+ *  the reader chose. */
+export function insertionIndexAt(
+  issues: readonly IssueSummary[],
+  key: string,
+  status: IssueStatus,
+  lane: PriorityLane | undefined,
+  spot: DropSpot,
+  isVisible: (issue: IssueSummary) => boolean
+): number | undefined {
+  if (spot.above === null) return 0;
+  const cell = dropCell(issues, key, status, lane, isVisible);
+  if (spot.below === null) return cell.length;
+  const below = cell.findIndex((issue) => issue.key === spot.below);
+  if (below !== -1) return below;
+  const above = cell.findIndex((issue) => issue.key === spot.above);
+  return above === -1 ? undefined : above + 1;
+}
+
 /**
  * Places `key` at `insertionIndex` of the `targetStatus` column: the optimistic list to show
  * while the server answers, and the PATCH body naming the visible neighbours (`status` only
