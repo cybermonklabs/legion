@@ -93,14 +93,14 @@ func StoppedStepRole(issue record.Issue) claim.Role {
 // table refuses such a hold (issues_held_from_check). A root that waits on a person before its
 // first step stands in awaiting_person, and the table refuses a wait's columns outside it
 // (issues_awaiting_shape), so its task cannot stop there, and the owner changes it with a later
-// version of its plan, or stops it once the person has answered (TaskAwaitsPerson). A parent that
-// waits in awaiting_children cannot stop there either (WAITING_ON_CHILDREN). The owner's stop_task
-// there is refused before it comes this far, with the open children named (waitingRefusal), so
-// this refusal, which reads no children, answers a stop the daemon makes itself: at its boot, a
-// parent may wait there with no child of it open, until the next admission pass takes it back
-// (ReturnFromChildren). Every other place an issue of the workflow stands is one a hold is from,
-// held itself among them, since a held issue's place is the phase its hold is from
-// (record.StandsAt).
+// version of its plan, or stops it once the person has answered (TaskAwaitsPerson). The task of a
+// parent that waits in awaiting_children cannot stop there either (WAITING_ON_CHILDREN). The
+// owner's stop_task there is refused before it comes this far, with the open children named
+// (waitingRefusal), so this refusal, which reads no children, answers a stop the daemon makes
+// itself: at its boot, a parent may wait there with no child of it open, until the next admission
+// pass takes it back (ReturnFromChildren). Every other place an issue of the workflow stands is
+// one a hold is from, held itself among them, since a held issue's place is the phase its hold is
+// from (record.StandsAt).
 func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 	at := record.StandsAt(issue)
 	if at == phase.AwaitingPerson {
