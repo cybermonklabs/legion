@@ -82,9 +82,9 @@ import (
 // the code (XidGap.SoftirqHold).
 //
 // What the clock-free check cannot see is Go work inside a window that runs no statement, and the
-// work after a write whose own result does not say it wrote. Where
-// the build judges gaps, D6 holds each of these to a gap's bound, as it holds any time of the
-// code's in the window; the race build sees none of them:
+// work after a write whose own result does not say it wrote. Where the build judges gaps, D6 holds
+// each of these to a gap's bound, as it holds any time of the code's in the window; the race build
+// sees none of them:
 //   - Go work of the transaction's own goroutine or of one it hands work to and waits for: document
 //     work, a sort, a diff, a JSON encode of a large value, a hash, or a wait on a lock or channel
 //     of this process, between two statements of the window;

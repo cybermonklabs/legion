@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
@@ -123,28 +122,17 @@ func testSupport(path string) bool {
 	return strings.HasSuffix(path[strings.LastIndex(path, "/")+1:], "test")
 }
 
-// listedPackage is one package row from the shared go list call: its import path and its direct
-// imports.
+// listedPackage is one package row from the go list call: its import path and its direct imports.
 type listedPackage struct {
 	importPath string
 	imports    []string
 }
 
-// listing is the module's path and its packages, both from the shared go list call.
-type listing struct {
-	modulePath string
-	pkgs       []listedPackage
-}
-
-// sharedListing runs go list once per test binary so the store-boundary check loads the module
-// graph once.
-var sharedListing = sync.OnceValues(loadListing)
-
 // loadListing walks the module's packages once from the module root, requesting each package's
 // module path and its direct imports. The module's path is the one its rows name; rows that name
 // none, or more than one, fail the listing, since every package the walk reads from the module
 // root is that module's.
-func loadListing() (listing, error) {
+func loadListing() (string, []listedPackage, error) {
 	const format = "{{.Module.Path}}\t{{.ImportPath}}\t{{join .Imports \" \"}}"
 	args := []string{"-f", format, "./..."}
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
@@ -155,7 +143,7 @@ func loadListing() (listing, error) {
 		if exit, ok := err.(*exec.ExitError); ok {
 			stderr = string(exit.Stderr)
 		}
-		return listing{}, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
+		return "", nil, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
 	}
 	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
 	pkgs := make([]listedPackage, 0, len(lines))
@@ -168,11 +156,11 @@ func loadListing() (listing, error) {
 		parts := strings.Split(line, "\t")
 		switch module := parts[0]; {
 		case module == "":
-			return listing{}, fmt.Errorf("go list ./... listed a row naming no module path: %q", line)
+			return "", nil, fmt.Errorf("go list ./... listed a row naming no module path: %q", line)
 		case modulePath == "":
 			modulePath = module
 		case module != modulePath:
-			return listing{}, fmt.Errorf("go list ./... listed rows naming the module paths %s and %s, want one", modulePath, module)
+			return "", nil, fmt.Errorf("go list ./... listed rows naming the module paths %s and %s, want one", modulePath, module)
 		}
 		var pkg listedPackage
 		if len(parts) >= 2 {
@@ -184,20 +172,9 @@ func loadListing() (listing, error) {
 		pkgs = append(pkgs, pkg)
 	}
 	if modulePath == "" {
-		return listing{}, fmt.Errorf("go list ./... listed no row, so no module path")
+		return "", nil, fmt.Errorf("go list ./... listed no row, so no module path")
 	}
-	return listing{modulePath: modulePath, pkgs: pkgs}, nil
-}
-
-// moduleListing answers the module's path and its memoised package listing, failing t if the
-// shared walk failed.
-func moduleListing(t *testing.T) (modulePath string, pkgs []listedPackage) {
-	t.Helper()
-	listed, err := sharedListing()
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-	return listed.modulePath, listed.pkgs
+	return modulePath, pkgs, nil
 }
 
 // TestEachStoreStaysInItsPackage (c-store-boundary): no package of the module but a store's own
@@ -209,7 +186,10 @@ func TestEachStoreStaysInItsPackage(t *testing.T) {
 	if len(all) == 0 {
 		t.Fatal("the registry holds no store")
 	}
-	modulePath, pkgs := moduleListing(t)
+	modulePath, pkgs, err := loadListing()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
 	registry := modulePath + "/internal/cipher/secretstore/backends"
 	if len(pkgs) < 10 {
 		t.Fatalf("go list listed %d packages of the module; the walk read nothing", len(pkgs))

@@ -18,6 +18,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -29,6 +30,7 @@ import (
 	"testing"
 )
 
+// supportEntryKind names the role of an entry in the committed support list.
 type supportEntryKind string
 
 const (
@@ -37,6 +39,7 @@ const (
 	entryKeptImport  supportEntryKind = "kept import"
 )
 
+// supportListEntry is one committed classification or exception, paired with a one-sentence reason.
 type supportListEntry struct {
 	kind   supportEntryKind
 	entry  string
@@ -44,6 +47,7 @@ type supportListEntry struct {
 	reason string
 }
 
+// label formats the entry for logs and failure lines.
 func (e supportListEntry) label() string {
 	if e.kind == entryKeptImport {
 		return fmt.Sprintf("%s -> %s", e.entry, e.target)
@@ -138,6 +142,8 @@ var envoySupportList = []supportListEntry{
 	},
 }
 
+// envoyRequiredTestSupport lists the packages that rule 6 requires to be classified as test
+// support.
 var envoyRequiredTestSupport = []string{
 	"internal/dispatch/benchtime",
 	"internal/dispatch/answerswindow",
@@ -153,6 +159,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/legionfacts/independent",
 }
 
+// testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.
 type testSupportConfig struct {
 	repoRoot           string
 	moduleDir          string
@@ -167,16 +174,17 @@ type testSupportConfig struct {
 	listEnv            []string
 }
 
+// goListError is the subset of go list's PackageError JSON this check reads.
 type goListError struct {
 	ImportStack []string `json:"ImportStack"`
 	Pos         string   `json:"Pos"`
 	Err         string   `json:"Err"`
 }
 
+// goListPackage is the subset of go list's Package JSON this check reads.
 type goListPackage struct {
 	ImportPath string        `json:"ImportPath"`
 	Name       string        `json:"Name"`
-	Dir        string        `json:"Dir"`
 	GoFiles    []string      `json:"GoFiles"`
 	CgoFiles   []string      `json:"CgoFiles"`
 	Imports    []string      `json:"Imports"`
@@ -185,8 +193,13 @@ type goListPackage struct {
 	DepsErrors []goListError `json:"DepsErrors"`
 }
 
+// isMain reports whether go list described a buildable main package.
+func (p goListPackage) isMain() bool {
+	return p.Name == "main" && (len(p.GoFiles) > 0 || len(p.CgoFiles) > 0)
+}
+
+// parsedGoFile holds the imports and build metadata extracted from one .go file during the walk.
 type parsedGoFile struct {
-	absPath              string
 	absDir               string
 	displayPath          string // relative to moduleDir if inModule, else relative to repoRoot
 	inModule             bool
@@ -199,36 +212,33 @@ type parsedGoFile struct {
 	imports              []string
 }
 
+// modulePkgInfo summarizes the non-test Go files found in one package directory of the module.
 type modulePkgInfo struct {
-	relPath        string
 	absDir         string
-	hasNonTestFile bool
 	allNonTestMain bool
 	nonTestCount   int
 }
 
+// testSupportAnalysis holds the combined results of go list and the walk over the repository.
 type testSupportAnalysis struct {
 	cfg               testSupportConfig
-	listPkgs          []goListPackage
 	listByImport      map[string]goListPackage
-	listByRel         map[string]goListPackage
-	mains             map[string]goListPackage // relPath -> goListPackage (from reading 1)
+	mains             map[string]goListPackage // relPath -> goListPackage (from go list)
 	builtByAnyMain    map[string]bool          // relPath -> true
-	reading1Errors    []string
+	listErrors        []string
 	files             []parsedGoFile
 	modulePackages    map[string]*modulePkgInfo
 	nestedModPrefixes []string
 	listedTestSupport map[string]bool
 	namedMains        map[string]bool
-	keptByFileTarget  map[string]bool     // "file\x00target" -> true
-	keptFilesByTarget map[string][]string // target -> file relPaths
+	keptByFileTarget  map[string]bool // "file\x00target" -> true
 	keptPkgsByTarget  map[string]map[string]bool
 	importersByRelPkg map[string]bool // target relPath -> imported by any file outside its own dir
 	moduleFileByRel   map[string]parsedGoFile
 	moduleFilesByPkg  map[string][]parsedGoFile
-	walkFileCount     int
 }
 
+// supportClass names the rule that classifies a package as test support.
 type supportClass string
 
 const (
@@ -239,29 +249,30 @@ const (
 	classList    supportClass = "list"
 )
 
+// within reports whether rel is prefix or lies below it in slash-separated path form.
+func within(rel, prefix string) bool {
+	return prefix != "" && (rel == prefix || strings.HasPrefix(rel, prefix+"/"))
+}
+
+// isModuleImport returns the module-relative package path for imp when imp belongs to the module
+// and not a nested module.
 func (a *testSupportAnalysis) isModuleImport(imp string) (string, bool) {
 	if imp == a.cfg.modulePath {
 		return ".", true
 	}
-	prefix := a.cfg.modulePath + "/"
-	if !strings.HasPrefix(imp, prefix) {
+	rel, ok := strings.CutPrefix(imp, a.cfg.modulePath+"/")
+	if !ok {
 		return "", false
 	}
 	for _, nested := range a.nestedModPrefixes {
-		if imp == nested || strings.HasPrefix(imp, nested+"/") {
+		if within(imp, nested) {
 			return "", false
 		}
 	}
-	return strings.TrimPrefix(imp, prefix), true
+	return rel, true
 }
 
-func lastPathElement(rel string) string {
-	if i := strings.LastIndex(rel, "/"); i >= 0 {
-		return rel[i+1:]
-	}
-	return rel
-}
-
+// anyPathElemEndsInTest reports whether any slash-separated segment of rel ends in "test".
 func anyPathElemEndsInTest(rel string) bool {
 	if rel == "." || rel == "" {
 		return false
@@ -280,10 +291,10 @@ func (a *testSupportAnalysis) naturalSupportClass(rel string) supportClass {
 	if rel == "" || rel == "." {
 		return classNone
 	}
-	if strings.HasSuffix(lastPathElement(rel), "test") {
+	if strings.HasSuffix(path.Base(rel), "test") {
 		return className
 	}
-	if a.cfg.testkitPrefix != "" && (rel == a.cfg.testkitPrefix || strings.HasPrefix(rel, a.cfg.testkitPrefix+"/")) {
+	if within(rel, a.cfg.testkitPrefix) {
 		return classTestkit
 	}
 	cur := rel
@@ -293,13 +304,14 @@ func (a *testSupportAnalysis) naturalSupportClass(rel string) supportClass {
 			break
 		}
 		cur = cur[:i]
-		if _, isPkg := a.modulePackages[cur]; isPkg && strings.HasSuffix(lastPathElement(cur), "test") {
+		if _, isPkg := a.modulePackages[cur]; isPkg && strings.HasSuffix(path.Base(cur), "test") {
 			return classPlace
 		}
 	}
 	return classNone
 }
 
+// supportClass returns why rel is test support, checking natural rules before the committed list.
 func (a *testSupportAnalysis) supportClass(rel string) supportClass {
 	if c := a.naturalSupportClass(rel); c != classNone {
 		return c
@@ -310,10 +322,12 @@ func (a *testSupportAnalysis) supportClass(rel string) supportClass {
 	return classNone
 }
 
+// isTestSupport reports whether rel is classified as a test-support package.
 func (a *testSupportAnalysis) isTestSupport(rel string) bool {
 	return a.supportClass(rel) != classNone
 }
 
+// isMain reports whether rel is a main package according to go list or the walk.
 func (a *testSupportAnalysis) isMain(rel string) bool {
 	if _, ok := a.mains[rel]; ok {
 		return true
@@ -324,35 +338,31 @@ func (a *testSupportAnalysis) isMain(rel string) bool {
 	return false
 }
 
+// underServerTree reports whether rel lies under the configured server package tree.
 func (a *testSupportAnalysis) underServerTree(rel string) bool {
-	if a.cfg.serverTreePrefix == "" {
-		return false
-	}
-	return rel == a.cfg.serverTreePrefix || strings.HasPrefix(rel, a.cfg.serverTreePrefix+"/")
+	return within(rel, a.cfg.serverTreePrefix)
 }
 
-func withEnvOverrides(base []string, overrides ...string) []string {
-	overrideKeys := make(map[string]bool, len(overrides))
-	for _, kv := range overrides {
-		if k, _, ok := strings.Cut(kv, "="); ok {
-			overrideKeys[k] = true
-		}
-	}
-	out := make([]string, 0, len(base)+len(overrides))
-	for _, kv := range base {
-		if k, _, ok := strings.Cut(kv, "="); ok && overrideKeys[k] {
+// unbuiltServerPackages returns the sorted non-test, non-main server packages that no main builds.
+func (a *testSupportAnalysis) unbuiltServerPackages() []string {
+	var pkgs []string
+	for rel, info := range a.modulePackages {
+		if !a.underServerTree(rel) || info.nonTestCount == 0 || a.isMain(rel) || a.builtByAnyMain[rel] {
 			continue
 		}
-		out = append(out, kv)
+		pkgs = append(pkgs, rel)
 	}
-	return append(out, overrides...)
+	slices.Sort(pkgs)
+	return pkgs
 }
 
+// runGoList runs go list -e -json ./... for linux with no build tags in cfg.moduleDir and returns
+// the packages and any list errors.
 func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 	args := []string{
 		"list",
 		"-e",
-		"-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Imports,Deps,Error,DepsErrors",
+		"-json=ImportPath,Name,GoFiles,CgoFiles,Imports,Deps,Error,DepsErrors",
 		"./...",
 	}
 	cmd := exec.Command("go", args...)
@@ -362,7 +372,7 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 		"GOOS=linux",
 		"GOFLAGS=",
 	}, cfg.listEnv...)
-	cmd.Env = withEnvOverrides(os.Environ(), overrides...)
+	cmd.Env = append(os.Environ(), overrides...)
 	out, err := cmd.Output()
 	if err != nil {
 		var stderr string
@@ -395,7 +405,7 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 		for _, de := range pkg.DepsErrors {
 			errs = append(errs, formatListError(pkg.ImportPath, de))
 		}
-		if pkg.Name == "main" && (len(pkg.GoFiles) > 0 || len(pkg.CgoFiles) > 0) {
+		if pkg.isMain() {
 			mains[pkg.ImportPath] = true
 		}
 	}
@@ -415,6 +425,7 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 	return pkgs, errs, nil
 }
 
+// formatListError formats one go list package or dependency error for failure output.
 func formatListError(pkgPath string, e goListError) string {
 	if e.Pos != "" {
 		return fmt.Sprintf("%s (%s): %s", pkgPath, e.Pos, e.Err)
@@ -422,6 +433,7 @@ func formatListError(pkgPath string, e goListError) string {
 	return fmt.Sprintf("%s: %s", pkgPath, e.Err)
 }
 
+// linuxNoTagBuildContext returns the linux, cgo-free, tag-free build context used to match files.
 func linuxNoTagBuildContext() build.Context {
 	ctx := build.Default
 	ctx.GOOS = "linux"
@@ -505,6 +517,7 @@ func requiresTesthooks(expr constraint.Expr) bool {
 	return true
 }
 
+// collectConstraintTags returns the sorted unique build tags referenced by expr.
 func collectConstraintTags(expr constraint.Expr) []string {
 	seen := make(map[string]bool)
 	var walk func(constraint.Expr)
@@ -523,14 +536,10 @@ func collectConstraintTags(expr constraint.Expr) []string {
 		}
 	}
 	walk(expr)
-	out := make([]string, 0, len(seen))
-	for k := range seen {
-		out = append(out, k)
-	}
-	slices.Sort(out)
-	return out
+	return slices.Sorted(maps.Keys(seen))
 }
 
+// analyzeTestSupport runs go list and walks the repository to index packages, mains, and imports.
 func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 	absRepoRoot, err := filepath.Abs(cfg.repoRoot)
 	if err != nil {
@@ -541,24 +550,21 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		return nil, fmt.Errorf("resolve module dir %s: %w", cfg.moduleDir, err)
 	}
 
-	listPkgs, reading1Errs, err := runGoList(cfg)
+	listPkgs, listErrs, err := runGoList(cfg)
 	if err != nil {
 		return nil, err
 	}
 
 	a := &testSupportAnalysis{
 		cfg:               cfg,
-		listPkgs:          listPkgs,
 		listByImport:      make(map[string]goListPackage, len(listPkgs)),
-		listByRel:         make(map[string]goListPackage, len(listPkgs)),
 		mains:             make(map[string]goListPackage),
 		builtByAnyMain:    make(map[string]bool),
-		reading1Errors:    reading1Errs,
+		listErrors:        listErrs,
 		modulePackages:    make(map[string]*modulePkgInfo),
 		listedTestSupport: make(map[string]bool),
 		namedMains:        make(map[string]bool),
 		keptByFileTarget:  make(map[string]bool),
-		keptFilesByTarget: make(map[string][]string),
 		keptPkgsByTarget:  make(map[string]map[string]bool),
 		importersByRelPkg: make(map[string]bool),
 		moduleFileByRel:   make(map[string]parsedGoFile),
@@ -573,7 +579,6 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 			a.namedMains[e.entry] = true
 		case entryKeptImport:
 			a.keptByFileTarget[e.entry+"\x00"+e.target] = true
-			a.keptFilesByTarget[e.target] = append(a.keptFilesByTarget[e.target], e.entry)
 			pkgDir := path.Dir(e.entry)
 			if a.keptPkgsByTarget[e.target] == nil {
 				a.keptPkgsByTarget[e.target] = make(map[string]bool)
@@ -582,7 +587,7 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		}
 	}
 
-	// Reading 2: walk inside moduleDir first to discover nested modules and module packages.
+	// The walk: walk inside moduleDir first to discover nested modules and module packages.
 	fset := token.NewFileSet()
 	buildCtx := linuxNoTagBuildContext()
 	var nestedModDirs []string
@@ -641,7 +646,6 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		}
 
 		pf := parsedGoFile{
-			absPath:              absPath,
 			absDir:               absDir,
 			displayPath:          displayPath,
 			inModule:             inModule,
@@ -654,20 +658,17 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 			imports:              imports,
 		}
 		a.files = append(a.files, pf)
-		a.walkFileCount++
 
 		if inModule && !inTestdata {
 			info, ok := a.modulePackages[pkgRel]
 			if !ok {
 				info = &modulePkgInfo{
-					relPath:        pkgRel,
 					absDir:         absDir,
 					allNonTestMain: true,
 				}
 				a.modulePackages[pkgRel] = info
 			}
 			if !isTest {
-				info.hasNonTestFile = true
 				info.nonTestCount++
 				if pf.pkgName != "main" {
 					info.allNonTestMain = false
@@ -774,15 +775,14 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		}
 	}
 
-	// Index reading 1 packages now that nestedModPrefixes are known.
+	// Index go list packages now that nestedModPrefixes are known.
 	for _, pkg := range listPkgs {
 		a.listByImport[pkg.ImportPath] = pkg
 		rel, ok := a.isModuleImport(pkg.ImportPath)
 		if !ok {
 			continue
 		}
-		a.listByRel[rel] = pkg
-		if pkg.Name == "main" && (len(pkg.GoFiles) > 0 || len(pkg.CgoFiles) > 0) {
+		if pkg.isMain() {
 			a.mains[rel] = pkg
 			for _, dep := range pkg.Deps {
 				if depRel, ok := a.isModuleImport(dep); ok {
@@ -810,7 +810,8 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 	return a, nil
 }
 
-// Rule 1: importers.
+// rule1Importers checks rule 1: non-test files outside test support and named mains may not
+// import test support.
 func (a *testSupportAnalysis) rule1Importers() []string {
 	var breaks []string
 	for _, pf := range a.files {
@@ -839,16 +840,11 @@ func (a *testSupportAnalysis) rule1Importers() []string {
 	return slices.Compact(breaks)
 }
 
-// Rule 2: programs.
+// rule2Programs checks rule 2: unnamed mains may not link test-support packages (or, for the
+// strict main, any path segment ending in "test").
 func (a *testSupportAnalysis) rule2Programs() []string {
 	var breaks []string
-	mainRels := make([]string, 0, len(a.mains))
-	for rel := range a.mains {
-		mainRels = append(mainRels, rel)
-	}
-	slices.Sort(mainRels)
-
-	for _, mainRel := range mainRels {
+	for _, mainRel := range slices.Sorted(maps.Keys(a.mains)) {
 		if a.namedMains[mainRel] {
 			continue
 		}
@@ -872,17 +868,16 @@ func (a *testSupportAnalysis) rule2Programs() []string {
 				continue
 			}
 
-			keptFiles := a.keptFilesByTarget[depRel]
-			if len(keptFiles) == 0 {
+			keptPkgs := a.keptPkgsByTarget[depRel]
+			if len(keptPkgs) == 0 {
 				breaks = append(breaks, fmt.Sprintf("%s links %s", mainRel, depRel))
 				continue
 			}
 
 			// A kept import excuses a main's link of depRel only when every package of the main's
-			// build whose reading-1 Imports lists dep is a kept import's package, and in each such
+			// build whose go list Imports lists dep is a kept import's package, and in each such
 			// package every file of the linux, tag-free build that imports dep is a kept import's
 			// file.
-			keptPkgs := a.keptPkgsByTarget[depRel]
 			var otherImporters []string
 			var keptImportersSeen []string
 			for _, bp := range buildPkgs {
@@ -936,26 +931,20 @@ func (a *testSupportAnalysis) rule2Programs() []string {
 	return slices.Compact(breaks)
 }
 
-// Rule 3: server packages.
+// rule3ServerPackages checks rule 3: non-test server packages must be in at least one main's
+// build unless classified as test support.
 func (a *testSupportAnalysis) rule3ServerPackages() []string {
 	var breaks []string
-	for rel, info := range a.modulePackages {
-		if !a.underServerTree(rel) {
-			continue
+	for _, rel := range a.unbuiltServerPackages() {
+		if !a.isTestSupport(rel) {
+			breaks = append(breaks, rel)
 		}
-		if !info.hasNonTestFile {
-			continue
-		}
-		if a.isMain(rel) || a.isTestSupport(rel) || a.builtByAnyMain[rel] {
-			continue
-		}
-		breaks = append(breaks, rel)
 	}
-	slices.Sort(breaks)
 	return breaks
 }
 
-// Rule 4: unimported test support.
+// rule4UnimportedTestSupport checks rule 4: every test-support package under the server tree must
+// be imported by at least one file outside its directory.
 func (a *testSupportAnalysis) rule4UnimportedTestSupport() []string {
 	var breaks []string
 	for rel := range a.modulePackages {
@@ -973,7 +962,8 @@ func (a *testSupportAnalysis) rule4UnimportedTestSupport() []string {
 	return breaks
 }
 
-// Rule 5: the list.
+// rule5List checks rule 5: every entry in the committed support list must be valid, non-redundant,
+// and have a reason.
 func (a *testSupportAnalysis) rule5List() []string {
 	var breaks []string
 	for _, e := range a.cfg.list {
@@ -1030,7 +1020,8 @@ func (a *testSupportAnalysis) rule5List() []string {
 	return breaks
 }
 
-// Rule 6: R1's named classifications and R2's legion/metrics.
+// rule6NamedClassifications checks rule 6: the named test-support packages, the connections main,
+// and legion/metrics in cmd/dispatch's own build.
 func (a *testSupportAnalysis) rule6NamedClassifications() []string {
 	var breaks []string
 	for _, pkg := range envoyRequiredTestSupport {
@@ -1065,7 +1056,8 @@ func (a *testSupportAnalysis) rule6NamedClassifications() []string {
 	return breaks
 }
 
-// Rule 7: internal/explaintest.
+// rule7Explaintest checks rule 7: non-test files outside test-support packages may not import
+// internal/explaintest.
 func (a *testSupportAnalysis) rule7Explaintest() []string {
 	if a.cfg.explaintestPkg == "" {
 		return nil
@@ -1087,6 +1079,8 @@ func (a *testSupportAnalysis) rule7Explaintest() []string {
 	return slices.Compact(breaks)
 }
 
+// TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram checks the test-support, program,
+// and server-package boundaries across the Envoy module and repository.
 func TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram(t *testing.T) {
 	t.Parallel()
 
@@ -1112,23 +1106,16 @@ func TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram(t *testing.T) {
 	if err != nil {
 		t.Fatalf("analyze module: %v", err)
 	}
-	if len(a.reading1Errors) > 0 {
-		t.Fatalf("reading 1 (go list) failed:\n\t%s", strings.Join(a.reading1Errors, "\n\t"))
+	if len(a.listErrors) > 0 {
+		t.Fatalf("go list failed:\n\t%s", strings.Join(a.listErrors, "\n\t"))
 	}
 
-	t.Logf("read %d mains and %d Go files across the repository", len(a.mains), a.walkFileCount)
+	t.Logf("read %d mains and %d Go files across the repository", len(a.mains), len(a.files))
 	t.Logf("list entries (%d):", len(cfg.list))
 	for _, e := range cfg.list {
 		t.Logf("  [%s] %s — %s", e.kind, e.label(), e.reason)
 	}
-	unbuiltServerPkgs := make([]string, 0)
-	for rel, info := range a.modulePackages {
-		if !a.underServerTree(rel) || !info.hasNonTestFile || a.isMain(rel) || a.builtByAnyMain[rel] {
-			continue
-		}
-		unbuiltServerPkgs = append(unbuiltServerPkgs, rel)
-	}
-	slices.Sort(unbuiltServerPkgs)
+	unbuiltServerPkgs := a.unbuiltServerPackages()
 	t.Logf("non-test packages under %s in no main's build (%d):", cfg.serverTreePrefix, len(unbuiltServerPkgs))
 	for _, rel := range unbuiltServerPkgs {
 		class := a.supportClass(rel)
@@ -1169,8 +1156,9 @@ func TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram(t *testing.T) {
 	})
 }
 
-// fixtureSpec writes files relative to the temporary repository root, with module "example.com/fixture"
-// located under "fixture/".
+// writeFixtureTree writes files relative to a temporary repository root, with module
+// "example.com/fixture" under "fixture/". If files has no "fixture/go.mod", writeFixtureTree adds a
+// default one to the caller's map.
 func writeFixtureTree(t *testing.T, files map[string]string) (repoRoot, moduleDir string) {
 	t.Helper()
 	repoRoot = t.TempDir()
@@ -1193,6 +1181,7 @@ func writeFixtureTree(t *testing.T, files map[string]string) (repoRoot, moduleDi
 	return repoRoot, moduleDir
 }
 
+// fixtureConfig returns a testSupportConfig targeting the temporary fixture module.
 func fixtureConfig(repoRoot, moduleDir string, list []supportListEntry) testSupportConfig {
 	return testSupportConfig{
 		repoRoot:           repoRoot,
@@ -1211,6 +1200,8 @@ func fixtureConfig(repoRoot, moduleDir string, list []supportListEntry) testSupp
 	}
 }
 
+// analyzeFixture writes a fixture repository, analyzes it, and fails t on any setup or go list
+// error.
 func analyzeFixture(t *testing.T, files map[string]string, list []supportListEntry) *testSupportAnalysis {
 	t.Helper()
 	repoRoot, moduleDir := writeFixtureTree(t, files)
@@ -1218,12 +1209,13 @@ func analyzeFixture(t *testing.T, files map[string]string, list []supportListEnt
 	if err != nil {
 		t.Fatalf("analyzeFixture: %v", err)
 	}
-	if len(a.reading1Errors) > 0 {
-		t.Fatalf("unexpected reading 1 errors:\n\t%s", strings.Join(a.reading1Errors, "\n\t"))
+	if len(a.listErrors) > 0 {
+		t.Fatalf("unexpected go list errors:\n\t%s", strings.Join(a.listErrors, "\n\t"))
 	}
 	return a
 }
 
+// assertExactBreaks fails t unless got matches want element for element.
 func assertExactBreaks(t *testing.T, rule string, got, want []string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -1231,6 +1223,8 @@ func assertExactBreaks(t *testing.T, rule string, got, want []string) {
 	}
 }
 
+// TestTheTestSupportRulesFindEachBreak exercises each test-support rule against temporary fixture
+// modules.
 func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 	t.Parallel()
 
@@ -1522,7 +1516,7 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule4", a.rule4UnimportedTestSupport(), []string{"internal/dispatch/unusedtest"})
 	})
 
-	// Row 28: Package imports a package the module does not hold -> reading 1 DepsErrors.
+	// Row 28: Package imports a package the module does not hold -> go list DepsErrors.
 	t.Run("row28_missing_import_fails_reading1_deps_errors", func(t *testing.T) {
 		repoRoot, moduleDir := writeFixtureTree(t, map[string]string{
 			"fixture/a/a.go": "package a\n\nimport _ \"example.com/fixture/missing\"\n",
@@ -1531,10 +1525,10 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		if err != nil {
 			t.Fatalf("analyzeTestSupport: %v", err)
 		}
-		if len(a.reading1Errors) != 1 {
-			t.Fatalf("reading1Errors = %q, want 1 error", a.reading1Errors)
+		if len(a.listErrors) != 1 {
+			t.Fatalf("listErrors = %q, want 1 error", a.listErrors)
 		}
-		got := a.reading1Errors[0]
+		got := a.listErrors[0]
 		pkg, ok := a.listByImport["example.com/fixture/a"]
 		if !ok || len(pkg.DepsErrors) != 1 {
 			t.Fatalf("expected 1 DepsErrors entry on example.com/fixture/a, got %+v", pkg.DepsErrors)
@@ -1547,7 +1541,7 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 			t.Errorf("DepsErrors[0].Err is empty")
 		}
 		want := fmt.Sprintf("example.com/fixture/a (%s): %s", de.Pos, de.Err)
-		assertExactBreaks(t, "reading1", []string{got}, []string{want})
+		assertExactBreaks(t, "go list", []string{got}, []string{want})
 	})
 
 	// Row 29: Verify exact go list -e -json shapes on the fixture module.
@@ -1703,7 +1697,7 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule7", a.rule7Explaintest(), nil)
 	})
 
-	// Row 36: Directory whose two files name two packages -> reading 1 Error.
+	// Row 36: Directory whose two files name two packages -> go list Error.
 	t.Run("row36_mixed_package_names_fails_reading1_error", func(t *testing.T) {
 		repoRoot, moduleDir := writeFixtureTree(t, map[string]string{
 			"fixture/mixed/a.go": "package mixed\n",
@@ -1728,7 +1722,7 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		if pkg.Error.Err != wantErr {
 			t.Errorf("mixed.Error.Err = %q, want %q", pkg.Error.Err, wantErr)
 		}
-		assertExactBreaks(t, "reading1", a.reading1Errors, []string{
+		assertExactBreaks(t, "go list", a.listErrors, []string{
 			fmt.Sprintf("example.com/fixture/mixed: %s", wantErr),
 		})
 	})
