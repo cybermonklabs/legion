@@ -15,9 +15,10 @@
 -- ts_filter(search, '{a}') || setweight(av.search, 'C'), the value the pass proved equal, and the
 -- stored vector as its match_search column.
 --
--- So 20261120021308's "A row is never updated" and "a version of an unchanged item equals that
--- column" now hold of that relation and not of the rows: the pass updates a replaced issue version
--- once, when it narrows it, and a narrowed row's search equals no item's column. An issue's spec
+-- So 20261120021308's "A row is never updated" now holds of that relation and not of the rows: the
+-- pass updates a replaced issue version once, when it narrows it. Its "a version of an unchanged
+-- item equals that column" still holds of the rows, since an unchanged item's version is its latest,
+-- which the pass never narrows; a narrowed row's search equals no item's column. An issue's spec
 -- vector cannot go from under a 'version' row: a primary document keeps is_primary for good and
 -- cannot be removed, and only an update of its markdown changes a version's stored vector.
 --
