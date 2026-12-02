@@ -1,0 +1,44 @@
+version: "2"
+sql:
+  - engine: postgresql
+    # 0043 and 0044 each create a temporary table ON COMMIT DROP and update
+    # comments, but change no table definition. sqlc keeps the temporary table
+    # after commit, so 0044 fails with relation "migrated_ask_replies" already exists.
+    schema:
+      - ../store/migrations/00[0-3][0-9]_*.up.sql
+      - ../store/migrations/004[0-2]_*.up.sql
+      - ../store/migrations/004[5-9]_*.up.sql
+      - ../store/migrations/00[5-9][0-9]_*.up.sql
+      - ../store/migrations/0[1-9][0-9][0-9]_*.up.sql
+      - ../store/migrations/2*.up.sql
+    queries: queries
+    gen:
+      go:
+        package: deliverydb
+        out: deliverydb
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        omit_unused_structs: true
+        overrides:
+          - db_type: timestamptz
+            go_type: time.Time
+          - db_type: timestamptz
+            nullable: true
+            go_type:
+              import: time
+              type: Time
+              pointer: true
+          - db_type: pg_catalog.int4
+            go_type: int
+          - db_type: pg_catalog.int4
+            nullable: true
+            go_type:
+              type: int
+              pointer: true
+          # sqlc adds the slice dimension for text arrays.
+          - db_type: text
+            go_type: string
+          - db_type: jsonb
+            go_type:
+              type: byte
+              slice: true
