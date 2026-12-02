@@ -1,0 +1,386 @@
+package workflow
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
+// reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
+// reviewer's step 2, and c stopped at the tester's step 3. A plan of two tasks cannot be registered
+// in this release, so the rows are written through the record directly. It answers the issue as the
+// store reads it, whose running steps are the implementer's and the reviewer's: a stopped task's
+// step is no running step.
+func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
+	t.Helper()
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	roles := plan.BuiltinRoles()
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for i, task := range []string{"a", "b", "c"} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
+		for position, role := range []string{"implementer", "reviewer", "tester"} {
+			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task, Position: position + 1, Role: role,
+				Type: roles[role].Type, Agent: claim.Agent(role + "-" + task)})
+		}
+	}
+	var read *record.Issue
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		if err := store.PutPlan(t.Context(), tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := store.StopTask(t.Context(), tx, key, generation, "c", "the owner stopped it"); err != nil {
+			return err
+		}
+		var err error
+		read, err = store.Issue(t.Context(), tx, key)
+		return err
+	})
+	if read == nil {
+		t.Fatalf("premise: %s is not recorded", key)
+	}
+	var running []claim.Role
+	for _, step := range read.Running {
+		running = append(running, step.Role)
+	}
+	if want := []claim.Role{claim.RoleImplementer, claim.RoleReviewer}; !slices.Equal(running, want) || len(OpenStepsOf(*read)) != 2 {
+		t.Fatalf("premise: %s reads the running steps %+v, want the implementer's and the reviewer's, each taking work", key, read.Running)
+	}
+	return *read
+}
+
+// Each path that gives a claim work at a boot or a wake reaches each running step of an issue:
+// with task a at the implementer's step 1, task b at the reviewer's step 2 and task c stopped at the
+// tester's step 3, while the issue stands in implementing, each path reaches the claim of the
+// implementer's step and of the reviewer's, each once, and not the tester's, whose task runs no
+// step. The paths are the readers of the worker of an issue's open step:
+//   - the boot's resume by rule names each step's suspended claim as an owner, at the phase its step
+//     runs as (suspendedPhaseOwners);
+//   - a resume, a release and a pause's stop arm a backstop for each step's worker (OpenWorkers);
+//   - a CI settlement wakes each step's released claim (wakeOnSettlement);
+//   - the catch-up gives the ready claim of each step its step's task (readyStep, which
+//     readyWorkerTask reads), at the phase its step runs as (IssueAtStep);
+//   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
+//     which phaseWorkerRecord's guard shares);
+//   - the stranded-claim report names each step's failed claim (Stranded);
+//   - a promotion brings back each step's role (PromotedOwners);
+//   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
+//
+// An issue of one task reaches its one role on each path, since the steps of an issue of one
+// task that take work name the role of the phase it stands in, and at step the role of its step
+// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). Each path
+// that composes a step's start (the boot's start, the ready's start, the silence repair's prompt)
+// is held at its selection here: that start reads the walk of the issue's run, which reads the one
+// task of a plan.
+//
+// The fault it catches is a running step that no resume path reaches (its control: one path read
+// through the role of the issue's phase alone, phase.RoleFor, which gives the reviewer
+// nothing on that path).
+func TestEachResumePathReachesEachRunningStep(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-209"
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
+	reached := []claim.Role{claim.RoleImplementer, claim.RoleReviewer}
+	// stepPhase is the phase each reached role's step runs as.
+	stepPhase := map[claim.Role]phase.Phase{claim.RoleImplementer: phase.Implementing, claim.RoleReviewer: phase.Reviewing}
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: "LEGION", Title: "a root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
+	stored := twoRunningTasks(t, pool, key, 1)
+
+	t.Run("the boot's resume by rule", func(t *testing.T) {
+		seedTreeLifecycle(t, pool, key)
+		project, err := claim.ProjectToken("LEGION")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range roles {
+			seedRuleSuspendedOwner(t, pool, project, key, role)
+		}
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		var owners phaseOwners
+		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			var err error
+			owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+			return err
+		}); err != nil {
+			t.Fatalf("read the boot's owners: %v", err)
+		}
+		var got []claim.Role
+		for _, owner := range owners.suspended {
+			if owner.issue.Key == key {
+				got = append(got, owner.role)
+				if owner.issue.Phase != stepPhase[owner.role] {
+					t.Errorf("the boot's owner %s of %s stands at %s, want %s, the phase its step runs as", owner.role, key, owner.issue.Phase, stepPhase[owner.role])
+				}
+			}
+		}
+		if !slices.Equal(got, reached) {
+			t.Fatalf("the boot's owners of %s = %v, want %v: each running step's worker once", key, got, reached)
+		}
+	})
+
+	// An issue of one task at a step of a role the deployment defines: the boot's resume by rule
+	// starts its suspended worker again, at step.
+	t.Run("the boot's resume of a step of the deployment", func(t *testing.T) {
+		const atStep = "LEGION-210"
+		seedIssue(t, pool, record.Issue{Key: atStep, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: atStep, Project: "LEGION", Title: "a root at a step of the deployment", Phase: phase.Step, Generation: 1,
+			Status: "in_progress", Rank: "V"})
+		seedSlot(t, pool, record.Slot{Issue: atStep, Index: 1})
+		v := record.PlanVersion{Issue: atStep, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: claim.Token(treeRoleToken(t, atStep, claim.RoleArchitect)), GivenAt: stepClock}
+		task := record.PlanTask{Issue: atStep, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
+		steps := []record.PlanStep{{Issue: atStep, Generation: 1, Task: "a", Position: 1, Role: "checker", Type: "review"}}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		})
+		seedTreeLifecycle(t, pool, atStep)
+		project, err := claim.ProjectToken("LEGION")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedRuleSuspendedOwner(t, pool, project, atStep, "checker")
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		var owners phaseOwners
+		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			var err error
+			owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+			return err
+		}); err != nil {
+			t.Fatalf("read the boot's owners: %v", err)
+		}
+		var got []claim.Role
+		for _, owner := range owners.suspended {
+			if owner.issue.Key == atStep {
+				got = append(got, owner.role)
+				if owner.issue.Phase != phase.Step {
+					t.Errorf("the boot's owner %s of %s stands at %s, want step", owner.role, atStep, owner.issue.Phase)
+				}
+			}
+		}
+		if want := []claim.Role{"checker"}; !slices.Equal(got, want) {
+			t.Fatalf("the boot's owners of %s at a step of the deployment = %v, want %v: the suspended worker of its step", atStep, got, want)
+		}
+	})
+
+	t.Run("a resume's backstop", func(t *testing.T) {
+		if got := OpenWorkers(stored); !slices.Equal(got, reached) {
+			t.Fatalf("the workers a resume arms a backstop for = %v; want %v, each running step's worker once", got, reached)
+		}
+	})
+
+	t.Run("a CI settlement's wake", func(t *testing.T) {
+		rig := newWakeRig(t)
+		twoRunningTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration)
+		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
+		seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
+		var woke []claim.Role
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
+			return err
+		}); err != nil {
+			t.Fatalf("wake on the settlement: %v", err)
+		}
+		if !slices.Equal(woke, reached) {
+			t.Fatalf("the settlement woke %v, want %v: each running step's released worker once", woke, reached)
+		}
+		var started []claim.Role
+		for _, start := range wakeStarts(t, rig.pool) {
+			started = append(started, start.Role)
+		}
+		if !slices.Equal(started, reached) {
+			t.Fatalf("the settlement's wakes started %v, want %v", started, reached)
+		}
+	})
+
+	t.Run("the catch-up's ready of each claim", func(t *testing.T) {
+		for _, role := range roles {
+			step, ok := readyStep(stored, role)
+			if want := slices.Contains(reached, role); ok != want {
+				t.Fatalf("the ready of the %s reaches a running step %t, want %t", role, ok, want)
+			}
+			if ok && (step.Role != role || IssueAtStep(stored, step).Phase != stepPhase[role]) {
+				t.Fatalf("the ready of the %s reaches %+v, standing at %s", role, step, IssueAtStep(stored, step).Phase)
+			}
+		}
+	})
+
+	t.Run("the silence repair", func(t *testing.T) {
+		for _, role := range roles {
+			s := aSilentImplementer()
+			s.issue.Running, s.role = stored.Running, role
+			if got, want := unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, s.run), slices.Contains(reached, role); got != want {
+				t.Errorf("the %s, up between turns with no task, is named the unprompted worker of a running step %t, want %t", role, got, want)
+			}
+		}
+	})
+
+	t.Run("the stranded claim", func(t *testing.T) {
+		issue := strandedIssue(key, key, phase.Implementing)
+		issue.Running = stored.Running
+		var claims []supervise.Claim
+		saved := map[claim.Token]supervise.Claim{}
+		for _, role := range roles {
+			c := strandedClaim(t, key, key, role, supervise.StateFailed)
+			claims = append(claims, c)
+			saved[c.Token] = c
+		}
+		s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), claims: saved}
+		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
+		if err != nil {
+			t.Fatalf("Stranded: %v", err)
+		}
+		if want := claims[:2]; !slices.Equal(names(got), names(want)) {
+			t.Fatalf("stranded = %v, want %v: each running step's failed claim once", names(got), names(want))
+		}
+	})
+
+	t.Run("a promotion", func(t *testing.T) {
+		if got := PromotedOwners(stored); !slices.Equal(got, reached) {
+			t.Fatalf("the promotion's owners of %s = %v, want %v", key, got, reached)
+		}
+	})
+
+	t.Run("the idle release", func(t *testing.T) {
+		view := pods.IdleView{Issue: key, StepStanding: pods.StepStanding{Phase: stored.Phase, Planned: true,
+			Running: []pods.RunningRow{
+				{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
+				{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
+			}}, Generation: stored.Generation}
+		for _, role := range roles {
+			c := pods.IdleClaim{Role: role, ServingGeneration: stored.Generation}
+			if got, want := idlePhaseOpen(view, IdleOpenSteps(view), c), slices.Contains(reached, role); got != want {
+				t.Errorf("the %s's claim is the worker of an open step of the idle view %t, want %t", role, got, want)
+			}
+		}
+	})
+}
+
+// The idle release takes no claim of a running step: with task a at the implementer's step and
+// task b at the reviewer's while the issue stands in implementing, the phase reminder of each one's
+// claim, due now, holds the pod (IdleHoldReminder, idlePhaseOpen over the view's running steps), and
+// a due reminder of the tester's claim, whose role runs no step, holds nothing, so the pod is
+// released.
+//
+// The fault it catches is a release that reads the role of the issue's phase alone (its control:
+// idlePhaseOpen on phase.RoleFor(view.Phase), which releases the pod and takes the reviewer's claim
+// under its due reminder).
+func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
+	t.Parallel()
+	view := idleChild()
+	view.Planned = true
+	view.Running = []pods.RunningRow{
+		{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
+		{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
+	}
+	implementer := view.Claims[0]
+	liveOf := func(role claim.Role, due bool) pods.IdleClaim {
+		c := implementer
+		c.Role = role
+		if due {
+			c.ActivityNextReminderAt = idleNow.Add(-time.Minute)
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name string
+		due  claim.Role
+		want IdleHold
+	}{
+		{"the implementer's reminder is due", claim.RoleImplementer, IdleHoldReminder},
+		{"the reviewer's reminder is due", claim.RoleReviewer, IdleHoldReminder},
+		{"the tester's reminder is due", claim.RoleTester, IdleHoldNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := view
+			v.Claims = nil
+			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester} {
+				v.Claims = append(v.Claims, liveOf(role, role == tc.due))
+			}
+			got := IdleRelease(v, idleNow, idlePeriod, runtime.PodImageConfigured, false)
+			if got.Hold != tc.want || got.Release != (tc.want == IdleHoldNone) {
+				t.Fatalf("the idle release = %+v, want the hold %s (a release where none)", got, tc.want)
+			}
+		})
+	}
+}
+
+// The steps of an issue of one task that take work (OpenStepsOf), in every phase of phase.All and
+// in each hold the issue can take, name the role of the phase it stands in (phase.RoleFor) and, at
+// step, the role of the step the plan names. They name none at the architect's admitted and
+// accepting, none while the issue is held and none where no role works. Each row reads its running
+// steps from the rows the read of its plan rows gives (pods.RunningColumn: one row for its task
+// while that task runs, none for a task waiting, stopped or done), as the issue's own record reads
+// them (record.IssueStanding).
+//
+// The fault it catches is a change to OpenStepsOf itself: one that reads a held issue's steps as
+// taking work fails the rows of the holds, and one that takes the architect's step fails accepting.
+func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole(t *testing.T) {
+	t.Parallel()
+	row := func(kind string, position int, role string, at int) []pods.RunningRow {
+		return []pods.RunningRow{{Task: "a", Kind: kind, Position: position, Role: role, At: at}}
+	}
+	step := func(position int, role string) []pods.RunningRow { return row("step", position, role, position) }
+	for _, tc := range []struct {
+		name     string
+		at       phase.Phase
+		heldFrom phase.Phase
+		rows     []pods.RunningRow
+		want     claim.Role
+	}{
+		{name: "admitted", at: phase.Admitted},
+		{name: "awaiting a person", at: phase.AwaitingPerson, rows: step(1, "planner")},
+		{name: "awaiting its children", at: phase.AwaitingChildren, rows: step(2, "implementer")},
+		{name: "planning", at: phase.Planning, rows: step(1, "planner"), want: claim.RolePlanner},
+		{name: "implementing", at: phase.Implementing, rows: step(2, "implementer"), want: claim.RoleImplementer},
+		{name: "testing", at: phase.Testing, rows: step(3, "tester"), want: claim.RoleTester},
+		{name: "reviewing", at: phase.Reviewing, rows: step(4, "reviewer"), want: claim.RoleReviewer},
+		{name: "a step of the deployment", at: phase.Step, rows: step(5, "checker"), want: "checker"},
+		{name: "accepting", at: phase.Accepting, rows: step(6, "acceptance")},
+		{name: "retro", at: phase.Retro, rows: row("retro", 0, "implementer", 2), want: claim.RoleImplementer},
+		{name: "merging", at: phase.Merging, rows: row("merge", 0, "", 0), want: claim.RoleMerger},
+		{name: "verifying", at: phase.Verifying, rows: row("merge", 0, "", 0)},
+		{name: "done", at: phase.Done},
+		{name: "held by a failed claim", at: phase.Held, heldFrom: phase.Implementing, rows: step(2, "implementer")},
+		{name: "held for an escalation", at: phase.Held, heldFrom: phase.Step, rows: step(5, "checker")},
+		{name: "held for its children", at: phase.Held, heldFrom: phase.Retro, rows: row("retro", 0, "implementer", 2)},
+		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := record.IssueStanding("LEGION-208", pods.StepStanding{Phase: tc.at, HeldFrom: tc.heldFrom, Planned: true, Running: tc.rows})
+			var got []claim.Role
+			for _, step := range OpenStepsOf(issue) {
+				got = append(got, step.Role)
+			}
+			var want []claim.Role
+			if tc.want != "" {
+				want = []claim.Role{tc.want}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the steps that take work of an issue at %s (held from %q) are of the roles %v, want %v", tc.at, tc.heldFrom, got, want)
+			}
+		})
+	}
+}
