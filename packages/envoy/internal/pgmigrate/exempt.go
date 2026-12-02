@@ -576,12 +576,14 @@ type renameStmt struct {
 // The census now admits a table rename, which it refused before for one reason: it reads every
 // pending migration against the database as it stands before any of them applies, and finds a
 // table by its name, so a later pending migration that named the new name found nothing, and its
-// size and its lock holders went unread. Census now records each pending table rename
+// size and its lock holders went unread. Census now records a catalog-confirmed rename
 // (classification.rename, pendingTableRenames) and reads a later pending statement that names the
 // new name against the renamed table, its size and its lock holders, so it refuses that statement
 // wherever it refuses it on a table over the limit. That closes the reason, as
 // TestCensusRefusesAStatementOnARenamedTableByItsNewName shows with its negative control
-// (CensusOptions.renameRefusalOff), so the kind is no weaker check of what the census protects.
+// (CensusOptions.renameRefusalOff). TestCensusRefusesAStatementOnARenamedTableUnderEverySpellingOfItsNewName
+// and TestCensusSizesATableNamedWithQuotesOrItsSchema hold it to the names Postgres resolves,
+// so the kind is no weaker check of what the census protects.
 // ALTER TABLE also renames a view, an index or a sequence with the same parse node, so only the
 // catalog can admit it: the rename is admitted only where the catalog read finds a table, and
 // never where the catalog reads are off (catalogReadsOff).
@@ -602,7 +604,7 @@ func (c *classifier) catalogOnlyRename(node json.RawMessage) (string, error) {
 		// ALTER TABLE can also rename an index, a sequence or a view. Its parse node does not
 		// distinguish them from tables, so only the catalog can admit the rename.
 		table := tableRename{name: rename.NewName}
-		found, err := c.read(c.catalog, renameTableQuery, []string{rename.Relation.sanitized(), rename.NewName}, &table.source, &table.schema, &table.visible)
+		found, err := c.read(c.catalog, renameTableQuery, []string{rename.Relation.sanitized(), rename.NewName}, &table.source, &table.database, &table.schema, &table.visible)
 		if err != nil || !found {
 			return "", err
 		}
@@ -615,7 +617,7 @@ func (c *classifier) catalogOnlyRename(node json.RawMessage) (string, error) {
 // renameTableQuery resolves the source only if it is an ordinary or partitioned table, and
 // checks whether the new name will find it without a schema in the reset search_path.
 const renameTableQuery = `
-	select c.oid::regclass::text, n.nspname,
+	select c.oid::regclass::text, current_database(), n.nspname,
 		n.nspname = any(current_schemas(true)) and not exists (
 			select from pg_class other join pg_namespace ns on ns.oid = other.relnamespace
 			where other.relname = ($1::text[])[2]

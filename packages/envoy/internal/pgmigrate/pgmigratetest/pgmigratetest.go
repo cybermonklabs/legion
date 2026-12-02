@@ -200,19 +200,35 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 	if err != nil {
 		return fmt.Errorf("migration %s: list tables before it: %w", migration.Name, err)
 	}
-	existed := map[string]bool{}
-	for _, name := range before {
-		existed[name] = true
-	}
 	reading, err := pgmigrate.CensusTables(ctx, conn, migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	read, named := map[string]bool{}, map[string]bool{}
-	for _, table := range reading {
-		read[table.Name] = true
-		if table.Through == "" && !table.Conditional {
-			named[table.Name] = true
+	read, named := map[uint32]bool{}, map[uint32]bool{}
+	if len(reading) != 0 {
+		names := make([]string, len(reading))
+		for i, table := range reading {
+			names[i] = table.Name
+		}
+		resolved, err := conn.Query(ctx, `
+			select oid, ord from (
+				select to_regclass(name)::oid as oid, ord
+				from unnest($1::text[]) with ordinality as t(name, ord)
+			) names where oid is not null`, names)
+		if err != nil {
+			return fmt.Errorf("migration %s: resolve its touched tables: %w", migration.Name, err)
+		}
+		var oid uint32
+		var ord int
+		_, err = pgx.ForEachRow(resolved, []any{&oid, &ord}, func() error {
+			read[oid] = true
+			if table := reading[ord-1]; table.Through == "" && !table.Conditional {
+				named[oid] = true
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("migration %s: resolve its touched tables: %w", migration.Name, err)
 		}
 	}
 	// A concurrent build releases its table locks before ddl_command_end. For that single
@@ -254,33 +270,32 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 		return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
 	}
 	defer rows.Close()
-	locked := map[string]bool{}
-	lockedAboveRead := map[string]bool{}
+	locked := map[uint32]bool{}
+	lockedAboveRead := map[uint32]bool{}
 	for rows.Next() {
 		var relation uint32
 		var mode string
 		if err := rows.Scan(&relation, &mode); err != nil {
 			return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
 		}
-		name, existed := before[relation]
-		if !existed {
+		if _, existed := before[relation]; !existed {
 			continue
 		}
-		locked[name] = true
+		locked[relation] = true
 		if mode != "AccessShareLock" {
-			lockedAboveRead[name] = true
+			lockedAboveRead[relation] = true
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
 	}
-	for _, name := range slices.Sorted(maps.Keys(lockedAboveRead)) {
-		if !read[name] {
+	for _, oid := range slices.Sorted(maps.Keys(lockedAboveRead)) {
+		if name := before[oid]; !read[oid] {
 			return fmt.Errorf("migration %s locks %s above ACCESS SHARE, which pgmigrate.CensusTables does not read from it: the census would neither count that table nor check who holds it; add the statement's form to the patterns in touched.go and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse", migration.Name, name)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(named)) {
-		if existed[name] && !locked[name] {
+	for _, oid := range slices.Sorted(maps.Keys(named)) {
+		if name, existed := before[oid]; existed && !locked[oid] {
 			return fmt.Errorf("migration %s names %s, which pgmigrate.CensusTables reads from it, but takes no lock on it: the extractor misread a statement, and the census would refuse a deploy over a table the migration leaves alone; fix the patterns in touched.go", migration.Name, name)
 		}
 	}

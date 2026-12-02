@@ -540,8 +540,8 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 
 // The lock audit fails both ways: on a table a migration locks that the reading misses (reindex
 // is a form the patterns do not know), and on a table the reading names that the migration never
-// locks (a quoted identifier holding a statement's text, which the patterns read as that
-// statement).
+// locks (a select whose column named lock is aliased things, which the lock table pattern reads
+// as a lock of things; the select takes no lock on the table).
 func TestTheLockAuditRefusesAMissedTableAndAMisreadOne(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ second, want string }{
@@ -550,7 +550,7 @@ func TestTheLockAuditRefusesAMissedTableAndAMisreadOne(t *testing.T) {
 			want:   "migration 0002_second.up.sql locks things above ACCESS SHARE, which pgmigrate.CensusTables does not read from it",
 		},
 		"a name the patterns misread": {
-			second: `select 1 as "delete from things"`,
+			second: `with c as (select 1 as lock) select lock things from c`,
 			want:   "migration 0002_second.up.sql names things, which pgmigrate.CensusTables reads from it, but takes no lock on it",
 		},
 	} {

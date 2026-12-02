@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// Every statement form the repository's migrations take a lock with names its table, once, with
-// a public. qualifier, quotes and case removed; a statement inside a comment or a string literal
-// names nothing, and one inside a DO block is read like any other. A function's body is defined by
+// Every statement form the repository's migrations take a lock with names its table once.
+// The audit's names omit public. and fold only unquoted parts; a statement inside a comment
+// or a string literal names nothing, and one inside a DO block is read like any other. A function's body is defined by
 // the migration, not run, so a statement inside it names nothing. A foreign key locks the table it
 // references (SHARE ROW EXCLUSIVE), so a table that is only referenced is touched too.
 func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
@@ -62,7 +62,9 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"truncate t; create trigger x after truncate on t for each statement execute function f();": {"t"},
 		"create trigger x after truncate on public.t for each statement execute function f();":      {"t"},
 		"create trigger y after truncate or insert on t for each statement execute function f();":   {"t"},
-		"truncate orders, o, on_hold;": {"o", "on_hold", "orders"},
+		"truncate orders, o, on_hold;":                           {"o", "on_hold", "orders"},
+		`truncate "Mixed.Case" . "One,""Two", public.Other;`:     {"\"Mixed.Case\".\"One,\"\"Two\"", "other"},
+		`alter table x add column "delete from elsewhere" text;`: {"x"},
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)
@@ -144,9 +146,10 @@ func TestAddedForeignKeysReadsTheKeysAMigrationAdds(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]foreignKey{
 		"create table keys (id uuid not null references broadcasts(id) on delete cascade, login text);":                          {{from: "keys", to: "broadcasts", onDelete: "c"}},
-		"ALTER TABLE public.comments ADD CONSTRAINT c FOREIGN KEY (ask_id) REFERENCES public.asks (id);":                         {{from: "comments", to: "asks", onDelete: "a"}},
+		"ALTER TABLE public.comments ADD CONSTRAINT c FOREIGN KEY (ask_id) REFERENCES public.asks (id);":                         {{from: "public.comments", to: "public.asks", onDelete: "a"}},
 		"alter table things add column note text; create table notes (body text default 'references things');":                   nil,
 		"create table a (id int primary key);\ncreate table b (a_id int references a, c_id int references c on delete cascade);": {{from: "b", to: "a", onDelete: "c"}, {from: "b", to: "c", onDelete: "c"}},
+		`alter table "Mixed"."child;table" add foreign key (id) references "Mixed"."parent.Table";`:                              {{from: `"Mixed"."child;table"`, to: `"Mixed"."parent.Table"`, onDelete: "a"}},
 
 		// Inside a DO block, and behind the usual guard on pg_constraint.
 		"do $$ begin alter table things add column parent_id integer references parent on delete cascade; end $$;": {{from: "things", to: "parent", onDelete: "c"}},
@@ -696,15 +699,16 @@ func TestCensusJudgesARenamedTableAgainstTheFirstLockByItsNewName(t *testing.T) 
 	ctx := context.Background()
 	conn := renameCensusDatabase(t, ctx, "create table things (id integer)")
 	for _, row := range []struct {
-		sql     string
-		refused bool
+		rename, sql, table string
+		refused            bool
 	}{
-		{"drop table things_renamed;", false},
-		{"insert into things_renamed (id) values (1);", true},
+		{"alter table things rename to things_renamed;", "drop table things_renamed;", "things_renamed", false},
+		{`alter table things rename to "Things.Renamed";`, `drop table "public"."Things.Renamed";`, `"public"."Things.Renamed"`, false},
+		{"alter table things rename to things_renamed;", "insert into things_renamed (id) values (1);", "things_renamed", true},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			migrations := []Migration{
-				{Version: 2, Name: "0002_rename.up.sql", SQL: "alter table things rename to things_renamed;"},
+				{Version: 2, Name: "0002_rename.up.sql", SQL: row.rename},
 				{Version: 3, Name: "0003_touch.up.sql", SQL: "set local lock_timeout = '500ms';\n" + row.sql},
 			}
 			options := CensusOptions{readThrough: func(tx pgx.Tx) pgx.Tx { return &spyTx{Tx: tx, holders: routineAutovacuumHolder} }}
@@ -716,15 +720,15 @@ func TestCensusJudgesARenamedTableAgainstTheFirstLockByItsNewName(t *testing.T) 
 				t.Fatalf("the census read %d pending migrations, want 2", len(report.Pending))
 			}
 			entry := report.Pending[1]
-			if len(entry.Tables) != 1 || entry.Tables[0].Name != "things_renamed" || !entry.Tables[0].Exists ||
+			if len(entry.Tables) != 1 || entry.Tables[0].Name != row.table || !entry.Tables[0].Exists ||
 				len(entry.Tables[0].Holders) != 1 || !entry.Tables[0].Holders[0].Autovacuum {
-				t.Errorf("the census read tables %+v, want things_renamed held by the spy's one autovacuum", entry.Tables)
+				t.Errorf("the census read tables %+v, want %s held by the spy's one autovacuum", entry.Tables, row.table)
 			}
 			if !row.refused && report.Refused() {
 				t.Errorf("the census refused the rename with %q and %s with %q, want no refusals", report.Pending[0].Refusals, row.sql, entry.Refusals)
 			}
-			if row.refused && (len(entry.Refusals) != 1 || !refusalSays(entry, "holds a lock on things_renamed,", "the migration's lock_timeout of 500ms")) {
-				t.Errorf("refusals %q, want one naming the autovacuum on things_renamed and the migration's 500ms bound", entry.Refusals)
+			if row.refused && (len(entry.Refusals) != 1 || !refusalSays(entry, "holds a lock on "+row.table+",", "the migration's lock_timeout of 500ms")) {
+				t.Errorf("refusals %q, want one naming the autovacuum on %s and the migration's 500ms bound", entry.Refusals, row.table)
 			}
 		})
 	}
@@ -743,25 +747,65 @@ create table things (id integer);`)
 alter table things rename to things_renamed;`
 	const drop = "drop table things_renamed;"
 	for _, row := range []struct {
-		name string
-		sql  []string
+		name, target string
+		sql          []string
 	}{
-		{"the same migration", []string{"alter table existing_things rename to things_renamed;\n" + drop}},
-		{"the next migration", []string{rename, drop}},
+		{"the same migration", "things_renamed", []string{"alter table existing_things rename to things_renamed;\n" + drop}},
+		{"the next migration", "things_renamed", []string{rename, drop}},
+		{"different spellings", `public."Things.Renamed"`, []string{
+			`alter table public."things" add foreign key (id) references "public"."parents" not valid; alter table "things" rename to "Things.Renamed";`,
+			`drop table public."Things.Renamed";`,
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pending := censusOf(t, ctx, conn, row.sql)
 			entry := pending[len(pending)-1]
-			renamed, ok := tableNamed(entry, "things_renamed")
+			renamed, ok := tableNamed(entry, row.target)
 			if !ok || !renamed.Exists {
-				t.Errorf("census tables %+v: want things_renamed resolved", entry.Tables)
+				t.Errorf("census tables %+v: want %s resolved", entry.Tables, row.target)
 			}
 			if !slices.ContainsFunc(entry.Tables, func(table TableCensus) bool {
-				return table.Name == "parents" && table.Exists && table.Through == "things_renamed"
+				return table.Name == "parents" && table.Exists && table.Through == row.target
 			}) {
-				t.Errorf("census tables %+v: want parents reached through the drop of things_renamed", entry.Tables)
+				t.Errorf("census tables %+v: want parents reached through the drop of %s", entry.Tables, row.target)
 			}
 		})
+	}
+}
+
+// A bare name can find an earlier schema's table. Qualifying the same spelling must also find
+// public's larger table, both before a rename and under its new name.
+func TestCensusLooksUpSchemaQualifiedNamesPastSearchPathShadows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, `
+create schema early;
+create table early.big (id integer);
+create table early.retired (id integer);
+create table public.big (id integer);
+insert into public.big values (1);`)
+	conn = underSearchPath(t, ctx, conn, "early, public")
+	for _, row := range []struct {
+		rename, bare, qualified string
+	}{
+		{"", "big", `public."big"`},
+		{`alter table "public"."big" rename to retired;`, "retired", `"public".retired`},
+	} {
+		for _, name := range []string{row.bare, row.qualified} {
+			t.Run(name, func(t *testing.T) {
+				var sql []string
+				if row.rename != "" {
+					sql = append(sql, row.rename)
+				}
+				sql = append(sql, "delete from "+name)
+				pending := censusOf(t, ctx, conn, sql)
+				entry := pending[len(pending)-1]
+				table, ok := tableNamed(entry, name)
+				if !ok || !table.Exists || (table.Bytes > 1) != (name == row.qualified) || (len(entry.Refusals) > 0) != (name == row.qualified) {
+					t.Errorf("census tables %+v, refusals %q: want only the qualified name %s to reach the large table", entry.Tables, entry.Refusals, row.qualified)
+				}
+			})
+		}
 	}
 }
 

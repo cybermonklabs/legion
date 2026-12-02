@@ -27,6 +27,17 @@ const (
 	dropsTable
 )
 
+const quotedNameRE = `"(?:""|[^"])*"`
+const namePartRE = `(?:` + quotedNameRE + `|[A-Za-z_\x{0080}-\x{10FFFF}][A-Za-z_0-9$\x{0080}-\x{10FFFF}]*)`
+const relationNameRE = namePartRE + `(?:\s*\.\s*` + namePartRE + `){0,2}`
+const relationListRE = relationNameRE + `(?:\s*,\s*` + relationNameRE + `)*`
+
+// touchPattern skips identifiers quoted outside the statement form, so words inside them
+// cannot start another match. Only the form's alternative captures a relation name.
+func touchPattern(form string) *regexp.Regexp {
+	return regexp.MustCompile(quotedNameRE + `|(?is)` + form)
+}
+
 // touchedTablePatterns are the statement forms the repository's migrations lock a table above
 // ACCESS SHARE with, each with what it does to that table's rows.
 var touchedTablePatterns = []struct {
@@ -34,31 +45,31 @@ var touchedTablePatterns = []struct {
 	writes    rowWrite
 	skipFirst []string
 }{
-	{regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?([\w."]+)`), 0, nil},
-	{regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(?:only\s+)?([\w."]+)`), 0, nil},
-	{regexp.MustCompile(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), dropsTable, nil},
+	{touchPattern(`\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(` + relationNameRE + `)`), 0, nil},
+	{touchPattern(`\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?` + namePartRE + `\s+)?on\s+(?:only\s+)?(` + relationNameRE + `)`), 0, nil},
+	{touchPattern(`\bdrop\s+table\s+(?:if\s+exists\s+)?(` + relationListRE + `)`), dropsTable, nil},
 	// A first name of on or or marks a truncate event in CREATE TRIGGER rather than a
 	// TRUNCATE statement. The trigger form finds its table. Quoted "on" and "or" are table names,
 	// so this check runs before stripping quotes.
-	{regexp.MustCompile(`(?is)\btruncate\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), truncatesRows, []string{"on", "or"}},
-	{regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`), 0, nil},
+	{touchPattern(`\btruncate\s+(?:table\s+)?(?:only\s+)?(` + relationListRE + `)`), truncatesRows, []string{"on", "or"}},
+	{touchPattern(`\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+` + namePartRE + `.*?\bon\s+(` + relationNameRE + `)`), 0, nil},
 	// drop trigger names its table where create trigger does, and both are counted as touches:
 	// drop trigger takes ACCESS EXCLUSIVE on that table, create trigger SHARE ROW EXCLUSIVE.
-	{regexp.MustCompile(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`), 0, nil},
+	{touchPattern(`\bdrop\s+trigger\s+(?:if\s+exists\s+)?` + namePartRE + `\s+on\s+(` + relationNameRE + `)`), 0, nil},
 	// The table may carry an alias (update comments c set …), as 0043 and 0044 write it.
-	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), updatesRows, nil},
-	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), deletesRows, nil},
-	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), insertsRows, nil},
+	{touchPattern(`\bupdate\s+(?:only\s+)?(` + relationNameRE + `)(?:\s+(?:as\s+)?` + namePartRE + `)?\s+set\b`), updatesRows, nil},
+	{touchPattern(`\bdelete\s+from\s+(?:only\s+)?(` + relationNameRE + `)`), deletesRows, nil},
+	{touchPattern(`\binsert\s+into\s+(` + relationNameRE + `)`), insertsRows, nil},
 	// An upsert's do update can change any column of the row it meets, its key among them. A
 	// statement holds no ; outside a literal, and readMigration empties every literal.
-	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)[^;]*?\bon\s+conflict\b[^;]*?\bdo\s+update\b`), updatesRows, nil},
-	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
+	{touchPattern(`\binsert\s+into\s+(` + relationNameRE + `)(?:` + quotedNameRE + `|[^;"])*?\bon\s+conflict\b(?:` + quotedNameRE + `|[^;"])*?\bdo\s+update\b`), updatesRows, nil},
+	{touchPattern(`\block\s+(?:table\s+)?(?:only\s+)?(` + relationListRE + `)`), 0, nil},
 	// A foreign key takes SHARE ROW EXCLUSIVE on the table it references, which holds that
 	// table's writes for as long as the migration runs.
 	{referencesPattern, 0, nil},
 }
 
-var referencesPattern = regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`)
+var referencesPattern = touchPattern(`\breferences\s+(?:only\s+)?(` + relationNameRE + `)`)
 
 // touchedIndexPatterns name the index a drop index drops or an alter index alters, whose table
 // censusTables reads and firstLockNames first-locks. DROP INDEX locks the index's table ACCESS
@@ -67,8 +78,8 @@ var referencesPattern = regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w
 // (fillfactor = …), and ACCESS EXCLUSIVE for a SET (fastupdate = …) on a GIN index, which conflicts
 // with the ROW EXCLUSIVE a vacuum holds on each index of its table for the whole run.
 var touchedIndexPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`),
-	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
+	touchPattern(`\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?(` + relationListRE + `)`),
+	touchPattern(`\balter\s+index\s+(?:if\s+exists\s+)?(` + relationNameRE + `)`),
 }
 
 // TouchedTables names, sorted and once each, the tables a migration's statements lock above
@@ -78,8 +89,9 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
 // EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
 // comments, its string literals or the body of a function it defines, and a DO block's body as
-// statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
-// the repository's migrations use. What it reads from the text alone is part of the census's
+// statements. For the migration audit it omits a public. qualifier; the census and runner
+// still resolve that name in public alone. The forms are the ones the repository's migrations
+// use. What it reads from the text alone is part of the census's
 // reading, CensusTables, which every store's tests hold to what each of its migrations really
 // locks (pgmigratetest.CheckTouchedTablesAgainstLocks), so a migration written in a form this
 // does not know (reindex, cluster, create policy … on, merge into) fails there and needs a
@@ -97,7 +109,7 @@ func touchedNames(code string) []string {
 func sortedNames(matches []touch) []string {
 	var names []string
 	for _, touch := range matches {
-		names = append(names, touch.name)
+		names = append(names, strings.TrimPrefix(touch.lookup, "public."))
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
@@ -107,7 +119,7 @@ func sortedNames(matches []touch) []string {
 func touchedIndexes(code string) []string {
 	var names []string
 	for _, match := range indexMatches(code) {
-		names = append(names, match.name)
+		names = append(names, strings.TrimPrefix(match.lookup, "public."))
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
@@ -115,9 +127,9 @@ func touchedIndexes(code string) []string {
 
 // touch is one table a statement of a migration names, with what the statement does to its rows.
 type touch struct {
-	name   string
-	writes rowWrite
-	offset int
+	name, lookup string
+	writes       rowWrite
+	offset       int
 }
 
 func touches(code string) []touch {
@@ -128,23 +140,15 @@ func matchedTouches(code string) []touch {
 	var out []touch
 	for _, form := range touchedTablePatterns {
 		for _, match := range matchedNames(code, form.pattern, form.skipFirst) {
-			out = append(out, touch{name: match.name, writes: form.writes, offset: match.offset})
+			out = append(out, touch{name: match.name, lookup: match.lookup, writes: form.writes, offset: match.offset})
 		}
 	}
 	return out
 }
 
 type matchedName struct {
-	name   string
-	offset int
-}
-
-func namesMatching(code string, pattern *regexp.Regexp) []string {
-	var names []string
-	for _, match := range matchedNames(code, pattern, nil) {
-		names = append(names, match.name)
-	}
-	return names
+	name, lookup string
+	offset       int
 }
 
 func indexMatches(code string) []matchedName {
@@ -160,19 +164,90 @@ func indexMatches(code string) []matchedName {
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []matchedName {
 	var names []matchedName
 	for _, match := range pattern.FindAllStringSubmatchIndex(code, -1) {
-		raws := strings.Split(code[match[2]:match[3]], ",")
-		if len(skipFirst) != 0 && slices.Contains(skipFirst, strings.ToLower(strings.TrimSpace(raws[0]))) {
+		if match[2] < 0 {
 			continue
 		}
-		for _, raw := range raws {
-			name := strings.ToLower(strings.Trim(strings.TrimSpace(raw), `"`))
-			name = strings.TrimPrefix(name, "public.")
-			if name != "" {
-				names = append(names, matchedName{name: name, offset: match[0]})
+		first, ignored := true, false
+		eachRelationName(code[match[2]:match[3]], func(raw, lookup string) {
+			if first {
+				ignored = slices.Contains(skipFirst, lookup) && !strings.HasPrefix(raw, `"`)
+				first = false
 			}
-		}
+			if !ignored {
+				names = append(names, matchedName{name: raw, lookup: lookup, offset: match[0]})
+			}
+		})
 	}
 	return names
+}
+
+// eachRelationName takes the identifier tokens of a name list. Only dots and commas outside
+// quotes separate parts or names; the lexer has already decoded doubled quotes.
+func eachRelationName(text string, yield func(raw, lookup string)) {
+	var parts [3]string
+	n, start, end := 0, 0, 0
+	emit := func() {
+		if n > 0 {
+			yield(text[start:end], relationLookup(parts[:n]...))
+			n = 0
+		}
+	}
+	_ = scanSQL(text, func(token sqlToken) error {
+		switch token.kind {
+		case sqlOther:
+			if text[token.start] == ',' {
+				emit()
+			}
+		case sqlWord, sqlQuotedIdentifier:
+			if n == 0 {
+				start = token.start
+			}
+			part := token.identifier
+			if token.kind == sqlWord {
+				part = strings.Map(func(r rune) rune {
+					if 'A' <= r && r <= 'Z' {
+						return r + ('a' - 'A')
+					}
+					return r
+				}, text[token.start:token.end])
+			}
+			parts[n] = part
+			n++
+			end = token.end
+		}
+		return nil
+	})
+	emit()
+}
+
+// relationLookup represents decoded name parts as the same spelling for to_regclass and for
+// comparing names. Simple lower-case identifiers need no quotes in a regclass input string.
+func relationLookup(parts ...string) string {
+	var out strings.Builder
+	for i, part := range parts {
+		if i > 0 {
+			out.WriteByte('.')
+		}
+		plain := len(part) > 0 && isIdentStart(part[0])
+		for j := 0; plain && j < len(part); j++ {
+			c := part[j]
+			plain = isIdentCont(c) && c < 0x80 && !(c >= 'A' && c <= 'Z')
+		}
+		if plain {
+			out.WriteString(part)
+		} else {
+			out.WriteByte('"')
+			out.WriteString(strings.ReplaceAll(part, `"`, `""`))
+			out.WriteByte('"')
+		}
+	}
+	return out.String()
+}
+
+func normalizedRelationName(name string) string {
+	var lookup string
+	eachRelationName(name, func(_, key string) { lookup = key })
+	return lookup
 }
 
 // Querier is what the package reads the catalog and a version table through: the census's
@@ -193,9 +268,10 @@ type TouchedTable struct {
 	// through an index: the block can branch on what the database holds, so whether the migration
 	// locks the table can depend on its rows. The census reads it all the same.
 	Conditional bool
-	// catalogName is the name the table had before any pending migration ran, when one
-	// renamed it. The census reports Name, the name the migration uses.
+	// catalogName is a lookup different from the reported spelling. renamed says the
+	// lookup follows a pending rename rather than just a different spelling.
 	catalogName string
+	renamed     bool
 }
 
 // CensusTables is the census's one reading of the tables a migration locks above ACCESS SHARE,
@@ -229,56 +305,93 @@ func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, e
 			return nil, err
 		}
 	}
-	return censusTables(ctx, q, text, matches, keys)
+	return censusTables(ctx, q, text, matches, keys, nil)
 }
 
 // censusTables is CensusTables over a migration as the census reads it, following keys, the
 // foreign keys the database holds by the time the migration applies.
-func censusTables(ctx context.Context, q Querier, text migrationText, matches []touch, keys []foreignKey) ([]TouchedTable, error) {
-	writes := map[string]rowWrite{}
-	unconditional := map[string]bool{}
-	for _, touch := range matches {
-		writes[touch.name] |= touch.writes
-		if !text.conditionalAt(touch.offset) {
-			unconditional[touch.name] = true
+func censusTables(ctx context.Context, q Querier, text migrationText, matches []touch, keys []foreignKey, renames pendingTableRenames) ([]TouchedTable, error) {
+	var identities map[string]string
+	if len(keys) > 0 && writesRows(matches) {
+		identities = make(map[string]string, len(matches))
+		for _, touch := range matches {
+			identities[touch.lookup] = ""
+		}
+		if err := resolveRelationKeys(ctx, q, identities, renames); err != nil {
+			return nil, err
 		}
 	}
+	writes := map[string]rowWrite{}
+	named := map[string]TouchedTable{}
+	read := func(name, lookup string, w rowWrite, offset int) {
+		renamed := renames[lookup]
+		key := cmp.Or(identities[lookup], renamed.key, lookup)
+		writes[key] |= w
+		table, found := named[key]
+		if !found {
+			table = TouchedTable{Name: name, Conditional: true, renamed: renamed.source != ""}
+			if catalog := cmp.Or(renamed.source, lookup); catalog != name {
+				table.catalogName = catalog
+			}
+		}
+		table.Conditional = table.Conditional && text.conditionalAt(offset)
+		named[key] = table
+	}
+	for _, touch := range matches {
+		read(touch.name, touch.lookup, touch.writes, touch.offset)
+	}
 	for _, index := range indexMatches(text.code) {
-		table, err := indexTable(ctx, q, index.name)
+		table, err := indexTable(ctx, q, index.lookup)
 		if err != nil {
 			return nil, err
 		}
-		if table == "" {
-			continue
-		}
-		if _, named := writes[table]; !named {
-			writes[table] = 0
-		}
-		if !text.conditionalAt(index.offset) {
-			unconditional[table] = true
+		if table != "" {
+			read(table, table, 0, index.offset)
 		}
 	}
-	tables := make([]TouchedTable, 0, len(writes))
-	for name := range writes {
-		tables = append(tables, TouchedTable{Name: name, Conditional: !unconditional[name]})
+	tables := make([]TouchedTable, 0, len(named))
+	for _, table := range named {
+		tables = append(tables, table)
 	}
 	for name, through := range reachedByForeignKeys(writes, keys) {
-		if _, named := writes[name]; !named {
-			tables = append(tables, TouchedTable{Name: name, Through: through})
+		if _, direct := named[name]; !direct {
+			renamed := renames[name]
+			tables = append(tables, TouchedTable{Name: name, Through: cmp.Or(named[through].Name, through), catalogName: renamed.source, renamed: renamed.source != ""})
 		}
 	}
 	slices.SortFunc(tables, func(a, b TouchedTable) int { return strings.Compare(a.Name, b.Name) })
 	return tables, nil
 }
 
-// censusTablesWithRenames reads the tables at one point in the pending migrations, before or
-// after a rename. Only the catalog lookup uses the old name; the report uses the written name.
-func censusTablesWithRenames(ctx context.Context, q Querier, text migrationText, matches []touch, keys []foreignKey, renames pendingTableRenames) ([]TouchedTable, error) {
-	tables, err := censusTables(ctx, q, text, matches, keys)
-	for i := range tables {
-		tables[i].catalogName = renames[tables[i].Name]
+// resolveRelationKeys returns one identity for all spellings of a table. The catalog prints its
+// own unqualified spelling when the relation is visible, and a qualified spelling otherwise.
+// Pending renames override the snapshot for those aliases, including in the foreign-key graph.
+func resolveRelationKeys(ctx context.Context, q Querier, names map[string]string, renames pendingTableRenames) error {
+	var lookups []string
+	for name := range names {
+		if renamed := renames[name]; renamed.key != "" {
+			names[name] = renamed.key
+		} else {
+			lookups = append(lookups, name)
+		}
 	}
-	return tables, err
+	if len(lookups) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `select name, coalesce(to_regclass(name)::text, name)
+		from unnest($1::text[]) as t(name)`, lookups)
+	if err != nil {
+		return fmt.Errorf("resolve catalog relation names: %w", err)
+	}
+	var name, resolved string
+	_, err = pgx.ForEachRow(rows, []any{&name, &resolved}, func() error {
+		names[name] = normalizedRelationName(resolved)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("resolve catalog relation names: %w", err)
+	}
+	return nil
 }
 
 // mergeCensusTouches combines the tables read before and after a rename. A direct touch wins over
@@ -306,10 +419,8 @@ func mergeCensusTouches(before, after []TouchedTable) []TouchedTable {
 	return merged
 }
 
-// indexTable names the table of the index named index, as its regclass prints it under q's
-// search_path with a public. qualifier stripped, or "" where the database holds no index of that
-// name: the pending migration that creates it names its table. censusTables and firstLockNames
-// both resolve an index's table through it.
+// indexTable reads the table of the index resolved under q's search_path, or "" for an index
+// the catalog does not hold. The pending migration that creates it names its table.
 func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	var table string
 	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", index).Scan(&table)
@@ -319,7 +430,7 @@ func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve index %s: %w", index, err)
 	}
-	return strings.TrimPrefix(table, "public."), nil
+	return normalizedRelationName(table), nil
 }
 
 func writesRows(matches []touch) bool {
@@ -354,7 +465,7 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKey, error) {
 		var key foreignKey
 		err := row.Scan(&key.from, &key.to, &key.onDelete)
-		key.from, key.to = strings.TrimPrefix(key.from, "public."), strings.TrimPrefix(key.to, "public.")
+		key.from, key.to = normalizedRelationName(key.from), normalizedRelationName(key.to)
 		return key, err
 	})
 	if err != nil {
@@ -364,7 +475,7 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 }
 
 // statementTable is the table a create table or alter table statement is about.
-var statementTable = regexp.MustCompile(`(?is)\b(?:create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?|alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?)([\w."]+)`)
+var statementTable = touchPattern(`\b(?:create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?|alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?)(` + relationNameRE + `)`)
 
 var onDeleteCascade = regexp.MustCompile(`(?is)\bon\s+delete\s+cascade\b`)
 
@@ -376,25 +487,41 @@ var onDeleteCascade = regexp.MustCompile(`(?is)\bon\s+delete\s+cascade\b`)
 // fewer.
 func addedForeignKeys(code string) []foreignKey {
 	var keys []foreignKey
-	for _, segment := range strings.Split(code, ";") {
-		start := statementTable.FindStringIndex(segment)
-		if start == nil {
-			continue
-		}
-		statement := segment[start[0]:]
-		from := namesMatching(statement, statementTable)
+	for _, segment := range Statements(code) {
+		from := matchedNames(segment, statementTable, nil)
 		if len(from) == 0 {
 			continue
 		}
+		statement := segment[from[0].offset:]
 		onDelete := "a"
 		if onDeleteCascade.MatchString(statement) {
 			onDelete = "c"
 		}
-		for _, to := range namesMatching(statement, referencesPattern) {
-			keys = append(keys, foreignKey{from: from[0], to: to, onDelete: onDelete})
+		for _, to := range matchedNames(statement, referencesPattern, nil) {
+			keys = append(keys, foreignKey{from: from[0].lookup, to: to.lookup, onDelete: onDelete})
 		}
 	}
 	return keys
+}
+
+// appendPendingKeys resolves the endpoints under the same rules as the writes that follow them.
+func appendPendingKeys(ctx context.Context, q Querier, keys []foreignKey, code string, renames pendingTableRenames) ([]foreignKey, error) {
+	added := addedForeignKeys(code)
+	if len(added) == 0 {
+		return keys, nil
+	}
+	names := make(map[string]string, len(added)*2)
+	for _, key := range added {
+		names[key.from], names[key.to] = "", ""
+	}
+	if err := resolveRelationKeys(ctx, q, names, renames); err != nil {
+		return nil, err
+	}
+	for _, key := range added {
+		key.from, key.to = names[key.from], names[key.to]
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 // reachedByForeignKeys names each table a foreign key reaches from the rows writes says the
@@ -537,19 +664,19 @@ type firstLockTable struct {
 // EXCLUSIVE, which an autovacuum never blocks, so it adds none. Nor does a table whose foreign key
 // references a table that a truncate … cascade empties or a drop table … cascade drops, though
 // Postgres locks it ACCESS EXCLUSIVE. It leaves matches as it found them.
-func firstLockNames(ctx context.Context, q Querier, code string, matches []touch, keys []foreignKey) ([]string, error) {
+func firstLockNames(ctx context.Context, q Querier, code string, matches []touch, keys []foreignKey, renames pendingTableRenames) ([]string, error) {
 	var names []string
 	dropped := map[string]rowWrite{}
 	for _, touch := range matches {
 		if touch.writes&(insertsRows|updatesRows|deletesRows) == 0 {
-			names = append(names, touch.name)
+			names = append(names, touch.lookup)
 		}
 		if touch.writes&dropsTable != 0 {
-			dropped[touch.name] = dropsTable
+			dropped[touch.lookup] = dropsTable
 		}
 	}
 	for _, index := range indexMatches(code) {
-		table, err := indexTable(ctx, q, index.name)
+		table, err := indexTable(ctx, q, index.lookup)
 		if err != nil {
 			return nil, err
 		}
@@ -557,8 +684,21 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 			names = append(names, table)
 		}
 	}
-	for table := range reachedByForeignKeys(dropped, keys) {
-		names = append(names, table)
+	if len(keys) > 0 && len(dropped) > 0 {
+		identities := make(map[string]string, len(dropped))
+		for name := range dropped {
+			identities[name] = ""
+		}
+		if err := resolveRelationKeys(ctx, q, identities, renames); err != nil {
+			return nil, err
+		}
+		clear(dropped)
+		for _, key := range identities {
+			dropped[key] = dropsTable
+		}
+		for table := range reachedByForeignKeys(dropped, keys) {
+			names = append(names, table)
+		}
 	}
 	slices.Sort(names)
 	return slices.Compact(names), nil
@@ -567,24 +707,33 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 // tableRename is a rename of a table the census found in its catalog. source resolves before
 // the pending migrations apply; name is the new name in the same schema.
 type tableRename struct {
-	source, schema, name string
-	visible              bool
-	end                  int // byte offset after the rename statement in its migration
+	source, database, schema, name string
+	visible                        bool
+	end                            int // byte offset after the rename statement in its migration
 }
 
 // pendingTableRenames resolves a pending migration's name to the name the census can read.
-type pendingTableRenames map[string]string
+type pendingTableRenames map[string]renamedRelation
+
+type renamedRelation struct {
+	source string // name in the census's snapshot
+	key    string // identity shared by all spellings of the pending new name
+}
 
 // add records the new name for size and first-lock reads and updates the names in existing keys.
 func (renames pendingTableRenames) add(rename tableRename, keys []foreignKey) {
-	qualified := rename.schema + "." + rename.name
-	renames[qualified] = rename.source
+	qualified := relationLookup(rename.schema, rename.name)
 	name := qualified
 	if rename.visible {
-		name = rename.name
-		renames[name] = rename.source
+		name = relationLookup(rename.name)
 	}
-	source := strings.TrimPrefix(rename.source, "public.")
+	source := normalizedRelationName(rename.source)
+	renamed := renamedRelation{source: source, key: name}
+	renames[qualified] = renamed
+	renames[relationLookup(rename.database, rename.schema, rename.name)] = renamed
+	if rename.visible {
+		renames[name] = renamed
+	}
 	for i := range keys {
 		if keys[i].from == source {
 			keys[i].from = name
@@ -614,7 +763,7 @@ func firstLockTables(ctx context.Context, q Querier, migration Migration, code s
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return nil, nil
 	}
-	names, err := firstLockNames(ctx, q, code, matches, keys)
+	names, err := firstLockNames(ctx, q, code, matches, keys, renames)
 	if err != nil {
 		return nil, err
 	}
@@ -623,9 +772,7 @@ func firstLockTables(ctx context.Context, q Querier, migration Migration, code s
 	}
 	if len(renames) != 0 {
 		for i, name := range names {
-			if source := renames[name]; source != "" {
-				names[i] = source
-			}
+			names[i] = cmp.Or(renames[name].source, name)
 		}
 	}
 	rows, err := q.Query(ctx, `

@@ -417,7 +417,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read.
-		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, reviewed: options.reviewedTriggers}
+		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, reviewed: options.reviewedTriggers, renames: renames}
 		switch {
 		case classified.statements == nil:
 		case classified.laterExemptionsOff.does != "":
@@ -446,11 +446,14 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			text = readMigration(migration.SQL[:rename.end])
 			matches = matchedTouches(text.code)
 		}
-		tables, err := censusTablesWithRenames(ctx, tx, text, matches, keys, renames)
+		tables, err := censusTables(ctx, tx, text, matches, keys, renames)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
-		keys = append(keys, addedForeignKeys(text.code)...)
+		keys, err = appendPendingKeys(ctx, tx, keys, text.code, renames)
+		if err != nil {
+			return nil, fmt.Errorf("census: %s: resolve its foreign keys: %w", migration.Name, err)
+		}
 		if rename := classified.rename; rename != nil {
 			if renames == nil {
 				renames = make(pendingTableRenames)
@@ -458,12 +461,15 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			renames.add(*rename, keys)
 			if rename.end < len(migration.SQL) {
 				after := readMigration(migration.SQL[rename.end:])
-				afterTables, err := censusTablesWithRenames(ctx, tx, after, matchedTouches(after.code), keys, renames)
+				afterTables, err := censusTables(ctx, tx, after, matchedTouches(after.code), keys, renames)
 				if err != nil {
 					return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 				}
 				tables = mergeCensusTouches(tables, afterTables)
-				keys = append(keys, addedForeignKeys(after.code)...)
+				keys, err = appendPendingKeys(ctx, tx, keys, after.code, renames)
+				if err != nil {
+					return nil, fmt.Errorf("census: %s: resolve its foreign keys after the rename: %w", migration.Name, err)
+				}
 			}
 		}
 		for _, table := range tables {
@@ -862,7 +868,7 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 	if touched.Through != "" || table.Bytes <= options.TableLimit || entry.TableSizeExemption != "" || entry.ConcurrentIndex {
 		return nil
 	}
-	if options.renameRefusalOff && touched.catalogName != "" {
+	if options.renameRefusalOff && touched.renamed {
 		return nil
 	}
 	verdict, err := writes.boundedWrites(ctx, name, oid)

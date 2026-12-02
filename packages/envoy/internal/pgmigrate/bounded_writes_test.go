@@ -116,6 +116,7 @@ func TestCensusAdmitsATableAboveTheLimitForEachBoundedWriteShape(t *testing.T) {
 		{"an update by each column of a two-column primary key", "update nodes set state = 'held' where kind = 'issue' and id = 'n3'", "nodes", 1},
 		{"an update by a key cast to the key's type", "update tuples set asserted = true where seq = '5'::bigint", "tuples", 1},
 		{"bounded writes beside a set local lock_timeout", "set local lock_timeout = '5s'; " + boundedInsert + "; update tuples set legacy_source_seq = 9 where seq = 4;", "tuples", 2},
+		{"bounded writes on the same table under two spellings", `set local lock_timeout = '5s'; update "public"."nodes" set state = 'held' where kind = 'issue' and id = 'n1'; update nodes set state = 'held' where kind = 'issue' and id = 'n2';`, `"public"."nodes"`, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pending := censusReviewing(t, ctx, conn, []string{row.sql}, reviewed)
@@ -251,6 +252,9 @@ func TestCensusAdmitsABoundedWriteAfterAPendingForeignKeyToItsPrimaryKey(t *test
 		{"not valid keys to the primary key",
 			"set local lock_timeout = '5s'; alter table nodes add column tuple_seq bigint, add constraint nodes_tuple foreign key (tuple_seq) references tuples (seq) not valid, add column first_seq bigint references tuples",
 			"set and alter table", true},
+		{"a qualified key to the primary key",
+			`alter table nodes add column first_seq bigint references "public"."tuples"`,
+			"alter table", true},
 		{"a not valid key to a unique column outside the primary key",
 			"set local lock_timeout = '5s'; alter table nodes add column tuple_tag text, add constraint nodes_tuple_tag foreign key (tuple_tag) references tuples (tag) not valid",
 			"set and alter table", false},

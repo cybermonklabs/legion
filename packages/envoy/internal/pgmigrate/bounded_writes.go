@@ -1,6 +1,7 @@
 package pgmigrate
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,8 @@ type writeReading struct {
 	// not parse, and touched the tables each one touches, read the first time a table asks.
 	statements []statement
 	touched    [][]string
+	tableKeys  map[string]string
+	renames    pendingTableRenames
 	// voided says why no table of the migration is admitted, in words that follow "and"; "" where
 	// nothing stops every admission of the migration.
 	voided string
@@ -121,21 +124,33 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	}
 	if w.touched == nil {
 		w.touched = make([][]string, len(w.statements))
+		w.tableKeys = make(map[string]string)
 		for i, s := range w.statements {
 			text := readMigration(s.text)
-			tables, err := censusTables(ctx, w.c.census, text, matchedTouches(text.code), nil)
+			tables, err := censusTables(ctx, w.c.census, text, matchedTouches(text.code), nil, nil)
 			if err != nil {
 				return boundedVerdict{}, err
 			}
 			for _, touched := range tables {
-				w.touched[i] = append(w.touched[i], touched.Name)
+				name := normalizedRelationName(touched.Name)
+				w.tableKeys[name] = ""
+				w.touched[i] = append(w.touched[i], name)
+			}
+		}
+		if err := resolveRelationKeys(ctx, w.c.census, w.tableKeys, w.renames); err != nil {
+			return boundedVerdict{}, err
+		}
+		for _, names := range w.touched {
+			for i, name := range names {
+				names[i] = w.tableKeys[name]
 			}
 		}
 	}
+	key := w.tableKey(normalizedRelationName(table))
 	var touching []statement
 	writes := false
 	for i, s := range w.statements {
-		if slices.Contains(w.touched[i], table) {
+		if slices.Contains(w.touched[i], key) {
 			touching = append(touching, s)
 			writes = writes || s.node == "InsertStmt" || s.node == "UpdateStmt"
 		}
@@ -160,9 +175,9 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		var why string
 		switch s.node {
 		case "InsertStmt":
-			why, err = w.boundedInsert(s.body, table)
+			why, err = w.boundedInsert(s.body, table, key)
 		case "UpdateStmt":
-			why, err = w.boundedUpdate(s.body, table, facts)
+			why, err = w.boundedUpdate(s.body, table, key, facts)
 		default:
 			why = statementKind(s.node) + " is not one"
 		}
@@ -342,31 +357,47 @@ func (w *writeReading) referencedByItsPrimaryKey(code, table string) (bool, erro
 	if w.statements == nil || w.c.catalog == nil || len(indexMatches(code)) > 0 {
 		return false, nil
 	}
-	references := 0
+	name := normalizedRelationName(table)
+	names := map[string]string{name: ""}
+	var references, otherTouches []string
 	for _, form := range touchedTablePatterns {
 		for _, match := range matchedNames(code, form.pattern, form.skipFirst) {
-			if match.name != table {
-				continue
+			names[match.lookup] = ""
+			if form.pattern == referencesPattern {
+				references = append(references, match.lookup)
+			} else {
+				otherTouches = append(otherTouches, match.lookup)
 			}
-			if form.pattern != referencesPattern {
-				return false, nil
-			}
-			references++
 		}
 	}
 	var targets []keyTarget
 	for _, s := range w.statements {
 		for _, target := range foreignKeyTargets(s.body) {
-			if target.table == table {
-				targets = append(targets, target)
-			}
+			names[target.table] = ""
+			targets = append(targets, target)
 		}
 	}
-	if references == 0 || len(targets) != references {
+	if err := resolveRelationKeys(w.c.ctx, w.c.catalog, names, nil); err != nil {
+		return false, err
+	}
+	key := names[name]
+	for _, touch := range otherTouches {
+		if names[touch] == key {
+			return false, nil
+		}
+	}
+	count := 0
+	for _, ref := range references {
+		if names[ref] == key {
+			count++
+		}
+	}
+	targets = slices.DeleteFunc(targets, func(target keyTarget) bool { return names[target.table] != key })
+	if count == 0 || len(targets) != count {
 		return false, nil
 	}
 	var primaryKey []string
-	found, err := w.c.read(w.c.catalog, primaryKeyQuery, table, &primaryKey)
+	found, err := w.c.read(w.c.catalog, primaryKeyQuery, key, &primaryKey)
 	if err != nil || !found || len(primaryKey) == 0 {
 		return false, err
 	}
@@ -380,10 +411,8 @@ func (w *writeReading) referencedByItsPrimaryKey(code, table string) (bool, erro
 	return true, nil
 }
 
-// keyTarget is one foreign key a statement adds, as foreignKeyTargets reads it: the table it
-// references, named as the census names a touched table (matchedNames folds it to lower case and
-// takes public. off), and the columns it names there, none where it names no column and so
-// references the table's primary key.
+// keyTarget is a foreign key a statement adds, with the referenced table's lookup name and
+// the columns it names. No columns means it references the table's primary key.
 type keyTarget struct {
 	table   string
 	columns []string
@@ -438,8 +467,7 @@ func foreignKeyTargets(node json.RawMessage) []keyTarget {
 	return targets
 }
 
-// keyTable names the table a foreign key references as matchedNames names a touched table: its
-// parts joined by dots, folded to lower case, with public. taken off.
+// keyTable renders the name parts already decoded by Postgres's parser.
 func keyTable(relation rangeVar) string {
 	var parts []string
 	for _, part := range [...]string{relation.Catalogname, relation.Schemaname, relation.Relname} {
@@ -447,15 +475,17 @@ func keyTable(relation rangeVar) string {
 			parts = append(parts, part)
 		}
 	}
-	return strings.TrimPrefix(strings.ToLower(strings.Join(parts, ".")), "public.")
+	return relationLookup(parts...)
 }
 
-// writtenRelation reads the RangeVar of the table a bounded write writes: ok where it names table
-// as the census reads a touched name (matchedNames folds it to lower case and takes public. off,
-// so a name the statement quotes in another case is another table), inh where Postgres writes the
-// table's children too (no ONLY), and the name a column reference may give the table by, its alias
-// where it has one, since Postgres then refuses the table's own name.
-func writtenRelation(raw json.RawMessage, table string) (inh bool, qualifier string, ok bool) {
+func (w *writeReading) tableKey(lookup string) string {
+	return cmp.Or(w.tableKeys[lookup], lookup)
+}
+
+// writtenRelation reads the RangeVar of a bounded write. It compares the table Postgres resolves
+// rather than the spelling, and returns whether the write includes children and the SQL name
+// a column reference may qualify itself with (the relation's alias, if any).
+func (w *writeReading) writtenRelation(raw json.RawMessage, key string) (inh bool, qualifier string, ok bool) {
 	fields, ok := fieldsOnly(raw, "catalogname", "schemaname", "relname", "inh", "relpersistence", "alias", "location")
 	var relation struct {
 		rangeVar
@@ -464,14 +494,7 @@ func writtenRelation(raw json.RawMessage, table string) (inh bool, qualifier str
 			Aliasname string `json:"aliasname"`
 		} `json:"alias"`
 	}
-	if !ok || json.Unmarshal(raw, &relation) != nil || relation.Catalogname != "" {
-		return false, "", false
-	}
-	named := relation.Relname
-	if relation.Schemaname != "" && relation.Schemaname != "public" {
-		named = relation.Schemaname + "." + named
-	}
-	if named != table {
+	if !ok || json.Unmarshal(raw, &relation) != nil || w.tableKey(keyTable(relation.rangeVar)) != key {
 		return false, "", false
 	}
 	qualifier = relation.Relname
@@ -486,13 +509,13 @@ func writtenRelation(raw json.RawMessage, table string) (inh bool, qualifier str
 
 // boundedInsert says why an InsertStmt is no bounded write of table, in words that follow "and",
 // or "" where it is one (boundedWrites lists what one is).
-func (w *writeReading) boundedInsert(body json.RawMessage, table string) (string, error) {
+func (w *writeReading) boundedInsert(body json.RawMessage, table, key string) (string, error) {
 	const unread = "an insert the census cannot read is not one"
 	insert, ok := fieldsOnly(body, "relation", "cols", "selectStmt", "onConflictClause", "override", "returningList", "withClause")
 	if !ok {
 		return unread, nil
 	}
-	if _, _, ok := writtenRelation(insert["relation"], table); !ok {
+	if _, _, ok := w.writtenRelation(insert["relation"], key); !ok {
 		return "an insert that names its table otherwise than the census reads " + table + " is not one", nil
 	}
 	switch {
@@ -583,13 +606,13 @@ func (w *writeReading) literal(value json.RawMessage, what string) (string, erro
 // set list assigns literals to columns that are neither of the primary key nor referenced by a
 // foreign key, since a change of such a key checks the table that references it, and its WHERE
 // clause names each column of the primary key once and nothing else (keyRows).
-func (w *writeReading) boundedUpdate(body json.RawMessage, table string, facts boundedTable) (string, error) {
+func (w *writeReading) boundedUpdate(body json.RawMessage, table, relationKey string, facts boundedTable) (string, error) {
 	const unread = "an update the census cannot read is not one"
 	update, ok := fieldsOnly(body, "relation", "targetList", "whereClause", "fromClause", "returningList", "withClause")
 	if !ok {
 		return unread, nil
 	}
-	inh, qualifier, ok := writtenRelation(update["relation"], table)
+	inh, qualifier, ok := w.writtenRelation(update["relation"], relationKey)
 	switch {
 	case !ok:
 		return "an update that names its table otherwise than the census reads " + table + " is not one", nil

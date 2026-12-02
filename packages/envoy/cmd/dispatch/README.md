@@ -4249,6 +4249,8 @@ the transactions open longer than a minute anywhere in the database, and those w
 and the count the migration's own census answers.
 Postgres reads `pg_stat_activity` once per transaction and serves that copy until the transaction ends, while `pg_locks` is read anew each time, so before each read of lock holders and of long transactions the census discards that copy (`pg_stat_clear_snapshot()`), and it measures a transaction's age at that read (`clock_timestamp()`), not at its own start.
 The transaction gives `session_authorization`, `role` and `search_path` the values that `reset` gives them, as the runner does for each migration ("Database migrations" above), so a name resolves for the census as it resolves for the runner.
+A quoted part of a table name keeps its case, a schema qualifier selects that schema, and an unqualified name follows the reset `search_path`.
+This applies to names given by pending table renames as well as to other table names; the report prints a directly named table as the migration writes it.
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
@@ -4371,8 +4373,11 @@ It refuses:
   - `rename table` (`alter table … rename to`), when the census's catalog read finds the relation to be a table (`relkind` `r` or `p`), and no earlier pending statement turned the catalog reads off:
     Postgres writes the table's `pg_class.relname` and its row type's name, reads no row, and takes ACCESS EXCLUSIVE on the table alone, for a time that does not grow with the table.
     The census now admits a table rename, which it refused before for one reason: it reads every pending migration against the database as it stands before any applies, so a later pending migration that names the new name found nothing, and its size and lock holders went unread.
-    The census now records each pending table rename and reads a later pending statement that names the new name against the renamed table, its size and its lock holders, so it refuses that statement wherever it refuses it on a table over the limit.
-    That refusal closes the reason, as `TestCensusRefusesAStatementOnARenamedTableByItsNewName` and its negative control show, so the kind is no weaker check of what the census protects.
+    When the catalog confirms the source is a table, the census records the pending rename.
+    It checks the original table's size and lock holders when a later pending statement uses the new name.
+    It refuses that statement wherever it would refuse it on the same table before the rename.
+    That refusal closes the reason, as `TestCensusRefusesAStatementOnARenamedTableByItsNewName` and its negative control show.
+    `TestCensusRefusesAStatementOnARenamedTableUnderEverySpellingOfItsNewName` and `TestCensusSizesATableNamedWithQuotesOrItsSchema` check the names Postgres resolves, so the kind is no weaker check of what the census protects.
     A rename changes what a later name resolves to, so it turns off the catalog reads used to classify the statements after it, both in its own migration and in every later pending migration of the deploy.
     An unrelated added column on a table over 1 GiB in the same deploy is then judged on size, even though it names neither the old nor the new table.
     `ALTER TABLE` also renames a view, an index or a sequence, with the same parse node; the census refuses each of those.
@@ -4418,7 +4423,7 @@ It refuses:
     It tells none of the other six settings that the runner sets from the rest, which only refuses more.
     A `set local` ends with its migration's transaction, so the later migrations still read the catalog.
 
-  - a migration that holds a statement that is not on the list below, and every migration after it.
+  - a migration that holds a statement that is not on the list below, and every migration after it, except that a table rename leaves the reads on through the rename itself where they were still on.
     The census reads the catalog as it stands before any pending migration applies.
     So the catalog that a later migration meets is the catalog the census reads only while each earlier statement leaves type and function names as they are.
     The list holds the statements that this repository's migrations write and that are known to leave these names as they are:
@@ -4461,7 +4466,7 @@ It refuses:
     A `select` of a view runs the view's query, and an `insert`, `update` or `delete` runs the rules of its table.
     The census counts every rule of such a relation, whatever the statement does, which only refuses more.
 
-    Every other statement stops the reads, for its own migration and for every later one, and, but for a table rename, takes the exemption from every later migration (below).
+    Every other statement stops the reads for its own migration and for every later one, except that a table rename stops them only after itself and does not take away the later migrations' other exemptions (below).
     A `do` block, a `call`, an `alter function`, an `alter role … set` and an `alter database … set` stop them.
     So do `create table … as`, `select … into`, `create materialized view`, a drop with `cascade` and a function in another language.
     So do `create event trigger` and `alter event trigger`.
@@ -4469,9 +4474,7 @@ It refuses:
     A rename of a table, a view, a materialized view or a foreign table stops the reads, a table's from the statement after it, as its row type keeps the casts that target it under its new name.
     After such a rename, a later migration's type name can resolve to that row type in an earlier schema of the `search_path`, through a cast that the census did not read.
     `create table`, `create view`, `drop table` and `drop view` do not stop the reads, because they are on the list.
-    The census lists the statements that keep the reads on, and not the statements that stop them.
-    A statement that a list of the second kind misses admits a column that Postgres rewrites the table for.
-    A statement that this list misses only costs the later migrations their catalog reads and their exemption, which is a refusal.
+    Missing a statement from the keep-on list only refuses more; missing one from a list of statements that stop the reads could admit a table rewrite.
 
   - every migration after a pending migration that does not parse in the census's Postgres 17 grammar, since the census cannot see what such a migration changes.
     A migration can parse on the PostgreSQL 18 server and not in the census (a `virtual` generated column).
