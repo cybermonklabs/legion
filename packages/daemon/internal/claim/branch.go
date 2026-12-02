@@ -110,52 +110,62 @@ func besideTaskRoom(issue, generation string) int {
 }
 
 // IsBesideBranch is whether branch is under the prefix every BesideBranch has. The daemon makes
-// every such name, so the name is never decoded outside this package: MatchBesideBranch says which
-// task one is of, and BesideBranchIssue which issue.
+// every such name, so the name is never decoded outside this package: ParseBesideBranch reads its
+// parts, MatchBesideBranch says which task one is of, and BesideBranchIssue which issue.
 func IsBesideBranch(branch string) bool { return strings.HasPrefix(branch, besideBranchPrefix) }
 
-// CheckBesideBranch is nil where branch has the form every BesideBranch has, and else an error
-// naming the part that breaks it. The form is the prefix and five parts,
-// <issue>/<generation>/<T>/fix-<fix>/<R>: an issue's key (besidePart); a generation and a fix's
-// number in the decimal form strconv writes, the fix from 1 and in at most besideFixDigits digits;
-// a task's part T as besideTask writes one, an escaping or a cut escaping followed by `__` and
-// besideTaskHash lowercase hex digits, within the room besideTaskRoom leaves beside that issue's key
-// and generation; and a role's part R as besideRole writes one. So the name's ref is at most
-// besideRefMax bytes, and the name holds no byte outside [A-Za-z0-9_/-]. It reads the name alone,
-// so a name of the form may be one of no task (MatchBesideBranch says which task one is of): it is
-// one the daemon could have made, which is what a reader that takes the name from another process
-// holds it to before it hands the name to git or jj.
-func CheckBesideBranch(branch string) error {
+// ParseBesideBranch is the parts of branch, the one decode of a name of the form every
+// BesideBranch has: the issue's key, the generation, the task's part T, the fix's number and the
+// role's part R, and where branch breaks the form, no parts and an error naming the part that
+// breaks it. The form is the prefix and five parts, <issue>/<generation>/<T>/fix-<fix>/<R>: an
+// issue's key (besidePart); a generation and a fix's number in the decimal form strconv writes,
+// the fix from 1 and in at most besideFixDigits digits; a task's part T as besideTask writes one,
+// an escaping or a cut escaping followed by `__` and besideTaskHash lowercase hex digits, within
+// the room besideTaskRoom leaves beside that issue's key and generation; and a role's part R as
+// besideRole writes one. So the name's ref is at most besideRefMax bytes, and the name holds no
+// byte outside [A-Za-z0-9_/-]. It reads the name alone, and T is no task's id, since a cut id is
+// written with part of its hash: a name of the form may be one of no task, and MatchBesideBranch
+// says which task one is of. An R that besideRole cut names no role Legion has.
+func ParseBesideBranch(branch string) (issue string, generation uint64, task string, fix int, role Role, err error) {
 	rest, ok := strings.CutPrefix(branch, besideBranchPrefix)
 	if !ok {
-		return fmt.Errorf("the name does not start with %s", besideBranchPrefix)
+		return "", 0, "", 0, "", fmt.Errorf("the name does not start with %s", besideBranchPrefix)
 	}
 	parts := strings.Split(rest, "/")
 	if len(parts) != 5 {
-		return fmt.Errorf("the name has %d parts after %s, not five (<issue>/<generation>/<task>/fix-<fix>/<role>)", len(parts), besideBranchPrefix)
+		return "", 0, "", 0, "", fmt.Errorf("the name has %d parts after %s, not five (<issue>/<generation>/<task>/fix-<fix>/<role>)", len(parts), besideBranchPrefix)
 	}
-	issue, generation, task, fix, role := parts[0], parts[1], parts[2], parts[3], parts[4]
+	issue, written, task, fixPart, rolePart := parts[0], parts[1], parts[2], parts[3], parts[4]
 	if !besidePart(issue) {
-		return fmt.Errorf("the issue %q is empty or holds a byte outside [A-Za-z0-9-]", issue)
+		return "", 0, "", 0, "", fmt.Errorf("the issue %q is empty or holds a byte outside [A-Za-z0-9-]", issue)
 	}
-	if n, err := strconv.ParseUint(generation, 10, 64); err != nil || strconv.FormatUint(n, 10) != generation {
-		return fmt.Errorf("the generation %q is no decimal number as BesideBranch writes one", generation)
+	if generation, err = strconv.ParseUint(written, 10, 64); err != nil || strconv.FormatUint(generation, 10) != written {
+		return "", 0, "", 0, "", fmt.Errorf("the generation %q is no decimal number as BesideBranch writes one", written)
 	}
-	if err := checkBesideTask(task, besideTaskRoom(issue, generation)); err != nil {
-		return err
+	if err = checkBesideTask(task, besideTaskRoom(issue, written)); err != nil {
+		return "", 0, "", 0, "", err
 	}
-	number, ok := strings.CutPrefix(fix, "fix-")
-	if n, err := strconv.Atoi(number); !ok || err != nil || n < 1 || len(number) > besideFixDigits || strconv.Itoa(n) != number {
-		return fmt.Errorf("the fix's part %q is not fix- and a number from 1 of at most %d digits as BesideBranch writes one", fix, besideFixDigits)
+	number, ok := strings.CutPrefix(fixPart, "fix-")
+	if fix, err = strconv.Atoi(number); !ok || err != nil || fix < 1 || len(number) > besideFixDigits || strconv.Itoa(fix) != number {
+		return "", 0, "", 0, "", fmt.Errorf("the fix's part %q is not fix- and a number from 1 of at most %d digits as BesideBranch writes one", fixPart, besideFixDigits)
 	}
-	if kept, hash, cut := strings.Cut(role, "_"); cut {
+	if kept, hash, cut := strings.Cut(rolePart, "_"); cut {
 		if len(kept) != besideRoleKept || !besidePart(kept) || len(hash) != besideRoleHash || !lowerHex(hash) {
-			return fmt.Errorf("the role's part %q is no role cut as BesideBranch cuts one: %d bytes of [A-Za-z0-9-], `_` and %d lowercase hex digits", role, besideRoleKept, besideRoleHash)
+			return "", 0, "", 0, "", fmt.Errorf("the role's part %q is no role cut as BesideBranch cuts one: %d bytes of [A-Za-z0-9-], `_` and %d lowercase hex digits", rolePart, besideRoleKept, besideRoleHash)
 		}
-	} else if !besidePart(role) || len(role) > besideRoleMax {
-		return fmt.Errorf("the role's part %q is empty, over %d bytes or holds a byte outside [A-Za-z0-9-]", role, besideRoleMax)
+	} else if !besidePart(rolePart) || len(rolePart) > besideRoleMax {
+		return "", 0, "", 0, "", fmt.Errorf("the role's part %q is empty, over %d bytes or holds a byte outside [A-Za-z0-9-]", rolePart, besideRoleMax)
 	}
-	return nil
+	return issue, generation, task, fix, Role(rolePart), nil
+}
+
+// CheckBesideBranch is nil where branch has the form every BesideBranch has, and else the error
+// ParseBesideBranch names the part that breaks it with. A name of the form is one the daemon could
+// have made, which is what a reader that takes the name from another process holds it to before it
+// hands the name to git or jj.
+func CheckBesideBranch(branch string) error {
+	_, _, _, _, _, err := ParseBesideBranch(branch)
+	return err
 }
 
 // checkBesideTask is nil where part is a task's part besideTask can write within room bytes: an
@@ -203,44 +213,31 @@ func lowerHex(s string) bool {
 	return true
 }
 
-// MatchBesideBranch is the parts of branch and the one of tasks it is of: the task whose
-// BesideBranch of the name's issue, generation, fix and role is branch, and ok where one is. A name
-// is not read back to its task, since a cut id is written with part of its hash, so the caller
-// gives the ids of the tasks the name can be of, which it holds (the fixes of that issue,
+// MatchBesideBranch is the parts of branch (ParseBesideBranch) and the one of tasks it is of: the
+// task whose BesideBranch of the name's issue, generation, fix and role is branch, and ok where one
+// is. A name is not read back to its task, since a cut id is written with part of its hash, so the
+// caller gives the ids of the tasks the name can be of, which it holds (the fixes of that issue,
 // generation and number). A role's part that besideRole cut names no role Legion has, since each
 // is at most 32 bytes, and matches nothing.
 func MatchBesideBranch(branch string, tasks []string) (issue string, generation uint64, task string, fix int, role Role, ok bool) {
-	rest, found := strings.CutPrefix(branch, besideBranchPrefix)
-	parts := strings.Split(rest, "/")
-	if !found || len(parts) != 5 {
-		return "", 0, "", 0, "", false
-	}
-	generation, err := strconv.ParseUint(parts[1], 10, 64)
-	number, found := strings.CutPrefix(parts[3], "fix-")
-	if err != nil || !found {
-		return "", 0, "", 0, "", false
-	}
-	if fix, err = strconv.Atoi(number); err != nil {
+	issue, generation, _, fix, role, err := ParseBesideBranch(branch)
+	if err != nil {
 		return "", 0, "", 0, "", false
 	}
 	for _, task := range tasks {
-		if name, err := BesideBranch(parts[0], generation, task, fix, Role(parts[4])); err == nil && name == branch {
-			return parts[0], generation, task, fix, Role(parts[4]), true
+		if name, err := BesideBranch(issue, generation, task, fix, role); err == nil && name == branch {
+			return issue, generation, task, fix, role, true
 		}
 	}
 	return "", 0, "", 0, "", false
 }
 
 // BesideBranchIssue is the issue a branch beside a fix is of, the key its first part writes, and
-// ok where branch has the prefix and the five parts every BesideBranch has, the first an issue's
-// key. It reads no task: MatchBesideBranch says which task a name is of.
+// ok where branch has the form every BesideBranch has (ParseBesideBranch). It reads no task:
+// MatchBesideBranch says which task a name is of.
 func BesideBranchIssue(branch string) (string, bool) {
-	rest, found := strings.CutPrefix(branch, besideBranchPrefix)
-	parts := strings.Split(rest, "/")
-	if !found || len(parts) != 5 || !besidePart(parts[0]) {
-		return "", false
-	}
-	return parts[0], true
+	issue, _, _, _, _, err := ParseBesideBranch(branch)
+	return issue, err == nil
 }
 
 // besidePart is whether part is one BesideBranch takes as it stands: not empty, and every byte
