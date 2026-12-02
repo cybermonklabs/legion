@@ -50,6 +50,13 @@ func app(name string, tags map[string]string) memory.Secret {
 	return s
 }
 
+// dottedApp is the github-app secret github.legion behind the kind github, in Legion's own
+// namespace, which shared owns.
+func dottedApp() memory.Secret {
+	return policytest.Proxied(policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent,
+		policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
+}
+
 // gcloudList is store's secrets as `gcloud secrets list --format='json(name,annotations)'` lists
 // them, each under the project's secret name for its id, written to a file of t's own.
 func gcloudList(t *testing.T, store []memory.Secret) string {
@@ -87,8 +94,11 @@ func gcloudList(t *testing.T, store []memory.Secret) string {
 // id in the store's list holds an underscore for the name's dot (readStoreTags): a stored secret
 // and a profile of it owned by the person their namespace names, and a stored secret and a profile
 // of Legion's own namespace, which each row's file declares, owned by shared, whose first label is
-// not the kind its proxy tag, or its source's, names. The control, a narrowed profile within its
-// kind, is served by the load and passes the check.
+// not the kind its proxy tag, or its source's, names. Three rows are of a GitHub profile the load
+// refuses for its name or its value alone: a profile named as one of its dotted App's access words
+// (name-is-access-word), a profile of a dotted App's own name (github-app-by-name), and an app value
+// on a github-installations source, which holds no App key (profile-block-mismatch). The control, a
+// narrowed profile within its kind, is served by the load and passes the check.
 func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	narrowed := map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}
@@ -237,6 +247,25 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 			[]string{`{"name": "slack.legion.x", "source": "github.legion"}`},
 			[]memory.Secret{policytest.Proxied(policytest.Secret("github.legion", policy.OwnerShared, policy.TierAgent, "value"), "github")},
 			"slack.legion.x", "", policy.ReasonNameKindMismatch, nil,
+		},
+		{
+			"a profile named as one of its dotted App's access words",
+			[]string{`{"name": "github.legion.read", "source": "github.legion", ` + appBlock + `}`},
+			[]memory.Secret{dottedApp()},
+			"github.legion.read", "", policy.ReasonNameIsAccessWord, nil,
+		},
+		{
+			"a profile of a dotted App's own name",
+			[]string{`{"name": "github.legion", ` + appBlock + `}`},
+			[]memory.Secret{dottedApp()},
+			"github.legion", "", policy.ReasonGitHubAppByName, nil,
+		},
+		{
+			"an app value on a github-installations source",
+			[]string{`{"name": "INSTALLS_APP", "source": "INSTALLS", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}}`},
+			[]memory.Secret{policytest.Proxied(policytest.TypeSecret("INSTALLS", faultOwner, policy.TierAgent,
+				policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations)), "github")},
+			"INSTALLS_APP", "", policy.ReasonProfileBlockMismatch, nil,
 		},
 		{
 			"the control: a narrowed profile within its kind",
