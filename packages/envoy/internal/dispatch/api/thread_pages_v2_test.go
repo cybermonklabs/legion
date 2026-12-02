@@ -1,7 +1,7 @@
 package api
 
-// thread_pages_v2_test.go holds the three /api/v2 thread routes of an issue to R5 of
-// dispatch://INFRA-4771/spec: GET /api/v2/issues/{key}/comment-threads, /message-threads and
+// thread_pages_v2_test.go holds the three /api/v2 thread routes of an issue: GET
+// /api/v2/issues/{key}/comment-threads, /message-threads and
 // /ask-threads, the successors of the order=activity pages that GET /api/v1/issues/{key}/comments,
 // /messages and /asks answer. Each answers the threads its /api/v1 page answers, in the same
 // order, through the same statements, takes each filter that page takes under the name and the
@@ -835,8 +835,8 @@ func refusedAs(t *testing.T, what string, response *httptest.ResponseRecorder, s
 // on ask-threads, person, thread and order everywhere and the keys another route takes are 400
 // QUERY_KEY_UNKNOWN; an empty author and a repeated one are 400 INVALID_QUERY; a missing issue is
 // 404 ISSUE_NOT_FOUND. As_of is 400 QUERY_KEY_UNKNOWN, and a read-only token that carries a cut is
-// 403 AS_OF_TOKEN_NOT_SERVED, as every /api/v2 read that answers no cut refuses them at the head
-// that INFRA-6278 gave it (asOfGate, refuseLimitedToken), and neither request runs a statement of
+// 403 AS_OF_TOKEN_NOT_SERVED, as every /api/v2 read that answers no cut refuses them, at the head
+// of the route's chain (asOfGate, refuseLimitedToken), and neither request runs a statement of
 // the route's handler, as TestAPastTimeThreadListRefusesAPageOfThreads counts them.
 func TestTheV2ThreadRoutesRefuseWhatTheyCannotAnswer(t *testing.T) {
 	t.Parallel()

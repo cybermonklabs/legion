@@ -1,8 +1,9 @@
 kind: Added
 body: |-
   Each `/api/v2` list that answers `as_of` (the 18 routes whose query takes `offset` and `as_of`)
-  names, in `Dispatch-As-Of`, the instant its read stood at when it answers the present: the
-  database's `statement_timestamp()` of the read that built the answer, in the form `as_of` takes
+  names, in `Dispatch-As-Of`, the instant of its read when it answers the present: the database's
+  `statement_timestamp()` of a statement that runs just before the handler's reads, or, where one
+  transaction builds the answer, of that transaction's first statement, in the form `as_of` takes
   back (UTC, six fractional digits). A read of the same route and query with that instant as its
   `as_of` answers the same rows, where no write ran between the two reads, so a reader that pages
   a list reads page 1 at the present and sends that instant as the `as_of` of every later page. An

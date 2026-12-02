@@ -5785,12 +5785,14 @@ At a cut, `GET /api/v2/agents/{session_id}/answers` counts its window from the c
 None of them tells a client that Dispatch read at a cut, because a build before this change sends them too.
 Only `Dispatch-As-Of` does, on an answer to a request that sent `as_of` or whose token carries a cut (a `/api/v2` list also names it at the present, below).
 
-**The instant of a read at the present (R6 of dispatch://INFRA-4771/spec).**
+**The instant of a read at the present.**
 Each `/api/v2` list that answers `as_of` (a row of kind answers whose query takes `offset`) names, on an answer at the present (a `2xx` or a `304`), the instant its read stood at in `Dispatch-As-Of`, in the form `as_of` takes back: UTC, six fractional digits (`nameReadInstant`, `read_instant.go`).
 It is the database's `statement_timestamp()`, never a time the server's process read, because the gate refuses a cut later than the database's `now()` and the process's clock can stand ahead of the database's.
 A read of the same route and query with that instant as its `as_of` answers the rows the answer holds, where no write ran between the two reads, so a reader that pages such a list reads page 1 at the present and sends that instant as the `as_of` of every later page.
 The layer takes the instant with one statement of its own just before the handler runs, after every gate and refusal ahead of it, so each row the handler reads is one the database held at or after the instant.
-`GET /api/v2/asks` is the one list the layer sends no statement for: it reads in one repeatable-read transaction and names the `statement_timestamp()` of that transaction's first statement, the snapshot its rows are read at, which is also the `as_of` member it answers (`takesOwnReadInstant`, `readStoodAt`).
+A request whose caller does not resolve (no credential, or one that names no person or token Dispatch knows) takes no statement: the layer hands it to the handler, which answers its `401` as it answered it before the layer was there.
+`GET /api/v2/asks` is the one list the layer sends no statement for: it reads in one repeatable-read transaction and names the `statement_timestamp()` of that transaction's first statement, the snapshot its rows are read at, which is also the `as_of` member it answers.
+Its row states so in its read class (`readEntry.OwnInstant`), and its handler names the instant (`readStoodAt`).
 A refusal names no instant, an answer at a cut names its cut, and a route that answers no cut names none, nor do the reads of one record (an issue, an ask, a comment, a message, a document or a version of one), which page nothing.
 No `/api/v1` answer names one, so the header at the present is no sign that Dispatch read at a cut: a request that sent no `as_of`, under a token with no cut, was answered at the present.
 `packages/envoy-client` sends `/api/v1` alone and never reads such an answer.

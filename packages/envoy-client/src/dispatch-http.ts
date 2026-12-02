@@ -634,7 +634,7 @@ export class DispatchUnreachableError extends Error {
  * whatever the read sends, and names the cut and the fields left out as above, so a read with no
  * `asOf` is told them too (`AnswerCut`). An answer of the present of an `/api/v1` route names no
  * cut and tells nothing. A `/api/v2` list names, in the same header, the instant its read stood at
- * even at the present (R6 of dispatch://INFRA-4771/spec), which is no cut an answer was given at:
+ * even at the present, which is no cut an answer was given at:
  * this client sends `/api/v1` alone (`API_ROUTE_PATTERN`), so it never reads one.
  */
 export interface AsOfRead {

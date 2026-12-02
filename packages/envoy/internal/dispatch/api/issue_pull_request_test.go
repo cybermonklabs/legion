@@ -279,8 +279,7 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 
 // GET /api/v2/issues/{key} answers the same pull_request as GET /api/v1/issues/{key} for an open
 // pull request, a merged one and none, whatever include names, holds to dispatch-openapi-v2.json,
-// and at a past-time cut leaves pull_request out and names it in Dispatch-As-Of-Absent (R4 of
-// dispatch://INFRA-4771/spec).
+// and at a past-time cut leaves pull_request out and names it in Dispatch-As-Of-Absent.
 func TestTheIssueReadsPullRequestIsTheSameOnBothVersions(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})

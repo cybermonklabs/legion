@@ -796,8 +796,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		// At a cut the answer stands at the cut, as GET /api/v1/asks/open's does: its as_of is the
 		// cut. At the present it stands at this transaction's first statement, whose snapshot
 		// every row below is read at, and the Dispatch-As-Of header names that same instant, which
-		// the layer leaves to this route (takesOwnReadInstant, readStoodAt, R6 of
-		// dispatch://INFRA-4771/spec), so a read at it answers these rows.
+		// the layer leaves to this route (readEntry.OwnInstant, readStoodAt), so a read at it
+		// answers these rows.
 		if atCut {
 			asOf = cut.Time()
 		} else {

@@ -330,7 +330,7 @@ func readFeedV2(t *testing.T, handler http.Handler, target string) page[pagedEve
 
 // On both an issue and a project document, GET /api/v2/.../events with exclude_types answers the
 // same events as /api/v1 with the same key, and total counts only the kept events; the same holds
-// at a past-time cut (R3 of dispatch://INFRA-4771/spec).
+// at a past-time cut.
 func TestTheV2EventFeedsLeaveOutTheExcludedTypesAsV1Does(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -412,7 +412,7 @@ func TestTheV2EventFeedsLeaveOutTheExcludedTypesAsV1Does(t *testing.T) {
 // On /api/v2 the issue event feed's ETag hashes the sorted exclude_types set as /api/v1's does:
 // another order or a repeat gives the same ETag (and 304 on If-None-Match), and another set gives
 // a different ETag. The document event feed answers no ETag on either version, with or without the
-// key (R3 of dispatch://INFRA-4771/spec).
+// key.
 func TestTheV2EventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

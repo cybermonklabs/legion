@@ -606,12 +606,12 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 	})
 }
 
-// Both API versions build the broker's decision through the same code (R2 of
-// dispatch://INFRA-4771/spec): an approval relays the caller's scopes identically on /api/v1 and
-// /api/v2; a denial ignores scopes on both; a Dispatch sign-in's approval without scopes answers
-// 400 SCOPES_REQUIRED on both; on /api/v2 a repeat of a decided approval with scopes goes to the
-// broker (since the lookup names only the asked scopes, not the granted ones), while a repeat of a
-// decided denial with scopes is the same no-op as one with no scopes.
+// Both API versions build the broker's decision through the same code: an approval relays the
+// caller's scopes identically on /api/v1 and /api/v2; a denial ignores scopes on both; a Dispatch
+// sign-in's approval without scopes answers 400 SCOPES_REQUIRED on both; on /api/v2 a repeat of a
+// decided approval with scopes goes to the broker (since the lookup names only the asked scopes,
+// not the granted ones), while a repeat of a decided denial with scopes is the same no-op as one
+// with no scopes.
 func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 	t.Parallel()
 	const (

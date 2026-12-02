@@ -1,4 +1,4 @@
-// agents_after_test.go holds R7 of dispatch://INFRA-4771/spec and its check c-agents-after:
+// agents_after_test.go holds the check c-agents-after:
 // GET /api/v2/agents is a log on the session id. It answers the listener's sessions in the order of
 // their session id, takes after, a session id, and answers only the sessions whose id sorts after
 // it, with total the count of the sessions that position selects, so a reader that pages the whole

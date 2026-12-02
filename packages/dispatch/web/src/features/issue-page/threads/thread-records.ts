@@ -5,7 +5,7 @@
  * draws such a record beside its post (R16).
  *
  * A thread comes as a route answers it: an item of a page of `comment-threads`,
- * `message-threads` or `ask-threads` (INFRA-4771 R5), or the read of one thread by an id that
+ * `message-threads` or `ask-threads`, or the read of one thread by an id that
  * R12's lookups send: an ask with its thread (`include=thread`), a comment or a message with its
  * replies. The function makes no request and reads no clock. Each record names the node it is on
  * where a view draws that node (`node`), and `nodeLink` makes that the link the opened record

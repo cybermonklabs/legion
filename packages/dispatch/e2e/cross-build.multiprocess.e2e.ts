@@ -592,7 +592,7 @@ for (const pageProcess of dispatchProcesses) {
   );
 }
 
-// The rollout window (dispatch://INFRA-4771 spec, Design). While the release that ships this
+// The rollout window. While the release that ships this
 // change rolls out, a page of this build can reach a server of the release before it, which
 // serves no member, query key or route that R2 to R5 add, names no instant on a list answer (R6)
 // and refuses `as_of` and `after` (R7). The first run's B is that release, and the four rows

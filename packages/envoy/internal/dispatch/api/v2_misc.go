@@ -88,11 +88,11 @@ type agentsV2Query struct {
 	After *string `query:"after"`
 }
 
-// listAgentsV2 answers GET /api/v2/agents: one page of a log on the session id (R7 of
-// dispatch://INFRA-4771/spec). The sessions are the list GET /api/v1/agents answers (agentSessions),
-// in the order of their session id and no other, so that a session that joins or leaves before a
-// position moves no session of the page after it. after keeps those whose id sorts after it, total
-// counts them, and the page's sessions are the only ones whose open asks and last activity are read.
+// listAgentsV2 answers GET /api/v2/agents: one page of a log on the session id. The sessions are
+// the list GET /api/v1/agents answers (agentSessions), in the order of their session id and no
+// other, so that a session that joins or leaves before a position moves no session of the page
+// after it. after keeps those whose id sorts after it, total counts them, and the page's sessions
+// are the only ones whose open asks and last activity are read.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[agentsV2Query](r)
 	roster, ok := s.agentSessions(w, r)

@@ -1,7 +1,7 @@
 package api
 
-// thread_pages_v2.go is the three thread logs of an issue on /api/v2 (R5 of
-// dispatch://INFRA-4771/spec): GET /api/v2/issues/{key}/comment-threads, /message-threads and
+// thread_pages_v2.go is the three thread logs of an issue on /api/v2: GET
+// /api/v2/issues/{key}/comment-threads, /message-threads and
 // /ask-threads, the successors of the order=activity pages of GET /api/v1/issues/{key}/comments,
 // /messages and /asks. Each selects its threads through the statement its /api/v1 page runs
 // (thread_pages.go), so the two versions answer the same threads in the same order, and answers

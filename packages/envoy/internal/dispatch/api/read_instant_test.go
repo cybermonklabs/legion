@@ -1,8 +1,8 @@
-// read_instant_test.go holds R6 of dispatch://INFRA-4771/spec and its check c-read-instant: each
-// /api/v2 list route that answers as_of names, on an answer at the present, the instant that its
-// read stood at in Dispatch-As-Of, in the form the route takes as as_of, so that a read at that
-// cut answers the rows the read at the present answered. An answer at a cut names its cut there,
-// as it always did, and a route that answers no cut names no instant.
+// read_instant_test.go holds the check c-read-instant: each /api/v2 list route that answers as_of
+// names, on an answer at the present, the instant that its read stood at in Dispatch-As-Of, in the
+// form the route takes as as_of, so that a read at that cut answers the rows the read at the
+// present answered. An answer at a cut names its cut there, as it always did, and a route that
+// answers no cut names no instant.
 //
 // A list route is a route of kind answers (readEntry.AsOf) whose query pages: it declares offset,
 // as the committed dispatch-openapi-v2.json declares both offset and as_of on it. The routes are
@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -303,6 +304,81 @@ func TestEveryV2ListRouteThatAnswersAsOfNamesTheInstantOfItsRead(t *testing.T) {
 	}
 	t.Logf("%d list routes, %d reads at the present (%d of them revalidated with If-None-Match), each read again as of the instant it named",
 		len(routes), len(answered), revalidations)
+}
+
+// TestAV2ListRouteSendsNoInstantStatementForACallerThatDoesNotResolve: the layer of a list route
+// (nameReadInstant) takes the instant of a read at the present with a statement of its own
+// (readInstantStatement), and the handler refuses a caller that does not resolve before it reads
+// anything. A request whose caller does not resolve is refused by that handler, so it pays no
+// statement the database has to answer first, and it is answered the handler's own 401 where the
+// database does not answer at all. Each /api/v2 list route that answers as_of is read at the
+// present through the row that holds it (asOfEqualityRows), with no credential and with an
+// Authorization header that carries no bearer. Each answer is the 401 of its caller's refusal and
+// names no Dispatch-As-Of, and readSlower, which marks the statement that takes the database's
+// statement_timestamp() on a marked request (heldAfterInstant), saw none. The same reads as a
+// person are the control: each is answered 200 and the hook saw its statement, so a clean answer
+// above is one the hook could have refused.
+func TestAV2ListRouteSendsNoInstantStatementForACallerThatDoesNotResolve(t *testing.T) {
+	t.Parallel()
+	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), readSlower{}))
+	world := seedAsOfWorld(t, rig.handler)
+	callers := rig.callers(t)
+	author := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.person && caller.login == brokerTestPerson })
+	if author < 0 {
+		t.Fatalf("the callers name no read-only token that holds person for %s", brokerTestPerson)
+	}
+	person := callers[author]
+	rig.settle(t)
+
+	rows := map[string]asOfRow{}
+	for _, row := range asOfEqualityRows {
+		rows[row.route] = row
+	}
+	unresolved := []struct{ name, authorization, code string }{
+		{"no credential", "", apicode.NoIdentity.Name()},
+		{"an Authorization header that carries no bearer", "Basic bm9ib2R5Og==", apicode.Unauthorized.Name()},
+	}
+	marked := func(request *http.Request) (*http.Request, *slowedReadState) {
+		state := &slowedReadState{}
+		return request.WithContext(context.WithValue(request.Context(), slowedRead{}, state)), state
+	}
+	routes := v2ListRoutes(t)
+	if len(routes) == 0 {
+		t.Fatal("the route table holds no /api/v2 list route that answers as_of, so nothing is held")
+	}
+	refused := 0
+	for _, route := range routes {
+		row, held := rows[route]
+		if !held {
+			t.Errorf("%s: a /api/v2 list route that answers as_of, and the harness holds no row (asOfEqualityRows) to read it by", route)
+			continue
+		}
+		for _, read := range row.reads(world) {
+			request, state := marked(rig.key.presenting(t, http.MethodGet, read.target, person.token, nil))
+			if response := rig.serve(request); response.Code != http.StatusOK || !state.armed.Load() {
+				t.Errorf("%s as %s, %s: status=%d body=%s, and the hook saw the statement that takes the database's statement time: %t; want 200 and true",
+					route, person.name, read.target, response.Code, abbreviateAnswer(response.Body.Bytes()), state.armed.Load())
+			}
+			for _, caller := range unresolved {
+				request, state := marked(brokerRequest(t, http.MethodGet, read.target, nil, caller.authorization, ""))
+				response := rig.serve(request)
+				refused++
+				code, _ := refusalOf(t, response)
+				switch {
+				case response.Code != http.StatusUnauthorized || code != caller.code:
+					t.Errorf("%s with %s, %s: status=%d body=%s, want 401 %s", route, caller.name, read.target, response.Code, abbreviateAnswer(response.Body.Bytes()), caller.code)
+				case state.armed.Load():
+					t.Errorf("%s with %s, %s: the request sent the statement that takes the database's statement time, for a caller the handler refuses", route, caller.name, read.target)
+				case response.Header().Get(contracts.DispatchAsOfHeader) != "":
+					t.Errorf("%s with %s, %s: the refusal names %s %q, want none", route, caller.name, read.target, contracts.DispatchAsOfHeader, response.Header().Get(contracts.DispatchAsOfHeader))
+				}
+			}
+		}
+	}
+	if refused == 0 {
+		t.Fatal("no request was sent with a caller that does not resolve, so nothing was held")
+	}
+	t.Logf("%d list routes, %d requests whose caller does not resolve, each refused 401 with no statement for the instant", len(routes), refused)
 }
 
 // stringMember is the string member name of body's one JSON object, and "" where body is no object

@@ -13,7 +13,7 @@
 // instant only where its creating event stands at or before it (`asof/shadows_posts.go`,
 // `commentsShadow` and `messagesShadow`): a row seeded with no event counts at the present and
 // at no instant, so the first page and the later pages of such a read count different totals and
-// the read never settles (INFRA-4771).
+// the read never settles.
 import { expect, type Locator } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";

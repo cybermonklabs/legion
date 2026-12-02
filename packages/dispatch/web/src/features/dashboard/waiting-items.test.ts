@@ -30,7 +30,7 @@ import {
 // and the reader's unread threads of the issue.
 const READER = "alice";
 const ISSUE: WaitingIssue = issueBody;
-// The capture was read before INFRA-6278 gave each ask `resolved_priority` and `priority_from`.
+// The capture was read before the server gave each ask `resolved_priority` and `priority_from`.
 // ACME-1 and its project set no priority, so the merged server answers both null on each.
 const ASKS: readonly AskV2[] = asksOpenBody.items.map((ask) => ({
   ...ask,

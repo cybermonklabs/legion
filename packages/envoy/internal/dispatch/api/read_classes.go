@@ -114,11 +114,16 @@ type readEntry struct {
 	// decoder answers each (refuseCutElements), and readClassRefusals refuses them on every
 	// other row, and an element the row's query does not take.
 	Refuses []string
+	// OwnInstant is, on a /api/v2 row of kind answers whose query pages (apiRoute.namesReadInstant),
+	// that its handler takes the instant of its read at the present itself: it reads in one
+	// repeatable-read transaction and names that transaction's first statement (readStoodAt), so the
+	// layer that names the instant of a read (nameReadInstant) sends no statement of its own for it.
+	OwnInstant bool
 }
 
 // unset reports whether entry states nothing, as the read class of a route that is not a GET.
 func (entry readEntry) unset() bool {
-	return entry.Writes == readWritesUnset && entry.WriteNote == "" && entry.AsOf == asOfUnset && entry.AtACut == "" && entry.Refuses == nil
+	return entry.Writes == readWritesUnset && entry.WriteNote == "" && entry.AsOf == asOfUnset && entry.AtACut == "" && entry.Refuses == nil && !entry.OwnInstant
 }
 
 // docsCompactionNote is the WriteNote of every read that reads a document's live text through
@@ -348,6 +353,13 @@ func declaredRead(name string) readEntry {
 // answers a cut 400 AS_OF_NOT_SERVED (readEntry.Refuses).
 func answersAtACut(entry readEntry, atACut string, refuses ...string) readEntry {
 	entry.AsOf, entry.AtACut, entry.Refuses = asOfAnswers, atACut, refuses
+	return entry
+}
+
+// withOwnInstant is entry, the read class of a /api/v2 list of kind answers, whose handler takes
+// the instant of its read at the present itself (readEntry.OwnInstant).
+func withOwnInstant(entry readEntry) readEntry {
+	entry.OwnInstant = true
 	return entry
 }
 

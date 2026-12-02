@@ -1,7 +1,7 @@
 package api
 
-// read_instant.go is R6 of dispatch://INFRA-4771/spec: the instant that the read of an /api/v2
-// list that answers as_of stood at, which its answer at the present names in Dispatch-As-Of.
+// read_instant.go holds the instant that the read of an /api/v2 list that answers as_of stood at,
+// which its answer at the present names in Dispatch-As-Of.
 //
 // A list that answers as_of is read at a cut with as_of=<cut>, and answers what the records held
 // by then. A reader that pages such a list names the cut of the first page on every later page, so
@@ -32,11 +32,11 @@ import (
 // the handler reads is one the database held at or after the instant. A handler that reads in one
 // repeatable-read transaction sends it as that transaction's first statement and names the result
 // (readStoodAt), which is then the instant of the snapshot its rows are read at; the layer sends
-// none for it (takesOwnReadInstant).
+// none for it (readEntry.OwnInstant).
 const readInstantStatement = `select statement_timestamp()`
 
 // namesReadInstant reports whether the answer of route at the present names the instant of its
-// read (R6): a /api/v2 GET route of kind answers (asOfAnswers) whose query declares offset, which
+// read: a /api/v2 GET route of kind answers (asOfAnswers) whose query declares offset, which
 // is every /api/v2 list that answers as_of. The reads of one record (an issue, an ask, a comment,
 // a message, a document and a version of one) page nothing and name none; a route that answers no
 // cut names none. A route whose query the decoder cannot read is refused when the table is
@@ -53,18 +53,12 @@ func (route apiRoute) namesReadInstant() bool {
 	return pages
 }
 
-// takesOwnReadInstant reports whether the handler of route takes the instant of its read itself:
-// GET /api/v2/asks reads in one repeatable-read transaction and names the first statement of it
-// (readStoodAt), so the layer's statement would only be replaced by that one.
-func (route apiRoute) takesOwnReadInstant() bool {
-	return route.Method == http.MethodGet && route.Pattern == "/api/v2/asks"
-}
-
 // readInstantHeaderDescription is what the document says of Dispatch-As-Of on the answer of a list
 // that names the instant of its read.
 const readInstantHeaderDescription = "The time the answer stands at, in UTC with six fractional digits, the form as_of takes. " +
-	"An answer at the present names the instant of its read, the database's statement_timestamp() of the read that built it: " +
-	"a read of the same route and query with that instant as its as_of answers the rows this answer holds, " +
+	"An answer at the present names the instant of its read: the database's statement_timestamp() of a statement that runs just before the handler's reads, " +
+	"or, where one transaction builds the answer, of the first statement of that transaction. " +
+	"A read of the same route and query with that instant as its as_of answers the rows this answer holds, " +
 	"where no write ran between the two reads. " +
 	"An answer at a cut, from as_of or from a read-only token's cut, names the cut."
 
@@ -83,37 +77,64 @@ type presentAnswerKey struct{}
 // nameReadInstant is the layer of a route that names the instant of its read (namesReadInstant),
 // just outside the route's handler. A request at a cut runs next as it is, and its answer names
 // the cut (serveAtCut). A request at the present takes the instant (readInstantStatement), unless
-// the handler takes its own (takesOwnReadInstant), and runs next behind the writer that names it
+// the handler takes its own (readEntry.OwnInstant), and runs next behind the writer that names it
 // on an answer (presentAnswer), a 2xx or a 304, and on no refusal. Every other route returns next,
 // so no other route's request pays the statement.
+//
+// A request whose caller does not resolve (no credential, a credential Dispatch does not know, an
+// identity service that does not answer) takes no statement and runs next as it is. Every handler
+// this layer wraps resolves its caller before it reads anything, and answers a caller that does
+// not resolve with the refusal of that resolution (writeAuthenticationError, through
+// requireAuthenticated, actingPerson or actingReader, or optionalActor in listAsksV2). So such a
+// request is answered as it was before the layer, and a database that does not answer cannot make
+// it a 500. The caller the layer resolved rides on the request (resolvedCallerKey), so the handler
+// reads it and resolves nothing twice. A request that the handler refuses for another reason (an
+// issue that does not exist, a position that is no position) has taken the statement already.
 func (s *server) nameReadInstant(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.namesReadInstant() {
 		return next
 	}
-	ownInstant := route.takesOwnReadInstant()
+	ownInstant := route.Read.OwnInstant
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, atCut := asof.CutFrom(r.Context()); atCut {
 			next(w, r)
 			return
 		}
-		answer := &presentAnswer{ResponseWriter: w}
+		var instant asof.Cut
 		if !ownInstant {
-			var instant time.Time
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), readInstantStatement).Scan(&instant); err != nil {
+			var resolved bool
+			if r, resolved = s.callerResolves(r); !resolved {
+				next(w, r)
+				return
+			}
+			var statementTime time.Time
+			if err := s.deps.Store.Pool.QueryRow(r.Context(), readInstantStatement).Scan(&statementTime); err != nil {
 				s.writeHandlerError(w, r, fmt.Errorf("read the database's statement time for the instant of the read: %w", err))
 				return
 			}
-			answer.instant = asof.CutAt(instant)
+			instant = asof.CutAt(statementTime)
 		}
+		answer := &presentAnswer{ResponseWriter: w, instant: instant}
 		answer.serve(r.WithContext(context.WithValue(r.Context(), presentAnswerKey{}, answer)), next)
 	}
+}
+
+// callerResolves is r carrying its caller, resolved as optionalActor resolves it where nothing has
+// decided it yet (withResolvedCaller), and whether that caller resolved: the refusal of a caller
+// that did not, which the handler answers, rides on the request as well.
+func (s *server) callerResolves(r *http.Request) (*http.Request, bool) {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+		r = s.withResolvedCaller(r)
+	}
+	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return r, caller.err == nil
 }
 
 // readStoodAt says that the read of the request ctx belongs to stood at instant, the
 // statement_timestamp() of the first statement of the one repeatable-read transaction it reads
 // in: the rows of that read are those the database held at that statement, so that is the instant
 // a read at the cut answers. It is the answer's instant for a route that takes its own
-// (takesOwnReadInstant), and replaces the one the layer took before the handler ran for any other.
+// (readEntry.OwnInstant), and replaces the one the layer took before the handler ran for any other.
 // It does nothing for a request at a cut, whose answer names its cut, or for a route that names
 // none.
 func readStoodAt(ctx context.Context, instant time.Time) {
