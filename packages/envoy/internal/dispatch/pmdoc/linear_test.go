@@ -573,7 +573,7 @@ func updateShapes() []countedShape {
 // Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 752.875, most: 751.4228515625, pastMost: 994.47420625, bytesPastMost: 3377.4083946428573}},
-	"replacing every other block/Update":                         {512, countedReading{past: 15670.966145833334, most: 12725.46142578125}},
+	"replacing every other block/Update":                         {512, countedReading{past: 15495.966145833334, most: 12550.4404296875, pastMost: 16765.0, bytesPastMost: 6871.0, targetC: 0.5508, bytesTargetC: 2.0466}},
 	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1138.205357142857, most: 1136.330078125, pastMost: 1321.8663154436383, bytesPastMost: 4524.445022767858}},
 	"seeding a quote of rules/Update":                            {128, countedReading{past: 319, most: 323.328125, pastMost: 422.55285214843747, bytesPastMost: 2171.7545125}},
 	"seeding paragraphs/Update":                                  {128, countedReading{past: 733, most: 734.71875, pastMost: 851.441012060547, bytesPastMost: 3783.4788312500004}},
@@ -592,11 +592,11 @@ const alternatingAllowance = 4
 const alternatingStatementRatio = 1.25
 
 // alternatingFloor and alternatingCeiling bound statements per allowed item. The readings
-// are 14.957489 at 512 blocks and 12.378854 at 2,048 blocks.
+// are 14.284090 at 512 blocks and 12.208600 at 2,048 blocks.
 // The bounds are a quarter of the lower reading and four times the higher reading.
 const (
-	alternatingFloor   = 12.378854 / countedMargin
-	alternatingCeiling = 14.957489 * countedMargin
+	alternatingFloor   = 12.208600 / countedMargin
+	alternatingCeiling = 14.284090 * countedMargin
 )
 
 // alternatingShape replaces each heading between two kept paragraphs as a run of its own.
