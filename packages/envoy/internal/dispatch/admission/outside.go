@@ -25,11 +25,10 @@ import (
 //     OVERLOADED with Retry-After, its proof not spent;
 //   - a socket's heartbeat check, where it reads the request pool (api's whileCallerResolves: the
 //     sign-in cookie's session, a personal token's row). One runs every heartbeat for every open
-//     socket, so a restart's reconnect lines them up: 991 waited on the pool at once in INFRA-592's
-//     stress step (tester round 38). A check refused a place is to be skipped, which a heartbeat
-//     can take as a transient failure rather than as its caller no longer resolving. A check that
-//     reads no pool - a broker-issued token's, which asks the broker alone - takes no place and
-//     always runs;
+//     socket, so a restart's reconnect lines them up: 991 waited on the pool at once in the load
+//     test's stress step. A check refused a place is to be skipped, which a heartbeat can take as
+//     a transient failure rather than as its caller no longer resolving. A check that reads no
+//     pool - a broker-issued token's, which asks the broker alone - takes no place and always runs;
 //   - a document socket's admission reads, made before the socket is handed to ygo (docs'
 //     Service.ServeHTTP): its caller's session, its document's issue and the live server
 //     processes (docs' readSchemaFleet). A restart's reconnect sends every editor's socket
@@ -65,23 +64,24 @@ import (
 // waits for one in a queue of fifoGate's, first in, first out however long the queue has stood
 // non-empty (a heavy read's lane, which shares that queue, serves newest first while the read
 // class stands; outside work has no class to read that from), in a queue of at most
-// OutsideQueueLimit, for at most a second counted from when it asked (Limits.OutsideWait). It was
-// refused at once before, and on INFRA-592's stress step (ten times the load, 1,000 editors, a
-// restart) that refused 47,962 of the 48,580 refused document sockets, skipped 4,136 heartbeat
-// checks and closed 223 sockets at the heartbeat's ceiling: the places were held by work waiting
-// on a request pool the load had filled, and each burst - 1,000 editors coming back after the
-// restart - found them held for a moment and was refused whole and sent again, so the handshakes
-// per editor rose from 52.8 to 70.9. Work that finds the queue full, or whose second runs out, is
-// refused as before (OutsideRefusal: the same QueueFull and WaitExceeded a class's queue refuses
-// for), and work whose context ends while it waits leaves the queue. A place is for the whole of
-// the work that reads the pool: a decision's proof check and the row it writes, once the broker
-// has answered, a check's whole check, and a socket's three admission reads - all but a wait on
-// another server inside them: the sign-in issuer's renewal of a lapsed confirmation, and IAP's key
-// set read where the caller's assertion names a key the set in memory does not hold, or the set is
-// due to be read again. The work gives its place back for that wait and takes it again after, for
-// the renewal's own reads and writes and for what it reads next (GiveBack, Away.TakeBack: the one
-// mechanism that gives an admitted request's units back for the same waits), so an issuer slow to
-// answer holds none of the places, as a broker slow to answer holds none.
+// OutsideQueueLimit, for at most a second counted from when it asked (Limits.OutsideWait).
+// A rule that refuses such work at once instead, under the load test's stress step (ten times the
+// load, 1,000 editors, a restart), refuses 47,962 of its 48,580 refused document sockets there,
+// skips 4,136 heartbeat checks and closes 223 sockets at the heartbeat's ceiling: the places are
+// held by work waiting on a request pool the load has filled, and each burst - 1,000 editors coming
+// back after the restart - finds them held for a moment and is refused whole and sent again, so
+// the handshakes per editor go from 52.8 to 70.9. Work that finds the queue full, or whose second
+// runs out, is refused (OutsideRefusal: the same QueueFull and WaitExceeded a class's queue
+// refuses for), and work whose context ends while it waits leaves the queue. A place is for the
+// whole of the work that reads the pool: a decision's proof check and the row it writes, once the
+// broker has answered, a check's whole check, and a socket's three admission reads - all but a
+// wait on another server inside them: the sign-in issuer's renewal of a lapsed confirmation, and
+// IAP's key set read where the caller's assertion names a key the set in memory does not hold, or
+// the set is due to be read again. The work gives its place back for that wait and takes it again
+// after, for the renewal's own reads and writes and for what it reads next (GiveBack,
+// Away.TakeBack: the one mechanism that gives an admitted request's units back for the same
+// waits), so an issuer slow to answer holds none of the places, as a broker slow to answer holds
+// none.
 //
 // The queue serves the work that has waited longest first for the reason a lane's does (fifoGate):
 // a place is held for one to three short reads, so the 8 turn over many times within the second,
@@ -103,10 +103,9 @@ import (
 // pool's size, and admission's 40 is what moves with it. The work above - the DPoP decisions, the
 // heartbeat checks, the document sockets' admission reads, the live sockets' upgrades and the
 // streams' reads - would then together hold no more of the pool than admission leaves, however
-// long the queue for a place. Nothing bounds them yet, and the 8 did not last on the branch that
-// measured it: at ten times the load with bearer tokens alone the request pool's connections in
-// use reached 48 in all four of the head's steps, with up to 15 callers waiting (INFRA-592, tester
-// round 38).
+// long the queue for a place. Nothing bounds them yet, and unbounded they do not stay within the 8:
+// at ten times the load with bearer tokens alone the request pool's connections in use reached 48
+// in every step measured, with up to 15 callers waiting.
 const OutsideLimit = unadmittedConnections
 
 // OutsideQueueLimit is how much work may wait for a place at once: ReadBurstFactor times

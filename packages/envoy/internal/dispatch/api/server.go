@@ -195,10 +195,6 @@ type Deps struct {
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
 	StreamHeartbeat time.Duration
-	// TreeStores counts the stores of display trees a read left to run behind it that were
-	// skipped because as many as the background pool's half already ran (TreeStoreCounts,
-	// displayTreeReader.storeOf); nil counts nothing.
-	TreeStores *TreeStoreCounts
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
 	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row

@@ -130,9 +130,9 @@ func (r *Refusal) Error() string {
 // pool's 48 connections bound what admission may let in, so a larger pod's limit comes from the
 // pool, not its cores. One CPU gets 14 reads and 12 writes.
 //
-// INFRA-589's reproduction on 2 CPUs chose them, with INFRA-591's commit-order change in, each step
-// offered with the same seed (1x is 4 writes/s and 60 reads/s for 180 s, 10x is 40 and 600), as
-// committed events/s at 10x and requests refused at 1x (reads / writes):
+// A reproduction on 2 CPUs, with writes waiting on each other at the commit order, chose them, each
+// step offered with the same seed (1x is 4 writes/s and 60 reads/s for 180 s, 10x is 40 and 600),
+// as committed events/s at 10x and requests refused at 1x (reads / writes):
 //
 //	reads  writes  wait    queue     10x commits  1x refused
 //	8      8       75 ms   1x limit  4.67         629 / 34
@@ -148,8 +148,8 @@ func (r *Refusal) Error() string {
 // The combined cap is what keeps the two class caps from oversubscribing the request pool: 28
 // reads and 24 writes are 52 units against the 40 the pool has for admitted requests. Capped by
 // class alone, a 10x step is not refused here at all and queues on the pool instead - 29 waiters
-// measured, on a request pool whose acquire bound was 3 s in those runs - where each request ended
-// as a 503 DATABASE_BUSY at that bound rather than as the 429 a refusal answers at once. The
+// measured, on a request pool with an acquire bound of 3 s - where each request ends as a 503
+// DATABASE_BUSY at that bound rather than as the 429 a refusal answers at once. The
 // combined cap puts that refusal back here: a class may take its whole cap only while the other
 // is quiet, and every unit admission hands out is one the pool can serve.
 //
@@ -202,11 +202,11 @@ func perCPULimit(procs, perCPU, ceiling int) int {
 }
 
 // DefaultReadWait is how long a read waits in the read queue for room before it is refused: 1 s.
-// At 1x on INFRA-589's 2-core reproduction every read slot stays busy for over a second in a
-// stall (the measurements above), so a shorter wait refuses reads whose slot is about to come
-// free, at a load the server serves: with 28 reads, 12 writes and the queue then held to twice the
-// limit a 1 s wait refused 0-9 reads in 180 s. A refused request is answered once its wait has run
-// out, so a refusal's p99 is about the wait.
+// At 1x on the 2-core reproduction every read slot stays busy for over a second in a stall (the
+// measurements above), so a shorter wait refuses reads whose slot is about to come free, at a load
+// the server serves: with 28 reads, 12 writes and the queue then held to twice the limit a 1 s
+// wait refused 0-9 reads in 180 s. A refused request is answered once its wait has run out, so a
+// refusal's p99 is about the wait.
 const DefaultReadWait = time.Second
 
 // DefaultWriteWait is how long a write waits in the write queue for room before it is refused:
@@ -236,48 +236,45 @@ const DefaultWriteWait = 2 * time.Second
 // the same reason (fifoGate).
 //
 // Each is what arrives within one wait of its class at the load test's 10x on the cluster copy,
-// 600 reads and 40 writes a second (c-scale, 10 times 1x's 60 and 4; INFRA-592, test handoff v39,
-// committed 23,931 events in 600 s): 600 reads a second over a read's 1 s wait is 600 reads, and
-// 22 times the read limit of 28 is 616; 40 writes a second over a write's 2 s wait is 80 writes,
-// and 4 times the write limit of 24 is 96. They are factors of the limit rather than counts
-// because what a server serves within one wait is its limit's worth of requests over and over: a
-// pod with half the CPUs has half the limit (readsPerCPU, writesPerCPU), serves half the burst in
-// that wait and holds half the queue for it.
+// 600 reads and 40 writes a second (10 times 1x's 60 and 4): 600 reads a second over a read's 1 s
+// wait is 600 reads, and 22 times the read limit of 28 is 616; 40 writes a second over a write's
+// 2 s wait is 80 writes, and 4 times the write limit of 24 is 96. They are factors of the limit
+// rather than counts because what a server serves within one wait is its limit's worth of requests
+// over and over: a pod with half the CPUs has half the limit (readsPerCPU, writesPerCPU), serves
+// half the burst in that wait and holds half the queue for it.
 //
 // Nothing below the cap refuses a request whose wait still has room: a place that frees within
-// the wait is no reason to refuse (the architect, INFRA-592, 2026-11-25 01:08Z). Such bounds stood
-// here before - a class's queue that had stood non-empty for one whole wait refused at once past
-// twice its limit, 56 reads, and a lane's queue, and the outside places', past twice its limit at
-// any time, 14 at a lane of 7 - and the c-scale run at eb23d38e (run lt-20261124t150237-3446)
-// showed what they cost. Of step head-j-10x-5's 150 refusals, 121 came at once from the read
-// class's standing bound while its queue drained within its 1 s wait - one sample held 97
-// waiters, draining, while arrivals were refused - and 29 at once from the lanes' fixed queue of
-// 14. The run's one refused event write, in step head-j-10x-1, was an upload whose first read met
-// the standing bound, and main, which has no limiter, served all of them late. Held to twice the
-// limit at all times before that, the read queue refused bursts of 85 and 129 reads during a
-// 0.4-0.7 s stall that main served late (INFRA-592, test handoff v39, c-scale at c605071b).
+// the wait is no reason to refuse. A bound below the cap refuses requests the server goes on to
+// serve. Measured at ten times the load on the cluster copy, with a class's queue refused at once
+// past twice its limit (56 reads) once it had stood non-empty for one whole wait, and a lane's
+// queue and the outside places' past twice their limit at any time (14 at a lane of 7), 121 of
+// one step's 150 refusals came at once from the read class's standing bound while its queue
+// drained within its 1 s wait - one sample held 97 waiters, draining, while arrivals were refused
+// - and 29 at once from the lanes' fixed queue of 14; a server with no limiter served all of them
+// late. A read queue held to twice its limit at all times refused bursts of 85 and 129 reads
+// during a 0.4-0.7 s stall that a server with no limiter served late.
 //
-// What a class's queue serves first is its own state's (gate.next): adaptive LIFO, which the
-// architect ruled for every class queue (INFRA-592, 2026-11-25 10:10Z; Maurer, "Fail at Scale",
-// ACM Queue 13(8), 2015), refined by fix N (INFRA-592, 2026-11-27). A queue starts first come,
-// first served and stays so until first in, first out fails: a refusable waiter runs out its wait
-// while other waiters still wait behind it, having joined this class's queue with at least half of
-// the class's wait left. A queue merely non-empty for a whole wait can still be draining within its
-// wait: on c-scale at 872d7137 (step head-t-10x-2) the read class's queue stayed non-empty for a
-// whole 1 s wait while its queueing delay was about 200 ms, and turning newest first on elapsed
-// non-empty time served 746 newer reads ahead of 43 older ones that then ran out their 1 s wait and
-// were refused 429 OVERLOADED, where first in, first out would have served each of them in about
-// 250-450 ms. Under real sustained overload, first come, first served makes every request it serves
-// wait out the queue first: with nothing below the cap refused (f51a56de), the bed's standing ten
-// times the load answered its 2xx at a p50 of 1,067-1,085 ms, against 252-277 ms before. Once first
-// in, first out has failed, the queue stands and hands each freed place to its newest waiter until
-// it empties, and the waiters it leaves are its oldest, refused at their own wait as every waiter
-// is and never before it: it serves as many as it did, the ones that have waited least, and refuses
-// the ones that have waited longest. A heavy read's lane decides by the read class's queue rather
-// than its own: newest first only once that queue has stood for laneWaitsAfterStanding whole waits
-// after it turned, and first in, first out while the read class is first come, first served, has
-// stood for less, or is empty, since a lane's places turn over many times within a wait (laneGate);
-// the outside places serve first in, first out at all times, for that reason (fifoGate, Outside).
+// What a class's queue serves first is its own state's (gate.next): adaptive LIFO, for every class
+// queue (Maurer, "Fail at Scale", ACM Queue 13(8), 2015). A queue starts first come, first served
+// and stays so until first in, first out fails: a refusable waiter runs out its wait while other
+// waiters still wait behind it, having joined this class's queue with at least half of the class's
+// wait left. A queue merely non-empty for a whole wait can still be draining within its wait: at
+// ten times the load on the cluster copy the read class's queue stayed non-empty for a whole 1 s
+// wait while its queueing delay was about 200 ms, and turning newest first on elapsed non-empty
+// time served 746 newer reads ahead of 43 older ones that then ran out their 1 s wait and were
+// refused 429 OVERLOADED, where first in, first out would have served each of them in about
+// 250-450 ms. Under real sustained overload, first come, first served makes every request it
+// serves wait out the queue first: with nothing below the cap refused, the bed's standing ten
+// times the load answered its 2xx at a p50 of 1,067-1,085 ms, against 252-277 ms with a standing
+// bound below the cap. Once first in, first out has failed, the queue stands and hands each freed
+// place to its newest waiter until it empties, and the waiters it leaves are its oldest, refused at
+// their own wait as every waiter is and never before it: it serves as many as it served first in,
+// first out, the ones that have waited least, and refuses the ones that have waited longest. A
+// heavy read's lane decides by the read class's queue rather than its own: newest first only once
+// that queue has stood for laneWaitsAfterStanding whole waits after it turned, and first in, first
+// out while the read class is first come, first served, has stood for less, or is empty, since a
+// lane's places turn over many times within a wait (laneGate); the outside places serve first in,
+// first out at all times, for that reason (fifoGate, Outside).
 const (
 	ReadBurstFactor  = 22
 	WriteBurstFactor = 4
@@ -755,9 +752,9 @@ type Away struct {
 // wait, and the waits it is for are a caller's resolution on another server: IAP's key set read,
 // or a wait for a read of it under way, the sign-in issuer's renewal of a lapsed confirmation, and
 // a service-account issuer's discovery and key set read, each up to ten or fifteen seconds. A unit
-// held across one let an issuer slow to answer, or a key rotation that sent every browser's
+// held across one would let an issuer slow to answer, or a key rotation that sent every browser's
 // assertion to the key set, fill a class with requests doing no work, and every request whose
-// caller resolves from memory was refused 429 OVERLOADED until it answered.
+// caller resolves from memory would be refused 429 OVERLOADED until it answered.
 //
 // It gives back whichever unit the request holds:
 //
@@ -862,7 +859,7 @@ func (a Away) retakePlace(ctx context.Context) error {
 // not overtaken by lighter waiters of its class that would fit. Its wait is the class's own
 // (Limits.ReadWait, Limits.WriteWait), so each class is refused at the bound its own requests are
 // worth waiting out, and a refusable waiter that joined with at least half of it left and ran it
-// out while others still wait turns the queue newest first (acquire, fix N). Its Limiter's mutex
+// out while others still wait turns the queue newest first (acquire). Its Limiter's mutex
 // guards its counts and its queue, since the combined cap ties the classes together; only
 // standingAt and the refusal counters are read without it.
 type gate struct {
@@ -880,7 +877,7 @@ type gate struct {
 	// its length.
 	waiters, joined, kept list.List // of *waiter
 	// standing is true once first in, first out has failed - a refusable waiter that joined with at
-	// least half of wait left ran out its wait while other waiters remained (acquire, fix N) - and
+	// least half of wait left ran out its wait while other waiters remained (acquire) - and
 	// false again as soon as the queue empties (remove). standingAt is when standing turned true,
 	// in Unix nanoseconds by the Limiter's clock, or zero while standing is false, so a heavy read's
 	// lane reads it without taking the Limiter's mutex (Limiter.readsStand).
@@ -985,13 +982,12 @@ func (g *gate) next() (candidate *waiter, newestFirst bool) {
 // laneWaitsAfterStanding is how many whole read waits the read class's queue must stay standing
 // after it turns newest first before the heavy read lanes serve newest first too (readsStand): two
 // waits after the class turns, which with the one wait that turned the class is three waits into
-// sustained overload (fix M, kept under fix N, INFRA-592, 2026-11-27). A second or two of stalled
-// answers - a checkpoint, a collection, a pause of the database - can still trigger one expiry and
-// turn the read class as sustained overload does, and a lane that turned newest first at that same
-// moment gave its places to the waiters that had just come and left its oldest to run out their
-// wait while the stall ended: one references read of the 358,714 requests of a step at ten times
-// the load was refused so, where the step's other 358,713 were answered, with a read class that
-// stood no longer than about 1.8 s (INFRA-592, c-scale at 2ecfa550, head step 6). The bed's
+// sustained overload. A second or two of stalled answers - a checkpoint, a collection, a pause of
+// the database - can still trigger one expiry and turn the read class as sustained overload does,
+// and a lane that turned newest first at that same moment gave its places to the waiters that had
+// just come and left its oldest to run out their wait while the stall ended: one references read
+// of the 358,714 requests of a step at ten times the load was refused so, where the step's other
+// 358,713 were answered, with a read class that stood no longer than about 1.8 s. The bed's
 // overload keeps the class's queue standing for the whole of a step, so its lanes turn newest
 // first two waits after the class turns (three waits into overload), and the lane's own refusals
 // at a stall are the ones first in, first out would make.
@@ -1082,10 +1078,10 @@ func (l *Limiter) acquire(ctx context.Context, a *Arrival, refusable bool) error
 	_, refused := failure.(*Refusal)
 	// A refusable waiter that joined this class's queue with at least half of the class's wait
 	// left and ran out its wait while others still wait is the evidence that first in, first out
-	// has failed (fix N, INFRA-592, 2026-11-27): turn the queue newest first here, before grant,
-	// so a newest waiter that fits beside the held units is granted at the flip itself. A waiter
-	// that arrived with less than half its wait left - such as a heavy read held in its lane - did
-	// not fail in this queue and never turns it.
+	// has failed: turn the queue newest first here, before grant, so a newest waiter that fits
+	// beside the held units is granted at the flip itself. A waiter that arrived with less than
+	// half its wait left - such as a heavy read held in its lane - did not fail in this queue and
+	// never turns it.
 	if refused && !g.standing && remainingOnEntry >= g.wait/2 && g.waiters.Len() > 0 {
 		g.standing = true
 		g.standingAt.Store(l.clock.Now().UnixNano())

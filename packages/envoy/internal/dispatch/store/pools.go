@@ -127,11 +127,9 @@ func (r *RawPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 // parked on one issue's row lock, a read of an unrelated issue waited the whole seventeen seconds
 // the lock was held, where sixteen connections served 3,853 such reads at a four-millisecond
 // median. The ceiling is picked here rather than derived from the task's CPU allotment or read
-// out of the DSN another repository's URL builder writes. It was 64, from 16, since 2026-10-27: a
-// request takes a connection per statement one after another (an issue read once took six
-// statements, two more when the issue had documents, two more when it had open asks, and one per
-// artifact; it now takes two batches), so under ~240 agent requests a minute the API held all
-// sixteen and every other request waited seconds for one.
+// out of the DSN another repository's URL builder writes. Sixteen is too few: a request takes a
+// connection per statement one after another, so under ~240 agent requests a minute the API holds
+// all sixteen and every other request waits seconds for one.
 //
 // It is 48 of one connection budget of 121 (ConnectionsPerProcess) that every pool of a process
 // shares, partitioned rather than grown: requests 48, background 6 (Background), live 4 (Live),
@@ -139,8 +137,6 @@ func (r *RawPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 // listener connections (the listener pool's one dial is one of them redialling), leases
 // LeasePoolSize (32), outbox 2, compaction 2 (Compaction), the display tree fill 2 (TextTrees),
 // the event horizon 2 (Horizon) and the server process registry's own 1 (registryPoolSize). The
-// partition added nothing to the budget: the request pool gave up 16 of its 64, which the
-// background, live and settlements pools and the lease pool's two spare connections took. The
 // background loops and the live-update readers wait on pools of their own, so neither they nor
 // the requests can starve the other; the settlements pool is set aside for the document
 // settlements, which still run on the request pool (Settlements). No pool bounds its acquires yet
@@ -433,9 +429,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more and the merge window reconcile one more, and the default tier's 500 connections less
 // PostgreSQL's 3 reserved slots still admit four app pods holding a process's budget at once (484
-// of 497, ConnectionsPerProcess) and still refuse five (605), exactly as they did at 112 (448 and
-// 560), so none of them moves a replica boundary. A deployment on another tier reads SHOW
-// max_connections against its own roll, as SharedPoolSize's note says.
+// of 497, ConnectionsPerProcess) and still refuse five (605), so none of them moves a replica
+// boundary. A deployment on another tier reads SHOW max_connections against its own roll, as
+// SharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop

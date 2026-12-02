@@ -354,8 +354,6 @@ func TestNoReadOfADeletedPostServesTheTreeOfItsOldText(t *testing.T) {
 func TestAtMostHalfTheBackgroundPoolOfTreeStoresRunAtOnce(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	skips := &TreeStoreCounts{}
-	served.deps.TreeStores = skips
 	background, err := database.Pool.Background()
 	if err != nil {
 		t.Fatalf("open the background pool: %v", err)
@@ -402,14 +400,14 @@ func TestAtMostHalfTheBackgroundPoolOfTreeStoresRunAtOnce(t *testing.T) {
 	}
 	again.texts[0].tree = tree
 	again.storeOf([]int{0})
-	if running, skipped := treeStoresRunning(&served.treeStores), skips.Skipped(); running != 1 || skipped != 0 {
+	if running, skipped := treeStoresRunning(&served.treeStores), treeStoresSkipped(&served.treeStores); running != 1 || skipped != 0 {
 		t.Fatalf("a second store of the texts a store is storing left %d stores running and %d skipped, want 1 and 0: it started none", running, skipped)
 	}
 
 	for _, text := range texts[1:] {
 		read(text)
 	}
-	if running, skipped := treeStoresRunning(&served.treeStores), skips.Skipped(); running != limit || skipped != uint64(len(texts)-limit) {
+	if running, skipped := treeStoresRunning(&served.treeStores), treeStoresSkipped(&served.treeStores); running != limit || skipped != len(texts)-limit {
 		t.Fatalf("%d reads that each found their tree missing left %d stores running and %d skipped, want %d running, half the background pool's %d connections, and the other %d skipped",
 			len(texts), running, skipped, limit, background.Stat().MaxConns(), len(texts)-limit)
 	}
@@ -439,4 +437,11 @@ func treeStoresRunning(stores *treeStores) int {
 	stores.mu.Lock()
 	defer stores.mu.Unlock()
 	return stores.running
+}
+
+// treeStoresSkipped is how many stores stores counts skipped so far.
+func treeStoresSkipped(stores *treeStores) int {
+	stores.mu.Lock()
+	defer stores.mu.Unlock()
+	return stores.skipped
 }

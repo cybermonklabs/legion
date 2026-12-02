@@ -58,21 +58,20 @@ func HeavyReadLanes() []Lane { return []Lane{Search, References, IssueArtifacts,
 // at 104 to 558 ms, the references closure, an issue's artifacts at 165 to 449 ms - while
 // everything else on the box queues behind them. Over the two minutes after the drop those four
 // statements are 101 seconds of the 124 seconds of statement time the whole process spends, on a
-// box of three processors (INFRA-592, j-report Step 4):
+// box of three processors:
 //
 //	the search union (websearch_to_tsquery)   46.4 s over 142 calls, 327 ms each
 //	the references closure (recursive, refs)  25.8 s over 158 calls, 164 ms each
 //	an issue's artifacts                      15.0 s over  52 calls, 288 ms each
 //	the issue list (recursive, filtered)      14.1 s over  95 calls, 149 ms each
 //
-// The references closure, the second of those, became a read of one hop in each direction, and
-// its route keeps its lane all the same: on a production-sized database that read still runs to
-// its statement timeout, holding its read unit 3.5 to 4 s, and without the lane those reads held
-// the read class while 307,933 other reads were refused (INFRA-592, c-scale at e151d049).
+// The references route reads one hop in each direction rather than that closure, and keeps its
+// lane all the same: on a production-sized database that read still runs to its statement timeout,
+// holding its read unit 3.5 to 4 s, and without the lane those reads held the read class while
+// 307,933 other reads were refused.
 //
-// Three - one a processor on that box - is measured too, against one and two, three runs each
-// (INFRA-592, j-report Step 5). The three answer the same load differently and the difference is
-// where the cost shows:
+// Three - one a processor on that box - is measured too, against one and two, three runs each.
+// The three answer the same load differently and the difference is where the cost shows:
 //
 //	lane limit  2xx served  what the recovery windows failed on
 //	1           8,300       the refusals: 85 to 98% of the requests of a window succeeded
@@ -87,22 +86,20 @@ func HeavyReadLanes() []Lane { return []Lane{Search, References, IssueArtifacts,
 // costing throughput; what it buys is that one route cannot hold the database while everything
 // else waits.
 //
-// It grows with the processors because the measurement that fixed it at three was of a
-// three-processor box: on the full-size copy (packages/envoy/loadtest/cluster, a 16-processor
-// Dispatch on a 16 vCPU database), a lane held at three refused requests at half the load, after
-// the burst had gone, that the copy had the processors to serve, and failed the recovery's 99%
-// on those refusals alone (INFRA-592, cluster run lt-20261105t223939-4a7a). MaxHeavyReadLane is
-// the read class's own cap shared among the four lanes, so the heavy reads together can never hold
-// more than the reads a process admits at all (MaxReadLimit).
+// It grows with the processors because the measurement of three was of a three-processor box: on
+// the full-size copy (packages/envoy/loadtest/cluster, a 16-processor Dispatch on a 16 vCPU
+// database), a lane held at three refused requests at half the load, after the burst had gone,
+// that the copy had the processors to serve, and failed the recovery's 99% on those refusals
+// alone. MaxHeavyReadLane is the read class's own cap shared among the four lanes, so the heavy
+// reads together can never hold more than the reads a process admits at all (MaxReadLimit).
 //
 // It never falls below MinHeavyReadLane, three, the width that measurement found below which a
-// lane refuses requests the box would serve. One a processor alone gave a two-processor server
-// lanes of two, and on the load test's two-processor bed at 2x those refused 16 heavy reads
-// (15 of an issue's references, 1 of the issue list) that main, with no lanes, served with a p99
-// of 540 and 368 ms (INFRA-592, tester round 38, steps s-head-2x and s-main-2x). Four lanes of
-// three, each request one unit (a heavy read route sets no weight), hold 12 read units, within the
-// 14 the read class admits on one processor, so the floor admits no more heavy reads than the read
-// class can hold.
+// lane refuses requests the box would serve. One a processor alone would give a two-processor
+// server lanes of two, and on the load test's two-processor bed at 2x lanes of two refused 16 heavy
+// reads (15 of an issue's references, 1 of the issue list) that a server with no lanes served with
+// a p99 of 540 and 368 ms. Four lanes of three, each request one unit (a heavy read route sets no
+// weight), hold 12 read units, within the 14 the read class admits on one processor, so the floor
+// admits no more heavy reads than the read class can hold.
 func heavyReadLaneLimit(procs int) int {
 	return max(MinHeavyReadLane, perCPULimit(procs, heavyReadsPerCPU, MaxHeavyReadLane))
 }
@@ -242,26 +239,24 @@ func (g *fifoGate) counts() (used, queued, maxQueued int) {
 // it reaches the queue is the order it arrived in. Its wait is the read class's, which EnterLane
 // counts against the wait the request has already spent.
 //
-// What it serves first is the read class's state, not its own (the architect, INFRA-592,
-// 2026-11-26; the two waits after the class turns, fix M 2026-11-27, kept under fix N 2026-11-27):
-// first in, first out while the read class's queue is empty, serving first in, first out, or has
-// stood newest first for less than laneWaitsAfterStanding whole read waits, and newest first once
-// that queue has stood newest first for that long (Limiter.readsStand); the class's own queue turns
-// newest first when first in, first out fails (gate.next, Limiter.acquire), and a lane two waits
-// after that turn (three waits into sustained overload), so a second or two of stalled answers
-// leaves a lane first in, first out (laneWaitsAfterStanding). A lane full while the read class has
-// room is no overload but its places turning over, and newest first there, decided by the lane's
-// own queue standing, handed each place to the waiter that had just come and left the oldest to be
-// refused at their wait while the places turned over beside them: on the cluster copy at ten times
-// the load every refusal of the run - 26 searches, answered 429 at about 1,001 ms - was the search
-// lane's at its wait, while the lane held its 7 with 4 or 5 queued and the read class had room,
-// and the refusals followed the lane's newest-first grants: 119 of them gave 23 refusals, 71 gave
-// 3, and 15 or fewer none (INFRA-592, c-scale at 72e98685; the architect, 2026-11-26 08:09Z). A
-// read class that stands is the overload, and first in, first out there handed each place to the
-// waiter that had waited longest, which reached the read class with its wait spent, was admitted
-// all the same, and crowded the cheap reads out with its heavy statement: on the two-processor bed
-// at a standing ten times the load about 22,000 fewer other reads were answered 2xx a 3-minute
-// window, and the share of 2xx fell about 17 points (INFRA-592, a bisection of d416a857).
+// What it serves first is the read class's state, not its own: first in, first out while the read
+// class's queue is empty, serving first in, first out, or has stood newest first for less than
+// laneWaitsAfterStanding whole read waits, and newest first once that queue has stood newest first
+// for that long (Limiter.readsStand); the class's own queue turns newest first when first in,
+// first out fails (gate.next, Limiter.acquire), and a lane two waits after that turn (three waits
+// into sustained overload), so a second or two of stalled answers leaves a lane first in, first out
+// (laneWaitsAfterStanding). A lane full while the read class has room is no overload but its
+// places turning over, and newest first there, decided by the lane's own queue standing, handed
+// each place to the waiter that had just come and left the oldest to be refused at their wait
+// while the places turned over beside them: on the cluster copy at ten times the load every
+// refusal of the run - 26 searches, answered 429 at about 1,001 ms - was the search lane's at its
+// wait, while the lane held its 7 with 4 or 5 queued and the read class had room, and the refusals
+// followed the lane's newest-first grants: 119 of them gave 23 refusals, 71 gave 3, and 15 or
+// fewer none. A read class that stands is the overload, and first in, first out there handed each
+// place to the waiter that had waited longest, which reached the read class with its wait spent,
+// was admitted all the same, and crowded the cheap reads out with its heavy statement: on the
+// two-processor bed at a standing ten times the load about 22,000 fewer other reads were answered
+// 2xx a 3-minute window, and the share of 2xx fell about 17 points.
 type laneGate struct {
 	fifoGate
 	lane Lane
@@ -309,10 +304,10 @@ func (l *Limiter) LaneStats() []LaneStats {
 // the lanes belong to), and the time spent here is added to it as a class queue's is: the lane
 // and the class queue the request joins next cost it one wait between them, not one each. So a
 // read held 0.9 s by a busy lane has 0.1 s left to wait in the read queue rather than a fresh
-// second, and a refusal from either comes within the one wait its class states - where a lane
-// route refused by its class answered at up to twice that wait (INFRA-592). The wait itself is
-// the one both gates take (Arrival.await), and a refusal here is counted against the read class
-// as well as the lane, since it spent that class's wait (gate.noteRefusedWait).
+// second, and a refusal from either comes within the one wait its class states rather than at up
+// to twice it, as a wait of each gate's own would give. The wait itself is the one both gates take
+// (Arrival.await), and a refusal here is counted against the read class as well as the lane, since
+// it spent that class's wait (gate.noteRefusedWait).
 //
 // A request of NoLane takes nothing and releases nothing.
 func (l *Limiter) EnterLane(ctx context.Context, lane Lane, arrival *Arrival) (func(), error) {

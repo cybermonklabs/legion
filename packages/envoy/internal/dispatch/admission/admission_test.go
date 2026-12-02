@@ -260,7 +260,7 @@ func classQueue(class Class) func(t *testing.T, clock *testClock, wait time.Dura
 	}
 }
 
-// failFIFO turns q newest first the way production does (fix N): a trigger waiter joins q with its
+// failFIFO turns q newest first the way production does: a trigger waiter joins q with its
 // whole wait and runs it out while another waiter is already queued behind it (keepQueued, which
 // joins right after the trigger so the queue stays non-empty at the expiry). Every place of q is
 // held before this call.
@@ -502,12 +502,12 @@ func TestAQueueThatEmptiesServesFirstComeFirstServedAgain(t *testing.T) {
 }
 
 // A class queue kept non-empty for more than two whole waits while it drains within its wait stays
-// first in, first out the whole time (fix N, INFRA-592, 2026-11-27): arrivals keep the queue
-// non-empty while a unit comes back every wait/4, so every waiter is served well inside its wait
-// in arrival order, NewestFirst stays 0, and WaitExceeded stays 0. Under the old rule (turning
-// newest first once non-empty for a whole wait), a draining queue flipped after one wait and
-// starved older waiters to WaitExceeded (c-scale at 872d7137, step head-t-10x-2: 43 reads refused
-// while 746 newer reads were served ahead of them).
+// first in, first out the whole time: arrivals keep the queue non-empty while a unit comes back
+// every wait/4, so every waiter is served well inside its wait in arrival order, NewestFirst stays
+// 0, and WaitExceeded stays 0. A queue that turned newest first once non-empty for a whole wait
+// would flip a draining queue after one wait and starve older waiters to WaitExceeded (at ten
+// times the load on the cluster copy, 43 reads refused while 746 newer reads were served ahead of
+// them).
 func TestADrainingQueueKeptNonEmptyPastTwoWaitsStaysFirstInFirstOut(t *testing.T) {
 	t.Parallel()
 	const (
@@ -555,8 +555,7 @@ func TestADrainingQueueKeptNonEmptyPastTwoWaitsStaysFirstInFirstOut(t *testing.T
 
 // A waiter that joined a class queue with less than half of the class's wait left - a heavy read
 // held in its lane for more than half the read wait - and runs out its wait there does not turn
-// the class queue newest first (fix N, INFRA-592, 2026-11-27): NewestFirst stays 0 and the next
-// grant is first in, first out.
+// the class queue newest first: NewestFirst stays 0 and the next grant is first in, first out.
 func TestAWaiterWithLessThanHalfItsWaitLeftDoesNotTurnTheClassQueue(t *testing.T) {
 	t.Parallel()
 	const (
@@ -630,7 +629,7 @@ func TestAWaiterWithLessThanHalfItsWaitLeftDoesNotTurnTheClassQueue(t *testing.T
 // there, decided by the lane's own queue standing, handed each place to the newcomer and left the
 // oldest to be refused at their wait while the places turned over: on the cluster copy at ten
 // times the load every refusal of the run was the search lane's at its wait, with 4 or 5 queued
-// and the read class's room unused (INFRA-592, c-scale at 72e98685).
+// and the read class's room unused.
 func TestAQueueOfPlacesServesTheOldestFirstHoweverLongItStands(t *testing.T) {
 	t.Parallel()
 	const lined, newcomers = 3, 3
@@ -827,15 +826,15 @@ func TestAWaiterThatLeavesAQueueHandsTheRoomBesideItOn(t *testing.T) {
 	got.ticket.Release()
 }
 
-// The expiry that turns a queue newest first also runs grant then and there (fix N, INFRA-592,
-// 2026-11-27): with the write limit of 2 and one unit held, a weight-2 trigger write joins with
-// its whole wait; halfway through its wait, a weight-2 head write and a weight-1 light write queue
-// behind it. While the queue is first come, first served, the weight-2 waiters hold back the light
-// write despite the free unit. When the trigger write runs out its wait, the weight-2 head is
-// still queued and cannot fit, yet the expiry flips the queue newest first and grants the newest
-// weight-1 write to the free unit immediately - with the weight-2 head still queued and no
-// release, arrival or other event. Without the grant at the flip, the light write sits beside the
-// free unit until the weight-2 head itself leaves.
+// The expiry that turns a queue newest first also runs grant then and there: with the write limit
+// of 2 and one unit held, a weight-2 trigger write joins with its whole wait; halfway through its
+// wait, a weight-2 head write and a weight-1 light write queue behind it. While the queue is first
+// come, first served, the weight-2 waiters hold back the light write despite the free unit. When
+// the trigger write runs out its wait, the weight-2 head is still queued and cannot fit, yet the
+// expiry flips the queue newest first and grants the newest weight-1 write to the free unit
+// immediately - with the weight-2 head still queued and no release, arrival or other event.
+// Without the grant at the flip, the light write sits beside the free unit until the weight-2 head
+// itself leaves.
 func TestAQueueThatStandsGrantsItsNewestWaiterThere(t *testing.T) {
 	t.Parallel()
 	const wait = 500 * time.Millisecond
@@ -906,8 +905,8 @@ func TestEachClassHasItsOwnLimit(t *testing.T) {
 // with the class full at the server's width and its queue empty a moment before, ten times the
 // read limit arrive at once - 280 reads - and the burst cap's worth of writes, 96; the holders
 // give their units back within the wait, and every request is admitted, none refused queue_full.
-// Held to twice the limit, the read queue refused such a burst on the cluster copy at 10x
-// (INFRA-592, test handoff v39) that the server then served.
+// A read queue held to twice the limit refused such a burst on the cluster copy at 10x that the
+// server then served.
 func TestABurstIntoAnEmptyQueueIsServed(t *testing.T) {
 	const wait = 5 * time.Second
 	for _, test := range []struct {
@@ -1055,10 +1054,10 @@ func standAWait(t *testing.T, l *Limiter, ctx context.Context, class Class) (hel
 // however many wait in it below its cap: with every unit of the class held at the server's width,
 // 28 reads or 24 writes, and its queue non-empty for one whole wait of the class's own
 // (DefaultReadWait, DefaultWriteWait; standAWait), twice the limit and eight more arrive at once -
-// 64 reads or 56 writes, past the 56 and 48 at which a queue that had stood a wait was refused at
-// once - and the units come back within their wait: every one of them is admitted, and none is
-// refused. That bound refused such reads while the queue drained within its wait: 121 of the 150
-// refusals of c-scale's step head-j-10x-5 at eb23d38e (ReadBurstFactor).
+// 64 reads or 56 writes, past the 56 and 48 at which a bound on a queue that had stood a wait
+// would refuse at once - and the units come back within their wait: every one of them is admitted,
+// and none is refused. Such a bound refused reads while the queue drained within its wait: 121 of
+// one step's 150 refusals at ten times the load on the cluster copy (ReadBurstFactor).
 func TestAClassFullForLessThanItsWaitAnswersEveryWaiter(t *testing.T) {
 	t.Parallel()
 	for _, class := range []Class{Read, Write} {
@@ -1304,11 +1303,10 @@ func TestAWaitPastItsBoundIsRefused(t *testing.T) {
 }
 
 // A write waits for room past the wait a read is refused at: room that comes after a read's wait
-// but inside a write's is the write's, where one wait for both classes refused that write. The
-// waits here are short ones of the same shape as the shipped DefaultReadWait and
-// DefaultWriteWait, and the room comes between the two, as the burst at the window start of
-// INFRA-589's 1x reproduction took 2-6 s to free a write unit against a 1 s wait
-// (DefaultWriteWait).
+// but inside a write's is the write's, where one wait for both classes would refuse that write.
+// The waits here are short ones of the same shape as the shipped DefaultReadWait and
+// DefaultWriteWait, and the room comes between the two, as the burst at the window start of the
+// 1x reproduction took 2-6 s to free a write unit against a 1 s wait (DefaultWriteWait).
 func TestAWriteWaitsForRoomPastAReadsWait(t *testing.T) {
 	const readWait, writeWait = 100 * time.Millisecond, time.Second
 	const roomComes = 300 * time.Millisecond

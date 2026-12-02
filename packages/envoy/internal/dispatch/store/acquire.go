@@ -93,10 +93,10 @@ func applicationName(client, pool string) string {
 // defaultAcquireBound is pool name's acquire bound, which its acquire tracer puts on every acquire
 // of that pool (acquireTracer); zero is none. No pool has a bound yet, so it answers zero for every
 // name: an acquire on a full pool waits for a connection for as long as its caller's own context
-// lets it, as every acquire did before the pools were partitioned. A bound turns that wait into a
-// refusal (ErrPoolBusy), which is safe only where every caller of the pool handles the refusal,
-// so each pool's bound comes with the change that makes its callers handle it. A test bounds a
-// pool's acquires itself (BoundAcquires, Pool.SetAcquireBoundForTest).
+// lets it. A bound turns that wait into a refusal (ErrPoolBusy), which is safe only where every
+// caller of the pool handles the refusal, so each pool's bound comes with the change that makes
+// its callers handle it. A test bounds a pool's acquires itself (BoundAcquires,
+// Pool.SetAcquireBoundForTest).
 func defaultAcquireBound(string) time.Duration {
 	return 0
 }

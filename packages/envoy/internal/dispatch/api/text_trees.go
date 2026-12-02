@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -339,9 +338,9 @@ func (r *displayTreeReader) storedTrees(sums [][32]byte) map[[32]byte]json.RawMe
 // missing would start one more goroutine, each waiting for one of the background pool's six
 // connections ahead of the delivery sweep's resume workers, which are sized to hold half that
 // pool (resumeWorkers), and of the mention sender's claims. A server runs at most half the
-// background pool's connections of them at once (treeStores), and a read that finds that many
-// running skips its store, counted (TreeStoreCounts): a skipped store costs the next reader of
-// those texts a reading. A read of the texts a store is already storing starts none.
+// background pool's connections of them at once (treeStores), and the store of a read that finds
+// that many running is skipped: a skipped store costs the next reader of those texts a reading. A
+// read of the texts a store is already storing starts none.
 //
 // It runs on the request's context detached from its cancellation and its line (detachedFrom), since
 // a reader who goes away must not leave the saving to the next one, and bounded by
@@ -380,7 +379,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 		return
 	}
 	key := treeStoreKeyOf(r.mode, built)
-	if !r.server.treeStores.begin(key, background, r.server.deps.TreeStores) {
+	if !r.server.treeStores.begin(key, background) {
 		return
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
@@ -424,6 +423,8 @@ type treeStores struct {
 	limit    int
 	running  int
 	inFlight map[treeStoreKey]struct{}
+	// skipped is how many stores begin turned away because limit of them ran already.
+	skipped int
 }
 
 // treeStoreKey names one store's set of texts (treeStoreKeyOf).
@@ -446,9 +447,9 @@ func treeStoreKeyOf(mode pmdoc.DisplayMode, trees []texttrees.Tree) treeStoreKey
 }
 
 // begin answers whether the store keyed by key may start now, and counts it running where it may:
-// false where a store of the same texts runs already, and false, counting a skip in skips, where
-// half background's connections' worth of stores run already. A store that began ends with end.
-func (t *treeStores) begin(key treeStoreKey, background *store.Pool, skips *TreeStoreCounts) bool {
+// false where a store of the same texts runs already, and false, counting it skipped, where half
+// background's connections' worth of stores run already. A store that began ends with end.
+func (t *treeStores) begin(key treeStoreKey, background *store.Pool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if _, storing := t.inFlight[key]; storing {
@@ -458,7 +459,7 @@ func (t *treeStores) begin(key treeStoreKey, background *store.Pool, skips *Tree
 		t.limit = halfThePool(background)
 	}
 	if t.running >= t.limit {
-		skips.noteSkip()
+		t.skipped++
 		return false
 	}
 	if t.inFlight == nil {
@@ -475,29 +476,6 @@ func (t *treeStores) end(key treeStoreKey) {
 	defer t.mu.Unlock()
 	delete(t.inFlight, key)
 	t.running--
-}
-
-// TreeStoreCounts counts the stores of display trees one API server's reads skipped because as
-// many as treeStores allows already ran. Its holder hands it to the API server (Deps.TreeStores)
-// and reads it there, so two servers in one process - a test's - count apart. A nil
-// TreeStoreCounts counts nothing and reads zero.
-type TreeStoreCounts struct {
-	skipped atomic.Uint64
-}
-
-// Skipped is how many stores of display trees the server's reads skipped.
-func (c *TreeStoreCounts) Skipped() uint64 {
-	if c == nil {
-		return 0
-	}
-	return c.skipped.Load()
-}
-
-// noteSkip counts one store skipped.
-func (c *TreeStoreCounts) noteSkip() {
-	if c != nil {
-		c.skipped.Add(1)
-	}
 }
 
 // treeStorePool is the pool a read's own store of the trees it built runs on: the background

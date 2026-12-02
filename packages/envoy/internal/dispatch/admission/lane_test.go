@@ -14,8 +14,8 @@ import (
 // A heavy read route's lane runs one request at a time where its limit is one: the second waits
 // while the first holds the lane, takes it the moment the first leaves, and a request of another
 // lane - or of no lane at all - is not held behind either of them. Without the lanes every one of
-// these runs at once, which is what let three to five of the same heavy statement run together in
-// Postgres and stall every other request (INFRA-592).
+// these runs at once, which is what lets three to five of the same heavy statement run together in
+// Postgres and stall every other request.
 func TestALaneRunsOneRequestAtATimeAndHoldsNoOtherRouteBehindIt(t *testing.T) {
 	limiter := New(Limits{Read: 8, Write: 8, HeavyReadLane: 1, ReadWait: time.Second})
 	ctx := context.Background()
@@ -115,11 +115,10 @@ func TestAFullLaneRefusesWithTheLaneNamed(t *testing.T) {
 
 // A lane and the class behind it cost one request one wait between them: the time a busy lane
 // holds a request comes off the wait it has left in its class's queue, so a lane route the lane
-// delays and the class then refuses is answered within the one wait its class states. Before the
-// arrival was taken ahead of the lane and handed to it, the two waits ran one after the other and
-// such a request waited up to twice the wait: at ten times the load 103 to 167 refused reads a run
-// were answered 1.0 to 2.4 s into a 1 s wait, every one of them on one of the four lane routes
-// (INFRA-592).
+// delays and the class then refuses is answered within the one wait its class states. With the two
+// waits run one after the other, such a request waited up to twice the wait: at ten times the load
+// 103 to 167 refused reads a run were answered 1.0 to 2.4 s into a 1 s wait, every one of them on
+// one of the four lane routes.
 func TestALaneAndItsClassCostOneWait(t *testing.T) {
 	const (
 		wait     = 400 * time.Millisecond
@@ -211,11 +210,11 @@ func TestALaneRefusalCountsAgainstTheReadClassesLongestWait(t *testing.T) {
 
 // A lane full for less than its wait answers every waiter, however many wait in its queue below
 // its cap: with every place of a lane of 7 held (MaxHeavyReadLane, the width the cluster copy
-// runs), twice its limit and eight more heavy reads arrive at once - 22, past the 14 its queue
-// held before - and the places come back within their wait (DefaultReadWait): every one of them
-// takes the lane and then its read unit, and none is refused. Held to those 14 at any time, the
-// lanes refused such reads at once while they drained within the wait: 29 of the 150 refusals of
-// c-scale's step head-j-10x-5 at eb23d38e (ReadBurstFactor).
+// runs), twice its limit and eight more heavy reads arrive at once - 22 - and the places come back
+// within their wait (DefaultReadWait): every one of them takes the lane and then its read unit, and
+// none is refused. Held to twice their limit, 14, at any time, lanes refused such reads at once
+// while they drained within the wait: 29 of one step's 150 refusals at ten times the load on the
+// cluster copy (ReadBurstFactor).
 func TestALaneFullForLessThanItsWaitAnswersEveryWaiter(t *testing.T) {
 	t.Parallel()
 	const lane = MaxHeavyReadLane
@@ -358,24 +357,23 @@ func TestALaneWaiterHoldsNoReadUnitWhileItWaits(t *testing.T) {
 
 // A heavy read's lane serves newest first once the read class's queue has stood newest first for
 // laneWaitsAfterStanding (two) whole read waits after it turned, and first in, first out until
-// then (laneGate, fix N, INFRA-592, 2026-11-27). With the read class's one unit held and a
-// never-refused keeper queued in the read class, advancing the clock five waits before any expiry
-// keeps the lane first in, first out. Once a refusable read expires behind the keeper to turn the
-// read class newest first, the lane still serves first in, first out at the moment the class
-// turned, at one wait after, and one nanosecond short of two waits after; from two waits after on
-// (three waits into sustained overload), each place that comes back goes to the heavy read that
-// joined the lane last, and the lane counts those grants newest first (LaneStats.NewestFirst).
+// then (laneGate). With the read class's one unit held and a never-refused keeper queued in the
+// read class, advancing the clock five waits before any expiry keeps the lane first in, first out.
+// Once a refusable read expires behind the keeper to turn the read class newest first, the lane
+// still serves first in, first out at the moment the class turned, at one wait after, and one
+// nanosecond short of two waits after; from two waits after on (three waits into sustained
+// overload), each place that comes back goes to the heavy read that joined the lane last, and the
+// lane counts those grants newest first (LaneStats.NewestFirst).
 //
 // The class's own queue turns to its newest waiter on the first expiry, and a lane two waits after
 // that turn, because a stall of a second or two can still trigger an expiry and turn the class's
 // queue, and a lane following it immediately gave its places to the requests that had just come
 // and left its oldest to run out their wait: one references read of 358,714 in a step at ten times
-// the load (INFRA-592, c-scale at 2ecfa550, head step 6, a read class that stood about 1.8 s).
-// First in, first out there under a read class that stays standing handed each place to the heavy
-// read that had waited longest, which reached the read class with its wait spent, was admitted all
-// the same and crowded out the cheap reads: about 22,000 fewer of them answered 2xx a 3-minute
-// window on the two-processor bed at a standing ten times the load (INFRA-592, a bisection of
-// d416a857), so a standing class of two waits after its turn still turns its lanes.
+// the load (a read class that stood about 1.8 s). First in, first out there under a read class
+// that stays standing handed each place to the heavy read that had waited longest, which reached
+// the read class with its wait spent, was admitted all the same and crowded out the cheap reads:
+// about 22,000 fewer of them answered 2xx a 3-minute window on the two-processor bed at a standing
+// ten times the load, so a standing class of two waits after its turn still turns its lanes.
 func TestALaneServesTheNewestFirstWhileTheReadClassStands(t *testing.T) {
 	t.Parallel()
 	const wait = 600 * time.Millisecond
