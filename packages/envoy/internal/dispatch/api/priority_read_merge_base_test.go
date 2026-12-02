@@ -45,7 +45,7 @@ import (
 // TestThePrioritiesReadKeepsItsPlansWithAProjectNamed.
 
 // prioritiesReadMergeBase is the main commit the copy below is frozen at.
-const prioritiesReadMergeBase = "439a6fd9d03c97d1809a873ec3d3eef91039b199"
+const prioritiesReadMergeBase = "399b18729812e47158be750209bf04565cc97377"
 
 var (
 	mergeBasePriorityInFlightStatuses = []string{"in_progress", "testing", "needs_review", "retro"}
