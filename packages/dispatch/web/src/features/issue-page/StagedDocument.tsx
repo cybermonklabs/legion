@@ -9,10 +9,12 @@ import {
 } from "react";
 
 import type { Artifact } from "../../api/types";
+import type * as AskBlock from "../doc/ask-block";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import type { TypedBlockNames } from "../doc/typed-block-drawing";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
@@ -27,8 +29,24 @@ export const BLOCK_NAMES: TypedBlockNames = {
   type: typedBlockTypeWord,
 };
 
-/** `ask-block.ts`, imported once for every editor the page names (`useNamedDocumentRuntime`). */
-let askBlock: Promise<typeof import("../doc/ask-block")> | undefined;
+/** `ask-block.ts`, as the page's editors import it (`useNamedDocumentRuntime`): once for each
+ *  document runtime they are made by, which is one on the page. */
+const askBlocks = new WeakMap<DocumentRuntimeValue, Promise<typeof AskBlock>>();
+
+/** Imports `ask-block.ts` for the editors `runtime` makes, through `importWhenOnline` as
+ *  `editor.ts` imports it, once: an import that failed is the caller's to answer for, and the next
+ *  call imports it again, so one dropped network or one chunk a deploy took away does not keep
+ *  every later editor of the page from its words until a reload. */
+function loadAskBlock(runtime: DocumentRuntimeValue): Promise<typeof AskBlock> {
+  const held = askBlocks.get(runtime);
+  if (held !== undefined) return held;
+  const loading = importWhenOnline(() => import("../doc/ask-block")).catch((error: unknown) => {
+    askBlocks.delete(runtime);
+    throw error;
+  });
+  askBlocks.set(runtime, loading);
+  return loading;
+}
 
 /**
  * The document runtime wrapped so every editor it makes draws its typed blocks in the page's
@@ -38,22 +56,32 @@ let askBlock: Promise<typeof import("../doc/ask-block")> | undefined;
  * making, so the handle goes out as soon as the editor is made: a row hands its editor the hold
  * on the node's block only in the task the editor draws that block, and an editor that draws it
  * and is handed over a task later is one the row gives up on (`useNodeEditing.ts`, `handing`).
+ * An editor whose words cannot be installed - the import failed - is destroyed, so its view and
+ * its room connection do not stay open, and its making fails, which the document says.
  */
 export function useNamedDocumentRuntime(): DocumentRuntimeValue {
   const runtime = useContext(DocumentRuntime);
   useEffect(() => {
-    askBlock ??= import("../doc/ask-block");
-  }, []);
+    // A failure here is the editor's to say: its own call imports the module again.
+    loadAskBlock(runtime).catch(() => undefined);
+  }, [runtime]);
   return useMemo<DocumentRuntimeValue>(
     () => ({
       ...runtime,
       createEditor: async (root, options) => {
-        askBlock ??= import("../doc/ask-block");
-        const [handle, { nameTypedBlocks }] = await Promise.all([
+        const [made, names] = await Promise.allSettled([
           runtime.createEditor(root, options),
-          askBlock,
+          loadAskBlock(runtime),
         ]);
-        nameTypedBlocks(handle.view, options.blockSchema, BLOCK_NAMES);
+        if (made.status === "rejected") throw made.reason;
+        const handle = made.value;
+        try {
+          if (names.status === "rejected") throw names.reason;
+          names.value.nameTypedBlocks(handle.view, options.blockSchema, BLOCK_NAMES);
+        } catch (error) {
+          handle.destroy();
+          throw error;
+        }
         return handle;
       },
     }),

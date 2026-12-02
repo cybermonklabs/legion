@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -15,6 +15,7 @@ import {
 import type { EditorHandle } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
+import * as resilience from "../shell/DeploymentResilience";
 import {
   DocumentAdmissionProvider,
   type DocumentAdmissions,
@@ -276,5 +277,66 @@ test("a row's editor installs named typed-block views in the page's words", asyn
     ).toEqual(["Needs", "Serves"]);
   } finally {
     staged.view.unmount();
+  }
+});
+
+/** Stands in for each import of a module the page makes (`importWhenOnline`): it fails as an
+ *  import fails online, a dropped network's or a chunk a deploy took away, until `reachable`
+ *  says the module can be loaded again. */
+function stubImports(reachable: () => boolean) {
+  return spyOn(resilience, "importWhenOnline").mockImplementation((load) =>
+    reachable() ? load() : Promise.reject(new TypeError("Failed to fetch"))
+  );
+}
+
+// The page's words for typed blocks come from `ask-block.ts`, which the page imports on its own
+// (`useNamedDocumentRuntime`). An editor made while that import fails cannot draw its blocks in
+// them, so the page takes it down again rather than leave its view and its room connection open.
+test("an editor made while the page's words do not import is destroyed", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const imports = stubImports(() => false);
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    await waitFor(() => expect(fake.editors).toHaveLength(1));
+    await waitFor(() =>
+      expect(fake.editors[0]?.destroyed, "the editor was left standing").toBe(true)
+    );
+    expect(staged.handed, "the destroyed editor was handed to the row").toEqual([]);
+  } finally {
+    staged.view.unmount();
+    imports.mockRestore();
+  }
+});
+
+// An import that failed once is no answer for the life of the tab: the next editor of the page -
+// here the row's editor drawn again - imports the page's words again, and is made with them.
+test("an editor made after the page's words failed to import imports them again", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  let reachable = false;
+  const imports = stubImports(() => reachable);
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    expect((await staged.view.findByRole("alert")).textContent).toBe(
+      "This document could not load: Failed to fetch"
+    );
+    reachable = true;
+    staged.redraw({ drawn: false });
+    staged.redraw({});
+    await admitAndSync(fake, 2, false);
+    await waitFor(() => expect(staged.handed.at(-1), "no editor was handed over").toBeDefined());
+    expect(fake.editors.at(-1)?.destroyed).toBe(false);
+    const nodeViews = fake.editors.at(-1)?.viewProps.nodeViews as
+      | Readonly<Record<string, (node: unknown) => { dom: HTMLElement }>>
+      | undefined;
+    const task = nodeViews?.plan_task?.({
+      attrs: { blockId: "b-t1", needs: [], serves: [] },
+      type: { name: "plan_task" },
+    });
+    expect(task?.dom.querySelector("[data-proof-block-name]")?.textContent).toBe("Task");
+  } finally {
+    staged.view.unmount();
+    imports.mockRestore();
   }
 });
