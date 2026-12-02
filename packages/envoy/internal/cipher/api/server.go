@@ -710,6 +710,23 @@ func (s *server) edgeListenerCaller(w http.ResponseWriter, r *http.Request) (cal
 	return caller{}, false
 }
 
+// identityKeysReserve is how long before a request's deadline identityAccount's wait for the key
+// set of its caller's issuer ends (projectaccess.ReadContext, with no limit of its own), as a keys
+// deadline, which ends the wait and leaves the request live (oidc.WithKeysDeadline). A wait it
+// ends is answered from the cached set where that set holds the token's key, and is otherwise
+// oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE with Retry-After. Without it the
+// wait runs to the read's own oidc.DefaultKeysFetchTimeout, 10 seconds, longer than the bound of
+// every bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
+// wire.OAuthDeadline's 8): the bound ends the request first, and a check whose request has ended
+// is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
+// written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait
+// the cached set answered, whose route goes on to its own work: 2 seconds is what the token
+// exchange keeps of its bound for the steps after its own waits (internal/cipher/oauth's
+// exchangeReadReserve), so on the relayed routes' 4 seconds the wait ends by 2 with 2 left, and
+// on the revocation's 8 by 6. A route with no bound of its own runs under wire.RequestDeadline, 45
+// seconds, so its wait ends at the read's own timeout, long before the reserve would end it.
+const identityKeysReserve = 2 * time.Second
+
 // identityAccount verifies r's bearer, a caller's own identity token, and answers the account it
 // names, with its kind, or writes the refusal: the one verification accountCaller and
 // edgeListenerCaller share.
@@ -730,15 +747,22 @@ func (s *server) edgeListenerCaller(w http.ResponseWriter, r *http.Request) (cal
 // issue, so a copied token is spendable for at most an hour. Each is a 401, and no refusal
 // repeats the token. A token whose check reached no verdict because its issuer's key set could
 // not be read is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
-// (refuseIssuerUnavailable), whichever kind it is.
+// (refuseIssuerUnavailable), whichever kind it is. The check waits for that key set until
+// identityKeysReserve before the request's deadline at the latest, a wait whose end leaves the
+// request live (oidc.WithKeysDeadline), so on a route whose bound ends the request sooner than a
+// key-set read gives up, a key set that does not answer is that 503 too, never the 401 of a check
+// whose request ended first.
 func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Account, bool) {
 	if len(s.deps.Callers) == 0 {
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no token issuer for its API callers, so no caller authenticates with an identity token")
 		return identity.Account{}, false
 	}
 	raw := bearer(r)
+	keysDeadline, release := projectaccess.ReadContext(r.Context(), 0, identityKeysReserve)
+	defer release()
+	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
 	for _, verifier := range s.deps.Callers {
-		verified, err := verifier.VerifyCaller(r.Context(), raw)
+		verified, err := verifier.VerifyCaller(ctx, raw)
 		if errors.Is(err, oidc.ErrIssuer) {
 			continue
 		}

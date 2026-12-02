@@ -94,6 +94,52 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	}
 }
 
+// TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound: every row of api.KeySetRoutes that
+// carries a bound (bounded), which today are GET /v1/pending and POST
+// /v1/grants/{id}/revoke-by-approver at wire.RelayedDeadline, 4 s, and POST /v1/oauth/revoke at
+// wire.OAuthDeadline, 8 s, each below a key-set read's own oidc.DefaultKeysFetchTimeout, 10 s. The
+// server has never read its key set, and the issuer's key-set endpoint holds its answer past the
+// route's bound (oidctest.Issuer.HoldKeys), so no key can check the caller's token: the check
+// stops waiting for the set before the bound ends the request, and the route answers 503
+// ISSUER_UNAVAILABLE with Retry-After 5, the outage it is, never a refusal of the token.
+//
+// The named revert: verify the caller's token on the request's own context, with no keys deadline,
+// and each row is answered 401 ACCOUNT_TOKEN_INVALID at its bound, the answer of a check whose
+// request ended first.
+func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
+	t.Parallel()
+	var bounded []api.KeySetRoute
+	for _, route := range api.KeySetRoutes() {
+		if route.Bound > 0 {
+			bounded = append(bounded, route)
+		}
+	}
+	if len(bounded) == 0 {
+		t.Fatal("api.KeySetRoutes names no route with a bound: routes() has no bounded row of accountAuth, serviceAuth, edgeListenerAuth or operatorAuth")
+	}
+	for _, route := range bounded {
+		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+			// Each row waits for most of its route's bound, so the rows wait at once.
+			t.Parallel()
+			// A service's route takes a token of an account BROKER_SERVICE_LOGINS lists; every
+			// other class reaches its own list only once the token has verified.
+			account := dispatchAccount
+			switch route.Class {
+			case api.KeySetAccount, api.KeySetEdgeListener:
+			case api.KeySetService:
+				account = daemonAccount
+			default:
+				t.Fatalf("api.KeySetRoutes names a bounded route of the class %q, which this test has no rig for: give it one", route.Class)
+			}
+			ts := newTestServer(t)
+			ts.podIssuer.HoldKeys(t)
+			path := concretePath(route.Pattern)
+			answeredIssuerUnavailable(t, fmt.Sprintf("%s %s, bounded to %s, with its key-set read held past that bound", route.Method, path, route.Bound),
+				bearerCall(t, ts.URL, route.Method, path, ts.accountToken(t, account, "", time.Hour)))
+		})
+	}
+}
+
 // bodyTokenRow is one route of TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503, each
 // of its unreadable calls on a rig of its own.
 type bodyTokenRow struct {

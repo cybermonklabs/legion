@@ -19,6 +19,7 @@ import (
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -382,22 +383,29 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 	}
 }
 
-// keySetUnreadable is the answer to err, NewAccessRequest's failure, when a subject or actor
+// keySetUnreadable is the answer to err, NewAccessRequest's failure on ctx, when a subject or actor
 // token's check reached no verdict because its issuer's key set could not be read: keyFunc's
 // error wrapping oidc.ErrKeySet, which the library keeps as the Inner of a *jwt.ValidationError
 // inside its own invalid_request. A ValidationError unwraps to nothing, so the Inner is read from
 // it rather than through errors.Is on err. The answer is 503 temporarily_unavailable
 // ISSUER_UNAVAILABLE, never the invalid_request the library wrote, with Retry-After the key set's
 // FailureSpacing that the error carries, or oidc.DefaultKeysFailureSpacing for one that carries
-// none (oidc.RetryAfterOrDefault), rounded up to whole seconds (ratelimit.RetryAfterSeconds); it
-// writes the ERROR line the token endpoint writes for every answer of 500 or more (writeError).
-// Every other err is nil: the library's refusal stands.
-func keySetUnreadable(err error) *Refusal {
+// none (oidc.RetryAfterOrDefault), rounded up to whole seconds (ratelimit.RetryAfterSeconds). It
+// writes the ERROR line writeError writes for a server error of the token endpoint, and as
+// writeError does, it writes none for a request whose caller went away (context.Canceled on ctx):
+// keyFunc's wait for the key set ends when the caller hangs up, so that ErrKeySet is the caller's
+// leaving and says nothing of the issuer, and the answer is counted cancelled
+// (answer.Recorder.NoteCallerEnded). Every other err is nil: the library's refusal stands.
+func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	var validation *jwt.ValidationError
 	if !errors.As(err, &validation) || !errors.Is(validation.Inner, oidc.ErrKeySet) {
 		return nil
 	}
-	slog.Error("broker: OAuth request failed", "error", validation.Inner)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		answer.FromContext(ctx).NoteCallerEnded()
+	} else {
+		slog.Error("broker: OAuth request failed", "error", validation.Inner)
+	}
 	return &Refusal{
 		Status: http.StatusServiceUnavailable, OAuthError: "temporarily_unavailable", Code: "ISSUER_UNAVAILABLE",
 		Message:    "the broker could not check the subject or actor token, because its issuer's key set could not be read: send it again after Retry-After",
@@ -539,7 +547,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	request, err := p.oauth.NewAccessRequest(ctx, r, oauthstore.NewExchangeSession())
 	noteClient(ctx, request)
 	if err != nil {
-		if unreadable := keySetUnreadable(err); unreadable != nil {
+		if unreadable := keySetUnreadable(ctx, err); unreadable != nil {
 			WriteRefusal(w, unreadable)
 			return
 		}
