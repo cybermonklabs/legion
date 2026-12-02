@@ -275,7 +275,7 @@ for step in ex.steps_of(ex.documents()):
         for test in ex.commands_of(step):
             print(step.row, step.workdir, *test.packages, test.run)')
 check "the fixture leg reads the fixture replay" \
-  "$(contains "$model_runs" '^fixture packages/envoy \./internal/modelreplay/fixturelock \^TestTheLockAgreesWithTheFixtureModel\$$')"
+  "$(contains "$model_runs" '^fixture packages/envoy \./modelreplay/fixturelock \^TestTheLockAgreesWithTheFixtureModel\$$')"
 check "the airlock leg reads all three comparisons" \
   "$(contains "$model_runs" '^airlock packages/envoy \./internal/cipher/proxyrules \^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)\$$')"
 without_limit=$(py '

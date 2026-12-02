@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/memory_rig_test.go
-//
-// The memory store as the secret forms' tests write it: a memory secrets file in the test's own
-// directory, which the fake broker follows (memoryServedBy) and agent-secrets writes, and what the
-// rig sees of every writer the forms open over it (memory.Options, in the rig's testStores).
 package main
 
 import (
@@ -21,14 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// memorySettings are a broker's settings on the memory store whose file is path, under
-// policytest's prefix, as a broker of this release that reads the type tag answers them.
 func memorySettings(path string) Settings {
 	return Settings{Store: memory.Name, SecretsPrefix: policytest.Prefix, SecretTypeTag: true, Fields: map[string]string{"memory_secrets_file": path}}
 }
 
-// memoryTypeStore is the memory store as typeStore: the file at path, and every writer the forms
-// opened over it, each refusing what the rig refuses at the time it opens and from then on.
 type memoryTypeStore struct {
 	rig *memoryRig
 	st  *testStores
@@ -36,7 +27,6 @@ type memoryTypeStore struct {
 
 func (s memoryTypeStore) stores() *testStores { return s.st }
 
-// memoryRig is the state a memoryTypeStore shares with the writers it hooks.
 type memoryRig struct {
 	path string
 
@@ -61,8 +51,6 @@ func (r *memoryRig) armTagWrite(w *memory.Writer) {
 	}
 }
 
-// newMemoryTypeStore makes an empty memory secrets file in t's directory, and testStores whose
-// memory options hand the rig every writer a form opens with them.
 func newMemoryTypeStore(t *testing.T) memoryTypeStore {
 	t.Helper()
 	rig := &memoryRig{path: filepath.Join(t.TempDir(), "secrets.json")}
@@ -97,12 +85,10 @@ func newMemoryTypeStore(t *testing.T) memoryTypeStore {
 	return memoryTypeStore{rig: rig, st: stores}
 }
 
-// memoryFile is the memory secrets file's shape.
 type memoryFile struct {
 	Secrets []memory.Secret `json:"secrets"`
 }
 
-// readMemoryFile is the secrets of the memory secrets file at path.
 func readMemoryFile(t *testing.T, path string) []memory.Secret {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -116,7 +102,6 @@ func readMemoryFile(t *testing.T, path string) []memory.Secret {
 	return f.Secrets
 }
 
-// writeMemoryFile writes secrets as the whole memory secrets file at path.
 func writeMemoryFile(t *testing.T, path string, secrets []memory.Secret) {
 	t.Helper()
 	if secrets == nil {
@@ -131,7 +116,6 @@ func writeMemoryFile(t *testing.T, path string, secrets []memory.Secret) {
 	}
 }
 
-// secret is the secret name as the file holds it, false where it holds none.
 func (s memoryTypeStore) secret(t *testing.T, name string) (memory.Secret, bool) {
 	t.Helper()
 	id := policytest.ID(name)
@@ -202,8 +186,6 @@ func (s memoryTypeStore) tags(t *testing.T, name string) map[string]string {
 	return secret.Tags
 }
 
-// refuseValueReads makes every value read of each writer opened from now on answer
-// memory.ErrDenied when denied, and a failure to read the file otherwise.
 func (s memoryTypeStore) refuseValueReads(denied bool) {
 	err := errors.New("the memory secrets file could not be read")
 	if denied {
@@ -232,8 +214,6 @@ func (s memoryTypeStore) refuseTagReads() {
 	s.rig.refuseDescribe = memory.ErrDenied
 }
 
-// loseTagWriteAnswer makes the nth tag write from now on apply and then lose its answer
-// (memory.Writer.LoseNext), and refuseTagWrite makes it refused as access denied (DenyNext).
 func (s memoryTypeStore) loseTagWriteAnswer(n int) {
 	s.rig.mu.Lock()
 	defer s.rig.mu.Unlock()
@@ -272,7 +252,6 @@ func (s memoryTypeStore) storeName() string { return "memory file " + s.rig.path
 
 func (s memoryTypeStore) madeBeforeValue() bool { return false }
 
-// calls is how many calls of kind call ("" for every kind) the writers opened so far were asked.
 func (r *memoryRig) calls(call string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

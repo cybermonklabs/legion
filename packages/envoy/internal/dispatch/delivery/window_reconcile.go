@@ -52,8 +52,8 @@ const WindowReconcileInterval = 5 * time.Minute
 
 // WindowGraphQLTimePerMinute is the GraphQL processing time the window reconcile allows itself
 // in a minute, of the 60 seconds GitHub allows the whole App: each query is followed by a wait
-// of twice its duration (githubapp.GraphQLWait). The CI reconcile takes 30 seconds
-// (cireconcile.GraphQLTimePerMinute), which leaves 10 for delivery's search and other reads.
+// of twice its duration (githubapp.GraphQLWait). The CI reconcile sends no GraphQL query, which
+// leaves 40 for delivery's search and other reads.
 const WindowGraphQLTimePerMinute = 20 * time.Second
 
 // windowRulePages is the most pages of a branch's rules a pass reads: GitHub answers 100 rules a

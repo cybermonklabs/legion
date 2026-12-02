@@ -754,26 +754,31 @@ and created again, a JetStream API request held while its server shuts down, rel
 
 ```bash
 packages/envoy/scripts/forced-order.sh ./internal/testnats/hooktest/
+packages/envoy/scripts/forced-order.sh -server 2.15.3 ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
+packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
 ```
 
 It copies nats-server's module at the version it runs out of the module cache, applies
 `internal/testnats/testdata/hooked/v<version>/server.patch` to the copy, and adds the shared
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
-`zz_measure_write.go` (its consumer state writer, and on 2.15.1 the duplicate-window hooks, which
-read that version's own fields). It then runs
+`zz_measure_write.go` (its consumer state writer, and on 2.15.1 and 2.15.3 the duplicate-window
+hooks, which read that version's own fields). It then runs
 `go test -tags odatrace -race -v -run '^TestForcedOrder'` with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
-absolute `use` paths, so every other module version is the one CI's own build links; for a module
-with no workspace, on a copy of the module's `go.mod`. A workspace that does not use the module,
-or that holds a replace, is refused, and so is a module whose `go.mod` replaces nats-server, since
-the hooked copy would take the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+absolute `use` paths, so every other module version is the one CI's own build links, except a
+module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`;
+2.15.3 raises `antithesis-sdk-go`, `klauspost/compress`, `nats-io/jwt` and `nats-io/nkeys`
+to the releases its `go.mod` requires); for a module with no workspace, on a copy of the
+module's `go.mod`. A workspace that does not use the module, or that holds a replace, is
+refused, and so is a module whose `go.mod` replaces nats-server, since the hooked copy would
+take the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
-The hold points are `write.preIO`, `write.preRename` (2.15.1 alone: 2.10.29 writes `o.dat` in
+The hold points are `write.preIO`, `write.preRename` (2.15.1 and 2.15.3: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
-`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 alone: a stream update past its
+`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 and 2.15.3: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there);
@@ -781,15 +786,18 @@ across both steps, so no purge runs between them there);
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the
 second, so a `Stop` or a `LameDuck` with an operation held returns, and the held operation lands
-or fails.
+or fails. 2.15.1's lame duck stops JetStream before it calls `Shutdown`; 2.15.3's closes its
+clients first and leaves JetStream to `Shutdown`; on both the report comes as the lame duck
+begins, before it moves its Raft leaders.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
 default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
-nats-server version, by default the one the build links; 2.15.1 and 2.10.29 are hooked, and any
-other version is refused, so a module that moves to a new nats-server fails here until its hooks
-are ported; an empty value is refused too. `-drop <point>` removes the hook calls that pass that
-point, exactly, before the build, which is each test's control: a test holding at a dropped point
-fails waiting for its hold, and with `-drop server.shutdown` the test that stops a held server
+nats-server version, by default the one the build links; 2.15.1 (the VM hub's), 2.15.3 (the
+clustered hub's) and 2.10.29 are hooked, and any other version is refused, so a module
+that moves to a new nats-server fails here until its hooks are ported; an empty value
+is refused too. `-drop <point>` removes the hook calls that pass that point, exactly,
+before the build, which is each test's control: a test holding at a dropped point fails
+waiting for its hold, and with `-drop server.shutdown` the test that stops a held server
 fails at its own deadline, since the stop then waits for the parked goroutine. A name no hook of
 that version reports is refused before anything is built, so a mistyped point cannot fail a test
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
@@ -802,14 +810,15 @@ five refusals (a package whose tests all skip, an unknown `-drop` point, an empt
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
 package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script twice: with no `-server`, so on
-the version the workspace links, on `./internal/testnats/hooktest/` and `./cmd/listener/` (whose
-forced-order row holds `dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/`
-alone, since the listener row would skip there and leave a package whose every forced-order test
-skipped. Its
-`daemon-go` job runs it with `-C packages/daemon` and no `-server`. So when `go.mod` moves to a
-nats-server with no hooks, both unversioned steps fail until the hooks are ported. Each job counts
-the 10 minutes in its time budget.
+`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
+so on the version the workspace links, and with `-server 2.15.3`, each on
+`./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
+`dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
+version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
+every forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
+`-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
+`go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
+ported. Each job counts the 10 minutes of each step in its time budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes
@@ -977,26 +986,55 @@ defect as a unified diff; for each, the script copies `packages/envoy` to a fres
 comparison fuzz test over the committed seed corpus, a `lean-*.patch` under `lake build` or, when
 it still builds, that same comparison against the mutated model, and a `proxy-*.patch`,
 `policy-*.patch` or `requests-*.patch` under every test its own `# must fail: <Test>` lines name,
-in that package. A `requests-*.patch` needs the Postgres `BROKER_TEST_DATABASE_URL` names. Without
-one it is not run: it prints `UNKNOWN:`, the summary names it, and the run exits 3, so a check that
-reads the exit never takes a mutant nobody ran for a caught one. `--skip-database-mutants` leaves
-those mutants out on purpose: each prints `SKIPPED:`, the summary lists them, and they alone do not
-make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*` mutant's named tests run first on
-an unpatched copy and must pass there: one that fails there (a database that refuses connections,
-a test broken on the head) is reported `UNKNOWN:` and not run, since its failure would read as a
-catch. A run in which no mutant ran exits 3. A mutant nothing catches fails the run.
+in that package. By default, a `proxy-*.patch` must fail each of those tests in both runs of the
+proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
+test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
+names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
+or the test binary itself, with its exit status. A `requests-*.patch` needs the Postgres
+`BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
+names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
+caught one.
+`--skip-database-mutants` leaves those mutants out on purpose: each prints `SKIPPED:`, the summary
+lists them, and they alone do not make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*`
+mutant's named tests run first on an unpatched copy and must pass there, a proxy mutant's in both
+runs: one that fails there (a database that refuses connections, a test broken on the head) is
+reported `UNKNOWN:` and not run, since its failure would read as a catch. A run in which no mutant
+ran exits 3. A mutant nothing catches fails the run.
+
+If a proxy mutant's defect affects only one protocol, add one `# fails in: http/1.1` or
+`# fails in: h2` line to its header. Say in the header why only that run is affected.
+Each named test must fail in that run. The script does not run the other protocol on the patched
+copy. Each test must still pass in both runs on the unpatched copy. The script refuses any other
+value, more than one `# fails in:` line, or a `# fails in:` line in a policy or requests mutant.
+The `PASS:` line names the runs that caught the mutant.
+
+Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test binary run of its
+own (`go test -c` once per package of the unpatched copy and once per run of a mutant, then the
+binary with `-test.run '^<Test>$'`), in each run it is held to, under a deadline of its own:
+`-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole seconds or minutes above `30s` (`90s` by
+default; a wait of `internal/testwait` gives up 30 s before the deadline, so a row caught by a
+give-up fails 60 s into its run), with a kill a minute past it.
+For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
+makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. One
+`go test` of all the named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends
+the deadline of every later named test, and `go test` kills the binary in the h2 run before that
+run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
 ```bash
-AIRLOCK_MODEL=<the built airlock-model> BROKER_TEST_DATABASE_URL=<a Postgres server> \
+BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
 ```
 
+The `go-*` mutants compare against the model this checkout built, at
+`internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
+`internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
 `.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
-exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when the
-model mutants need `lake` and it is not installed. `airlock-check.sh k15` passes it
-`BROKER_TEST_DATABASE_URL`, else `DEV_BROKER_POSTGRES_URL`. No patch ever touches this
-repository.
+exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
+tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
+`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
+`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
+`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
 
 `bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
 those four directories still applies to the tree (`git apply --check -p1`, which writes
@@ -1243,7 +1281,9 @@ in silence:
   `.claude-plugin/marketplace.json`, and the plugin from its npm `registry` when the entry names
   one, which must be an `https` URL (`--registry=<url>`); a `path` with an empty, `.` or `..`
   segment, and any other key of the marketplace source or the npm source, print `UNKNOWN`, since
-  either may move what is installed. The marketplace's `version` is the spec npm installs from, and
+  either may move what is installed. A marketplace or npm source value that ends in a newline or
+  holds a NUL, and a key that is empty or that the shell's read takes to nothing, print `UNKNOWN`
+  too. The marketplace's `version` is the spec npm installs from, and
   only a registry spec names a release: npm's own parser (the npm-package-arg npm ships) must call
   it a range, an exact version or a dist-tag. Any other spec (a directory, a git repository, a
   tarball URL, an alias) prints `UNKNOWN` before npm fetches it, since npm builds it from its
@@ -1262,9 +1302,11 @@ in silence:
   `CLAUDE_CONFIG_DIR`, a link that does not resolve, a directory the gate may not search, a
   marketplace entry it cannot read, a marketplace that names claude-envoy twice, and a profile,
   `HOME`, dotfiles directory or `CLAUDE_CONFIG_DIR` whose name is not UTF-8 print `UNKNOWN`. The
-  gate hands each path to `python3` and `jq` as an argument, and a launcher that reads its
-  arguments as text (a mise shim) changes a name that is not UTF-8. A session started before a pin
-  moved still runs the plugin it loaded: the gate reads pins and installs, not processes.
+  Python reader receives path questions and program arguments over its pipe. The gate still
+  passes paths to `jq` on the command line. A launcher that reads arguments as text, such as a
+  mise shim, can change a non-UTF-8 path passed to `jq` or the Python reader's script path at
+  startup. A session started before a pin moved still runs the plugin it loaded: the gate reads
+  pins and installs, not processes.
 
 It prints a line per pin or surface (`PASS`, `GATE SHUT`, `UNKNOWN`, `SKIPPED`, `VM HUB` or
 `NO VM HUB`) and the verdict on the last: `GATE OPEN` (exit 0) only when every pin it read passed
@@ -1292,14 +1334,28 @@ answers a single image and an index the way the real one does and runs an image'
 fake `npm`. Its fakes, fixture builders and assertion helpers are in
 `lib/daemon-release-gate-harness.sh`, and its scenarios of the daemon leg, the listener pins, the
 VM hub, the images' clients, the developer box, its versions, a project's fields and the reads
-that come back short in `lib/daemon-release-gate-cases-<group>.sh`, one file a group. The test
-runs each group in a process of its own (`lib/daemon-release-gate-group.sh`), up to one group per
-core at a time, and prints the groups in reading order once they have all ended, each with the
-seconds it took; `GATE_TEST_GROUP_SLOTS=1` runs them one at a time, to read a group's output as it
-runs, and `bash lib/daemon-release-gate-group.sh <group> /dev/null` runs one group alone. CI runs
-the test in the `envoy-go-checks` job of `.github/workflows/ci.yaml`. Two controls run
-with it: a copy of the gate whose VM leg reads an absent `listenerImage` as no hub, and one that
-reads pi-envoy alone in an image, must each open on the fixture that exists to catch it.
+that come back short in `lib/daemon-release-gate-cases-<group>.sh`, one file a group. Each run of
+the test runs one group, in a process of its own (`lib/daemon-release-gate-group.sh`), and prints
+its output as it runs, then the group's line with the seconds it took. From `packages/envoy`:
+
+```bash
+bash scripts/daemon-release-gate.test.sh <group>     # one group alone
+bash scripts/daemon-release-gate.test.sh --groups    # the group names, one a line, longest first
+bash scripts/daemon-release-gate.test.sh --real-npm  # npm's node and CLI paths, one per line
+failed=0; for g in $(bash scripts/daemon-release-gate.test.sh --groups); do bash scripts/daemon-release-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]
+```
+
+The groups are `versions`, `listeners`, `developer-box-surfaces`, `developer-box-records`,
+`developer-box`, `short-reads`, `short-reads-clients`, `vm-hub-archive`, `image-clients`,
+`image-clients-pins`, `vm-hub`, `daemons` and `project-fields`. With no argument or an unknown
+argument, the test exits 2 before setup. Listing or running groups also exits 2 if the list and
+the case files under `lib/` name different groups.
+The `envoy-go-checks` job (`.github/workflows/ci-job-envoy-go-checks.yaml`) runs `--real-npm`
+once and exports the two paths as `DAEMON_RELEASE_GATE_TEST_REAL_NPM` before queuing the groups.
+When the variable is unset, a group finds the paths itself before its first `--clients` run.
+A group with no `--clients` run does not use npm. Two controls run in CI. A copy of the gate whose
+VM leg reads an absent `listenerImage` as no hub, and one that reads pi-envoy alone in an image,
+must each open on the fixture that exists to catch it.
 
 ## legacy-subjects-gate.sh
 
@@ -1666,8 +1722,14 @@ with `--broker` read of that Deployment in its namespace, and what `daemon-relea
 
 `legacy-subjects-gate.test.sh` proves every verdict behind a fake `kubectl`, a fake `curl`, a fake
 `gh` and a fake `daemon-release-gate.sh`, with each Job's log written in its own format, runs the
-Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row; CI runs
-it in the `envoy-go-checks` job of `.github/workflows/ci.yaml`.
+Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row. Each run
+of the test runs one group of its cases, `readings`, `facts`, `publishers` or `rules`, with the same
+command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 for none or an unknown
+one, and for any run while a `group_<name>` function of the file is one the list does not name),
+and the loop that runs every group, each alone, is
+`failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
+CI runs each group as a pool entry of its own in the `envoy-go-checks` job of
+`.github/workflows/ci.yaml`.
 
 ## Measuring search on a copy of the corpus
 

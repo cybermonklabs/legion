@@ -11,12 +11,14 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
   Anchor,
   Artifact,
   ArtifactVersionText,
+  Ask,
   AskAnchorArtifact,
   AskSnooze,
   Comment,
@@ -37,6 +39,7 @@ import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -46,10 +49,6 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
-
-/** The pane waits this long after the last change of the selected question before it opens
- *  another document (`DOCUMENT_SETTLE_MS` in `PaneDocument.tsx`). */
-const SETTLE_MS = 200;
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -193,8 +192,16 @@ function askNodeOf(markdown: string): ProseMirrorNode {
  *  write puts it there: a version draws the reading the server sent (`setDocumentJSON`), and one
  *  that arrived with no reading writes its own markdown instead (`setMarkdown`), which is the
  *  fallback this change gives the version view. Either replaces everything in the editor's
- *  root. */
-function drawAskBlock(markdown: string): (inner: CreateEditor) => CreateEditor {
+ *  root. `serverAttrs` are the server-owned attributes the block's opening line holds in the
+ *  version, which the server's reading carries and the read-only parse of the markdown drops. */
+function drawAskBlock(
+  markdown: string,
+  serverAttrs: Readonly<Record<string, unknown>> = {}
+): (inner: CreateEditor) => CreateEditor {
+  const drawnNode = (): ProseMirrorNode => {
+    const node = askNodeOf(markdown);
+    return node.type.create({ ...node.attrs, ...serverAttrs }, node.content, node.marks);
+  };
   return (inner) => async (root, options) => {
     const handle: EditorHandle = await inner(root, options);
     const nodeViews = handle.view.props.nodeViews as Record<
@@ -206,12 +213,12 @@ function drawAskBlock(markdown: string): (inner: CreateEditor) => CreateEditor {
     const writtenMarkdown = handle.setMarkdown;
     handle.setMarkdown = (text: string) => {
       writtenMarkdown(text);
-      root.append(construct(askNodeOf(markdown)).dom);
+      root.append(construct(drawnNode()).dom);
     };
     const writtenDocument = handle.setDocumentJSON;
     handle.setDocumentJSON = (json) => {
       writtenDocument(json);
-      root.append(construct(askNodeOf(markdown)).dom);
+      root.append(construct(drawnNode()).dom);
     };
     return handle;
   };
@@ -841,6 +848,105 @@ test("an approval on a document that cannot be read leaves the column where the 
   }
 });
 
+test("an approval whose document read fails and then lands holds the box it then draws", async () => {
+  // `getArtifact` is refused by default, so the column first falls back to the card and draws no
+  // box under the question; the box mounts only when the document lands on a later read.
+  const resizing = installResizeObserver();
+  let client: QueryClient | undefined;
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (seeded) => {
+      client = seeded;
+    },
+  });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    const landing = client;
+    if (landing === undefined) throw new Error("renderPane seeded no query client");
+    act(() =>
+      seedDocument(
+        landing,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
+      )
+    );
+    const box = (await screen.findByTestId("pane-approval-question")).nextElementSibling;
+    if (box === null) throw new Error("the question has no box under it");
+    await waitFor(() =>
+      expect(resizing.observed().some((watched) => box.contains(watched))).toBe(true)
+    );
+  } finally {
+    view.unmount();
+    resizing.restore();
+  }
+});
+
+test("an approval's floor rises inside its observer's notification and comes down only on the next frame", async () => {
+  // A floor raised to what the block draws changes no size, so it lands at once, before anything
+  // can lay out a shorter box. A floor lowered after a width the reader set shrinks the box,
+  // which can take the column's scrollbar away and widen the watched block; written inside the
+  // notification, that can end the browser's observer loop with an error on the window. The
+  // browser layers run with scrollbars that take no room, so this row holds the timing itself:
+  // it says what the block draws, and it holds the frames the pane asks for until it lets them go.
+  const resizing = installResizeObserver();
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
+      ),
+  });
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  const requestFrame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    nextFrame += 1;
+    frames.set(nextFrame, callback);
+    return nextFrame;
+  });
+  const cancelFrame = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+
+  try {
+    const box = (await screen.findByTestId("pane-approval-question")).nextElementSibling;
+    if (!(box instanceof HTMLElement)) throw new Error("the question has no box under it");
+    const drawn = box.firstElementChild;
+    if (drawn === null) throw new Error("the box holds no block");
+    await waitFor(() => expect(resizing.observed()).toContain(drawn));
+    let size = new DOMRect(0, 0, 300, 500);
+    spyOn(drawn, "getBoundingClientRect").mockImplementation(() => size);
+
+    resizing.resize(drawn);
+    expect(box.style.minHeight).toBe("500px");
+
+    // The reader widens the column: the block draws shorter at the new width.
+    size = new DOMRect(0, 0, 400, 200);
+    resizing.resize(drawn);
+    await Promise.resolve();
+    expect(box.style.minHeight).toBe("500px");
+    // A newer reading before the frame replaces the lowering it had asked for.
+    size = new DOMRect(0, 0, 400, 260);
+    resizing.resize(drawn);
+    await Promise.resolve();
+    expect(box.style.minHeight).toBe("500px");
+    expect(frames.size).toBe(1);
+
+    act(() => {
+      for (const callback of [...frames.values()]) callback(0);
+      frames.clear();
+    });
+    expect(box.style.minHeight).toBe("260px");
+  } finally {
+    requestFrame.mockRestore();
+    cancelFrame.mockRestore();
+    view.unmount();
+    resizing.restore();
+  }
+});
+
 test("an approval whose version cannot be read leaves the column where the reader left it", async () => {
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
     new Error("VERSION_UNREADABLE")
@@ -981,6 +1087,96 @@ test("an approval draws the ask card of a question block in the version it shows
   }
 });
 
+// A version this build writes of an answered ask keeps on the block's opening line its state and
+// who answered it when, and never the words or the options chosen (the server's `keptAskState`).
+// The approver reads the decided ask in the pane before approving, so the card draws the answer
+// from the server's read of the ask, as the document page's version view does
+// (`ProofDocument.decisions.test.tsx`, "a saved version of an answered ask draws who answered and
+// the answer"). A line elsewhere in the version that quotes the block's opener in fenced code is
+// the document's own text, not a record of the answer, and changes nothing of that.
+const answeredVersion =
+  '# Plan\n\n:::ask{#b-1 urgency="high" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z"}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n';
+test.each([
+  { markdown: answeredVersion, suffix: "" },
+  {
+    markdown: `${answeredVersion}\nAn opener, quoted:\n\n\`\`\`\n:::ask{#b-1 state="open"}\n\`\`\`\n`,
+    suffix: ", beside a fenced code block that quotes its opener",
+  },
+])(
+  "an approval draws the answer of an answered ask in a version this build wrote$suffix",
+  async ({ markdown: latest }) => {
+    await warmMarkdownRenderer();
+    const answered: Ask = {
+      anchor: null,
+      answer: {
+        at: "2026-11-16T09:00:00Z",
+        selected: ["Ship"],
+        text: "Ship on Friday.",
+        user: "bob",
+      },
+      author: {
+        id: "01a086ad",
+        kind: "session",
+        origin: { session_title: "Architect for CORE-1" },
+      },
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+      block_id: "b-1",
+      created_at: "2026-11-16T08:00:00Z",
+      edited_at: null,
+      id: "ask-b-1",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 1,
+      options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+      question: "Should we ship?",
+      state: "answered",
+      urgency: "high",
+    };
+    // The server's read of the ask, cached under the document page's keys and answered by the
+    // network too, whichever of the owner's reads the pane takes it from.
+    const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
+      { ...answered, last_reply: null },
+    ]);
+    const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([answered]);
+    const { view } = renderPane({
+      ask: approvalAsk(),
+      createEditor: drawAskBlock(latest, {
+        answered_at: "2026-11-16T09:00:00Z",
+        answered_by: "bob",
+        state: "answered",
+      }),
+      seed: (client) => {
+        seedDocument(
+          client,
+          document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+          { 4: latest }
+        );
+        client.setQueryData(["asks", "CORE-1"], [answered]);
+        client.setQueryData(["artifact", "artifact-1", "asks"], [answered]);
+      },
+    });
+
+    try {
+      const drawn = await screen.findByLabelText("Document version 4");
+      expect(await within(drawn).findByText("Answered by bob")).toBeDefined();
+      await waitFor(() =>
+        expect(drawn.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
+          "Ship on Friday."
+        )
+      );
+    } finally {
+      view.unmount();
+      listIssueAsks.mockRestore();
+      listArtifactAsks.mockRestore();
+    }
+  }
+);
+
 // The same version as the row above, answered the way a pod of the build before this one
 // answers it: its markdown, and no reading. The column draws it by parsing that text
 // (`VersionView`), and the question block in it is hosted and carded as it is for a drawn
@@ -1011,6 +1207,39 @@ test("an approval draws the ask card of a version answered with no reading", asy
     expect(screen.queryByText("Could not load this document version.")).toBeNull();
   } finally {
     view.unmount();
+  }
+});
+
+// The pane reads the server's read of a version's asks, the owner's asks and the live text, only
+// for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it
+// holds `:ask{`. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
+// block, so an approval of one starts neither read.
+test("an approval of a plan document's version starts neither the owner's asks read nor the live text read", async () => {
+  await warmMarkdownRenderer();
+  const latest = "# Plan\n\n:::plan_task{#t1}\nRead the version.\n:::\n";
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (client) => {
+      seedDocument(
+        client,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: latest }
+      );
+      // Neither read is answered from the cache, so one that starts reaches the network, where
+      // the spies see it.
+      client.removeQueries({ exact: true, queryKey: ["asks", "CORE-1"] });
+      client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1", "text"] });
+    },
+  });
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
+    expect(listIssueAsks).not.toHaveBeenCalled();
+    expect(getArtifactText).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listIssueAsks.mockRestore();
   }
 });
 
@@ -1774,7 +2003,7 @@ test("a selection changed twice inside the settle opens the second document alon
     await waitFor(() => expect(opened).toEqual(["artifact-2"]));
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     // Long past the settle, the first selection has still opened nothing.
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(opened).toEqual(["artifact-2"]);
   } finally {
     realClock();
@@ -2029,7 +2258,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
     expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/spec?comment=comment-1");
     // Nothing opened the document: an anchor nothing can be placed at opens no room.
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(runtime.connections).toHaveLength(0);
   } finally {
     realClock();

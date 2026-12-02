@@ -34,15 +34,25 @@ job and fails when the verdict over their results is failure, so its own check r
 verdict (the section on `ci-ok` below). The deployment repository keeps its own router guide for
 its own workflows; this page covers this repository only.
 
-## The seven places a job joins
+## Where a job joins
+
+Each place below is the job's own lines or its own file, but one: the `ci-ok` job's `needs:`,
+which lists every job.
+Put the job's output, its block and its line in that `needs:` beside the job it belongs with, so
+two pull requests that each add a job beside a different one edit no line in common; two that add
+one beside the same job still conflict there.
+Write every name only its gate uses in its gate file.
 
 1. **A gate in `.github/ci-gates/<job id>.py`** that says what the job reads (the section below);
-   the `changes` job computes the job's filter from it.
+   the `changes` job computes the job's filter from it. A name only this gate uses (a step's
+   name, a script, a list of tests, a `TAG_RUNS` entry for a tag step its filter gates that passes
+   -run) is written in this file, not in `ci_job_reads.py`, which keeps what two or more gates
+   share.
 2. **An output of `changes`** for that filter.
    Every output carries the every-job term, since a run that selects every job (a dispatch of main, or one given `every-job`) skips the filter step:
    `<filter>: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.<filter> }}`.
    `ci-router-outputs.test.sh` fails an output without it, since a dispatch of main then leaves its job off.
-   A slow suite carries the `full-ci` term too, with its own `lane:<filter>` label beside it (step 5 says why), and ends with the `'false'` that makes the skip `changes`' own:
+   A slow suite carries the `full-ci` term too, with its own `lane:<filter>` label beside it (the section on the job's class below says why), and ends with the `'false'` that makes the skip `changes`' own:
    `<filter>: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:<filter>')) && steps.filter.outputs.<filter> || 'false' }}`.
    Which jobs are slow suites is `.github/ci-notes/ci.md`'s rule ("Which lane a job runs in: the pull request or the merge queue"): a test job above 10 minutes at the 90th percentile of its pull-request runs. A build, vet, format, typecheck or lint check runs on every pull request whatever its time, so it never takes this term. No job runs in part: a job that mixes such checks with slow tests is split in two, the checks in a job of their own that a pull request runs and the tests in the job that keeps the old id and takes this term, so each runs all its steps wherever it runs (step 4 says where the second job's steps go).
 3. **`needs: changes`** on the job, and
@@ -75,41 +85,47 @@ its own workflows; this page covers this repository only.
    file takes a `job` input, each of its two jobs carries exactly
    `if: inputs.job == '<its id>'` and ends with the step under `job: <its id>`, and each caller
    passes `job: <its own id>`; `ci_filter_coverage.py` refuses any other shape for a file two
-   jobs call, and `ci_job_reads.py`'s `SHARED_FILE` maps the new job to that file.
-5. **The job in one of `ci-ok`'s three classes**, all three in ci.yaml's `env:`, and in exactly
-   one of them:
-
-   - **`CI_OK_SELECTED_BY`**, mapped to the output its `if:` tests (`"<job>": "<filter>"`), and
-     in `CI_OK_PULL_REQUEST_ONLY` too when its `if:` also admits only
-     `github.event_name == 'pull_request'`. This is where a job gated by a `changes` output
-     goes. It costs the job nothing: `ci-ok` passes when `changes` did not select it and it was
-     skipped, and fails when it was selected and did not succeed.
-   - **`CI_OK_ALWAYS_RUN`**, for a job no `changes` output gates, which therefore runs on every
-     change (`changes`, `lint` and `priority-conflicts` are the three). It costs every change the job's whole run time,
-     and `ci-ok` passes only when the job succeeded: a skip, a cancellation or an absence from
-     the verdict's `needs:` fails the check. Put a job here only when every change must run it;
-     anything a filter can select belongs in the first class.
-   - **`CI_OK_EXEMPT`**, for a job outside `ci-ok`'s accounting altogether (`cancel-started`,
-     `ci-ok`, `pr-title`). It costs the job its verdict: nothing judges its result, so it must
-     carry no report step and stay out of the `ci-ok` job's `needs:`, and only a job whose
-     result is read elsewhere — its own required check, or nothing at all — may go here.
-
-   A job an event must hold back gets its `changes` output
-   set false on that event instead of an `if:` that skips it, so `ci-ok` reads the skip as
-   unselected: that is how the slow suites are held back on a pull request that carries neither
-   the label `full-ci` nor the job's own `lane:<filter>` (step 2's term). `ci-ok` names such a job
-   as not run at this head, with the label that would run it. `ci-ok` fails a job in none of the three classes, naming all three remedies, and
-   `check-ci-filters.sh` fails when the map or a list is not exactly what the `if:`s test, when a
-   job is in none of the classes or in two, when a job `CI_OK_ALWAYS_RUN` names is gated by a
-   `changes` output after all, or when a
-   job outside `CI_OK_EXEMPT` lacks the report step (the section on `ci-ok` below says why).
-6. **The job in the `ci-ok` job's `needs:`**, which is every job of the file but `ci-ok` itself
+   jobs call, and `ci_job_reads.py`'s `job_file` finds the steps through the caller's `uses:`.
+5. **The job in the `ci-ok` job's `needs:`**, which is every job of the file but `ci-ok` itself
    and those `CI_OK_EXEMPT` names. A job outside that list ends after a verdict that says nothing
    about it, so a red job would merge; `check-ci-filters.sh` fails naming it.
-7. **`//ci:` lines in the job's tests** for what a test does outside its package (the section on
+6. **`//ci:` lines in the job's tests** for what a test does outside its package (the section on
    the check below), where a test of the job reads such a file or starts a go command.
 
 A Go job also restores its caches the way the section on caches below says.
+
+## The job's class in ci-ok, which its if: alone says
+
+The author writes nothing for it: no list in ci.yaml names a job's class.
+`.github/scripts/ci-ok-classes.jq` reads each job's class off its `if:`, and the `ci-ok` job,
+`ci-ok-report.sh` and `lane-verdicts.py` all read it through that one program. Each job is in
+exactly one class:
+
+- **Selected by an output**: the `if:` tests one output of `changes` for `'true'`, and admits
+  only a pull request when it also holds `github.event_name == 'pull_request'`. This is where
+  a job gated by a `changes` output goes. It costs the job nothing: `ci-ok` passes when
+  `changes` did not select it and it was skipped, and fails when it was selected and did not
+  succeed.
+- **Always run**: the `if:` tests no output of `changes`, so the job runs on every change
+  (`changes`, `lint` and `priority-conflicts` are such jobs). It costs every change the job's
+  whole run time, and `ci-ok` passes only when the job succeeded: a skip, a cancellation or
+  an absence from the verdict's `needs:` fails the check. Write such an `if:` only when every
+  change must run the job; anything a filter can select belongs in the first class.
+- **`CI_OK_EXEMPT`**, ci.yaml's one list, for a job outside `ci-ok`'s accounting altogether
+  (`cancel-started`, `ci-ok`, `pr-title`). It costs the job its verdict: nothing judges its
+  result, so it must carry no report step and stay out of the `ci-ok` job's `needs:`, and only
+  a job whose result is read elsewhere — its own required check, or nothing at all — may go
+  here.
+
+A job an event must hold back gets its `changes` output
+set false on that event instead of an `if:` that skips it, so `ci-ok` reads the skip as
+unselected: that is how the slow suites are held back on a pull request that carries neither
+the label `full-ci` nor the job's own `lane:<filter>` (the output's term in step 2). `ci-ok`
+names such a job as not run at this head, with the label that would run it. An `if:` that tests
+two outputs of `changes`, or one for not `'true'`, leaves the job in no class: `ci-ok` fails it,
+and `check-ci-filters.sh` refuses it, as it refuses an env that still binds one of the lists the
+classes replaced (`CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY`, `CI_OK_ALWAYS_RUN`), and a job
+outside `CI_OK_EXEMPT` that lacks the report step (the section on `ci-ok` below says why).
 
 ## ci-ok is a job of the router, and fails a selected job that did not succeed
 
@@ -168,10 +184,10 @@ that cannot succeed; and a re-run of the same job supersedes its earlier attempt
 since `statusCheckRollup` and the default `latest` filter read the newest alone.
 
 The verdict is `.github/scripts/ci-ok.sh`'s. It passes only when `changes` succeeded, every job
-`CI_OK_ALWAYS_RUN` names succeeded (each of those runs on every change), every job `changes`
-selected succeeded, and every job it
+whose `if:` tests no output of `changes` succeeded (each of those runs on every change), every
+job `changes` selected succeeded, and every job it
 did not select succeeded or was skipped. ci-images is one of the selected jobs: the `ci_images`
-filter selects it, and `CI_OK_SELECTED_BY` maps it. A selected job that failed, was cancelled or
+filter selects it, and its `if:` tests that output. A selected job that failed, was cancelled or
 timed out fails it, and it prints every job's result and whether `changes` selected it. The
 error says which of the three happened, because they are not one fault: a skip is the job's
 `if:` and its filter disagreeing, which the author fixes in one of the two; a cancellation is
@@ -183,27 +199,27 @@ log says what broke.
 A skipped job reports success, so accepting any skip is not enough. When `changes` fails, every
 job its filters gate is skipped. GitHub's "Re-run failed jobs" then re-runs `changes`, and
 `changes` can succeed while the jobs it now selects stay skipped. So `ci-ok.sh` decides what
-`changes` selected from its outputs, through `CI_OK_SELECTED_BY` (one reading, in
-`.github/scripts/ci-ok.jq`): a job is selected when the output it maps to is `'true'`, and for a
-job in `CI_OK_PULL_REQUEST_ONLY` the run must also be a pull request's (`worker-image`, since
+`changes` selected from its outputs, through the output each job's `if:` tests (one reading, in
+`.github/scripts/ci-ok.jq`): a job is selected when that output is `'true'`, and for a
+job whose `if:` also admits only a pull request the run must also be a pull request's (`worker-image`, since
 main's image builds are release.yaml's, and `dispatch-browser-pr`, whose rows the queue's full
 lane runs). Re-run the whole workflow instead, on a
 `pull_request` run. A merge-group run is never re-run: on a re-run attempt of one every job
 skips but `ci-ok` and `pr-title`, which run and fail in a step, so the pull request is tested
 again when it is queued again.
 
-`check-ci-filters.sh` fails when `CI_OK_SELECTED_BY` is not exactly {job: the output its `if:`
-tests} for every job whose `if:` tests an output of `changes`, when `CI_OK_PULL_REQUEST_ONLY` is
-not exactly the jobs whose `if:` restricts to `github.event_name == 'pull_request'`, when a job
-of the file is in none of the three classes or in two of them, when a job `CI_OK_ALWAYS_RUN`
-names is gated by a `changes` output after all, when a job
+`check-ci-filters.sh` fails when a job's `if:` leaves it in none of ci-ok's classes (it tests two
+outputs of `changes`, or one for not `'true'`), when ci.yaml's env still binds a
+list of the classes, when a job
 but `changes` and those `CI_OK_EXEMPT` names does not end with the report step, when a job
 `CI_OK_EXEMPT` names does carry it, when a job other than the one of that name is named `ci-ok`
 or `pr-title`, which would post a required check itself (a skipped job posts a pass), when the
 `ci-ok` job is missing, is outside `CI_OK_EXEMPT`, or does not need exactly every other
-non-exempt job, and when the `pr-title` job is missing. A wrong entry would fail a job its `if:`
-rightly skipped, pass one a re-run left skipped, or leave a job out of the verdict altogether; a
-job in no class is one the verdict fails on every run, whatever the job did.
+non-exempt job, and when the `pr-title` job is missing. A job in no class is one the verdict
+fails on every run, whatever the job did, and a job missing from the verdict's `needs:` is one it
+says nothing about.
+`ci-ok-report.test.sh` holds `ci-ok-classes.jq` to each shape of `if:`, so no second reading of
+the `if:`s is needed to catch a wrong one.
 
 A fork pull request's run gets a read-only token, which can post no check run, and neither
 required check needs one: `ci-ok` and `pr-title` are jobs of ci.yaml, a job's own check run costs
@@ -449,8 +465,8 @@ anything lands. A new job needs nothing extra for it. But a job whose `if:` name
 `github.event_name` must admit `merge_group`, or it skips on the group while its output selects
 it, and `ci-ok` fails the group: a selected job that skipped is a job the verdict cannot accept.
 What skips a
-group does so on purpose, and two jobs do, each pull request only and so in
-`CI_OK_PULL_REQUEST_ONLY`: worker-image (main's image builds are release.yaml's) and
+group does so on purpose, and two jobs do, each pull request only by a
+`github.event_name == 'pull_request'` term of its `if:`: worker-image (main's image builds are release.yaml's) and
 dispatch-browser-pr, the browser suite's pull-request lane, whose full lane the group runs in
 dispatch-browser. The queued pull request's
 text is checked on the group by ci.yaml's `pr-title` job, which finds it with
@@ -465,7 +481,7 @@ site on a push trigger of its own.
 Two things a group's run alone carries.
 Every job of a re-run attempt skips but `ci-ok` and `pr-title`, which fail such an attempt in a step, so a merge-group run is never re-run: a group is tested once, and the pull request is tested again when it is queued again.
 Each of the other jobs carries the term that does it, which step 3 above gives.
-And the run of a group the queue has replaced is force-cancelled by a job of the workflow itself — `cancel-started`, which runs only on `merge_group`, reports nothing and is therefore named in `CI_OK_EXEMPT` rather than in `CI_OK_SELECTED_BY` — which cancels the groups of its own pull request the queue built before it.
+And the run of a group the queue has replaced is force-cancelled by a job of the workflow itself — `cancel-started`, which runs only on `merge_group`, reports nothing and is therefore named in `CI_OK_EXEMPT` — which cancels the groups of its own pull request the queue built before it.
 A group that can no longer merge because the group below it failed is the queue's own to rebuild: a job that fails posts the failing `ci-ok` at once from its own report step, the queue takes that pull request out, and the groups above it are built again.
 
 ## Drafts run no test job, and a draft's `ci-ok` fails

@@ -67,7 +67,7 @@ jobs:
           if [[ -n "$MODEL_IDS" ]]; then
             read -r -a ids <<< "$MODEL_IDS"
             for id in "${ids[@]}"; do args+=("--model=$id"); done
-          elif [[ "$MODELS_DEPTH" == ci && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+          elif [[ "$MODELS_DEPTH" == ci && "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_EVENT_NAME" != schedule ]]; then
             if [[ -n "$MERGE_GROUP_BASE" ]]; then
               .github/scripts/fetch-depth-if-shallow.sh --depth=1 --no-tags origin "$MERGE_GROUP_BASE"
               base=$MERGE_GROUP_BASE
