@@ -1,0 +1,112 @@
+package main
+
+import "testing"
+
+// effectsState is the state of the measure id in evaluateEffects(input), and its value.
+func effectsState(t *testing.T, input effectsInput, id string) (measureState, float64) {
+	t.Helper()
+	for _, m := range evaluateEffects(input) {
+		if m.ID == id {
+			return m.State, *m.Value
+		}
+	}
+	t.Fatalf("no measure %s in the effects report", id)
+	return "", 0
+}
+
+// cleanWrites, cleanNumbers, cleanLinks and cleanSubscriber are a run with no fault, which each
+// test perturbs in one place so that only the one measure it is about changes.
+func cleanEffects() effectsInput {
+	return effectsInput{
+		Writes: []effectsWrite{
+			{Kind: "issue", Ref: "ACME-11", Project: "ACME", DBCount: 1},
+			{Kind: "comment", Ref: "c-1", Project: "ACME", DBCount: 1},
+		},
+		Numbers: []effectsNumber{{"ACME", 11}, {"ACME", 12}, {"BET", 5}},
+		Links:   []effectsLink{{"ACME", "ACME-11", "ACME", "ACME-12"}},
+		Subscribers: []effectsSubscriber{{
+			Name: "s1",
+			Owed: map[string][]int64{"ACME": {1, 2, 3}},
+			Got:  map[string][]int64{"ACME": {1, 2, 3}},
+		}},
+	}
+}
+
+// A clean run passes every effects measure.
+func TestEffectsCleanRunPassesEveryMeasure(t *testing.T) {
+	for _, id := range []string{measureEffectsLost, measureEffectsDoubled, measureEffectsGaps,
+		measureEffectsCycles, measureEffectsOrder, measureEffectsMissed} {
+		if state, v := effectsState(t, cleanEffects(), id); state != measurePass || v != 0 {
+			t.Errorf("%s is %s at %g on a clean run, want a pass at 0", id, state, v)
+		}
+	}
+}
+
+func TestEffectsFindALostWrite(t *testing.T) {
+	input := cleanEffects()
+	input.Writes[0].DBCount = 0 // the acknowledged write is in no row of the database
+	if state, v := effectsState(t, input, measureEffectsLost); state != measureFail || v != 1 {
+		t.Errorf("effects.lost is %s at %g, want a fail at 1", state, v)
+	}
+	if state, _ := effectsState(t, input, measureEffectsDoubled); state != measurePass {
+		t.Errorf("a lost write is not a doubled write: effects.doubled is %s", state)
+	}
+}
+
+func TestEffectsFindADoubledWrite(t *testing.T) {
+	input := cleanEffects()
+	input.Writes[1].DBCount = 2 // the acknowledged write is in two rows of the database
+	if state, v := effectsState(t, input, measureEffectsDoubled); state != measureFail || v != 1 {
+		t.Errorf("effects.doubled is %s at %g, want a fail at 1", state, v)
+	}
+	if state, _ := effectsState(t, input, measureEffectsLost); state != measurePass {
+		t.Errorf("a doubled write is not a lost write: effects.lost is %s", state)
+	}
+}
+
+func TestEffectsFindAGapInNumbers(t *testing.T) {
+	input := cleanEffects()
+	input.Numbers = []effectsNumber{{"ACME", 11}, {"ACME", 13}} // 12 is missing in ACME
+	if state, v := effectsState(t, input, measureEffectsGaps); state != measureFail || v != 1 {
+		t.Errorf("effects.number_gaps is %s at %g, want a fail at 1", state, v)
+	}
+}
+
+func TestEffectsFindACrossProjectCycle(t *testing.T) {
+	input := cleanEffects()
+	// ACME-11 is blocked by BET-5 and BET-5 by ACME-11: a cycle across two projects.
+	input.Links = []effectsLink{
+		{"ACME", "ACME-11", "BET", "BET-5"},
+		{"BET", "BET-5", "ACME", "ACME-11"},
+	}
+	if state, v := effectsState(t, input, measureEffectsCycles); state != measureFail || v != 1 {
+		t.Errorf("effects.cross_project_cycles is %s at %g, want a fail at 1", state, v)
+	}
+	// A cycle inside one project is no cross-project cycle.
+	input.Links = []effectsLink{
+		{"ACME", "ACME-11", "ACME", "ACME-12"},
+		{"ACME", "ACME-12", "ACME", "ACME-11"},
+	}
+	if state, _ := effectsState(t, input, measureEffectsCycles); state != measurePass {
+		t.Errorf("a cycle inside one project is no cross-project cycle: effects.cross_project_cycles is %s", state)
+	}
+}
+
+func TestEffectsFindAnOutOfOrderFrame(t *testing.T) {
+	input := cleanEffects()
+	input.Subscribers[0].Got["ACME"] = []int64{1, 3, 2} // the owner's events out of order
+	if state, v := effectsState(t, input, measureEffectsOrder); state != measureFail || v != 1 {
+		t.Errorf("effects.out_of_order is %s at %g, want a fail at 1", state, v)
+	}
+	if state, _ := effectsState(t, input, measureEffectsMissed); state != measurePass {
+		t.Errorf("an out-of-order frame is not a missed frame: effects.missed_frames is %s", state)
+	}
+}
+
+func TestEffectsFindAMissedFrame(t *testing.T) {
+	input := cleanEffects()
+	input.Subscribers[0].Got["ACME"] = []int64{1, 3} // seq 2 was owed and not got
+	if state, v := effectsState(t, input, measureEffectsMissed); state != measureFail || v != 1 {
+		t.Errorf("effects.missed_frames is %s at %g, want a fail at 1", state, v)
+	}
+}

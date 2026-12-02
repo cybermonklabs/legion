@@ -440,3 +440,63 @@ func TestCloudSQLCPURefusesBadFlags(t *testing.T) {
 		}
 	}
 }
+
+// TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute: against the recorded 60 s ALIGN_MEAN
+// read of production's instance (testdata/cloudsql-cpu-60s.json, project and instance redacted),
+// the file's utilization_p95_1m is the p95 of the 60 minute means and utilization_max the highest
+// minute. The expected values are computed from the fixture's own doubleValues, sorted by hand,
+// never from the summary under test.
+func TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute(t *testing.T) {
+	raw, err := os.ReadFile("testdata/cloudsql-cpu-60s.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		TimeSeries []struct {
+			Points []struct {
+				Value struct {
+					DoubleValue float64 `json:"doubleValue"`
+				} `json:"value"`
+			} `json:"points"`
+		} `json:"timeSeries"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.TimeSeries) != 1 {
+		t.Fatalf("the fixture holds %d series, want one instance's", len(fixture.TimeSeries))
+	}
+	var values []float64
+	for _, p := range fixture.TimeSeries[0].Points {
+		values = append(values, p.Value.DoubleValue)
+	}
+	if len(values) != 60 {
+		t.Fatalf("the fixture holds %d points, want 60 minute means", len(values))
+	}
+	slices.Sort(values)
+	wantMax := values[len(values)-1]
+	// Nearest rank: p95 of 60 values is the value at rank ceil(0.95*60)=57, the 57th low to high.
+	wantP95 := values[57-1]
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, ok := cloudsqlMemoryAnswer(r); ok {
+			fmt.Fprint(w, body)
+			return
+		}
+		w.Write(raw)
+	}))
+	t.Cleanup(srv.Close)
+	_, f, err := runCloudSQLCPUAgainst(t, srv.URL)
+	if err != nil {
+		t.Fatalf("cloudsql-cpu: %v", err)
+	}
+	if f.Samples != 60 {
+		t.Fatalf("the file holds %d samples, want 60", f.Samples)
+	}
+	if math.Abs(f.UtilizationP95-wantP95) > 1e-12 {
+		t.Errorf("utilization_p95_1m is %g, want %g (the 57th of the 60 sorted minute means)", f.UtilizationP95, wantP95)
+	}
+	if math.Abs(f.UtilizationMax-wantMax) > 1e-12 {
+		t.Errorf("utilization_max is %g, want %g (the highest minute)", f.UtilizationMax, wantMax)
+	}
+}

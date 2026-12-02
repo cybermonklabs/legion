@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -87,9 +88,12 @@ type cloudsqlCPUFile struct {
 	// AlignmentPeriodS is the alignment the read asked for, so a reader knows what one point is.
 	AlignmentPeriodS float64 `json:"alignment_period_s"`
 	Samples          int     `json:"samples"`
-	// UtilizationMean and UtilizationMax are the metric itself: the share of the instance's vCPUs
-	// in use, over the window's aligned points.
+	// UtilizationMean, UtilizationP95 and UtilizationMax are the metric itself: the share of the
+	// instance's vCPUs in use, over the window's aligned points. Each aligned point is a 60 s
+	// mean (ALIGN_MEAN), so UtilizationP95 is the p95 of the 1-minute means (db.cpu.p95_1m) and
+	// UtilizationMax the highest minute (db.cpu.max_1m), the two the judge holds to their limits.
 	UtilizationMean float64 `json:"utilization_mean"`
+	UtilizationP95  float64 `json:"utilization_p95_1m"`
 	UtilizationMax  float64 `json:"utilization_max"`
 	// LimitCores is -vcpus, the instance's vCPU count the fraction is of; CoresMean and
 	// CoresPeak60s are the fractions as cores, so criterion (d)'s rule (mean cores under 0.9 of
@@ -309,6 +313,7 @@ func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus floa
 		f.Points = append(f.Points, cloudsqlCPUPoint{At: p.At, Utilization: p.Value, Cores: p.Value * vcpus})
 	}
 	f.UtilizationMean = sum / float64(len(points))
+	f.UtilizationP95 = cloudsqlP95(points)
 	f.CoresMean, f.CoresPeak60s = f.UtilizationMean*vcpus, f.UtilizationMax*vcpus
 	bytes := 0.0
 	for _, p := range memory {
@@ -325,6 +330,22 @@ func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus floa
 		f.MemoryLimitBytes, f.MemoryUtilizationMean = new(limit), new(f.MemoryBytesMean/limit)
 	}
 	return f
+}
+
+// cloudsqlP95 is the p95 of the aligned points' values by the nearest-rank method: the value at
+// rank ceil(0.95 n) of the points sorted low to high, so a window's p95 is one of its own minute
+// means and no value is interpolated. An empty window has no p95 and gives 0.
+func cloudsqlP95(points []cloudsqlPoint) float64 {
+	if len(points) == 0 {
+		return 0
+	}
+	values := make([]float64, len(points))
+	for i, p := range points {
+		values[i] = p.Value
+	}
+	slices.Sort(values)
+	rank := int(math.Ceil(0.95 * float64(len(values))))
+	return values[rank-1]
 }
 
 func runCloudSQLCPU(args []string) error { return cloudSQLCPUCommand(args, googleTokenSource) }

@@ -47,7 +47,13 @@ commands:
   vm-sample        sample the VMs' containers and the VMs themselves over ssh (vm/sample.sh) into
                    a cgroup.jsonl, the file cgroup-merge reads
   cloudsql-cpu     a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes
-                   the step's cloudsql-cpu.json
+                   the step's cloudsql-cpu.json, with the p95 and highest of its 1-minute means
+  judge            read a run's four series from each Dispatch process, the clone's CPU and the
+                   probe report, and write report.json and REPORT.md; exit 0 pass, 1 fail, 2 unmeasured
+  effects          judge a run's six effects from the step's effects.json (no lost or doubled write,
+                   dense issue numbers, no cross-project cycle, every owed frame in owner order)
+  prod-latency     a route family's p95 from production's latency histogram (Managed Prometheus) and
+                   from the same hour's request lines (the request-log view), side by side, for c-metrics
   pg-statements    reset pg_stat_statements at a step's start, sample the lock waits of pg_locks
                    over it, and write the step's pg-statements.json when the step ends (SIGTERM)
   pg-size          the database's size into the step's pg-size.json: -phase start, then -phase end
@@ -133,6 +139,12 @@ func main() {
 		err = runVMSample(os.Args[2:])
 	case "cloudsql-cpu":
 		err = runCloudSQLCPU(os.Args[2:])
+	case "judge":
+		err = runJudge(os.Args[2:])
+	case "effects":
+		err = runEffects(os.Args[2:])
+	case "prod-latency":
+		err = runProdLatency(os.Args[2:])
 	case "pg-statements":
 		err = runPGStatements(os.Args[2:])
 	case "pg-size":
