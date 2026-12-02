@@ -530,6 +530,25 @@ func TestTreeKeepsTheFormGoComparesReplacementsIn(t *testing.T) {
 				"lib/lib.go":      "package lib\n",
 			}
 		}, "value app"},
+		{"a root and member spell the same absolute directory differently", func(root string) map[string]string {
+			return map[string]string{
+				"go.work":         "go 1.23\n\nuse ./app\n\nreplace example.com/a => " + root + "/lib\n",
+				"app/go.mod":      "module example.com/app\ngo 1.23\nrequire (\n\texample.com/a v0.0.0\n\texample.com/b v0.0.0\n)\nreplace example.com/b => " + root + "/lib/\n",
+				"app/app_test.go": "package app\nimport (\"testing\"; _ \"example.com/a\")\nfunc TestLib(t *testing.T) { t.Log(\"value\", \"app\") }\n",
+				"lib/go.mod":      "module example.com/lib\ngo 1.23\n",
+				"lib/lib.go":      "package lib\n",
+			}
+		}, "value app"},
+		{"two members spell one exact replacement differently", func(root string) map[string]string {
+			return map[string]string{
+				"go.work":             "go 1.23\n\nuse (\n\t./app\n\t./nested/other\n)\n",
+				"app/go.mod":          "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => " + root + "/lib\n",
+				"app/app_test.go":     libTest,
+				"nested/other/go.mod": "module example.com/other\ngo 1.23\nreplace example.com/lib v1.2.3 => " + root + "/./lib\n",
+				"lib/go.mod":          "module example.com/lib\ngo 1.23\n",
+				"lib/lib.go":          libSource("lib"),
+			}
+		}, "conflicting replacements"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
