@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -205,15 +206,16 @@ type heldMessage struct {
 // its session, whatever the listener would answer, since a publish before it reaches no session of
 // the claim and a listener that takes it names no launch told.
 //
-// It reads, in this order, what ends or holds the row. The row finishes undelivered, logging
-// m.claimEnded, once the role's claim has failed or retired, since that launch will not hold its
-// role again. A reviewer whose issue pod is below the contract floor is told nothing in that pod
-// (supervise's Deps.DeliveryWaits, reviewerPods.waits): the row waits for the pod's update round,
+// The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
+// retired. A reviewer whose issue pod is below the contract floor receives nothing there
+// (supervise.Deps.DeliveryWaits, reviewerPods.waits): the row waits for the pod's update round,
 // which the sweep opens at once and which ends with the reviewer relaunched in the pod that
 // replaces it, registered and ready there, each a change of the reviewer's claim, so the row waits
 // for any change of that claim (launchWait, record.WaitForClaim) and the reviewer is told in that
-// pod. A released merger is held by the rule that holds its start
-// (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
+// pod. A reviewer that is not released waits so at once; a released reviewer goes through the
+// design gate and the wake first, and then waits so. A released merger is held by the rule that
+// holds its start (mergerWaitsForTheDesignGate: the design gate, and the news of the approved
+// design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
 // such a role is neither woken nor told, and the row waits for the gate's opening, or the news
 // being recorded, which makes it due at once (record.WaitForGate, record.WaitForNews,
@@ -278,9 +280,13 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if supervise.FailedOrRetired(held.State) {
 		return claimEnded(held.State)
 	}
+	var reviewerWait error
 	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
 		if err := r.supervisor.deps.DeliveryWaits(held.Claim); err != nil {
-			return launchWait(m.token, err)
+			reviewerWait = launchWait(m.token, err)
+		}
+		if reviewerWait != nil && !held.Released() {
+			return reviewerWait
 		}
 	}
 	if held.Released() {
@@ -300,14 +306,22 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
 	// whichever comes first (parkedWait). Either wait, for the launch this row's wake asked or for
 	// the one the pacing holds, is one for any change of the role's claim (launchWait), so that
-	// launch and its ready make the row due at once.
+	// launch and its ready make the row due at once. A released reviewer still needs this wake: its
+	// launch can record the pod that must be replaced. The floor wait blocks publication even if the
+	// wake has nothing to do.
 	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
+		if reviewerWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
+			return reviewerWait
+		}
 		return err
 	} else if !turn.IsZero() {
 		return launchWait(m.token, r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
 			m.what, m.role, turn.UTC().Format(time.RFC3339))))
 	} else if waits {
 		return launchWait(m.token, wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role))
+	}
+	if reviewerWait != nil {
+		return reviewerWait
 	}
 	topic := notify.RoleTopicPrefix + string(m.token)
 	gate := r.roleWaitGate(row, topic)

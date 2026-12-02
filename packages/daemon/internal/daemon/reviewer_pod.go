@@ -15,9 +15,8 @@ package daemon
 // by the Sandbox runtime until that round replaces it (sandbox's reviewerAwaitsFloor,
 // runtime.AwaitingPodRound), and its claim waits on the pod (supervise.Claim.AwaitsPod). A
 // reviewer whose process already runs in such a pod is handed no task and no held message there
-// (waits). Either way the round opens at once, outside the project's two limits on openings,
-// because a reviewer waits on it (reviewerWaitsOnFloor); a round already open is joined as it
-// stands. The reviewer starts in the pod the first launch after the replacement makes.
+// (waits). A reviewer waiting for replacement exempts the round from opening limits, not from
+// a project pause (reviewerWaitsOnFloor, openPodUpdateUnderLimits).
 //
 // Under a runtime that runs no issue pods (tmux) nothing here holds anything: a pane runs on the
 // daemon's own host, whose reviewer clone the daemon makes itself (specs.reviewerGit).
@@ -86,16 +85,27 @@ func (p *reviewerPods) behind(c supervise.Claim) bool {
 	return below
 }
 
+// awaitsFloorRound reports a launch with no process that waits on the same live pod
+// that cannot start its reviewer. A wait for a different pod cannot change a pause hold.
+func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
+	uid := podOf(c.AwaitsPod)
+	if c.Locator != nil || uid == "" {
+		return false
+	}
+	live, _, below := p.belowFloor(c)
+	return below && live.Pod == uid
+}
+
 // waits is the rule at a task's send and a held message's (supervise.Deps.DeliveryWaits,
 // outbox.deliverHeld): a reviewer process already running in an issue pod below the floor is
 // handed nothing there, whichever backend runs it and whatever contract its plugin records. What
-// waits stays pending, the pod is recorded as the one the issue's reviewer waits for (note), so
-// the sweep opens its round at once, and the reviewer is handed it once it runs in the pod that
-// replaces this one. A task's send reads only that it waits (supervise's sendPending). A held
-// message's row waits for any change of the reviewer's claim (deliverHeld's launchWait): the round
-// ends with the reviewer relaunched in the pod that replaces this one, registered and ready there,
-// each such a change, and the row is logged by its wait, as every row of its kind is (logWait). A
-// reviewer the rule lets through drops what was recorded for its issue.
+// waits stays queued until the reviewer can run in the replacement. note records which pod
+// it waits on so an eligible round can open outside the opening limits. A task's send reads only
+// that it waits (supervise's sendPending). A held message's row waits for any change of the
+// reviewer's claim (deliverHeld's launchWait): the round ends with the reviewer relaunched in the
+// pod that replaces this one, registered and ready there, each such a change, and the row is
+// logged by its wait, as every row of its kind is (logWait). A reviewer that can start clears the
+// record.
 func (p *reviewerPods) waits(c supervise.Claim) error {
 	if p == nil || c.Role != claim.RoleReviewer {
 		return nil
