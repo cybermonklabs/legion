@@ -93,6 +93,7 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/envoy/scripts:dispatch_previous_build
         //packages/envoy/scripts:dispatch_first_rollout_build
+        //.github/ci/jobs:dispatch-two-builds_steps
       BAZEL_UNIT_2: dispatch-two-builds/dispatch-two-builds-go
       BAZEL_TARGETS_2: >-
         //packages/envoy/cmd/dispatch:dispatch_test

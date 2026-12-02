@@ -65,6 +65,19 @@ jobs:
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The database the screenshots' Dispatch boots on (the postgres service below), which the
+      # site's target reads through --test_env.
+      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # ci.yaml's docs job: the typecheck with the job's step files, and the site's build and
+      # screenshots, a unit of their own so the uploads of what the build writes, and the
+      # private-names job, run where it ran. docs-pages.yaml's call passes no ci-ok-changes, lists
+      # no unit, and builds both targets whole (the last Bazel step below).
+      BAZEL_UNIT: docs/docs
+      BAZEL_TARGETS: >-
+        //docs/site:typecheck
+        //.github/ci/jobs:docs_steps
+      BAZEL_UNIT_2: docs/site
+      BAZEL_TARGETS_2: //docs/site:build
     # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
     # truncate. The service starts with crash safety off, and the step before it reads that back.
     services:
@@ -120,14 +133,8 @@ jobs:
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
       - run: bun install --frozen-lockfile
-      - name: Typecheck the docs site
-        run: bun run typecheck
-        working-directory: docs/site
-      # The pages' screenshots are made, not committed (docs/site/media/README.md): Dispatch on
-      # the e2e harness, seeded with example data, captured in Chromium.
-      - name: Build the Dispatch dashboard the screenshots show
-        run: bun run build:web
-        working-directory: packages/dispatch
+      # The screenshots' Chromium, under the runner's HOME, which the site's target reads
+      # (--test_env=HOME below).
       - name: Install Playwright Chromium
         # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
         # adds no package this GitHub ubuntu-24.04 image lacks, so `--with-deps` installed only
@@ -154,13 +161,45 @@ jobs:
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Take the screenshots
-        run: bun run docs:media
-        # A step of the run that hangs fails it within two minutes (STEP_TIMEOUT_MS in
-        # docs/site/media/harness.ts); this bounds the rest, the build and the boot.
-        timeout-minutes: 15
-        env:
-          DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: docs
+      # The generator's builds of six Go commands are the host go's, outside the sandbox: they
+      # read the go-docs entry restored above.
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+      - name: Typecheck the docs site with Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: docs
+          unit: docs
+      # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
+      # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
+      # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails
+      # it within two minutes, STEP_TIMEOUT_MS in docs/site/media/harness.ts), then generates the
+      # reference pages and builds the site, which starlight-links-validator fails on a broken
+      # internal link and which writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
+      # failing on a package whose license cannot be determined. All of it in the checkout, where
+      # the uploads below read it.
+      - name: Build the docs site and its screenshots with Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: docs
+          unit: site
+          flags: --test_env=HOME --test_env=DATABASE_URL
+      # A caller other than ci.yaml (docs-pages.yaml, which deploys the site) lists no unit: it
+      # runs both targets whole.
+      - name: Typecheck and build the docs site with Bazel for the caller's deploy
+        if: inputs.ci-ok-changes == ''
+        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the
@@ -173,7 +212,8 @@ jobs:
       # instant and its own capture instant too, which is the elapsed time every relative label
       # is a function of. Download this artifact from two runs and compare
       # (dispatch://INFRA-1443, which took Playwright's `tools` fonts off this runner).
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-screenshots-${{ github.run_attempt }}
           path: |
@@ -182,7 +222,7 @@ jobs:
           if-no-files-found: error
       # What each failed shot's page showed, and the harness's process logs: a hang leaves the
       # Dispatch server's goroutines at the end of dispatch.log.
-      - if: failure()
+      - if: failure() && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-failed-shots-${{ github.run_attempt }}
@@ -190,18 +230,12 @@ jobs:
             docs/site/media/.work/failed-shots
             docs/site/media/.work/harness
           if-no-files-found: ignore
-      # Generates the reference pages, then builds the site; starlight-links-validator fails it on a
-      # broken internal link. The build writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
-      # failing on a package whose license cannot be determined; the listing shows the site ships it.
-      - name: Build the docs site
-        run: |
-          bun run docs:build
-          ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt
       # The built site goes to the private-names job below, which checks it for private names:
       # that check reads the deployment's term list, and this job, which runs dependency code
       # (Bun, Astro, the Go builds), holds none. Hidden files too, so the check reads every file
       # the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-site-dist
           path: docs/site/dist
@@ -245,6 +279,10 @@ jobs:
   # refused.
   private-names:
     needs: build
+    # The job runs wherever its caller does (check-workflow-files.sh holds the jobs a required
+    # check is named for to one condition), and its check reads the site the build job uploaded,
+    # which it built where its site unit ran (or for a caller that lists no unit): a run that did
+    # not build it changed none of the bytes it checks.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -254,11 +292,13 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: docs-site-dist
           path: docs/site/dist
       - name: Check the built site has no private name, internal host or tailnet host
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         env:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |

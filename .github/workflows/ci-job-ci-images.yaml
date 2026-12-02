@@ -28,6 +28,10 @@ jobs:
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: ci-images/ci-images
+      BAZEL_TARGETS: >-
+        //.github/scripts:check_ci_images_package
+        //.github/ci/jobs:ci-images_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,8 +48,17 @@ jobs:
       - name: Copy every image the package does not hold
         run: .github/scripts/mirror-ci-images.sh
 
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ci-images
+      # check-ci-images.sh package, after the copy above: its reads of the package are anonymous
+      # (its header, "CHECKS 9 AND 10 AND THE NETWORK"), with the crane install-crane put on PATH.
       - name: Check the package holds every row of .github/ci-images.yaml
-        run: .github/scripts/check-ci-images.sh package
+        uses: ./.github/actions/bazel-test
+        with:
+          job: ci-images
+          unit: ci-images
 
       - name: Fill the copy of every tool asset the package does not hold
         env:

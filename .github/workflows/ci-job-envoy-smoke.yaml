@@ -44,7 +44,9 @@ jobs:
       # //packages/envoy/infra/host/heldportwrapper:heldport_image below.
       ENVOY_SMOKE_HELD_PORT_IMAGE: legion-envoy-smoke-heldport:${{ github.sha }}
       BAZEL_UNIT: envoy-smoke/smoke-image
-      BAZEL_TARGETS: //packages/envoy:smoke_image
+      BAZEL_TARGETS: >-
+        //packages/envoy:smoke_image
+        //.github/ci/jobs:envoy-smoke_steps
       BAZEL_UNIT_2: envoy-smoke/smoke
       BAZEL_TARGETS_2: //packages/envoy/internal/smoke:smoke_test
       BAZEL_UNIT_3: envoy-smoke/heldport-image

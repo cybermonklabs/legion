@@ -41,7 +41,9 @@ jobs:
       # build step checks the binary is there before those runs read this.
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
       BAZEL_UNIT: airlock-lean/model
-      BAZEL_TARGETS: //packages/envoy/internal/cipher/proxyrules:airlock_model
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/cipher/proxyrules:airlock_model
+        //.github/ci/jobs:airlock-lean_steps
       BAZEL_UNIT_2: airlock-lean/airlock-lean
       BAZEL_TARGETS_2: >-
         //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test

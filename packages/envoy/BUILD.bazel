@@ -577,13 +577,15 @@ step_test(
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the
-# connection-limit command four of its jobs go run: the go_binary targets the legs of
-# //packages/dispatch name in their data (the plan's D9), so a change to the server's Go reaches
+# connection-limit command four of its jobs go run: the legs of //packages/dispatch name their
+# sources in their data (the plan's D9), so a change to the server's Go reaches them. The sources,
+# not the binaries: no leg runs a binary Bazel built, so a leg's Bazel run compiles nothing of
 # them. The binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
-filegroup(
+go_srcs(
     name = "dispatch_e2e_binaries",
-    srcs = [
+    visibility = ["//packages/dispatch:__pkg__"],
+    deps = [
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dispatch",
@@ -591,7 +593,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
-    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each

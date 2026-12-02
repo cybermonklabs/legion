@@ -83,6 +83,7 @@ jobs:
         //packages/envoy/internal/dispatch/api:api_group1_test
         //packages/envoy/internal/dispatch/api:api_group2_test
         //packages/envoy/internal/dispatch/api:api_test
+        //.github/ci/jobs:envoy-go-race-api_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

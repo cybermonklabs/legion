@@ -48,10 +48,16 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: envoy-e2e-local/envoy-e2e-local
+      BAZEL_TARGETS: >-
+        //packages/envoy/scripts:e2e_local_test
+        //.github/ci/jobs:envoy-e2e-local_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The refusal test and the acceptance run both run in the checkout and import nats from
+      # the node_modules this install writes there.
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       - id: setup-go
@@ -70,14 +76,30 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-e2e-local
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
       # scripts/e2e-local.test.sh drives the driver's refusals, which the acceptance run below
       # never reaches: an unknown option, --help, and an E2E_NATS_PORT, E2E_PORT or E2E_SESSION_PORT
       # another process already holds, which the driver uses as given and fails on rather than
       # replacing it or running against a server it did not start. It needs the bun and go this job
       # already has, and it runs first because it is seconds (INFRA-250).
       - name: Refusal test for e2e-local.sh
-        run: bash scripts/e2e-local.test.sh
-        working-directory: packages/envoy
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-e2e-local
+          unit: envoy-e2e-local
+      # The acceptance run stays a step: the refusal test's target holds every file it reads
+      # (e2e-local.sh and the Go and Bun sources it builds and imports), so a change that reaches
+      # those starts this job and this step with it.
       - name: Local end-to-end acceptance
         run: bash scripts/e2e-local.sh
         working-directory: packages/envoy
@@ -107,6 +129,11 @@ jobs:
     # 74 to 76 s, so the 4 attempts this can add (2 shapes, 2 more attempts each) take up to about
     # 5 minutes. The budget adds 6 minutes for them.
     timeout-minutes: 46
+    env:
+      BAZEL_UNIT: envoy-refill/envoy-refill
+      BAZEL_TARGETS: >-
+        //packages/envoy/scripts:e2e_refill
+        //.github/ci/jobs:envoy-refill_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,21 +154,27 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
-      # recreate-live (both shapes) and refuse. The script needs curl, flock, go, jq and setsid,
-      # which the runner image carries and setup-go adds. Its evidence directory is the runner's
-      # temporary directory, so the upload below finds it.
-      - name: Refill live proof
-        run: bash packages/envoy/scripts/e2e-refill.sh --out "$RUNNER_TEMP/envoy-e2e-refill"
-      # Each scenario's listener and NATS logs, polls and judge commands. The binaries the script
-      # built are left out.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure()
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          name: envoy-refill-evidence-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/envoy-e2e-refill
-            !${{ runner.temp }}/envoy-e2e-refill/bin
+          job: envoy-refill
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+      # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
+      # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script
+      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-go adds. Each
+      # scenario's listener and NATS logs, polls and judge commands, less the binaries the script
+      # built, are the target's undeclared outputs, which this step uploads beside its BEP file.
+      - name: Refill live proof
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-refill
+          unit: envoy-refill
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

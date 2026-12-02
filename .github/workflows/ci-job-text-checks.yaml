@@ -88,6 +88,7 @@ jobs:
         //tools/...
         //packages/envoy/internal/dispatch/api:api_source_guards_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
+        //.github/ci/jobs:text-checks_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

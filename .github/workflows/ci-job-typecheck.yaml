@@ -36,7 +36,10 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: typecheck/typecheck
-      BAZEL_TARGETS: //packages/daemon:go_vet_e2e //packages/daemon:go_vet_darwin
+      BAZEL_TARGETS: >-
+        //packages/daemon:go_vet_e2e
+        //packages/daemon:go_vet_darwin
+        //.github/ci/jobs:typecheck_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

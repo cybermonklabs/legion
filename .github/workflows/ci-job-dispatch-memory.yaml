@@ -52,7 +52,10 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: dispatch-memory/dispatch-memory
-      BAZEL_TARGETS: //packages/envoy/cmd/dispatch:dispatch_test //packages/envoy/internal/cistore:cistore_test
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/dispatch:dispatch_test
+        //packages/envoy/internal/cistore:cistore_test
+        //.github/ci/jobs:dispatch-memory_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

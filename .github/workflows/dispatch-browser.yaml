@@ -36,8 +36,9 @@ on:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the merge job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends, for the job that calls
-          this file. Empty for the nightly workflow and for ci.yaml's dispatch-references job,
-          neither of which reports a check.
+          this file, and the units of that job ci.yaml's first job listed (outputs.bazel_units),
+          which decide the legs that run. Empty for the nightly workflow, which reports no check
+          and lists no unit, so every leg of its lane runs its target by name.
         type: string
         default: ""
 
@@ -123,14 +124,47 @@ jobs:
 
   shard:
     needs: [binaries, dashboard]
+    # ci.yaml's call runs the legs of its job's shard unit where the first job listed it; a caller
+    # that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
+    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-shard-job-its-stacks-and-its-container
     container:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-    # 1,080 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 2,346 s, 39 min 6 s, rounded up to the 40 minutes below.
-    timeout-minutes: 40
+    # 1,080 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 2,346 s, 39 min 6 s, rounded up to the 40 minutes below,
+    # and 120 + 240 s for the two Bazel steps' ceilings, not yet measured: 2,706 s, 45 min 6 s -> 46.
+    timeout-minutes: 46
+    # One unit for each job of ci.yaml that calls this file: its lane's six leg targets. They hold
+    # the same data, so ci.yaml's first job lists all six legs of a unit or none, and leg <n> runs
+    # //packages/dispatch:e2e_<lane>_shard_<n>, whose Playwright --shard=<n>/6 splits the lane's
+    # rows, so a spec added later lands in some leg with no edit here.
+    env:
+      BAZEL_UNIT: dispatch-browser/shard[6]
+      BAZEL_TARGETS: >-
+        //packages/dispatch:e2e_full_shard_1
+        //packages/dispatch:e2e_full_shard_2
+        //packages/dispatch:e2e_full_shard_3
+        //packages/dispatch:e2e_full_shard_4
+        //packages/dispatch:e2e_full_shard_5
+        //packages/dispatch:e2e_full_shard_6
+      BAZEL_UNIT_2: dispatch-browser-pr/shard[6]
+      BAZEL_TARGETS_2: >-
+        //packages/dispatch:e2e_pull_request_shard_1
+        //packages/dispatch:e2e_pull_request_shard_2
+        //packages/dispatch:e2e_pull_request_shard_3
+        //packages/dispatch:e2e_pull_request_shard_4
+        //packages/dispatch:e2e_pull_request_shard_5
+        //packages/dispatch:e2e_pull_request_shard_6
+      BAZEL_UNIT_3: dispatch-references/shard[6]
+      BAZEL_TARGETS_3: >-
+        //packages/dispatch:e2e_references_shard_1
+        //packages/dispatch:e2e_references_shard_2
+        //packages/dispatch:e2e_references_shard_3
+        //packages/dispatch:e2e_references_shard_4
+        //packages/dispatch:e2e_references_shard_5
+        //packages/dispatch:e2e_references_shard_6
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
@@ -195,6 +229,17 @@ jobs:
             exit 1
           fi
           mv "$from" packages/dispatch/web/dist
+      - name: Set up Bazel
+        timeout-minutes: 2
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+      # The legs' data, built before the browser step so that step's budget is the rows' alone:
+      # this package's files, the web app's target, the install, and the sources of the Go
+      # binaries the binaries job built and this job placed.
+      - name: Build the legs' data with Bazel
+        timeout-minutes: 4
+        run: bazel build //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-jobs-postgresql-reading-records-and-why-it-is-a-script
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
@@ -213,6 +258,7 @@ jobs:
         timeout-minutes: 3
         run: .github/scripts/dispatch-browser-wait-for-store.sh
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
         # A hang guard, read from a p90 and not a bound on a healthy leg: 529 s x 1.75 x 1.115 =
         # 1,032 s -> 18 min. 529 s is the p90 of the 72 six-leg legs of 12 dispatched full-lane runs
@@ -223,14 +269,37 @@ jobs:
         # row-time table up to 7 days old. A cut is not by itself a hang: the leg's log says whether
         # rows had stopped.
         timeout-minutes: 18
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" "${{ matrix.shard }}" "${{ inputs.lane }}" \
-            "${{ needs.binaries.outputs.connections }}" "${{ strategy.job-total }}"
-        working-directory: packages/dispatch
+        uses: ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
         env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
+        with:
+          job: ${{ inputs.job }}
+          unit: shard
+          leg: ${{ matrix.shard }}
+          # The suite script reads the placed binaries under GITHUB_WORKSPACE and writes its
+          # reports under RUNNER_TEMP, where the steps below read them; the image's browsers are
+          # under its PLAYWRIGHT_BROWSERS_PATH.
+          flags: >-
+            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
+            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
+            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
+      - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 18
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+          DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
+          DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
+          LANE: ${{ inputs.lane }}
+          SHARD: ${{ matrix.shard }}
+        run: >-
+          bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS
+          --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT --test_env=DISPATCH_E2E_FILE_STORE_BUCKET
+          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
+          "//packages/dispatch:e2e_${LANE//-/_}_shard_${SHARD}"
       # why: .github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step
       - name: Check that no write grew the file store
         if: always() && steps.file-store.outcome == 'success'
@@ -263,15 +332,25 @@ jobs:
 
   alone:
     needs: [binaries, dashboard]
-    if: inputs.lane == 'full'
+    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-alone-job-and-what-it-keeps-the-same-as-the-shard-job
     container:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
-    # 180 + 120 + 120 + 120 + 120 + 408 = 1,068 s, 17 min 48 s, rounded up to the 18 minutes below.
-    timeout-minutes: 18
+    # 180 + 120 + 120 + 120 + 120 + 408 = 1,068 s, 17 min 48 s, rounded up to the 18 minutes below,
+    # and 120 + 240 s for the two Bazel steps' ceilings, not yet measured: 1,428 s -> 24.
+    timeout-minutes: 24
+    # The four projects' targets, which hold the same data, so ci.yaml's first job lists all four
+    # legs or none; each project runs the leg its target is at in the unit's sorted labels.
+    env:
+      BAZEL_UNIT: dispatch-browser/alone[4]
+      BAZEL_TARGETS: >-
+        //packages/dispatch:e2e_chromium_alone
+        //packages/dispatch:e2e_chromium_bus
+        //packages/dispatch:e2e_firefox_alone
+        //packages/dispatch:e2e_webkit_alone
     strategy:
       fail-fast: false
       matrix:
@@ -339,17 +418,43 @@ jobs:
             exit 1
           fi
           mv "$from" packages/dispatch/web/dist
+      - name: Set up Bazel
+        timeout-minutes: 2
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+      # The legs' data, built before the browser step, as the shard job builds it.
+      - name: Build the legs' data with Bazel
+        timeout-minutes: 4
+        run: bazel build //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-alone-jobs-postgresql-reading-records
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
+        if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-runs-one-stack-and-no-file-store-and-what-its-browser-steps-budget-is
         # 141 x 1.15 = 162 s -> 3 min.
         timeout-minutes: 3
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-alone-suite.sh" "${{ matrix.project }}" \
-            "${{ needs.binaries.outputs.connections }}"
-        working-directory: packages/dispatch
+        uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+        with:
+          job: ${{ inputs.job }}
+          unit: alone
+          leg: ${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}
+          flags: >-
+            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
+            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
+      - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 3
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+          PROJECT: ${{ matrix.project }}
+        run: >-
+          bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
+          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
+          "//packages/dispatch:e2e_${PROJECT//-/_}"
       # why: .github/ci-notes/dispatch-browser.md#why-the-alone-jobs-blob-upload-is-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -376,11 +481,15 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs
   multiprocess:
     needs: dashboard
-    if: inputs.lane == 'full'
+    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s and 120 s = 21 min 1 s -> 22 min.
-    timeout-minutes: 22
+    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s and 120 s = 21 min 1 s -> 22 min, and 2 + 4 min for the
+    # two Bazel steps' ceilings, not yet measured: 27 min 1 s -> 28.
+    timeout-minutes: 28
+    env:
+      BAZEL_UNIT: dispatch-browser/multiprocess
+      BAZEL_TARGETS: //packages/dispatch:e2e_multiprocess
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -456,25 +565,47 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
-      - name: Browser-test dispatch dashboard against two server processes
-        # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
-        # 202 s x 1.15 = 232 s -> 4 min.
-        timeout-minutes: 4
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          export DISPATCH_E2E_PG_STALL_DIR="$RUNNER_TEMP/pg-stall"
-          bun run e2e:multiprocess:run
-        working-directory: packages/dispatch
-      - name: Browser-test a sign-in across two server processes
-        # why: .github/ci-notes/dispatch-browser.md#what-the-sign-in-row-across-two-processes-reads
-        # 13 s x 1.15 = 15 s -> the two-minute floor.
+      - name: Set up Bazel
         timeout-minutes: 2
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts
-        working-directory: packages/dispatch
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+      # The legs' data, built before the browser step, as the shard job builds it.
+      - name: Build the legs' data with Bazel
+        timeout-minutes: 4
+        run: bazel build //packages/dispatch:e2e_data
+      # The target runs both rows, "Browser-test dispatch dashboard against two server processes"
+      # (`bun run e2e:multiprocess:run`, 202 s x 1.15 = 232 s -> 4 min) and then "Browser-test a
+      # sign-in across two server processes" (13 s x 1.15 = 15 s -> the two-minute floor): their
+      # budgets add up to this step's. The Chromium the step above installed is under the runner's
+      # HOME.
+      # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
+      # why: .github/ci-notes/dispatch-browser.md#what-the-sign-in-row-across-two-processes-reads
+      - name: Browser-test dispatch dashboard and a sign-in against two server processes
+        if: inputs.ci-ok-changes != ''
+        timeout-minutes: 6
+        uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+          DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
+        with:
+          job: ${{ inputs.job }}
+          unit: multiprocess
+          flags: >-
+            --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
+            --test_env=DISPATCH_E2E_PG_STALL_DIR --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+      - name: Browser-test dispatch dashboard and a sign-in against two server processes, the target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 6
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+          DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
+        run: >-
+          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
+          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_PG_STALL_DIR
+          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP //packages/dispatch:e2e_multiprocess
       # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-jobs-upload-runs-on-failure-alone
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -483,12 +614,19 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 4 + 4 + 2 + 2 + 2 min plus 136 s and 120 s = 18 min 16 s -> 19 min.
+  # 4 + 4 + 2 + 2 + 2 min plus 136 s and 120 s = 18 min 16 s -> 19 min, and 2 + 4 min for the two
+  # Bazel steps' ceilings, not yet measured: 24 min 16 s -> 25.
   embedder:
     needs: dashboard
-    if: inputs.lane == 'pull-request' || inputs.lane == 'full'
+    if: (inputs.lane == 'pull-request' || inputs.lane == 'full') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 19
+    timeout-minutes: 25
+    # The one target, a unit of each of the two jobs whose lanes run it.
+    env:
+      BAZEL_UNIT: dispatch-browser/embedder
+      BAZEL_TARGETS: //packages/dispatch:e2e_embedder
+      BAZEL_UNIT_2: dispatch-browser-pr/embedder
+      BAZEL_TARGETS_2: //packages/dispatch:e2e_embedder
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -561,13 +699,39 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
-      - name: Browser-test the bar's two tiers against a counting embedder
+      - name: Set up Bazel
+        timeout-minutes: 2
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+      # The legs' data, built before the browser step, as the shard job builds it.
+      - name: Build the legs' data with Bazel
         timeout-minutes: 4
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          bun run e2e:embedder:run
-        working-directory: packages/dispatch
+        run: bazel build //packages/dispatch:e2e_data
+      # The Chromium the step above installed is under the runner's HOME.
+      - name: Browser-test the bar's two tiers against a counting embedder
+        if: inputs.ci-ok-changes != ''
+        timeout-minutes: 4
+        uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        with:
+          job: ${{ inputs.job }}
+          unit: embedder
+          flags: >-
+            --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
+            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+      - name: Browser-test the bar's two tiers against a counting embedder, the target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 4
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        run: >-
+          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
+          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          //packages/dispatch:e2e_embedder
       # `if: failure()`, as the multiprocess job's upload is: the chromium project retries a
       # failed row, but a row that fails after its retries fails this job and this upload runs.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -577,12 +741,16 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # 240 + 120 + 120 + 297 + 120 = 897 s -> 15 min.
+  # 240 + 120 + 120 + 297 + 120 = 897 s -> 15 min, and 120 + 240 s for the two Bazel steps'
+  # ceilings, not yet measured: 1,257 s -> 21.
   visual:
     needs: dashboard
-    if: inputs.lane == 'full'
+    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 21
+    env:
+      BAZEL_UNIT: dispatch-browser/visual
+      BAZEL_TARGETS: //packages/dispatch:e2e_visual
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -648,12 +816,38 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      - name: Set up Bazel
+        timeout-minutes: 2
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+      # The legs' data, built before the browser step, as the shard job builds it.
+      - name: Build the legs' data with Bazel
+        timeout-minutes: 4
+        run: bazel build //packages/dispatch:e2e_data
+      # The suite runs Playwright in the pinned copy pulled above, through the runner's Docker,
+      # whose configuration is under the runner's HOME.
       - name: Browser-test dispatch dashboard against its baselines
+        if: inputs.ci-ok-changes != ''
         # 183 x 1.15 = 211 s -> 4 min.
         timeout-minutes: 4
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-visual-suite.sh" "${{ steps.connections.outputs.connections }}"
-        working-directory: packages/dispatch
+        uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        with:
+          job: ${{ inputs.job }}
+          unit: visual
+          flags: >-
+            --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
+            --test_env=RUNNER_TEMP
+      - name: Browser-test dispatch dashboard against its baselines, the target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 4
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        run: >-
+          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS
+          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP //packages/dispatch:e2e_visual
       # why: .github/ci-notes/dispatch-browser.md#why-the-visual-jobs-upload-is-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

@@ -51,12 +51,15 @@ jobs:
     # of run 45689869465, 126 s, the recipe with build-essential. Each step's maximum over the
     # three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s buildx, 1 s login,
     # 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the ci-ok report and
-    # 6 s the post steps. One step carries a budget of its own, the build, at 71 s x 1.15 = 82 s
-    # -> 2 min, the floor; the job's is that budget plus the measured maximum of every step
-    # without one, 49 s: 2 min + 49 s -> 3 min. A run whose row already names a served digest
-    # skips the buildx, login and build steps and their post steps, and is left with 28 s of
-    # work at those maxima.
-    timeout-minutes: 3
+    # 6 s the post steps. Three steps carry a budget of their own: the build, at 71 s x 1.15 = 82 s
+    # -> 2 min, the floor; the image target's run of the same build before it, cold as the build
+    # was, 2 min, and a minute more for Bazel's start and analysis; and the Bazel set-up, 2 min.
+    # The last two are not measured yet: the build that follows the target's reads its layers
+    # from the builder's cache, so the 2 min of the build stay a ceiling. The job's is those
+    # budgets plus the measured maximum of every step without one, 49 s: 7 min + 49 s -> 8 min. A
+    # run whose row already names a served digest skips the buildx, login, Bazel and build steps
+    # and their post steps, and is left with 28 s of work at those maxima.
+    timeout-minutes: 8
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
     # A pull request's runs share one group per PR number. A new head's run cancels the build of
@@ -87,6 +90,12 @@ jobs:
       # The commit that is built: the PR head on a pull request (ci.yaml's call; github.sha would
       # be the ephemeral merge commit there), the triggering commit on every other event.
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # ci.yaml's browser-image job: its one unit, which only that call runs (a caller that passes
+      # no ci-ok-changes lists no unit).
+      BAZEL_UNIT: browser-image/browser-image
+      BAZEL_TARGETS: >-
+        //:browser_image
+        //.github/ci/jobs:browser-image_steps
     outputs:
       digest: ${{ steps.record.outputs.digest }}
       ref: ${{ steps.record.outputs.ref }}
@@ -250,6 +259,27 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image target: the same build (the context, the Dockerfile, the platform) with no
+      # output, whose data are the context, so the change that reached it is the one this run
+      # pushes. On a run that is going to push alone, for the reason the build step's comment
+      # gives: a run that pushes nothing fetches nothing from the apt mirror. On the builder
+      # setup-buildx-action left under the runner's HOME (--test_env=HOME), so the build below
+      # reads its layers from that builder's cache.
+      - name: Set up Bazel
+        if: steps.decide.outputs.publish == 'true' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
+        timeout-minutes: 2
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: browser-image
+      - name: Check the build reads only what the image target declares
+        if: steps.decide.outputs.publish == 'true' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
+        timeout-minutes: 3
+        uses: ./.github/actions/bazel-test
+        with:
+          job: browser-image
+          unit: browser-image
+          flags: --test_env=HOME
 
       # This step runs only on a run that is going to push, which is the whole of what the
       # decision above computes: where the row names a digest and the image at that digest

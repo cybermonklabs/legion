@@ -140,6 +140,12 @@ jobs:
       # call; github.sha would be the ephemeral merge commit there); the triggering commit for
       # release.yaml's call and workflow_dispatch.
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # ci.yaml's worker-image job: its one unit, which only that call runs (release.yaml's calls
+      # pass no ci-ok-changes, so no unit of theirs is listed).
+      BAZEL_UNIT: worker-image/worker-image
+      BAZEL_TARGETS: >-
+        //packages/daemon:worker_image
+        //.github/ci/jobs:worker-image_steps
     outputs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
@@ -319,6 +325,32 @@ jobs:
             echo
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # The image target: the same build as the push above (the context, the Dockerfile, the
+      # platform, the four build arguments) with no output, whose data hold every file the build
+      # copies, so the change that reached it is the one the push built. It runs after the push,
+      # on the job's builder (--test_env=HOME, where setup-buildx-action left it), so it reads that
+      # build's cache. The push step stays the image's build: release.yaml's calls run no Bazel,
+      # and its provenance, metadata and cache settings guard what a release pins.
+      - name: Set up Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: worker-image
+      - name: Check the build reads only what the image target declares
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
+        uses: ./.github/actions/bazel-test
+        env:
+          LEGION_REVISION: ${{ steps.meta.outputs.built_sha }}
+          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
+          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
+        with:
+          job: worker-image
+          unit: worker-image
+          flags: >-
+            --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
+            --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
       # ci.yaml's pull_request call only, and inert there. The router asks the job of every
       # workflow it calls to end with the report step, and check-ci-filters.sh holds it there:

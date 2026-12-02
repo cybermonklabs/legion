@@ -27,22 +27,28 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       MERGE_WINDOW_IMAGE: legion-merge-window:${{ github.sha }}
+      BAZEL_UNIT: merge-window-image/merge-window-image
+      BAZEL_TARGETS: >-
+        //packages/envoy:merge_window_image
+        //.github/ci/jobs:merge-window-image_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
-      - name: Build the merge window worker's image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          context: .
-          file: packages/envoy/docker/merge-window.Dockerfile
-          load: true
-          provenance: false
-          tags: ${{ env.MERGE_WINDOW_IMAGE }}
+          job: merge-window-image
+      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
+      # The image target is the build (`docker buildx build --load --provenance=false` of
+      # packages/envoy/docker/merge-window.Dockerfile from the checkout, tagged MERGE_WINDOW_IMAGE),
+      # with every file it copies in its data; the job publishes nothing.
+      - name: Build the merge window worker's image
+        uses: ./.github/actions/bazel-test
+        with:
+          job: merge-window-image
+          unit: merge-window-image
+          flags: --test_env=MERGE_WINDOW_IMAGE
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

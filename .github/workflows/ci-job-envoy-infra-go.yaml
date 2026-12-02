@@ -68,6 +68,7 @@ jobs:
         //packages/envoy/infra/core:core_test
         //packages/envoy/infra/seed:seed_test
         //packages/envoy/infra/gcp:gcp_test
+        //.github/ci/jobs:envoy-infra-go_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,6 +151,7 @@ jobs:
         -//packages/envoy/infra/internal/textcheck:all
         -//packages/envoy/infra/scripts:all
         -//packages/envoy/infra/host/heldportwrapper:heldport_image
+        //.github/ci/jobs:envoy-infra-build_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

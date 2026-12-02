@@ -76,6 +76,7 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/envoy/cmd/listener:listener_group1_test
         //packages/envoy/cmd/listener:listener_test
+        //.github/ci/jobs:envoy-go-race_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

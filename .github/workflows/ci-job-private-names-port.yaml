@@ -68,6 +68,10 @@ jobs:
     timeout-minutes: 20
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: private-names-port/private-names-port
+      BAZEL_TARGETS: >-
+        //.github/scripts:check_private_names_port_test
+        //.github/ci/jobs:private-names-port_steps
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,9 +87,24 @@ jobs:
           token: ''
           cache: false
 
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: private-names-port
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+      # The harness runs in the checkout outside the sandbox: its go build of the daemon's legion
+      # embeds files, and go refuses to embed a link.
       - name: Test the private-name rules' port against the frozen script
-        run: .github/scripts/check-private-names-port.test.sh
-
+        uses: ./.github/actions/bazel-test
+        with:
+          job: private-names-port
+          unit: private-names-port
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

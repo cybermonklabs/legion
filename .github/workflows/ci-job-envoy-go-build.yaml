@@ -79,6 +79,7 @@ jobs:
         //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
         //packages/contracts:check_go
         //packages/envoy/internal/dispatch/pmdoc/gen:check
+        //.github/ci/jobs:envoy-go-build_steps
       BAZEL_UNIT_2: envoy-go-build/vet-darwin
       BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
       BAZEL_UNIT_3: envoy-go-build/services

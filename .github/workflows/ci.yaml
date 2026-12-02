@@ -411,8 +411,6 @@ jobs:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: test
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      changes-result: ${{ needs.changes.result }}
-      matched-filters: ${{ needs.changes.outputs.matched_filters }}
 
   # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
   tooling-checks:
@@ -427,8 +425,6 @@ jobs:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: tooling-checks
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      changes-result: ${{ needs.changes.result }}
-      matched-filters: ${{ needs.changes.outputs.matched_filters }}
 
   # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-is-a-job-of-its-own
   daemon-go:
@@ -671,6 +667,7 @@ jobs:
     with:
       lane: references
       job: dispatch-references
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   claude-envoy:
     needs: changes

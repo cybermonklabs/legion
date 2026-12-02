@@ -55,13 +55,6 @@ filegroup(
 )
 
 filegroup(
-    name = "action_bun_test_reports_upload",
-    srcs = [
-        "//.github/actions/bun-test-reports-upload:all_files",
-    ],
-)
-
-filegroup(
     name = "action_ci_ok_report",
     srcs = [
         "//.github/actions/ci-ok-report:all_files",
@@ -73,20 +66,6 @@ filegroup(
         "//.github/scripts:gh-read.sh",
         "//.github/scripts:post-check-run.sh",
         "//.github/scripts:runner-shutdown.sh",
-    ],
-)
-
-filegroup(
-    name = "action_go_test_events_upload",
-    srcs = [
-        "//.github/actions/go-test-events-upload:all_files",
-    ],
-)
-
-filegroup(
-    name = "action_harness_times_upload",
-    srcs = [
-        "//.github/actions/harness-times-upload:all_files",
     ],
 )
 
@@ -237,15 +216,6 @@ filegroup(
 # browser-image.yaml's record step names the script in a message, so the walk asks both ci-images
 # and browser-image for them. go_legs is the path filters' machinery: D16 deletes go_legs.py,
 # go_legs_groups.py and .github/go-legs.yaml once each job's legs come from Bazel.
-# .github/scripts/bun_test_run.py
-filegroup(
-    name = "bun_test_run",
-    srcs = [
-        "//.github/scripts:bun_test_record.py",
-        "//.github/scripts:bun_test_run.py",
-    ],
-)
-
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
@@ -423,10 +393,9 @@ job_steps_test(
 job_steps_test(
     name = "broker-client_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -447,8 +416,10 @@ job_steps_test(
 job_steps_test(
     name = "browser-image_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_crane",
+        ":action_setup_bazel",
         ":check_ci_images",
     ],
 )
@@ -457,18 +428,9 @@ job_steps_test(
 job_steps_test(
     name = "ci-filters_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        "//:.github/ci-notes/README.md",
-        "//:.github/workflows/ci.yaml",
-        "//:.github/workflows/private-names.yaml",
-        "//.github/scripts:check-ci-filters.sh",
-        "//.github/scripts:check-pr-text.sh",
-        "//.github/scripts:check-private-names.sh",
-        "//.github/scripts:check-workflow-files.sh",
-        "//.github/scripts:check-workflow-secrets.py",
-        "//.github/scripts:go_build_tags.py",
-        "//.github/scripts:testcontainers_links.py",
-        "//.github/scripts:workflow_paths.py",
+        ":action_setup_bazel",
         "//packages/daemon:go.mod",
     ],
 )
@@ -477,9 +439,12 @@ job_steps_test(
 job_steps_test(
     name = "ci-images_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_crane",
+        ":action_setup_bazel",
         ":check_ci_images",
+        "//.github/scripts:mirror-ci-images.sh",
         "//.github/scripts:mirror-ci-tools.sh",
     ],
 )
@@ -488,13 +453,12 @@ job_steps_test(
 job_steps_test(
     name = "claude-envoy_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
         ":action_private_names_packed_plugin",
+        ":action_setup_bazel",
         ":action_setup_bun",
-        ":bun_test_run",
-        ":release_push",
     ],
 )
 
@@ -502,10 +466,9 @@ job_steps_test(
 job_steps_test(
     name = "conflicts-script_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -513,11 +476,10 @@ job_steps_test(
 job_steps_test(
     name = "contracts_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -540,11 +502,16 @@ job_steps_test(
     ],
 )
 
-# dispatch-browser: .github/workflows/dispatch-browser.yaml.
+# dispatch-browser: .github/workflows/dispatch-browser.yaml. The suite scripts each leg's target
+# runs stay in these three lists: the merge job reads what every leg's script writes (its blob
+# report, its row count), and a leg alone has no report its merge can hold to the lane, so a
+# change to one of them runs every leg of the job (D2's fourth case) rather than that leg alone.
 job_steps_test(
     name = "dispatch-browser_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_setup_bazel",
         ":action_setup_bun",
         ":dispatch_browser_latest_blobs",
         ":dispatch_browser_reading_rows",
@@ -570,7 +537,9 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-browser-pr_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_setup_bazel",
         ":action_setup_bun",
         ":dispatch_browser_latest_blobs",
         ":dispatch_browser_reading_rows",
@@ -620,7 +589,9 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-references_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_setup_bazel",
         ":action_setup_bun",
         ":dispatch_browser_latest_blobs",
         ":dispatch_browser_reading_rows",
@@ -658,10 +629,9 @@ job_steps_test(
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -669,7 +639,9 @@ job_steps_test(
 job_steps_test(
     name = "docs_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/private-names.yaml",
         "//.github/scripts:check-private-names.sh",
@@ -682,10 +654,9 @@ job_steps_test(
 job_steps_test(
     name = "envoy-client_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -693,7 +664,9 @@ job_steps_test(
 job_steps_test(
     name = "envoy-e2e-local_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_setup_bazel",
         ":action_setup_bun",
         "//packages/envoy:go.mod",
     ],
@@ -839,7 +812,9 @@ job_steps_test(
 job_steps_test(
     name = "envoy-refill_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_setup_bazel",
         "//packages/envoy:go.mod",
     ],
 )
@@ -890,8 +865,9 @@ job_steps_test(
 job_steps_test(
     name = "merge-window-image_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        "//packages/envoy:docker/merge-window.Dockerfile",
+        ":action_setup_bazel",
     ],
 )
 
@@ -899,11 +875,10 @@ job_steps_test(
 job_steps_test(
     name = "pi-envoy_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_omp",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -911,12 +886,11 @@ job_steps_test(
 job_steps_test(
     name = "pi-legion_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_install_omp",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
         "//packages/daemon:go.mod",
     ],
 )
@@ -925,10 +899,9 @@ job_steps_test(
 job_steps_test(
     name = "pi-legion-build_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -936,11 +909,10 @@ job_steps_test(
 job_steps_test(
     name = "pi-shared_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -961,17 +933,22 @@ job_steps_test(
 job_steps_test(
     name = "private-names-port_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_setup_bazel",
         "//packages/daemon:go.mod",
     ],
 )
 
-# proof-sdk-offline: .github/workflows/ci-job-proof-sdk-offline.yaml.
+# proof-sdk-offline: .github/workflows/ci-job-proof-sdk-offline.yaml. The job's two installs read
+# //:bun_install_inputs, and no test target of the job holds them: this one does, so a change to
+# the lock, a manifest or the proof editor's tarball runs the job.
 job_steps_test(
     name = "proof-sdk-offline_steps",
     data = [
         ":action_ci_ok_report",
         ":action_setup_bun",
+        "//:bun_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
     ],
 )
@@ -980,10 +957,9 @@ job_steps_test(
 job_steps_test(
     name = "sessions-script_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
         "//.github/scripts:postgres-service-settings.sh",
     ],
 )
@@ -1010,16 +986,11 @@ job_steps_test(
 job_steps_test(
     name = "test_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_harness_times_upload",
         ":action_install_changie",
+        ":action_setup_bazel",
         ":action_setup_bun",
-        ":bun_test_run",
-        "//.github/scripts:check-go-work-sum.sh",
-        "//.github/scripts:harness-pool.sh",
-        "//:go.work",
-        "//:go.work.sum",
         "//packages/daemon:go.mod",
     ],
 )
@@ -1028,10 +999,9 @@ job_steps_test(
 job_steps_test(
     name = "test-fixtures_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bun",
-        ":bun_test_run",
+        ":action_setup_bazel",
     ],
 )
 
@@ -1092,12 +1062,10 @@ job_steps_test(
 job_steps_test(
     name = "tooling-checks_steps",
     data = [
-        ":action_bun_test_reports_upload",
+        ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_changie",
-        ":action_setup_bun",
-        ":bun_test_run",
-        ":release_push",
+        ":action_setup_bazel",
     ],
 )
 
@@ -1116,7 +1084,9 @@ job_steps_test(
 job_steps_test(
     name = "worker-image_steps",
     data = [
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_setup_bazel",
         "//.github/scripts:repo-paths.sh",
         "//packages/daemon:docker/worker.Dockerfile",
         "//scripts:daemon-contract-order.sh",

@@ -25,26 +25,27 @@ jobs:
     runs-on: ubuntu-24.04-arm
     env:
       JOB_TIMEOUT_MINUTES: 360 # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait
+      BAZEL_UNIT: conflicts-script/conflicts-script
+      BAZEL_TARGETS: >-
+        //scripts/conflicts:lint
+        //scripts/conflicts:typecheck
+        //scripts/conflicts:bun_test
+        //.github/ci/jobs:conflicts-script_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
-      - name: Lint the conflict measurement script
-        run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/conflicts
-      # scripts/conflicts is no workspace; the root package pins its TypeScript and Bun types.
-      - name: Typecheck the conflict measurement script
-        run: bunx tsc --noEmit -p scripts/conflicts
-      - name: Test the conflict measurement script
-        run: .github/scripts/bun_test_run.py scripts-conflicts bun test scripts/conflicts
-
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: conflicts-script
+      # The Biome lint, the typecheck and the tests of scripts/conflicts, on Bazel's own Bun and
+      # install.
+      - name: Run the reached conflict measurement script targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: conflicts-script
+          unit: conflicts-script
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

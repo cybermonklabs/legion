@@ -294,10 +294,11 @@ IMAGE_TARGETS: dict[str, tuple[list[str], set[str], str]] = {}
 def image_targets(dockerfile: str) -> tuple[list[str], set[str], str]:
     """(the test targets whose args name `--file <dockerfile>`, the source files of their data but
     the Bazel pins, the refusal) for a build of dockerfile. Bazel prints a list attribute as
-    `[a, b, c]`, which attr() matches its pattern against."""
+    `[a, b, c]`, which attr() matches its pattern against; a step_test quotes each word of its
+    command (bazel/sh/defs.bzl), so each word may stand in single quotes."""
     if dockerfile in IMAGE_TARGETS:
         return IMAGE_TARGETS[dockerfile]
-    pattern = "--file, " + re.escape(dockerfile) + "[],]"
+    pattern = "'?--file'?, '?" + re.escape(dockerfile) + "'?[],]"
     targets, error = bazel_query(f'attr(args, "{pattern}", tests(//...))')
     declared: set[str] = set()
     refusal = ""

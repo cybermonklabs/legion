@@ -73,6 +73,7 @@ jobs:
         //packages/envoy-client:bun_test_dispatch_keyed_resend
         //packages/envoy-client:bun_test_moved_approval_advice
         //packages/envoy-client:bun_test_result_role
+        //.github/ci/jobs:envoy-session-stall_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

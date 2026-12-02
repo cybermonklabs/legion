@@ -89,7 +89,9 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: plugin-pack/plugin-pack
-      BAZEL_TARGETS: //packages/daemon/internal/daemon:daemon_plugin_pack_test
+      BAZEL_TARGETS: >-
+        //packages/daemon/internal/daemon:daemon_plugin_pack_test
+        //.github/ci/jobs:plugin-pack_steps
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -219,7 +221,9 @@ jobs:
       # test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
       BAZEL_UNIT: step-models-chain/step-models-chain
-      BAZEL_TARGETS: //packages/daemon/internal/daemon:daemon_step_models_chain_test
+      BAZEL_TARGETS: >-
+        //packages/daemon/internal/daemon:daemon_step_models_chain_test
+        //.github/ci/jobs:step-models-chain_steps
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

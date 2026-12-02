@@ -132,6 +132,7 @@ jobs:
         -//packages/envoy/loadtest:vm_test
         -//packages/envoy/loadtest:sample_test
         -//packages/envoy:all
+        //.github/ci/jobs:envoy-go_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

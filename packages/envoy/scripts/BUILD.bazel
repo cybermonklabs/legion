@@ -315,6 +315,46 @@ go_srcs(
     ],
 )
 
+# Job envoy-refill: "Refill live proof" (`bash packages/envoy/scripts/e2e-refill.sh --out
+# "$RUNNER_TEMP/envoy-e2e-refill"`), every scenario of the proof (INFRA-261), from the root of the
+# checkout, outside the sandbox: the script builds refillrig, the listener and natsd with the host
+# go, runs them on host ports and needs curl, flock, jq and setsid on PATH. Its evidence
+# directory, less the binaries it built, is kept in the target's undeclared outputs, as the job
+# uploaded it before.
+step_test(
+    name = "e2e_refill",
+    timeout = "eternal",
+    command = [
+        "bash",
+        "-c",
+        "status=0; " +
+        "bash packages/envoy/scripts/e2e-refill.sh --out \"$$TEST_TMPDIR/envoy-e2e-refill\" || status=$$?; " +
+        "rm -rf \"$$TEST_TMPDIR/envoy-e2e-refill/bin\"; " +
+        "if [ -d \"$$TEST_TMPDIR/envoy-e2e-refill\" ]; then " +
+        "cp -R \"$$TEST_TMPDIR/envoy-e2e-refill\" \"$$TEST_UNDECLARED_OUTPUTS_DIR/\"; fi; " +
+        "exit $$status",
+    ],
+    data = [
+        "e2e-refill.sh",
+        ":e2e_refill_go_srcs",
+        "//:go_work",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# What e2e-refill.sh builds with the host go: the refill rig, the listener and the NATS server.
+go_srcs(
+    name = "e2e_refill_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+        "//packages/envoy/internal/testnats/cmd/refillrig",
+    ],
+)
+
 # The files of this package other packages' targets read, one filegroup for each package whose
 # targets read them, named in those targets' data.
 filegroup(

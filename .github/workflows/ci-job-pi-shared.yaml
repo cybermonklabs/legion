@@ -26,29 +26,30 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: pi-shared/pi-shared
+      BAZEL_TARGETS: >-
+        //packages/pi-shared:typecheck
+        //packages/pi-shared:bun_test
+        //.github/ci/jobs:pi-shared_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - name: Typecheck pi-shared
-        run: bun run typecheck
-        working-directory: packages/pi-shared
       # src/jj-attribution.test.ts runs the real jj in a scratch repository for one case, and
       # refuses on GitHub Actions without one.
       - uses: ./.github/actions/install-jj
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: pi-shared
+      # The typecheck and the tests of packages/pi-shared, on Bazel's own Bun and install.
       # test/skills-partition.test.ts stages each plugin's skills with scripts/pi-plugin-prepack.sh
       # --stage-skills and holds the two lists to a partition of skills/.
-      - name: Test pi-shared
-        run: ../../.github/scripts/bun_test_run.py test bun run test
-        working-directory: packages/pi-shared
-
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
+      - name: Run the reached pi-shared targets with Bazel
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: pi-shared
+          unit: pi-shared
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

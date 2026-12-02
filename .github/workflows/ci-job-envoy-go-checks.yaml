@@ -69,10 +69,12 @@ jobs:
         -//packages/envoy/scripts:dispatch_first_rollout_build
         -//packages/envoy/scripts:dispatch_previous_build
         -//packages/envoy/scripts:e2e_local_test
+        -//packages/envoy/scripts:e2e_refill
         -//packages/envoy/scripts:forced_order_daemon_test
         -//packages/envoy/scripts:forced_order_linked_test
         -//packages/envoy/scripts:forced_order_test
         -//packages/envoy/scripts:forced_order_v2_10_29_test
+        //.github/ci/jobs:envoy-go-checks_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
