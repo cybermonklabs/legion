@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -88,6 +89,79 @@ func TestTheStallBackstopTakesARoleOfTheDeployment(t *testing.T) {
 			_, err := Load(rolesFile(t, tc.body), noEnv)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("Load = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// role_config_files takes a role the deployment defines as a key, and its checks walk it as they
+// walk Legion's roles: a role on claude, or an overlay every role already names, is refused. A file
+// that defines no such role is refused with the text of any other name that is no Legion role, and
+// a name no role holds with a list that names the roles of the deployment beside Legion's.
+func TestRoleConfigFilesTakesARoleOfTheDeployment(t *testing.T) {
+	cfg, err := Load(rolesFile(t, checkerRole+"role_config_files: {checker: [/etc/checker.yml]}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.RoleConfigFiles["checker"]; len(got) != 1 || got[0] != "/etc/checker.yml" {
+		t.Errorf("RoleConfigFiles[checker] = %q, want [/etc/checker.yml]", got)
+	}
+
+	for _, tc := range []struct{ name, body, want string }{
+		{"an overlay without roles", "role_config_files: {checker: [/etc/checker.yml]}\n",
+			`role_config_files names "checker", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
+		{"an overlay of a name no role holds", checkerRole + "role_config_files: {ghost: [/etc/checker.yml]}\n",
+			`role_config_files names "ghost", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller, checker)`},
+		{"an overlay of the sub-owner", checkerRole + "role_config_files: {sub-owner: [/etc/checker.yml]}\n",
+			`role_config_files names "sub-owner", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller, checker)`},
+		{"an overlay of a name outside the grammar", checkerRole + "role_config_files: {Checker: [/etc/checker.yml]}\n",
+			"unknown key at line 19 under role_config_files, whose name has no key's shape (" + keyShapeWords +
+				"): it must be a Legion role (architect, planner, implementer, tester, reviewer, merger, controller) or a role of the deployment"},
+		{"a deployment role on claude", checkerRole + "worker_backends: {checker: claude}\nrole_config_files: {checker: [/etc/checker.yml]}\n",
+			"role_config_files.checker names Oh My Pi overlays, and worker_backends.checker is claude, which reads none: drop the role from one of the two"},
+		{"an overlay every pane names", checkerRole + "runtime: {tmux: {pi_config_files: [/etc/checker.yml]}}\nrole_config_files: {checker: [/etc/checker.yml]}\n",
+			"role_config_files.checker entry /etc/checker.yml is already every role's overlay (runtime.tmux.pi_config_files): name only what this role adds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(rolesFile(t, tc.body), noEnv)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("Load = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A project's `memory` overlays reach every role of a memory-group tree, so a role of the
+// deployment on Claude Code, which reads no PI_CONFIG_FILES, refuses them as an issue role of
+// Legion's on Claude Code does; on Oh My Pi it takes them.
+func TestADeploymentRolesOverlaysAreJudgedAsAnIssueRolesAre(t *testing.T) {
+	const block = "{mode: on, config_files: [/etc/x.yml]}"
+	_, err := Load(writeConfigFile(t, memoryFile(block, checkerRole+"worker_backends: {checker: claude}\n")), noEnv)
+	want := "projects.DEMO.memory names config_files, and worker_backends.checker is claude, which reads no PI_CONFIG_FILES: put every issue role on omp, or take the overlays out of the block"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Load with the role on Claude Code = %v, want %q", err, want)
+	}
+	if _, err := Load(writeConfigFile(t, memoryFile(block, checkerRole+"worker_backends: {checker: omp}\n")), noEnv); err != nil {
+		t.Fatalf("Load with the role on Oh My Pi: %v", err)
+	}
+}
+
+// No role of the deployment takes a name an issue pod uses for itself (claim.PodNames): the
+// launcher's own log prefix, the test database program's, the Go runtime's crash lines of the
+// launcher, and the pod's own entries of its roles directory. The loader refuses each as it
+// refuses Legion's own names (legionNames), and claim.IsRole refuses each, so no token, trailer or
+// probe flag of it is taken. The control is the list emptied, which every row fails.
+func TestNoRoleOfTheDeploymentTakesANameAnIssuePodUsesForItself(t *testing.T) {
+	for _, name := range []string{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"} {
+		t.Run(name, func(t *testing.T) {
+			body := "roles: {" + name + ": {type: testing, prompt_file: checker.md}}\n"
+			_, err := Load(rolesFile(t, body), noEnv)
+			want := "roles." + name + " names a role of Legion's own: a deployment defines roles of its own names"
+			if err == nil || err.Error() != want {
+				t.Errorf("Load with a role named %s = %v, want %q", name, err, want)
+			}
+			if claim.IsRole(claim.Role(name)) {
+				t.Errorf("claim.IsRole(%s) = true, want false: a claim of a role of that name would be taken for the pod's own", name)
 			}
 		})
 	}

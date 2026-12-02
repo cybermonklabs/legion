@@ -30,6 +30,10 @@ type Walk struct {
 	// Task is the id of the run's one task: the plan's, or defaultTask where the run has none,
 	// which is the task its steps are recorded under (StepID).
 	Task string
+	// Branch is the GitHub branch the task works on (record.PlanTask.BranchOf), whose working copy
+	// each start of the task names (taskWorkingCopy); "" where the run has no plan rows, which
+	// works on the issue's own branch.
+	Branch string
 	// Text is the text of the task's block (record.PlanTask.BlockText), which a step's worker is
 	// told (standingPart); "" where the run has no plan rows.
 	Text string
@@ -96,8 +100,8 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if err := oneStepOfStep(line, steps); err != nil {
 		return Walk{}, fmt.Errorf("walk %s at generation %d: %w", issue.Key, issue.Generation, err)
 	}
-	return Walk{Stored: true, Task: task.Task, Text: task.BlockText, Steps: steps, Needs: task.Needs, Line: line, State: task.State, Place: task.Place,
-		StoppedReason: task.StoppedReason, Version: stored.Version}, nil
+	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(issue.Key), Text: task.BlockText, Steps: steps, Needs: task.Needs, Line: line,
+		State: task.State, Place: task.Place, StoppedReason: task.StoppedReason, Version: stored.Version}, nil
 }
 
 // oneStepOfStep refuses a line that holds the phase step at two places: two steps of roles the

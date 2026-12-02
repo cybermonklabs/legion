@@ -3247,6 +3247,23 @@ type Store interface {
 	// ClearGeneration does, answering the issues whose gates it emptied in the same way
 	// (workflow.Engine.ClearTreeGeneration, the only caller).
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, forget KeptForget) ([]string, error)
+	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
+	// is the one writer of the snapshot. Where one stands, merge replaces it if its merged_at is
+	// known and later than the stored one, or the stored one is unknown, and also, whatever its
+	// time, where merge is of the issue's own pull request row in state merged and the stored
+	// snapshot is of another pull request (Postgres.PutMergeSnapshot says why). It answers whether
+	// the snapshot was written: false leaves the snapshot as it stands, while a standing
+	// never-merged confirmation is taken all the same. A merge that names no pull request is
+	// refused.
+	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
+	// ConfirmNeverMerged records, on issue key's row (issues.never_merged_confirmed), that a person
+	// confirmed its work never merged. Only a person's move to backlog sets it, which the caller
+	// judges.
+	ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string) error
+	// ConsumeNeverMergedConfirmation takes issue key's confirmation in one statement and answers
+	// whether one stood, so a confirmation set once is taken once. PutMergeSnapshot and every clear
+	// of a generation take it as well, and PutIssue keeps it.
+	ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error)
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
@@ -3369,8 +3386,9 @@ type Store interface {
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands; without, each task waiting at no act with its counts at
-	// 0. It writes nothing where from has no plan rows.
+	// carried, each task where it stands, with its branch and the needs whose join conflicted, and
+	// every name from gave a task; without, each task waiting at no act with its counts at 0 and no
+	// branch. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -3381,6 +3399,16 @@ type Store interface {
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
 	// StopTask writes task stopped for reason, at the place it stands.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
+	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
+	// for the first task of the generation to start, else the first give of the task's slug that
+	// the generation has given no task, even one a later version removed. The one task of a plan of
+	// one takes the issue's own branch again where the generation gave each of its names to the one
+	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
+	// never take one name.
+	AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (string, error)
+	// SetJoinConflicts writes the needs of task whose merge into its branch GitHub refused as a
+	// conflict, in place of what the task held.
+	SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,
 	// on the implementer's phases row for one with none.
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)

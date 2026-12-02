@@ -461,6 +461,12 @@ var fakeSettings = Settings{
 	Fields:        map[string]string{"kms_key_name": "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets", "gcp_project": "000000000000"},
 }
 
+// fakeSettingsKinds is the declared kind list served by tests that need a broker with kinds.
+var fakeSettingsKinds = []SettingsKind{
+	{Name: "github", Variables: []string{"GH_TOKEN", "GITHUB_TOKEN"}},
+	{Name: "example", Variables: []string{}},
+}
+
 // fakeSourceText is the source the CLI names for a line about a secret from this fake broker: its
 // host and the store fakeSettings describes. It is built with the CLI's own renderer, because
 // what each of these lines must carry is the source, not one spelling of it; source_test.go pins
@@ -1108,10 +1114,10 @@ var testAirlockFiles = airlockFiles{bundle: "/run/user/1000/agent-secrets/airloc
 //
 // The second row is the same grant with one name behind the airlock, and pins the whole of that
 // child's environment too: the name holds its placeholder, the proxy, its NO_PROXY and Node's
-// switch are set, every bundle variable and WGETRC name the files, and the three session
-// identity variables are kept exactly as in the first row. An inherited copy of anything this
-// CLI sets — the stale proxy, the inherited trust file — is gone, as an inherited copy of a
-// released name is.
+// switch are set, git's pair for the bound host takes that proxy (gitProxyPairs), every bundle
+// variable and WGETRC name the files, and the three session identity variables are kept exactly
+// as in the first row. An inherited copy of anything this CLI sets — the stale proxy, the
+// inherited trust file — is gone, as an inherited copy of a released name is.
 func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 	t.Parallel()
 	identity := []string{
@@ -1161,6 +1167,9 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 				"AWS_CA_BUNDLE="+testAirlockFiles.bundle,
 				"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE="+testAirlockFiles.bundle,
 				"CURL_CA_BUNDLE="+testAirlockFiles.bundle,
+				"GIT_CONFIG_COUNT=1",
+				"GIT_CONFIG_KEY_0=http.https://api.example.com/.proxy",
+				"GIT_CONFIG_VALUE_0="+userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
 				"GIT_SSL_CAINFO="+testAirlockFiles.bundle,
 				"GRANT_ME=released",
 				"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="+testAirlockFiles.bundle,
@@ -1177,7 +1186,8 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := buildChildEnv(row.environ, map[string]string{"GRANT_ME": "released"}, row.release, testAirlockFiles)
+			values := map[string]string{"GRANT_ME": "released"}
+			got, err := buildChildEnv(row.environ, releasedOf(t, row.environ, values, row.release), row.release, testAirlockFiles)
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
@@ -1203,7 +1213,7 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 		"a lone carriage return": "sk-live-abc\r",
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := buildChildEnv(nil, map[string]string{"GRANT_ME": value}, nil, airlockFiles{})
+			got, err := buildChildEnv(nil, releasedOf(t, nil, map[string]string{"GRANT_ME": value}, nil), nil, airlockFiles{})
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
