@@ -124,16 +124,17 @@ func followedWakeLane(cfg listenerDeliveryHandlerConfig, project, topic string) 
 
 // followedWakeSees reports whether sessionID, a follower of a message stored in project's private
 // form, takes that message's followed-topic wake. The fan-out and the durable weigh such a
-// message's followers by their stored records (entrySees, session.SessionRegistry.Get), and a
-// follower with no record, or one whose record does not see the project, is no recipient of it and
-// is woken for it neither. While the view answers the project unknown, when no record sees it, the
-// record's projects alone decide: the person rule needs the project's value, and the report is
-// stored in the project's private form whatever the answer (followedWakeLane), so a follower whose
-// record lists the project loses no wake to the answer.
+// message's followers by their stored records (session.SessionRegistry.Get, whose one error,
+// nats.ErrKeyNotFound, answers a record missing or past its deadline): a follower that has no
+// record gets the report, on the project's private wake lane (followedWakeLane), and a follower
+// whose record exists and does not see the project gets none. While the view answers the project
+// unknown, when no record sees it, the record's projects alone decide: the person rule needs the
+// project's value, and the report is stored in the project's private form whatever the answer
+// (followedWakeLane), so a follower whose record lists the project loses no wake to the answer.
 func followedWakeSees(cfg listenerDeliveryHandlerConfig, sessionID, project string) bool {
 	entry, err := cfg.sessions.Get(sessionID)
 	if err != nil {
-		return false
+		return true
 	}
 	answer := cfg.privateProjects.project(project)
 	if answer.unknown() {
@@ -146,8 +147,9 @@ func followedWakeSees(cfg listenerDeliveryHandlerConfig, sessionID, project stri
 // settles the message. A failed store needs redelivery unless this is the last delivery or the
 // message has no delivery count. At that point each failed store is logged and fan-out settles
 // the message normally. Private subjects, a session's own publishes, and, for a message stored in a
-// project's private form, a follower that does not see the project (followedWakeSees) do not wake
-// it this way, nor does anything on an edge listener, whose grant may not publish the wake topic.
+// project's private form, a follower whose record exists and does not see the project
+// (followedWakeSees) do not wake it this way, nor does anything on an edge listener, whose grant
+// may not publish the wake topic.
 // A message stored in a closing or private project's form, private.<P>.<S>, is read as S, the
 // public subject a session follows, as the fan-out reads it: the followers are matched on the
 // envelope's topic, which stays S in every form, and the private check and the memo read the
