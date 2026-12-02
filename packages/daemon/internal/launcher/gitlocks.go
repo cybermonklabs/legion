@@ -123,20 +123,22 @@ const gitLockFirstPassBound = 30 * time.Second
 // gave the sweep its workspace, and held in ws. log is the launcher's own log line,
 // roleLog.linef, which carries no role prefix: the sweep belongs to no role.
 //
-// git, start, launch, cover, firstBound, expire and beforeLeftovers are the pack's (gitpack.go):
-// the program it runs, "git" from the launcher's PATH, where a test puts a stand-in; the start it
-// runs through, the launcher's pid guard's, so PID 1's reaper leaves its exit to its own wait,
-// which no default stands in for (newGitLockSweep); the command line of the init git runs under
-// in namespaces of its own (packLaunch, which a test replaces with its re-entrant helper) and the
-// cover those namespaces are built over, the launcher's one cover of its roles (roleCoverFor),
-// which no default stands in for either; the bound of the launcher's first pass, which a test
-// shortens (every other pack's is gitPackBound, which a test ends through expire); the clock that
-// ends each bound, context.WithTimeout unless a test ends it at a fact of its own; and what the
-// cleanup after a pack a signal ended runs right before it reads which files that pack left,
-// nothing unless a test holds that read to a fact of its own. packFailed and packSame are what the
-// pack remembers from one pass to the next: the pack of the pass before did not succeed, so this
-// one packs whatever the count; and the pack before left the count as it was, whose line was
-// written.
+// git, start, launch, cover, microVM, firstBound, expire and beforeLeftovers are the pack's
+// (gitpack.go): the program it runs, "git" from the launcher's PATH, where a test puts a stand-in;
+// the start it runs through, the launcher's pid guard's, so PID 1's reaper leaves its exit to its
+// own wait, which no default stands in for (newGitLockSweep); the command line of the init git
+// runs under in namespaces of its own (packLaunch, which a test replaces with its re-entrant
+// helper) and the cover those namespaces are built over, the launcher's one cover of its roles
+// (roleCoverFor), which no default stands in for either; whether the pod runs in a GKE Sandbox
+// microVM, the launcher's own Config.MicroVM (serveGitLockSweep), which decides the init's
+// namespaces and how its processes are ended as it decides a role-init's; the bound of the
+// launcher's first pass, which a test shortens (every other pack's is gitPackBound, which a test
+// ends through expire); the clock that ends each bound, context.WithTimeout unless a test ends it
+// at a fact of its own; and what the cleanup after a pack a signal ended runs right before it
+// reads which files that pack left, nothing unless a test holds that read to a fact of its own.
+// packFailed and packSame are what the pack remembers from one pass to the next: the pack of the
+// pass before did not succeed, so this one packs whatever the count; and the pack before left the
+// count as it was, whose line was written.
 //
 // mu serializes the passes, each with its pack, and the learning, so the pod's roles never sweep
 // or pack one clone twice at once and a role start that arrives while the first pass runs waits
@@ -154,6 +156,7 @@ type gitLockSweep struct {
 	start      procgroup.Starter
 	launch     func(PackRefsConfig) (argv, env []string, err error)
 	cover      RoleCover
+	microVM    bool
 	firstBound time.Duration
 	// expire makes the bound of the launcher's first pass and of every other pack, d from ctx
 	// (gitLockSweep.bounded): nil is context.WithTimeout's clock. Only a test sets it, to end a
@@ -247,7 +250,8 @@ type gitLockSweep struct {
 // starts through the launcher's pid guard (pidGuard.starter), which every manager holds, so PID
 // 1's orphan reaper leaves the pack's exit to the pack's own wait, and its git runs in namespaces
 // built over the cover of this launcher's roles (roleCoverFor of its --roles-dir), the one
-// role-init and the trimmer's deleter are built over, made once here for the sweep's life.
+// role-init and the trimmer's deleter are built over, made once here for the sweep's life, in
+// those the pod's sandbox allows (Config.MicroVM), as a role-init's are.
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
 	if !containerInit() {
 		managers[0].log.linef("launcher: git lock sweep: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may hold a lock",
@@ -257,6 +261,7 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 		return done
 	}
 	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), roleCoverFor(managers[0].cfg.RolesDir))
+	sweep.microVM = managers[0].cfg.MicroVM
 	for _, m := range managers {
 		m.gitLocks = sweep
 	}

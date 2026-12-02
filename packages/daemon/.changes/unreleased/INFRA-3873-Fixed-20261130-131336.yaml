@@ -10,7 +10,9 @@ body: |-
     timeouts pinned. Its git runs in a namespace of its own that covers every directory some
     role's namespace covers (each role's private directories and the volume's reviews directory),
     in a nested unprivileged user namespace that holds no capability over those covers, so a path
-    a role plants in the clone reaches no file that role could not reach itself. It
+    a role plants in the clone reaches no file that role could not reach itself; in a microVM pod,
+    where that namespace has no PID namespace of its own, the launcher kills every process left in
+    it once the pack has ended. It
     does not start while a path git resolves for a write or a removal leads outside the clone's
     git directory (a symlink at `.git/refs`, `.git/refs/jj` or under it, a `packed-refs` that is
     not a regular file, a `commondir`, or a ref storage other than `files`), or while `HEAD`,

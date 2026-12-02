@@ -1008,6 +1008,78 @@ func TestRefPackStoppedByTheContainersEndCleansUpInThatPass(t *testing.T) {
 	}
 }
 
+// A microVM pod's pack (gitLockSweep.microVM) runs its init as a microVM pod's workspace read runs:
+// cloned with no PID namespace of its own and told --microvm, so the init checks that it runs in
+// the one-uid user namespace the launcher's clone makes rather than that it is PID 1
+// (requireLaunched), and keeps the container's /proc (containEveryRoleCover), through which git's
+// nested user namespace is mapped. The case runs in a stage of its own PID namespace
+// (inMicroVMStage), the container's that the init shares, whose PID 1 stands for the launcher, and
+// the real git packs the loose refs under refs/jj.
+//
+// Then the pack's git is a stand-in that ignores SIGTERM, starts a process in a session of its
+// own, leaves the files a git ended mid-pack leaves while it holds packed-refs.new open, as git
+// does while it writes that file, and waits to be stopped. Its bound stops it: the init passes the
+// SIGTERM on, and the SIGKILL a grace later ends the init alone, since the stand-in runs in a
+// process group of its own and nothing ends with an init that has no PID namespace of its own.
+// The launcher's sweep of the init's user namespace (sweepUserNamespace) ends the stand-in and its
+// process before the pass returns, the pack's line reads git's unreported end as the SIGKILL the
+// sweep sent (packEnd), and the cleanup, which runs after the sweep, finds packed-refs.new held by
+// no process and removes it with the two other files the stand-in left.
+func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
+	t.Parallel()
+	if !inMicroVMStage(t) {
+		return
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Fatalf("this row's stand-in starts a process in a session of its own with setsid, which the worker image and CI both install: %v", err)
+	}
+	c := newPackClone(t)
+	c.writeRefs(keepRefs("k", 10)...)
+	before := c.listing()
+	log := &lockedBuffer{}
+	// The stage's own /proc, which shows the stage's processes alone: a stand-in still running
+	// when the cleanup reads it holds packed-refs.new open there.
+	s := c.sweep(log, "/proc")
+	s.microVM = true
+	s.pass(context.Background(), true)
+	c.requireLoose(log, 0)
+	c.requireListing(log, before)
+	requireLineStarting(t, log, packedLine(s, 10, 0))
+
+	c.writeRefs(keepRefs("l", 64)...)
+	dir := namespaceScratch(t, "")
+	self, started, ready := filepath.Join(dir, "self"), filepath.Join(dir, "started"), filepath.Join(dir, "ready")
+	s.git = standInGit(t, "trap '' TERM\nprintf '%s\\n' \"$$\" > "+shellprefix.Literal(self)+"\n"+
+		"setsid sleep 300 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' \"$!\" > "+shellprefix.Literal(started)+"\n"+
+		"exec 3>> .git/packed-refs.new\n"+leaveFiles(ready)+waitForever)
+	bound := newStandInBound()
+	s.expire = bound.expire
+	p := startPass(t, s, context.Background(), false, bound)
+	awaitFile(t, ready)
+	bound.end()
+	p.wait(t)
+	requireLine(t, log, stoppedLine(s, gitPackBound, "signal: killed"))
+	for _, file := range []string{self, started} {
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("the stand-in wrote no pid to %s (%v), so this row started nothing to end; the log:\n%s", file, err, log.String())
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+		if err != nil {
+			t.Fatalf("the stand-in wrote %q to %s, want a pid: %v", body, file, err)
+		}
+		// The stage is PID 1 of the PID namespace both were orphaned into and reaps nothing, so
+		// an ended process stays as a zombie.
+		if state, _, _, ok := statStateParentAndGroup("/proc", pid); ok && state != "Z" && state != "X" {
+			t.Errorf("the process %d of the pack's stand-in git (%s) is still %s after the pass returned, want it ended by the launcher's sweep of the init's user namespace; the log:\n%s",
+				pid, filepath.Base(file), state, log.String())
+		}
+	}
+	for _, path := range c.leftFiles() {
+		requireRemoved(t, log, path)
+	}
+}
+
 // A pack that could not start is a pack that did not succeed: one line, packFailed, and the next
 // pass packs whatever the count.
 func TestRefPackThatCouldNotStartCountsAsFailed(t *testing.T) {

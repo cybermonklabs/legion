@@ -41,7 +41,10 @@ import (
 // in a nested unprivileged user namespace where those covers are locked, with the init reporting
 // how git ended (packrefs.go): a path a role planted in the clone reaches no file the role could
 // not read itself and writes no reviewer's clone, so the end of what git printed, which the pack's
-// line quotes, holds nothing of one.
+// line quotes, holds nothing of one. In a microVM pod the init has no PID namespace of its own, as
+// a microVM role-init has none, so the launcher holds the init's user namespace from its start and,
+// once the init has ended, kills every process left in it or in one nested under it
+// (sweepUserNamespace), git among them, before it reads which files the pack left.
 
 // gitPackThreshold is the loose count under refs/jj at which a clock pass packs. It is in the
 // range Gitaly, GitLab's git service, packs at for a packed-refs of 100 kB to 1 MB, about 1,000 to
@@ -121,7 +124,13 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // after procgroup.StopGrace where the group is still there (procgroup.Configure): git's handler
 // removes its own lock files on the SIGTERM, one of the five signals it is set for, and none runs
 // on the SIGKILL (diedUnhandled). The init passes on every one of the five it is sent to git, and
-// the SIGKILL that ends it ends git with its namespace.
+// the SIGKILL that ends it ends git with its namespace. In a microVM pod (microVM) the init is
+// cloned with no PID namespace and told --microvm, so that SIGKILL does not reach git, in a process
+// group of its own, and nothing ends with the init: the sweep's start holds the init's user
+// namespace right after it (holdRoleNamespace), ending an init whose namespace it cannot hold with
+// what that init started (endUnheldRoleInit), and once the init has ended the sweep kills every
+// process left in that namespace or one nested under it (sweepUserNamespace) before it reads git's
+// end and the files the pack left.
 // How git ended is the init's report of git's own wait status (packEnd), not the init's end: the
 // init exits 0 after it reports, whichever way git ended.
 //
@@ -132,10 +141,13 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // pack that did not succeed says how, each time — it did not start (its init refused before git
 // started, with the end of what the init said), it exited non-zero (with the end of what it
 // printed), its bound or the container's end stopped it, or a signal the launcher did not send
-// ended it (the kernel's out-of-memory kill, of git or of its init, or a crash such as SIGABRT).
-// Each of those sets packFailed, so the next pass packs whatever the count, and a signal's end is
-// followed by the removal of the files that pack left (cleanUpAfter), which is told whether git
-// runs no handler for that signal (diedUnhandled); an exit of 0 clears it.
+// ended it (the kernel's out-of-memory kill, of git or of its init, or a crash such as SIGABRT),
+// and in a microVM pod the launcher ended it at its start for want of a hold on its init's user
+// namespace, or could not end every process left there, which is a line of its own beside the
+// end's. Each of those sets packFailed, so the next pass packs whatever the count, and a signal's
+// end, the launcher's at a start whose namespace it could not hold among them, is followed by the
+// removal of the files that pack left (cleanUpAfter), which is told whether git runs no handler
+// for that signal (diedUnhandled); an exit of 0 after which no process was left clears it.
 func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	gitDir := filepath.Join(s.ws.Clone, ".git")
 	jjRefs := filepath.Join(gitDir, "refs", "jj")
@@ -185,7 +197,7 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	if err == nil {
 		argv, extra, err = s.launch(PackRefsConfig{
 			RoleCover: s.cover, ReviewsDir: reviews, Clone: dir, StatusFD: packStatusFD,
-			Argv: append([]string{s.git}, args...),
+			Argv: append([]string{s.git}, args...), MicroVM: s.microVM,
 		})
 	}
 	var status, write *os.File
@@ -206,7 +218,7 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	// SIGTERM on to git, running in a group of its own inside the namespace so that it gets it once
 	// (PackRefs).
 	killed := procgroup.Configure(cmd)
-	if err := applyRoleNamespace(cmd.SysProcAttr, false); err != nil {
+	if err := applyRoleNamespace(cmd.SysProcAttr, s.microVM); err != nil {
 		_ = write.Close()
 		failed("did not start: %q", err.Error())
 		return
@@ -214,16 +226,60 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	// What the cleanup after a stop reads ownership from (leftByPack): the moment of the start and
 	// packed-refs as it stood right before it.
 	started, packedBefore := s.now(), lstatOrNil(filepath.Join(gitDir, "packed-refs"))
-	err = procgroup.Run(cmd, s.start)
-	// The init and git, the only holders of the write end, are gone with the namespace, so the read
-	// ends at what the init wrote once this copy is closed.
+	// A microVM pod's init has no PID namespace whose end ends git, so its user namespace is held
+	// right after the start and before the wait, for the sweep once the init has ended. An init
+	// whose namespace cannot be held is ended with what it started, as a microVM role-init whose
+	// namespace cannot be held is, and the wait reaps it.
+	start := s.start
+	var user *os.File
+	var unheld error
+	if s.microVM {
+		start = func(cmd *exec.Cmd) (func(), error) {
+			done, err := s.start(cmd)
+			if err != nil {
+				return nil, err
+			}
+			if user, unheld = holdRoleNamespace(cmd.Process.Pid); unheld != nil {
+				unheld = fmt.Errorf("the launcher could not hold the user namespace of the pack's init, which it ends the pack's processes by: %w", unheld)
+				if ended := endUnheldRoleInit(cmd.Process.Pid); ended != nil {
+					unheld = fmt.Errorf("%w; end the init and the processes it started: %w", unheld, ended)
+				}
+			}
+			return done, nil
+		}
+	}
+	err = procgroup.Run(cmd, start)
+	var unswept error
+	if user != nil {
+		// The stop's SIGKILL reaches the init's group alone, so git, in a group of its own, and
+		// whatever it started can outlive the init: every process left in the init's user
+		// namespace, or in one nested under it, is killed before git's end and the files the pack
+		// left are read.
+		unswept = sweepUserNamespace(user)
+		_ = user.Close()
+	}
+	// The init, the only holder of the write end beside this copy (git never inherits it,
+	// PackRefs), has ended, so the read ends at what the init wrote once this copy is closed.
 	_ = write.Close()
 	reported, _ := io.ReadAll(status)
 	took := s.now().Sub(started).Round(time.Millisecond)
 	end := packEnd(cmd.ProcessState, reported)
+	if unswept != nil {
+		// The end's own line follows, and after a signal's end so does its cleanup. git, or a
+		// process it started, can then still run, and the cleanup reads the files the pack left as
+		// after any signal's end, by git's reported end, by packed-refs and by each file's age
+		// (leftByPack), with the /proc read keeping each file a live process holds open: a
+		// packed-refs.lock that a git still running holds with no descriptor can go.
+		failed("left processes in its init's user namespace that the launcher could not end: %q", unswept.Error())
+	}
 	switch {
 	case end == nil && cmd.ProcessState == nil:
 		failed("did not start: %q", err.Error())
+	case unheld != nil:
+		failed("was ended at its start: %q", unheld.Error())
+		if end != nil {
+			s.cleanUpAfter(ctx, kind, false, diedUnhandled(*end), started, packedBefore)
+		}
 	case end == nil:
 		tail, _ := redact.Tail(strings.TrimSpace(said.String()), gitPackSaid)
 		failed("did not start: %q", tail)
@@ -239,6 +295,9 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	case end.ExitStatus() != 0:
 		tail, _ := redact.Tail(strings.TrimSpace(said.String()), gitPackSaid)
 		failed("exited %d: %q", end.ExitStatus(), tail)
+	case unswept != nil:
+		// An exit of 0 after which processes were left: its line is the sweep's, above, and
+		// packFailed stays set, so the next pass packs whatever the count.
 	default:
 		s.packFailed = false
 		after := looseRefsUnder(jjRefs)
@@ -389,10 +448,14 @@ func diedUnhandled(status syscall.WaitStatus) bool {
 // that ends the init's Go runtime before PackRefs calls signal.Notify with no report although git
 // never started, the kernel's out-of-memory kill, or any other end of its own — is read as a death
 // of git by SIGKILL, which is how the kernel ends every process of a PID namespace whose init has
-// ended. An init ended so before it started git, or after git died by SIGTERM and before its
-// report was written, leaves the cleanup the SIGKILL's rule all the same, under which a
-// packed-refs.lock a role took after the pack's start, beside a packed-refs as the start found it,
-// reads as the pack's (leftByPack).
+// ended. In a microVM pod no namespace's end ends git, and a git that an init which reported
+// nothing left running is killed by SIGKILL all the same: by the launcher's sweep of the init's
+// user namespace once the init has ended (sweepUserNamespace, in pack), or with an init whose
+// namespace the launcher could not hold (endUnheldRoleInit), so the read holds there too. An init
+// ended so before it started git, or after git died by SIGTERM and before its report was written,
+// leaves the cleanup the SIGKILL's rule all the same, under which a packed-refs.lock a role took
+// after the pack's start, beside a packed-refs as the start found it, reads as the pack's
+// (leftByPack).
 func packEnd(state *os.ProcessState, reported []byte) *syscall.WaitStatus {
 	if status := parseStatus(reported); status != nil {
 		return status
