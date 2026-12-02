@@ -31,7 +31,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { createAsk, createIssue, createProject } from "./api";
-import { inboxPane, inboxRow } from "./inbox-pane";
+import { askCard, inboxRow } from "./inbox-pane";
 import {
   contentsPane,
   gotoIssue,
@@ -113,12 +113,6 @@ async function inboxLink(page: Page, askId: string, width: number): Promise<Loca
   return inboxRow(page, askId).locator("a[data-inbox-owner]").first();
 }
 
-/** The seeded question's answer box after the reader opens its Inbox row. */
-async function inboxAnswer(page: Page, askId: string): Promise<Locator> {
-  await inboxRow(page, askId).locator("time").first().click();
-  return inboxPane(page).getByTestId(`ask-${askId}`).locator("textarea[data-ask-answer]");
-}
-
 // SLOW(>=2s): seed an issue and a question, then read controls and open the question at three widths.
 test("with a mouse below 1280 px a control takes its 1280 px height", async ({ browser }) => {
   const seed = await seedFloor();
@@ -127,7 +121,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
     const page = await context.newPage();
     const atDesktop = await box(await inboxLink(page, seed.askId, 1280), "the Inbox link at 1280");
     const answerAtDesktop = await box(
-      await inboxAnswer(page, seed.askId),
+      (await askCard(page, seed.askId)).locator("[data-ask-answer]"),
       "the answer box at 1280"
     );
     for (const width of [1024, 1100]) {
@@ -152,7 +146,10 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
         atDesktop.height,
         0
       );
-      const answer = await box(await inboxAnswer(page, seed.askId), `the answer box at ${width}`);
+      const answer = await box(
+        (await askCard(page, seed.askId)).locator("[data-ask-answer]"),
+        `the answer box at ${width}`
+      );
       expect(answer.height, `the answer box at ${width} px is not its 1280 px height`).toBeCloseTo(
         answerAtDesktop.height,
         0
