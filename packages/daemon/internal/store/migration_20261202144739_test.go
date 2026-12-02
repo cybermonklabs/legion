@@ -52,10 +52,12 @@ func withoutTheKindCheck(shape []string) []string {
 // foreign key, in place of the check outbox_kind_check. The database is one the release before
 // wrote, migrated through every version below this one, with a pending row of each kind its check
 // admits, each read off the check (admittedOutboxKinds) and each on an issue of its own with a
-// payload, an attempt count, a due time and an error of its own. The migration keeps every row
-// whole, the table holds exactly the kinds the check named, forty-one, and the check is gone.
-// After it the foreign key refuses a row of a kind the table does not hold (23503), and a row
-// inserted into the table, as a later migration that adds a kind inserts one, admits its kind.
+// payload, an attempt count, a due time and an error of its own. Migrated through this one and no
+// later migration, it keeps every row whole, the table holds exactly the kinds the check named,
+// forty-one, and the check is gone. After every embedded migration (Migrate) the table holds each
+// of the forty-one beside any kind a later migration inserted, the foreign key refuses a row of a
+// kind the table does not hold (23503), and a row inserted into the table, as a later migration
+// that adds a kind inserts one, admits its kind.
 //
 // The negative controls are the migration with a kind cut from its rows, which fails the upgrade
 // on the pending row of that kind, the migration without the foreign key, where the row of no
@@ -80,9 +82,7 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 	const pendingRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 	before := rowsAsText(t, store, pendingRows)
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the outbox kinds over a pending row of each kind: %v", err)
-	}
+	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := rowsAsText(t, store, pendingRows); !slices.Equal(got, before) {
 		t.Fatalf("the pending rows after the migration = %v, want the release before's rows whole: %v", got, before)
 	}
@@ -94,6 +94,15 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 	const check = `select count(*)::text from pg_constraint where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`
 	if got := rowsAsText(t, store, check); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("outbox_kind_check after the migration = %v constraints, want none: the foreign key stands in its place", got)
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through every embedded migration: %v", err)
+	}
+	held = rowsAsText(t, store, `select kind from outbox_kinds`)
+	for _, kind := range named {
+		if !slices.Contains(held, kind) {
+			t.Fatalf("outbox_kinds after every embedded migration lacks %s, want each kind the check named among its rows: %v", kind, held)
+		}
 	}
 	if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none = %v, want the foreign key to refuse it (23503)", err)
@@ -113,27 +122,25 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 // The way back of 20261202144739, the last paragraph of its header (migrations.WayBack), writes
 // outbox_kind_check again from the rows of outbox_kinds, so the check admits exactly the kinds the
 // table holds, one a later migration inserted among them, and it drops the foreign key, the table
-// and the version row. The database is built with every embedded migration but this one, whose
-// shape is the store the release before migrated (schemaShape), and then migrated through this one,
-// whose shape is a fresh database of this release. Its table then takes a kind a later migration
-// inserts, and the outbox a pending row of that kind and one of issue_branch: the check, which
-// validates every row of the outbox as it is added, keeps both. The store after the way back is
-// the store the release before migrated, but for the check's list, which names the table's kinds
-// in the order of their names, the later kind among them. The roll forward's Migrate applies the
-// file again: the version is recorded, and the store is the fresh database again.
+// and the version row. The database is built with every migration below this one, whose shape is
+// the store the release before migrated (schemaShape), and then migrated through this one, whose
+// shape is the store this migration leaves. Its table then takes a kind a later migration inserts,
+// and the outbox a pending row of that kind and one of issue_branch: the check, which validates
+// every row of the outbox as it is added, keeps both. The store after the way back is the store the
+// release before migrated, but for the check's list, which names the table's kinds in the order of
+// their names, the later kind among them. The roll forward applies the file again: the version is
+// recorded, and the store is the one this migration left. No step migrates the database above this
+// version, so no later migration reaches a shape the test compares.
 //
 // The negative controls are a way back that writes the task copies' list in place of the table's
 // rows, which the pending row of the later kind fails, one that keeps the table, and one that keeps
 // the version row, which the roll forward would not apply again.
 func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAgain(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := emptyStore(t)
-	migrateAllBut(t, store, migrations.OutboxKinds)
+	migrateThrough(t, store, migrations.OutboxKinds-1)
 	released := withoutTheKindCheck(schemaShape(t, store))
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the outbox kinds: %v", err)
-	}
+	migrateThrough(t, store, migrations.OutboxKinds)
 	fresh := schemaShape(t, store)
 	const later = "a_later_releases_kind"
 	execAll(t, store,
@@ -145,7 +152,7 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 	)
 	held := rowsAsText(t, store, `select kind from outbox_kinds`)
 	slices.Sort(held)
-	if len(held) != 42 || !slices.Contains(held, later) {
+	if len(held) < 42 || !slices.Contains(held, later) {
 		t.Fatalf("outbox_kinds before the way back holds %v, want the migration's 41 kinds and %s", held, later)
 	}
 
@@ -185,15 +192,13 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 	// kind, which deletes the queued rows of that kind first and in a real rollback runs before this
 	// one.
 	execAll(t, store, `delete from outbox where kind = '`+later+`'`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {
 		t.Fatalf("the version rows after the roll forward = %d, want it recorded again", got)
 	}
 	if got := schemaShape(t, store); !slices.Equal(got, fresh) {
 		extra, missing := shapeDiff(got, fresh)
-		t.Fatalf("the store after the roll forward is not a fresh database of this release:\nit holds besides: %q\nit lacks: %q", extra, missing)
+		t.Fatalf("the store after the roll forward is not the store the migration left:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 	if got, want := rowsAsText(t, store, queued), []string{"issue_branch LEGION-208"}; !slices.Equal(got, want) {
 		t.Fatalf("the queued rows after the roll forward = %v, want %v", got, want)

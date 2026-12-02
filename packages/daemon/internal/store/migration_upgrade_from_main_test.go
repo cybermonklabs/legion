@@ -221,7 +221,10 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // every other, is the last word of the check, and the outbox kinds (20261202144739), which put that
 // list in the table outbox_kinds and replace the check with a foreign key to it. The database the
 // test builds records none of the twelve, and the upgrade applies all of them whatever the newest
-// version it records is: Store.apply asks each migration whether its own version is recorded.
+// version it records is: Store.apply asks each migration whether its own version is recorded. A
+// version above migrations.OutboxKinds is one of the set with no line of its own: a migration that
+// adds a kind after 20261202144739 inserts its row into outbox_kinds, which the database the test
+// builds lacks, so the test leaves out each such version too, and the upgrade applies it.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion:  true,
@@ -266,7 +269,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if thisBranchsMigrationsMainLacks[migration.Version] {
+		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > migrations.OutboxKinds {
 			continue
 		}
 		if _, err := store.apply(ctx, migration); err != nil {

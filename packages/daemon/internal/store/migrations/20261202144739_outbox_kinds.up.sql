@@ -7,7 +7,9 @@
 -- put back its older list, which refused each kind added after it. The table holds one row for each
 -- kind, so a later migration that adds a kind inserts its one row (insert into outbox_kinds (kind)
 -- values ('<kind>') on conflict do nothing) and rewrites nothing: two such migrations change no
--- line in common and run in either order, and no migration writes outbox_kind_check again.
+-- line in common and run in either order. A test of internal/store/migrations refuses each
+-- migration above 20261202072600_task_copies, this one aside, whose statements write
+-- outbox_kind_check, so none of them, of whatever version and run however late, puts back a list.
 --
 -- The table's rows are the forty-one kinds of the check 20261202072600_task_copies wrote, in its
 -- order, which is every kind a row the outbox holds can carry, so the foreign key, which checks

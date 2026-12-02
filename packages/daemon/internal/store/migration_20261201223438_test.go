@@ -38,10 +38,11 @@ const (
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
 // the merge-unread notices, and keeps every other notice. The outbox kinds' way back and then the
 // task copies' run before it, since those migrations stand above this one: the outbox kinds'
-// writes outbox_kind_check again from its table, and the task copies' writes it again after,
-// over the seeded merge read, which both lists keep. The store is then exactly the store the
-// release before migrated, every embedded migration but this one, the task copies' and the outbox
-// kinds', which is the store that release boots on.
+// writes outbox_kind_check again from its table, and the task copies' writes it again after, over
+// the seeded merge read, which both lists keep. The store is migrated through the outbox kinds'
+// 20261202144739 and no migration above it, whose own way back would run before theirs, so it is
+// then exactly the store the release before migrated, every migration below this one, which is the
+// store that release boots on.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -87,7 +88,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, mergedNewWorkVersion, migrations.TaskCopies, migrations.OutboxKinds)
+	migrateThrough(t, released, mergedNewWorkVersion-1)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
@@ -110,7 +111,8 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 		}, lists: [3]string{"[]", "[]", `["ACME-2"]`}},
 	} {
 		t.Run("its way back of "+tc.name, func(t *testing.T) {
-			store := migratedStore(t)
+			store := emptyStore(t)
+			migrateThrough(t, store, migrations.OutboxKinds)
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
@@ -147,15 +149,18 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // leaves neither version row, rather than failing on the defects table block B dropped and
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run. The outbox kinds'
-// way back and then the task copies' run first, in the guide's order, so the release before
-// done-by-checks is the database migrated with every embedded migration but these four.
+// unconditional deletes, the column drop and the version-row delete still run. The store is
+// migrated through the outbox kinds' 20261202144739, whose way back and then the task copies' run
+// first, in the guide's order, and no migration above it, whose own way back would run before
+// theirs. So the release before done-by-checks is the database of every migration below
+// 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
 func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	t.Parallel()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, migrations.OutboxKinds)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
@@ -173,7 +178,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, migrations.OutboxKinds)
+	migrateThrough(t, released, doneByChecksVersion-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

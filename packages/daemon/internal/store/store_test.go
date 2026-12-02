@@ -1118,7 +1118,11 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // stands above all of them, puts 20261202072600's list in the table outbox_kinds and replaces the
 // check with a foreign key to it, and it is in the list too: left out, it would be applied first
 // in the case of a database of every migration outside thisRelease, and each list of this release
-// applied after it would write the check again beside the key. The cache
+// applied after it would write the check again beside the key. A migration above 20261202144739 is
+// this release's with no line of its own (inThisRelease), though one that adds a kind inserts its
+// row into outbox_kinds, the table 20261202144739 creates: a database that lacks the table lacks
+// each such migration too, and a line in the list for each would be the line two of them change in
+// common. The cache
 // trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
 // either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
 // (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
@@ -1153,6 +1157,12 @@ var thisRelease = map[int]bool{
 	20261201223438:         true,
 	migrations.TaskCopies:  true,
 	migrations.OutboxKinds: true,
+}
+
+// inThisRelease says whether version is this release's: one thisRelease names, or one above the
+// outbox kinds' migrations.OutboxKinds, for which the list holds no line.
+func inThisRelease(version int) bool {
+	return thisRelease[version] || version > migrations.OutboxKinds
 }
 
 const idleRelease = 20261101222956
@@ -1227,11 +1237,11 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 		// holds, so a release whose list forgets a kind another release queues cannot be applied
 		// at all: the daemon fails its boot on every restart until someone deletes the row. That
 		// is what this case holds, and the seeds below are what make it bite.
-		{"a database main migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
+		{"a database main migrated", func(m migrations.Migration) bool { return !inThisRelease(m.Version) }},
 		// The same database one release earlier, at the idle release's own newest migration: this
 		// release's binary then applies its own versions and main's later ones together.
 		{"a database at the idle release", func(m migrations.Migration) bool {
-			return !thisRelease[m.Version] && m.Version <= idleRelease
+			return !inThisRelease(m.Version) && m.Version <= idleRelease
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
