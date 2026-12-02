@@ -37,6 +37,7 @@ var httpRoutes = []Route{
 	{System: Dispatch, Pattern: "/api/v1/issues/{key}"},
 	{System: Dispatch, Pattern: "/api/v1/issues/{key}/events?limit={limit}&after={seq}"},
 	{System: Dispatch, Pattern: "/api/v1/events/log?after={id}&limit={limit}"},
+	{System: GitHub, Pattern: "/repos/{owner}/{repo}"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/commits?sha={branch}&since={time}"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/commits/{sha}/pulls"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/pulls/{number}"},

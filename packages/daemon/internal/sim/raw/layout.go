@@ -66,6 +66,10 @@ type RawManifest struct {
 	// both among the inputs it lacks.
 	Skipped []RawSkipped             `json:"skipped,omitempty"`
 	Unread  []window.UnreadableInput `json:"unread,omitempty"`
+	// Renamed is each repository GitHub renamed whose rename the collector followed: the name an
+	// input of the window gives it and the canonical name it was read under. The window names the
+	// canonical one everywhere and lists each rename among its inputs.
+	Renamed []RawRenamed `json:"renamed,omitempty"`
 	// Files maps every raw input file's slash-separated path relative to the raw directory to its
 	// lower-case hex sha256 digest.
 	Files map[string]string `json:"files"`
@@ -86,6 +90,14 @@ type RawPart struct {
 type RawSkipped struct {
 	Repo   string   `json:"repo"`
 	Issues []string `json:"issues,omitempty"`
+}
+
+// RawRenamed is a repository GitHub renamed: the name an input of the window gives it (From) and
+// the canonical name GitHub answers a read of that name with, the full_name of
+// GET /repos/<owner>/<name> once its redirect is followed (To).
+type RawRenamed struct {
+	From string `json:"from"`
+	To   string `json:"to"`
 }
 
 // RawMerge is one line of merges/<owner>__<repo>.jsonl: a first-parent commit of a base branch

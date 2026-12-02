@@ -109,9 +109,12 @@ func squashedPullRequest(message string) int {
 
 // PullRequest is a pull request as GitHub's REST API serves it whole (GET
 // /repos/<owner>/<name>/pulls/<n>) and in the list of a commit's pull requests: its number, state,
-// author, head and base branches and commits, its times, and the commit GitHub records as its
-// merge. Merged is zero for a pull request that did not merge; MergeCommit is "" where GitHub names
-// none, as the list of a commit's pull requests may leave it out.
+// author, head and base branches and commits, the repository its base lies in, its times, and the
+// commit GitHub records as its merge. Merged is zero for a pull request that did not merge;
+// MergeCommit is "" where GitHub names none, as the list of a commit's pull requests may leave it
+// out. BaseRepo is the repository's canonical name, owner/name, whatever name the read took, so
+// the pull requests of a repository GitHub renamed name the one it has now; it is "" where the
+// answer read names none.
 type PullRequest struct {
 	Number      int
 	State       string
@@ -121,6 +124,7 @@ type PullRequest struct {
 	HeadSHA     string
 	BaseRef     string
 	BaseSHA     string
+	BaseRepo    string
 	Created     time.Time
 	Closed      time.Time
 	Merged      time.Time
@@ -140,8 +144,11 @@ type pullFields struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 	Base *struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"base"`
 	CreatedAt      *time.Time `json:"created_at"`
 	ClosedAt       *time.Time `json:"closed_at"`
@@ -165,6 +172,9 @@ func (f pullFields) pull() (PullRequest, error) {
 	}
 	if f.User != nil {
 		pull.Author = f.User.Login
+	}
+	if f.Base.Repo != nil {
+		pull.BaseRepo = f.Base.Repo.FullName
 	}
 	if f.ClosedAt != nil {
 		pull.Closed = *f.ClosedAt
@@ -201,6 +211,30 @@ func ParsePulls(page []byte) ([]PullRequest, error) {
 		pulls = append(pulls, pull)
 	}
 	return pulls, nil
+}
+
+// repositoryFields is a repository as GitHub serves it, the member the reader takes.
+type repositoryFields struct {
+	FullName string `json:"full_name"`
+}
+
+// repositoryName is the canonical name of a repository as GitHub writes it: owner/name.
+var repositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// ParseRepositoryName reads the canonical name of a repository as GitHub serves it (GET
+// /repos/<owner>/<name>): its full_name. A read of a name GitHub has renamed answers, once its
+// redirect is followed, with the repository under the name it has now, so the name read back
+// need not be the name asked for. It refuses an answer that is no repository and one whose
+// full_name is no owner/name.
+func ParseRepositoryName(body []byte) (string, error) {
+	var fields repositoryFields
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return "", fmt.Errorf("GitHub's answer is no repository: %w", err)
+	}
+	if !repositoryName.MatchString(fields.FullName) {
+		return "", fmt.Errorf("the repository names itself %q, no owner/name", fields.FullName)
+	}
+	return fields.FullName, nil
 }
 
 // The kinds of a pull request's timeline event the reader keeps (TimelineEvent).

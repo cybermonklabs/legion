@@ -82,8 +82,9 @@ type Config struct {
 	Manifests []string
 
 	// GitDirs is the local clone of each repository, by its owner/name: the collection runs git in
-	// it and reaches no remote. A repository with no clone here has every head and base commit of
-	// it as an input the window lacks.
+	// it and reaches no remote. A clone of a repository GitHub renamed serves it under either of
+	// its names. A repository with no clone here has every head and base commit of it as an input
+	// the window lacks.
 	GitDirs map[string]string
 	// MemoryCap is the memory guard's cap on git's processes, in bytes; 0 is DefaultMemoryCap.
 	MemoryCap int64
@@ -151,17 +152,24 @@ type Want struct {
 // Dispatch, with GET alone, the project's settings events, the events of every issue the lines,
 // the listing or the event log names, of every blocker and child those name, and of every issue
 // on the Dispatch parent chain of each of those, in any project, up to 32 levels above it; from
-// GitHub's REST API, with GET alone, each pull request of those issues and of the queue's other
-// entries with its timeline, each base branch's commits with the pull request GitHub records as
-// merged as each, the Actions runs of the window, and each queue's settings; and from the clones
-// cfg.GitDirs names, with no transport at all, git's verdict of each head against the base
-// commits it meets and of each pair of pull requests whose stretches and paths meet.
+// GitHub's REST API, with GET alone, the canonical name of each repository those name, under
+// which it reads each repository once, each pull request of those issues and of the queue's
+// other entries with its timeline, each base branch's commits with the pull request GitHub
+// records as merged as each, the Actions runs of the window, and each queue's settings; and from
+// the clones cfg.GitDirs names, with no transport at all, git's verdict of each head against the
+// base commits it meets and of each pair of pull requests whose stretches and paths meet.
 //
 // It writes that directory and nothing else: no file of a clone, and no write of any kind to
 // Dispatch or GitHub. An input it could not read is a line of the manifest rather than a
 // failure: a head no clone holds, a pull request GitHub answers 404 for, a ruleset history GitHub
 // refuses, an issue Dispatch does not have, and each repository cfg.SkipRepositories names, with
 // the issues whose inputs name it.
+//
+// A repository GitHub renamed is read once, under the name it has now: a read of a name an input
+// gives it answers, its redirect followed, with the repository under its canonical name, and the
+// collection reads that name with the issues and the lines of every name of it, writes every
+// file under it, takes a clone given under either name for it, and records the rename in the
+// manifest, which the window names among its inputs.
 func Collect(ctx context.Context, cfg Config) (Collected, error) {
 	c, err := newCollection(cfg)
 	if err != nil {
@@ -211,9 +219,13 @@ type collection struct {
 	repos      []*repoReads
 	skipped    []raw.RawSkipped
 	unread     []window.UnreadableInput
-	counts     Collected
-	mu         sync.Mutex
-	files      map[string]string
+	// renames is the canonical name of each repository GitHub renamed, by the name an input of
+	// the window gives it, and renamed is each of those renames as the manifest records it.
+	renames map[string]string
+	renamed []raw.RawRenamed
+	counts  Collected
+	mu      sync.Mutex
+	files   map[string]string
 }
 
 // newCollection is the run of cfg, with its configuration checked and its output directory ready
@@ -223,13 +235,14 @@ func newCollection(cfg Config) (*collection, error) {
 		return nil, err
 	}
 	c := &collection{
-		cfg:    cfg,
-		reach:  cfg.From.Add(-cfg.Before).UTC(),
-		end:    cfg.To.Add(cfg.After).UTC(),
-		out:    cfg.Out,
-		guard:  &gitGuard{limit: cmpOr(cfg.MemoryCap, DefaultMemoryCap)},
-		issues: map[string]*issueFacts{},
-		files:  map[string]string{},
+		cfg:     cfg,
+		reach:   cfg.From.Add(-cfg.Before).UTC(),
+		end:     cfg.To.Add(cfg.After).UTC(),
+		out:     cfg.Out,
+		guard:   &gitGuard{limit: cmpOr(cfg.MemoryCap, DefaultMemoryCap)},
+		issues:  map[string]*issueFacts{},
+		renames: map[string]string{},
+		files:   map[string]string{},
 	}
 	c.dispatch = newDispatchReader(cfg, &c.counts.DispatchReads, &c.mu)
 	reader, err := newGitHubReader(cfg, &c.counts.GitHubReads, &c.mu)
@@ -377,8 +390,8 @@ func (c *collection) cannotRead(kind, subject, reason, detail string) {
 
 // writeManifest writes raw.json, the raw directory's manifest: the window's span and reach, the
 // settings and parts the caller gave, the issues whose ancestors Dispatch does not have, the
-// repositories the collection read nothing of, the other inputs it could not read, and the
-// sha256 of every file it wrote.
+// repositories the collection read nothing of, each repository whose rename it followed, the
+// other inputs it could not read, and the sha256 of every file it wrote.
 func (c *collection) writeManifest() error {
 	if c.out == "" {
 		return nil
@@ -397,6 +410,7 @@ func (c *collection) writeManifest() error {
 		Collector:        c.cfg.Collector,
 		MissingAncestors: c.ancestors,
 		Skipped:          c.skipped,
+		Renamed:          c.renamed,
 		Unread:           c.unread,
 		Files:            maps.Clone(c.files),
 	}

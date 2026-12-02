@@ -413,12 +413,14 @@ func (c *collection) repository(name string) *url.URL {
 	return c.github.api.JoinPath("repos", owner, repo)
 }
 
-// chooseRepositories is each repository the window's inputs name: the repository of each issue
-// the collection read, the one each read of a merge state names, and the one each attribution
-// moves a pull request in. A repository the configuration skips is read of nothing, and the
-// manifest names it with the issues whose inputs name it; so is one whose owner the collection
-// holds no token of, which the window lists among the inputs it lacks.
-func (c *collection) chooseRepositories() {
+// chooseRepositories is each repository the window's inputs name, under the canonical name
+// GitHub gives it: the repository of each issue the collection read, the one each read of a
+// merge state names, and the one each attribution moves a pull request in, with the issues and
+// the reads of every name of one repository read as that one repository's. A repository the
+// configuration skips is read of nothing, and the manifest names it with the issues whose
+// inputs name it; so is one whose owner the collection holds no token of, which the window
+// lists among the inputs it lacks.
+func (c *collection) chooseRepositories(ctx context.Context) error {
 	naming := map[string]map[string]bool{}
 	name := func(repo, issue string) {
 		if !repoName.MatchString(repo) {
@@ -441,32 +443,86 @@ func (c *collection) chooseRepositories() {
 	for _, read := range c.lines.reads {
 		name(read.repo, read.issue)
 	}
+	byName := map[string]*repoReads{}
 	for _, repo := range sortedKeys(naming) {
-		owner := ownerOf(repo)
 		if c.skips(repo) {
 			c.skipped = append(c.skipped, raw.RawSkipped{Repo: repo, Issues: sortedKeys(naming[repo])})
 			continue
 		}
-		if _, held := c.github.tokenFor(owner); !held {
-			c.cannotRead("repository", repo, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", owner))
+		if _, held := c.github.tokenFor(ownerOf(repo)); !held {
+			c.cannotRead("repository", repo, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(repo)))
 			continue
 		}
-		reads := &repoReads{name: repo, owner: owner, pulls: map[int]raw.PullRequest{},
-			timelines: map[int][]raw.TimelineEvent{}}
+		canonical, read, err := c.resolveName(ctx, repo)
+		if err != nil {
+			return err
+		}
+		if !read {
+			continue
+		}
+		if canonical != repo {
+			c.renames[repo] = canonical
+			c.renamed = append(c.renamed, raw.RawRenamed{From: repo, To: canonical})
+		}
+		reads, held := byName[canonical]
+		if !held {
+			reads = &repoReads{name: canonical, owner: ownerOf(canonical), pulls: map[int]raw.PullRequest{},
+				timelines: map[int][]raw.TimelineEvent{}}
+			byName[canonical] = reads
+			c.repos = append(c.repos, reads)
+		}
 		for _, read := range c.lines.reads {
 			if read.repo == repo {
 				reads.reads = append(reads.reads, read)
 			}
 		}
-		c.repos = append(c.repos, reads)
 	}
+	slices.SortFunc(c.repos, func(a, b *repoReads) int { return strings.Compare(a.name, b.name) })
+	return nil
+}
+
+// resolveName is the repository's canonical name, which the collection reads it under: the
+// full_name of GET /repos/<owner>/<name>, the name GitHub gives the repository whichever of its
+// names the read took, since GitHub answers a read of a name it has renamed with a redirect to
+// the repository under the name it has now. read is false for a repository GitHub does not
+// have, which the collection reads nothing more of and the window lists among the inputs it
+// lacks.
+func (c *collection) resolveName(ctx context.Context, repo string) (canonical string, read bool, err error) {
+	body, _, err := c.github.read(ctx, ownerOf(repo), c.repository(repo))
+	switch {
+	case errors.Is(err, errNotFound):
+		c.cannotRead("repository", repo, "http-404", "GitHub has no such repository")
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("collect: the repository %s: %w", repo, err)
+	}
+	canonical, err = raw.ParseRepositoryName(body)
+	if err != nil {
+		return "", false, fmt.Errorf("collect: the repository %s: %w", repo, err)
+	}
+	if _, held := c.github.tokenFor(ownerOf(canonical)); !held {
+		c.cannotRead("repository", canonical, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(canonical)))
+		return "", false, nil
+	}
+	return canonical, true, nil
+}
+
+// canonicalRepo is the name the collection reads the repository under: the name GitHub renamed
+// it to where an input names it by a name it had before, else the name given.
+func (c *collection) canonicalRepo(repo string) string {
+	if to, renamed := c.renames[repo]; renamed {
+		return to
+	}
+	return repo
 }
 
 // readGitHub reads each repository the window's inputs name: its Actions runs, each pull request
 // of the window's issues and of the queue's other entries with its timeline, each base branch's
 // commits with the pull request GitHub records as merged as each, and each queue's settings.
 func (c *collection) readGitHub(ctx context.Context) error {
-	c.chooseRepositories()
+	if err := c.chooseRepositories(ctx); err != nil {
+		return err
+	}
 	for _, repo := range c.repos {
 		if err := c.readRuns(ctx, repo); err != nil {
 			return err
@@ -566,18 +622,19 @@ func createdRange(from, to time.Time) string {
 
 // readPullRequests reads each pull request of the repository the window's issues name, each one
 // an attribution moves and each entry of the queue the window's merge groups hold, with its whole
-// timeline, and writes each as an input of the raw directory. A pull request GitHub does not have
-// is an input the window lacks, and its timeline is not read.
+// timeline, and writes each as an input of the raw directory. An issue that names the repository
+// by a name GitHub renamed it from names this one, so a pull request of it is read once. A pull
+// request GitHub does not have is an input the window lacks, and its timeline is not read.
 func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 	numbers := map[int]bool{}
 	for named := range c.lines.pulls {
-		if facts, held := c.issues[named.issue]; held && facts.repo == r.name && named.number > 0 {
+		if facts, held := c.issues[named.issue]; held && c.canonicalRepo(facts.repo) == r.name && named.number > 0 {
 			numbers[named.number] = true
 		}
 	}
 	for _, facts := range c.issues {
 		for _, moved := range facts.attributions {
-			if moved.Repo == r.name && moved.Number > 0 {
+			if c.canonicalRepo(moved.Repo) == r.name && moved.Number > 0 {
 				numbers[moved.Number] = true
 			}
 		}

@@ -85,6 +85,9 @@ type fixture struct {
 	// tokens the token the fake GitHub takes of a request for a repository of each owner.
 	others []string
 	tokens map[string]string
+	// renamed is the name GitHub renamed acme/repo-1 from, which the daemon's older lines name
+	// it by, "" for a window whose inputs name it by the name it has now.
+	renamed string
 	// gitArgv is every git command line the collector ran, which its seam records.
 	gitArgv [][]string
 	mu      sync.Mutex
@@ -103,8 +106,20 @@ func newFixture(t *testing.T, out string) *fixture {
 // answers its reads under the token of its own owner, and no clone of it is given.
 func newFixtureOf(t *testing.T, out string, others ...string) *fixture {
 	t.Helper()
-	f := &fixture{dispatch: &served{}, github: &served{}, others: others,
+	return newFixtureNamed(t, out, "", others...)
+}
+
+// newFixtureNamed is newFixtureOf whose daemon lines name acme/repo-1 by renamed, a name GitHub
+// renamed it from, where one is given: the fake GitHub answers a read of that name with the
+// repository's canonical name, as GitHub answers a read of a name it has renamed once the
+// redirect is followed, and any other read of that name fails the test.
+func newFixtureNamed(t *testing.T, out, renamed string, others ...string) *fixture {
+	t.Helper()
+	f := &fixture{dispatch: &served{}, github: &served{}, others: others, renamed: renamed,
 		tokens: map[string]string{"acme": fixtureGitHubToken}}
+	if renamed != "" {
+		f.tokens[ownerOf(renamed)] = fixtureGitHubToken
+	}
 	for _, repo := range others {
 		owner, _, _ := strings.Cut(repo, "/")
 		f.tokens[owner] = "github-token-of-" + owner
@@ -220,17 +235,19 @@ func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20 s
 
 // daemonLog is the daemon's lines the collector reads from a local file: a line before the reach,
 // which it leaves out; the boot the window's part stands on; a slot taken; the read of a merge
-// state, which names the repository and the pull request of ACME-1; a line of a kind the reader
-// keeps none of; a second pull request, which a queue line names; a read of the merge state of
-// the pull request each repository of another owner holds; and a slot released.
+// state, which names the repository, by the name the window's inputs give it, and the pull
+// request of ACME-1; a line of a kind the reader keeps none of; a second pull request, which a
+// queue line names; a read of the merge state of the pull request each repository of another
+// owner holds; and a slot released.
 func (f *fixture) daemonLog() string {
 	lines := []string{
 		`{"time":"2001-03-05T08:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
 		`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
 		`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
 		fmt.Sprintf(`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
-			`"issue":"ACME-1","repo":"acme/repo-1","pullRequest":10,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
-			`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:00:00Z"}`, f.head10, f.head10, f.base2),
+			`"issue":"ACME-1","repo":%q,"pullRequest":10,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
+			`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:00:00Z"}`,
+			f.namedRepo(), f.head10, f.head10, f.base2),
 		fmt.Sprintf(`{"time":"2001-03-05T11:30:00Z","level":"INFO","msg":"workflow: a pull request in merging left the merge queue; `+
 			`the daemon reads it from GitHub once","issue":"ACME-1","pullRequest":20,"head":%q}`, f.head20),
 		`{"time":"2001-03-05T12:35:00Z","level":"INFO","msg":"a line of a kind the reader keeps none of","issue":"ACME-1"}`,
@@ -245,6 +262,15 @@ func (f *fixture) daemonLog() string {
 	lines = append(lines,
 		`{"time":"2001-03-05T12:40:00Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// namedRepo is the name the window's inputs give acme/repo-1: the name GitHub renamed it from
+// where the fixture has one, else the name it has now.
+func (f *fixture) namedRepo() string {
+	if f.renamed != "" {
+		return f.renamed
+	}
+	return "acme/repo-1"
 }
 
 // launcherLog is the launcher's lines of the project's pods, as an export writes them.
@@ -386,7 +412,8 @@ func (f *fixture) detailOf(key string) string {
 	return issueDetail(key)
 }
 
-// serveGitHub answers the reads of GitHub's REST API a collect makes: each pull request and its
+// serveGitHub answers the reads of GitHub's REST API a collect makes: the repository itself,
+// whose full_name a read of a name GitHub renamed answers with, each pull request and its
 // timeline, the base branch's commits and the pull requests of each, the Actions runs of the
 // window, and the merge queue's settings, whose history it refuses as GitHub refuses the real
 // one. Every request must carry the token of the owner of the repository it names, as a request
@@ -404,6 +431,8 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 	}
 	const repo = "/repos/acme/repo-1"
 	switch {
+	case path == repo, f.renamed != "" && path == "/repos/"+f.renamed:
+		fmt.Fprint(w, `{"full_name":"acme/repo-1"}`)
 	case path == repo+"/pulls/10":
 		fmt.Fprint(w, f.pull10())
 	case path == repo+"/pulls/20":
@@ -441,7 +470,7 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 
 // serveOther answers the reads of a repository of another owner, which holds the one open pull
 // request fixtureOtherPull off main and nothing else: no Actions run, no commit of its base
-// branch and no rule of it. It says whether it answered.
+// branch and no rule of it, and no name but its own. It says whether it answered.
 func (f *fixture) serveOther(w http.ResponseWriter, path string) bool {
 	for _, name := range f.others {
 		under, held := strings.CutPrefix(path, "/repos/"+name)
@@ -449,13 +478,15 @@ func (f *fixture) serveOther(w http.ResponseWriter, path string) bool {
 			continue
 		}
 		switch under {
+		case "":
+			fmt.Fprintf(w, `{"full_name":%q}`, name)
 		case "/actions/runs":
 			fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 		case fmt.Sprintf("/pulls/%d", fixtureOtherPull):
 			fmt.Fprintf(w, `{"number":%d,"state":"open","draft":false,"user":{"login":"person-3"},`+
-				`"head":{"ref":"legion/ACME-1-three","sha":%q},"base":{"ref":"main","sha":%q},`+
+				`"head":{"ref":"legion/ACME-1-three","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},`+
 				`"created_at":"2001-03-05T12:20:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`,
-				fixtureOtherPull, fixtureOtherHead, fixtureOtherBase)
+				fixtureOtherPull, fixtureOtherHead, fixtureOtherBase, name)
 		case fmt.Sprintf("/issues/%d/timeline", fixtureOtherPull):
 			fmt.Fprint(w, `[]`)
 		case "/commits", "/rules/branches/main":
@@ -472,27 +503,29 @@ func (f *fixture) serveOther(w http.ResponseWriter, path string) bool {
 const queueParameters = `{"merge_method":"SQUASH","max_entries_to_build":5,"min_entries_to_merge":1,"max_entries_to_merge":4,` +
 	`"min_entries_to_merge_wait_minutes":5,"grouping_strategy":"ALLGREEN","check_response_timeout_minutes":60}`
 
-// pull10 is the pull request of ACME-1, which merged as the third base commit.
+// pull10 is the pull request of ACME-1, which merged as the third base commit. Its base names
+// the repository, as every pull request GitHub serves does, whichever of its names was read.
 func (f *fixture) pull10() string {
 	return fmt.Sprintf(`{"number":10,"state":"closed","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"legion/ACME-1","sha":%q},"base":{"ref":"main","sha":%q},"created_at":"2001-03-05T09:40:00Z",`+
-		`"closed_at":"2001-03-05T12:30:00Z","merged_at":"2001-03-05T12:30:00Z","merge_commit_sha":%q}`,
-		f.head10, f.base1, f.base3)
+		`"head":{"ref":"legion/ACME-1","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"created_at":"2001-03-05T09:40:00Z","closed_at":"2001-03-05T12:30:00Z","merged_at":"2001-03-05T12:30:00Z",`+
+		`"merge_commit_sha":%q}`, f.head10, f.base1, f.base3)
 }
 
 // pull20 is the second pull request of ACME-1, which is still open.
 func (f *fixture) pull20() string {
 	return fmt.Sprintf(`{"number":20,"state":"open","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":"main","sha":%q},"created_at":"2001-03-05T09:45:00Z",`+
-		`"closed_at":null,"merged_at":null,"merge_commit_sha":null}`, f.head20, f.base1)
+		`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"created_at":"2001-03-05T09:45:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`, f.head20, f.base1)
 }
 
 // pull77 is a pull request of no issue of the window, which a merge group of the queue holds: an
 // entry of the queue the window's issues do not name, whose head no clone holds.
 func (f *fixture) pull77() string {
 	return fmt.Sprintf(`{"number":77,"state":"closed","draft":false,"user":{"login":"person-2"},`+
-		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q},"created_at":"2001-03-05T10:50:00Z",`+
-		`"closed_at":"2001-03-05T11:50:00Z","merged_at":null,"merge_commit_sha":null}`, strings.Repeat("c", 40), f.base1)
+		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"created_at":"2001-03-05T10:50:00Z","closed_at":"2001-03-05T11:50:00Z","merged_at":null,`+
+		`"merge_commit_sha":null}`, strings.Repeat("c", 40), f.base1)
 }
 
 // timeline10 is the timeline of #10: its head, its approval, its stay in the merge queue, the

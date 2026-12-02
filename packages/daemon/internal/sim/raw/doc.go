@@ -1,11 +1,12 @@
 // Package raw reads the raw output of each system a recorded window is collected from into the
 // facts the reader of a window takes: the daemon's log lines (ParseLogLine), Dispatch's issues and
 // events (ParseDispatchEvent, ParseIssue, ParseIssuePage, ParseEventLogPage, ParseSettingsEvent),
-// GitHub's REST answers (ParseMerges, ParsePulls, ParsePullRequest, ParseTimeline, ParseRuns,
-// ParseBranchRules, ParseRuleset, ParseRulesetHistory, ParseRulesetVersion, ParseRefusal), the
-// launcher's lines (ParseLauncherEntry, ParseMemoryGuard), the provider's record
-// (ParseProviderMinute) and the collector's own git lines (ParseGitLine). Routes is the one table
-// of the routes the collector reads and of the log line kinds the reader keeps.
+// GitHub's REST answers (ParseRepositoryName, ParseMerges, ParsePulls, ParsePullRequest,
+// ParseTimeline, ParseRuns, ParseBranchRules, ParseRuleset, ParseRulesetHistory,
+// ParseRulesetVersion, ParseRefusal), the launcher's lines (ParseLauncherEntry,
+// ParseMemoryGuard), the provider's record (ParseProviderMinute) and the collector's own git
+// lines (ParseGitLine). Routes is the one table of the routes the collector reads and of the log
+// line kinds the reader keeps.
 //
 // It also holds the raw directory layout (RawManifest, layout.go), the reader that turns a raw
 // directory into a compressed format-1 window file (Build, MatchKills), and two readings of the

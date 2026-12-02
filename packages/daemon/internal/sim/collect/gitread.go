@@ -38,7 +38,7 @@ func (c *collection) wanted(ctx context.Context) ([]Want, error) {
 			}
 		}
 		held := map[string]bool{}
-		if dir, holds := c.cfg.GitDirs[repo.name]; holds {
+		if dir, holds := c.gitDir(repo.name); holds {
 			held = c.clone(dir).present(ctx, slices.Compact(slices.Sorted(slices.Values(asked))))
 		}
 		for _, sha := range commits {
@@ -55,6 +55,23 @@ func (c *collection) wanted(ctx context.Context) ([]Want, error) {
 		}
 	}
 	return wants, nil
+}
+
+// gitDir is the clone of the repository the caller gave: the one named by the name GitHub gives
+// the repository, else one named by a name it was renamed from, which is the same repository.
+func (c *collection) gitDir(name string) (string, bool) {
+	if dir, held := c.cfg.GitDirs[name]; held {
+		return dir, true
+	}
+	for _, from := range sortedKeys(c.renames) {
+		if c.renames[from] != name {
+			continue
+		}
+		if dir, held := c.cfg.GitDirs[from]; held {
+			return dir, true
+		}
+	}
+	return "", false
 }
 
 // clone is the clone in dir, read under the collection's memory guard and told to its seam.
@@ -160,7 +177,7 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 	if len(pulls) == 0 && len(commits) == 0 {
 		return nil
 	}
-	dir, holdsClone := c.cfg.GitDirs[r.name]
+	dir, holdsClone := c.gitDir(r.name)
 	var clone *gitClone
 	held := map[string]bool{}
 	if holdsClone {

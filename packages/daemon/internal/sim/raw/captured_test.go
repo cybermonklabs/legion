@@ -35,6 +35,7 @@ const (
 	issueRoute          = "/api/v1/issues/{key}"
 	issueEventsRoute    = "/api/v1/issues/{key}/events?limit={limit}&after={seq}"
 	eventLogRoute       = "/api/v1/events/log?after={id}&limit={limit}"
+	repositoryRoute     = "/repos/{owner}/{repo}"
 	commitsRoute        = "/repos/{owner}/{repo}/commits?sha={branch}&since={time}"
 	commitPullsRoute    = "/repos/{owner}/{repo}/commits/{sha}/pulls"
 	pullRoute           = "/repos/{owner}/{repo}/pulls/{number}"
@@ -504,13 +505,16 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 	}
 	pull := PullRequest{Number: 6366, State: "closed", Author: agent, HeadRef: "fix/search-timeout-fallback",
 		HeadSHA: "6f42a9a65dba5050eb19d746daaff2e3052dcaed", BaseRef: "main", BaseSHA: "8773a08a80d36dd85c6b00adf70fd9ef13771135",
-		Created: at(t, "2026-11-30T01:23:35Z"), Closed: at(t, "2026-11-30T11:56:35Z"), Merged: at(t, "2026-11-30T11:56:35Z"),
-		MergeCommit: "29147baa110ec2af7cc33300446281efa97c303d"}
+		BaseRepo: "cybermonklabs/legion", Created: at(t, "2026-11-30T01:23:35Z"), Closed: at(t, "2026-11-30T11:56:35Z"),
+		Merged: at(t, "2026-11-30T11:56:35Z"), MergeCommit: "29147baa110ec2af7cc33300446281efa97c303d"}
 	params := QueueParams{MergeMethod: "SQUASH", MaxEntriesToBuild: 5, MinEntriesToMerge: 1, MaxEntriesToMerge: 4, GroupingStrategy: "ALLGREEN",
 		CheckResponseTimeoutMinutes: 180}
 	const pullHead = "6f42a9a65dba5050eb19d746daaff2e3052dcaed"
 	readTimeline := func(data []byte) (any, error) { return ParseTimeline(data) }
 	return map[string]capturedRow{
+		"repository-renamed.json": {route: repositoryRoute, read: func(data []byte) (any, error) {
+			return ParseRepositoryName(data)
+		}, want: "acme/repo-1"},
 		"commits.json": {route: commitsRoute, read: func(data []byte) (any, error) {
 			merges, _, err := ParseMerges("main", data)
 			return merges, err

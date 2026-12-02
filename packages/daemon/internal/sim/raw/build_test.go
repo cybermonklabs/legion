@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -723,4 +725,101 @@ func readGzip(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(body)
+}
+
+// renamedPull is the pull request #10 of the repository as GitHub serves it, whose base names
+// the canonical repository acme/repo-1 whatever name it was read under, merged where merged
+// says so: the read under the old name came first, before the merge, and the read under the
+// canonical name after it.
+func renamedPull(head, base, merge string, merged bool) string {
+	state, closed, mergedAt, commit := "open", "null", "null", "null"
+	if merged {
+		state, closed, mergedAt, commit = "closed", `"2001-03-05T11:30:00Z"`, `"2001-03-05T11:30:00Z"`, `"`+merge+`"`
+	}
+	return fmt.Sprintf(`{"number":10,"state":%q,"draft":false,"user":{"login":"person-1"},`+
+		`"head":{"ref":"legion/ACME-1","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"created_at":"2001-03-05T10:10:00Z","closed_at":%s,"merged_at":%s,"merge_commit_sha":%s}`,
+		state, head, base, closed, mergedAt, commit)
+}
+
+// GitHub renamed the repository acme-old/repo-1 to acme/repo-1 and answers a read of either name
+// with the same pull requests, so a collection that read both names holds every pull request of
+// it twice. The canonical name is the one its pull requests carry, and the window holds one
+// repository under it: each pull request, run and base commit once, the copy read under the
+// canonical name; the issue that named the old name names the canonical one; and the fold stands
+// among the window's inputs.
+func TestARenamedRepositorysPullRequestsAreReadOnce(t *testing.T) {
+	t.Parallel()
+	head, base, merge := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	timeline := jsonLines(fmt.Sprintf(`[{"event":"committed","sha":%q,"committer":{"date":"2001-03-05T10:05:00Z"}}]`, head))
+	runs := jsonLines(fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":9100,"name":"CI","event":"pull_request",`+
+		`"head_branch":"legion/ACME-1","head_sha":%q,"status":"completed","conclusion":"success","run_attempt":1,`+
+		`"created_at":"2001-03-05T10:20:00Z","run_started_at":"2001-03-05T10:21:00Z","updated_at":"2001-03-05T10:30:00Z",`+
+		`"pull_requests":[{"number":10}]}]}`, head))
+	merges := jsonLines(fmt.Sprintf(`{"sha":%q,"at":"2001-03-05T11:30:00Z","branch":"main","pr":10,"event":true}`, merge))
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(bootLine),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},` +
+				`"created_at":"2001-03-05T10:00:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0",` +
+				`"priority":1,"labels":["legion"],"repo":"acme-old/repo-1","parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+		RawPullsDir + "/acme-old__repo-1/10.json":           renamedPull(head, base, merge, false),
+		RawPullsDir + "/acme__repo-1/10.json":               renamedPull(head, base, merge, true),
+		RawTimelinesDir + "/acme-old__repo-1/10.jsonl":      timeline,
+		RawTimelinesDir + "/acme__repo-1/10.jsonl":          timeline,
+		RawRunsDir + "/acme-old__repo-1/pull_request.jsonl": runs,
+		RawRunsDir + "/acme__repo-1/pull_request.jsonl":     runs,
+		RawMergesDir + "/acme-old__repo-1.jsonl":            merges,
+		RawMergesDir + "/acme__repo-1.jsonl":                merges,
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if got := slices.Sorted(maps.Keys(w.Repositories)); !slices.Equal(got, []string{"acme/repo-1"}) {
+		t.Fatalf("the window holds the repositories %v, want acme/repo-1 alone", got)
+	}
+	repo := w.Repositories["acme/repo-1"]
+	if len(repo.PullRequests) != 1 || repo.PullRequests[0].Number != 10 {
+		t.Fatalf("the repository holds the pull requests %+v, want #10 alone", repo.PullRequests)
+	}
+	pull := repo.PullRequests[0]
+	if pull.MergeCommit != merge || !pull.Merged.Equal(mustAt(t, "2001-03-05T11:30:00Z")) {
+		t.Errorf("#10 merged %s as %q, want the copy read under acme/repo-1, merged 2001-03-05T11:30:00Z as %q",
+			pull.Merged, pull.MergeCommit, merge)
+	}
+	if len(pull.Checks) != 1 || len(pull.Heads) != 1 {
+		t.Errorf("#10 holds the checks %+v and the heads %+v, want one of each", pull.Checks, pull.Heads)
+	}
+	if len(repo.BaseCommits) != 1 || repo.BaseCommits[0].SHA != merge {
+		t.Errorf("the repository holds the base commits %+v, want %s alone", repo.BaseCommits, merge)
+	}
+	if got := w.Issues["ACME-1"].Repo; got != "acme/repo-1" {
+		t.Errorf("ACME-1 names the repository %q, want the canonical acme/repo-1", got)
+	}
+	want := window.UnreadableInput{Kind: "repository", Subject: "acme-old/repo-1", Reason: "renamed",
+		Detail: "GitHub renamed it to acme/repo-1; 1 pull request both names hold is kept once"}
+	if !slices.Contains(w.Unreadable, want) {
+		t.Errorf("the window's inputs are %+v, want %+v among them", w.Unreadable, want)
+	}
+}
+
+// A repository's canonical name is the one every pull request of it carries, so a directory
+// whose pull requests name two repositories is no repository the reader can place: it refuses
+// the window rather than folding it into either.
+func TestARawDirectoryWhosePullRequestsNameTwoRepositoriesIsRefused(t *testing.T) {
+	t.Parallel()
+	head, base, merge := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	other := strings.Replace(renamedPull(head, base, merge, true), `"full_name":"acme/repo-1"`, `"full_name":"acme/repo-9"`, 1)
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile:                            jsonLines(bootLine),
+		RawPullsDir + "/acme__repo-1/10.json": renamedPull(head, base, merge, true),
+		RawPullsDir + "/acme__repo-1/11.json": strings.Replace(other, `"number":10`, `"number":11`, 1),
+	})
+	_, err := Build(dir, BuildOptions{})
+	if err == nil || !strings.Contains(err.Error(), "acme/repo-9") || !strings.Contains(err.Error(), "acme/repo-1") {
+		t.Fatalf("Build = %v, want a refusal naming both acme/repo-1 and acme/repo-9", err)
+	}
 }

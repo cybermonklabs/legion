@@ -2,8 +2,11 @@ package collect
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -256,6 +259,88 @@ func TestTheCollectorWritesAWindowThatBuilds(t *testing.T) {
 	if got := repo.HeadSHAs[pair.Head2]; got != fixture.head20 {
 		t.Errorf("the pair's second head = %q, want %q", got, fixture.head20)
 	}
+}
+
+// GitHub renamed a repository, and the window's inputs name it under both names: a line of the
+// daemon's holds a read of a merge state under the name it was renamed from, and the project's
+// issue names the name it has now. The collector resolves the name of each repository before it
+// reads it, reads the repository once under the canonical name GitHub answers with, writes every
+// file under that name, and records the rename in the raw directory's manifest, so the window
+// built from it holds the repository once, under its canonical name, and reads the clone given
+// under either name.
+func TestTheCollectorReadsARenamedRepositoryOnceUnderItsNewName(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixtureNamed(t, out, "acme-old/repo-1")
+	fixture.cfg.GitDirs = map[string]string{"acme-old/repo-1": fixture.clone}
+	collected, err := Collect(context.Background(), fixture.cfg)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if !slices.Equal(collected.Repositories, []string{"acme/repo-1"}) {
+		t.Errorf("Collected.Repositories = %v, want [acme/repo-1]", collected.Repositories)
+	}
+	if collected.PullRequests != 3 {
+		t.Errorf("the collection read %d pull requests, want the three of acme/repo-1, each read once",
+			collected.PullRequests)
+	}
+	var old []string
+	for _, sent := range fixture.github.all() {
+		if strings.HasPrefix(sent.path, "/repos/acme-old/repo-1") {
+			old = append(old, sent.path)
+		}
+	}
+	if !slices.Equal(old, []string{"/repos/acme-old/repo-1"}) {
+		t.Errorf("the collector read %v of acme-old/repo-1, want the one read that resolves its name", old)
+	}
+	for _, name := range slices.Sorted(maps.Keys(collected.Files)) {
+		if strings.Contains(name, "acme-old__repo-1") {
+			t.Errorf("the collector wrote %s, and it read the repository under acme/repo-1", name)
+		}
+	}
+	if _, held := collected.Files["pulls/acme__repo-1/10.json"]; !held {
+		t.Errorf("the collector wrote %v, want pulls/acme__repo-1/10.json among them",
+			slices.Sorted(maps.Keys(collected.Files)))
+	}
+	if collected.Verdicts == 0 {
+		t.Error("git gave no verdict, and the clone was given under the name GitHub renamed the repository from")
+	}
+
+	manifest := rawManifest(t, out)
+	wantRenamed := []raw.RawRenamed{{From: "acme-old/repo-1", To: "acme/repo-1"}}
+	if !reflect.DeepEqual(manifest.Renamed, wantRenamed) {
+		t.Errorf("the manifest records the renames %+v, want %+v", manifest.Renamed, wantRenamed)
+	}
+	built, err := raw.Build(out, raw.BuildOptions{})
+	if err != nil {
+		t.Fatalf("raw.Build of the collected raw directory: %v", err)
+	}
+	if got := slices.Sorted(maps.Keys(built.Repositories)); !slices.Equal(got, []string{"acme/repo-1"}) {
+		t.Errorf("the window holds the repositories %v, want acme/repo-1 alone", got)
+	}
+	reads := built.Issues["ACME-1"].Timeline.MergeStateReads
+	if len(reads) != 1 || reads[0].Repo != "acme/repo-1" {
+		t.Errorf("ACME-1's merge state reads are %+v, want one of acme/repo-1, the name it was renamed to", reads)
+	}
+	wantInput := window.UnreadableInput{Kind: "repository", Subject: "acme-old/repo-1", Reason: "renamed",
+		Detail: "GitHub renamed it to acme/repo-1, which the collection read it under"}
+	if !slices.Contains(built.Unreadable, wantInput) {
+		t.Errorf("the window's inputs are %+v, want %+v among them", built.Unreadable, wantInput)
+	}
+}
+
+// rawManifest is the manifest of the raw directory the collector wrote.
+func rawManifest(t *testing.T, dir string) raw.RawManifest {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(dir, raw.RawManifestFile))
+	if err != nil {
+		t.Fatalf("read the raw directory's manifest: %v", err)
+	}
+	var manifest raw.RawManifest
+	if err := json.Unmarshal(content, &manifest); err != nil {
+		t.Fatalf("decode the raw directory's manifest: %v", err)
+	}
+	return manifest
 }
 
 // pullRequest is the repository's pull request number, or the test's failure where it holds none.

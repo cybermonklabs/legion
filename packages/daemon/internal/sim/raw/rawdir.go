@@ -67,6 +67,144 @@ func (d *rawDirData) repo(name string) *rawRepoData {
 	return r
 }
 
+// repoFold is one repository GitHub renamed that the raw directory holds under two names: the
+// name the directory gives it, the canonical name its pull requests carry, and how many pull
+// requests both names hold, each kept once.
+type repoFold struct {
+	from, to string
+	shared   int
+}
+
+// canonicalRepo is the canonical name of the repository the raw directory holds under name: the
+// name its pull requests give the repository their base lies in, which is the repository's own
+// whichever of its names GitHub was read under. It is "" where no pull request of it was read or
+// none names one, and a directory whose pull requests name two repositories is refused: neither
+// name can be taken for the repository's.
+func canonicalRepo(name string, r *rawRepoData) (string, error) {
+	canonical := ""
+	for _, num := range slices.Sorted(maps.Keys(r.pulls)) {
+		switch named := r.pulls[num].BaseRepo; {
+		case named == "":
+		case canonical == "":
+			canonical = named
+		case named != canonical:
+			return "", fmt.Errorf("the pull requests of %s name two repositories, %s and %s", name, canonical, named)
+		}
+	}
+	return canonical, nil
+}
+
+// foldRenamed folds every repository the raw directory holds under a name that is not its
+// canonical one into the repository under that canonical name, which a collection that read both
+// names read twice. It answers each fold, by the name folded away.
+func (d *rawDirData) foldRenamed() ([]repoFold, error) {
+	var folds []repoFold
+	for _, name := range slices.Sorted(maps.Keys(d.repos)) {
+		folded := d.repos[name]
+		canonical, err := canonicalRepo(name, folded)
+		if err != nil {
+			return nil, err
+		}
+		if canonical == "" || canonical == name {
+			continue
+		}
+		folds = append(folds, repoFold{from: name, to: canonical, shared: d.repo(canonical).absorb(folded)})
+		delete(d.repos, name)
+	}
+	return folds, nil
+}
+
+// absorb folds into r what was read of the same repository under another of its names: each pull
+// request, timeline, ruleset, run, base commit and git reading once, r's own copy where both
+// names hold it, and each input the other name lacks that r does not hold. It answers how many
+// pull requests both names hold, each kept once.
+func (r *rawRepoData) absorb(folded *rawRepoData) int {
+	shared := 0
+	for num, pull := range folded.pulls {
+		if _, held := r.pulls[num]; held {
+			shared++
+			continue
+		}
+		r.pulls[num] = pull
+	}
+	for num, timeline := range folded.timelines {
+		if _, held := r.timelines[num]; !held {
+			r.timelines[num] = timeline
+		}
+	}
+	for branch, ruleset := range folded.rulesets {
+		if _, held := r.rulesets[branch]; !held {
+			r.rulesets[branch] = ruleset
+		}
+	}
+	for num, pull := range folded.gitPulls {
+		if _, held := r.gitPulls[num]; !held {
+			r.gitPulls[num] = pull
+		}
+	}
+	runID := func(run Run) int64 { return run.ID }
+	r.mergeGroupRuns = keptOnce(r.mergeGroupRuns, folded.mergeGroupRuns, runID)
+	r.pullRequestRuns = keptOnce(r.pullRequestRuns, folded.pullRequestRuns, runID)
+	// The base commits of a repository stand in the order they landed, as a collection writes
+	// them, so one the other name alone holds takes its place among them.
+	r.merges = keptOnce(r.merges, folded.merges, func(m RawMerge) string { return m.SHA })
+	slices.SortStableFunc(r.merges, func(a, b RawMerge) int { return a.At.Compare(b.At) })
+	r.gitCommits = keptOnce(r.gitCommits, folded.gitCommits, func(c GitCommit) string { return c.SHA })
+
+	// An input the other name lacks that this one read is no input the window lacks: a head git
+	// read under this name, and a base commit it read, stand whatever the other name gave.
+	var missing []GitMissing
+	for _, line := range folded.gitMissing {
+		read := r.gitPulls[line.PR] != nil
+		if line.PR == 0 {
+			read = slices.ContainsFunc(r.gitCommits, func(c GitCommit) bool { return c.SHA == line.Base })
+		}
+		if !read {
+			missing = append(missing, line)
+		}
+	}
+	r.gitMissing = keptOnce(r.gitMissing, missing, func(m GitMissing) GitMissing { return m })
+	r.pairVerdicts = keptOnce(r.pairVerdicts, folded.pairVerdicts, pairOf)
+	var pairMissing []PairVerdictLine
+	for _, line := range folded.pairMissing {
+		if !slices.ContainsFunc(r.pairVerdicts, func(v PairVerdictLine) bool { return v.PR1 == line.PR1 && v.PR2 == line.PR2 }) {
+			pairMissing = append(pairMissing, line)
+		}
+	}
+	r.pairMissing = keptOnce(r.pairMissing, pairMissing, func(l PairVerdictLine) PairVerdictLine { return l })
+	return shared
+}
+
+// pairKey is the two pull requests and the heads one pair verdict is of, which holds it once.
+type pairKey struct {
+	pr1, pr2     int
+	head1, head2 string
+}
+
+// pairOf is the pair one verdict line is of.
+func pairOf(line PairVerdictLine) pairKey {
+	return pairKey{pr1: line.PR1, pr2: line.PR2, head1: line.Head1, head2: line.Head2}
+}
+
+// keptOnce is held with each member of folded whose key no member of held holds, in order: the
+// inputs of two names of one repository, one per key, the copy read under the canonical name.
+func keptOnce[T any, K comparable](held, folded []T, key func(T) K) []T {
+	if len(folded) == 0 {
+		return held
+	}
+	keys := make(map[K]bool, len(held)+len(folded))
+	for _, member := range held {
+		keys[key(member)] = true
+	}
+	for _, member := range folded {
+		if k := key(member); !keys[k] {
+			keys[k] = true
+			held = append(held, member)
+		}
+	}
+	return held
+}
+
 // ParsePairLine parses one JSON line from git-pairs/<owner>__<repo>.jsonl.
 func ParsePairLine(line []byte) (PairVerdictLine, error) {
 	var p PairVerdictLine

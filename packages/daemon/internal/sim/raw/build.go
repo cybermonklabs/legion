@@ -35,6 +35,11 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	if err != nil {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
+	folds, err := data.foldRenamed()
+	if err != nil {
+		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
+	}
+	renames := renamedRepositories(data.manifest.Renamed, folds)
 	var removalReasons []RemovalReasonEntry
 	var removalReasonsSum string
 	if opts.RemovalReasonsPath != "" {
@@ -52,6 +57,16 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 
 	trace := buildTrace(manifest, parts, data.logLines, data.events)
 	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues)
+
+	// A repository GitHub renamed is one repository, and the window names it by the name it has
+	// now: an issue whose events, or whose lines, name it by a name it had before names the
+	// canonical one.
+	for _, iss := range trace.issues {
+		iss.repo = renames.canonical(iss.repo)
+		for i := range iss.mergeStateReads {
+			iss.mergeStateReads[i].Repo = renames.canonical(iss.mergeStateReads[i].Repo)
+		}
+	}
 
 	killMatch, err := MatchKills(data.launcher, data.logLines)
 	if err != nil {
@@ -109,6 +124,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		w.Unreadable = append(w.Unreadable, entry)
 	}
 	w.Unreadable = append(w.Unreadable, manifest.Unread...)
+	w.Unreadable = append(w.Unreadable, renameInputs(manifest.Renamed, folds)...)
 	missingSet := make(map[string]bool)
 	for _, k := range manifest.MissingAncestors {
 		missingSet[k] = true
@@ -150,7 +166,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		// PullRequest).
 		if iss.project == manifest.Project {
 			for repo, prNum := range iss.linkedPullRequests {
-				prToIssue[prKey{repo: strings.ToLower(repo), num: prNum}] = key
+				prToIssue[prKey{repo: renames.key(repo), num: prNum}] = key
 			}
 			for _, read := range iss.mergeStateReads {
 				if read.Repo != "" && read.PullRequest > 0 {
@@ -161,7 +177,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 				if attr.Repo == "" || attr.Number <= 0 {
 					continue
 				}
-				rk := prKey{repo: strings.ToLower(attr.Repo), num: attr.Number}
+				rk := prKey{repo: renames.key(attr.Repo), num: attr.Number}
 				if to, moved := trace.issues[attr.To]; moved && to.project == manifest.Project {
 					prToIssue[rk] = attr.To
 				} else {
@@ -214,6 +230,62 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 type prKey struct {
 	repo string
 	num  int
+}
+
+// repoRenames is the canonical name of each repository GitHub renamed, by the lower-case name an
+// input of the window gives it: the renames the collection followed and recorded in the
+// manifest, and the folds of a raw directory that holds one repository under two names, which a
+// collection that followed none read twice.
+type repoRenames map[string]string
+
+// renamedRepositories is the renames the manifest records and the folds the raw directory gave.
+func renamedRepositories(recorded []RawRenamed, folds []repoFold) repoRenames {
+	renames := make(repoRenames, len(recorded)+len(folds))
+	for _, rename := range recorded {
+		renames[strings.ToLower(rename.From)] = rename.To
+	}
+	for _, fold := range folds {
+		renames[strings.ToLower(fold.from)] = fold.to
+	}
+	return renames
+}
+
+// canonical is the name the window gives the repository: the one GitHub renamed it to where the
+// name given is one it had before, else the name given.
+func (r repoRenames) canonical(name string) string {
+	if to, renamed := r[strings.ToLower(name)]; renamed {
+		return to
+	}
+	return name
+}
+
+// key is the repository's canonical name as a pull request's key holds it, lower-case.
+func (r repoRenames) key(name string) string {
+	return strings.ToLower(r.canonical(name))
+}
+
+// renameInputs is each repository GitHub renamed among the window's inputs, by the name folded
+// away: the renames the collection followed, and the folds of a directory that holds one
+// repository under two names, which name how many pull requests both names hold, each kept once.
+func renameInputs(recorded []RawRenamed, folds []repoFold) []window.UnreadableInput {
+	inputs := make(map[string]window.UnreadableInput, len(recorded)+len(folds))
+	for _, rename := range recorded {
+		inputs[rename.From] = window.UnreadableInput{Kind: "repository", Subject: rename.From, Reason: "renamed",
+			Detail: fmt.Sprintf("GitHub renamed it to %s, which the collection read it under", rename.To)}
+	}
+	for _, fold := range folds {
+		pulls := "pull requests both names hold are"
+		if fold.shared == 1 {
+			pulls = "pull request both names hold is"
+		}
+		inputs[fold.from] = window.UnreadableInput{Kind: "repository", Subject: fold.from, Reason: "renamed",
+			Detail: fmt.Sprintf("GitHub renamed it to %s; %d %s kept once", fold.to, fold.shared, pulls)}
+	}
+	listed := make([]window.UnreadableInput, 0, len(inputs))
+	for _, from := range slices.Sorted(maps.Keys(inputs)) {
+		listed = append(listed, inputs[from])
+	}
+	return listed
 }
 
 // readRemovalReasons reads the JSON array of RemovalReasonEntry objects at path, an input of the
