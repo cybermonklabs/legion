@@ -188,7 +188,7 @@ func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine st
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := enroll.RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := enroll.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: machine,
 		Account: store.IssuerSubject{Issuer: f.googleIssuer.URL(), Subject: "109" + person}, EndUnrecorded: true,
 	}, google.PersonSubject(person, machine, thumbprint)); err != nil {
