@@ -69,7 +69,7 @@ type Node struct {
 	Kind, ID, Supertag, Visibility, State string
 	Project                               string
 	Parties                               []string
-	Attributes                            map[string]any
+	Attributes                            Attributes
 	MadeAt                                time.Time
 	MadeBy                                model.Actor
 	SourceEvent                           int64

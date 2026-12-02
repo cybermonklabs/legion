@@ -431,7 +431,7 @@ func nodeParams(nodes []Node) ([]any, error) {
 	parties := make([]*string, len(nodes))
 	var writers writerEncoder
 	for index, node := range nodes {
-		encoded, err := encodeAttributes(node.Attributes)
+		encoded, err := encodeAttributes(node.Supertag, node.Attributes)
 		if err != nil {
 			return nil, fmt.Errorf("encode attributes of node %s/%s: %w", node.Kind, node.ID, err)
 		}

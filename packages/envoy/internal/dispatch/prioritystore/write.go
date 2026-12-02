@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,14 +30,14 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 }
 
 // Create writes one priority and states what it was written with: its visibility, its state, and
-// each attribute values names, every one of them in the caller's transaction. The id is the
+// all four attributes, every one of them in the caller's transaction. The id is the
 // caller's, as an issue key is: nothing here makes one.
 //
 // It refuses an id the store already holds with ErrPriorityExists rather than writing the node
 // again, because a second create is a caller's mistake and the first write's own history would
 // otherwise read as this one's.
-func Create(ctx context.Context, tx pgx.Tx, id string, values map[string]string, actor model.Actor, at time.Time) error {
-	attributes, err := json.Marshal(values)
+func Create(ctx context.Context, tx pgx.Tx, id string, values Attributes, actor model.Actor, at time.Time) error {
+	attributes, err := encodeAttributes(values)
 	if err != nil {
 		return fmt.Errorf("encode the attributes of priority %s: %w", id, err)
 	}
@@ -60,30 +58,32 @@ func Create(ctx context.Context, tx pgx.Tx, id string, values map[string]string,
 	if err != nil {
 		return fmt.Errorf("write priority %s: %w", id, err)
 	}
-	tuples := make([]Tuple, 0, 2+len(values))
+	tuples := make([]Tuple, 0, 6)
 	tuples = append(tuples,
 		valueTuple(id, AttributeVisibility, VisibilityProject, actor, at),
 		valueTuple(id, AttributeState, StateLive, actor, at))
-	return appendTuples(ctx, tx, append(tuples, attributeTuples(id, values, actor, at)...))
+	all := AttributesPatch{Title: &values.Title, Description: &values.Description, Owner: &values.Owner, Rank: &values.Rank}
+	return appendTuples(ctx, tx, appendAttributeTuples(tuples, id, all, actor, at))
 }
 
 // SetAttributes moves the node row's attributes and appends one value tuple per attribute, in the
 // caller's one transaction: the row answers the next read and the tuples answer the history. The
-// attributes values does not name are left as they were, so a write of one attribute states one
+// attributes a patch does not name are left as they were, so a write of one attribute states one
 // fact. It refuses an id the store does not hold, and an id whose priority is gone, with
-// ErrNoPriority (liveRow), and states nothing for an empty values.
-func SetAttributes(ctx context.Context, tx pgx.Tx, id string, values map[string]string, actor model.Actor, at time.Time) error {
-	if len(values) == 0 {
+// ErrNoPriority (liveRow), and states nothing for an empty patch.
+func SetAttributes(ctx context.Context, tx pgx.Tx, id string, patch AttributesPatch, actor model.Actor, at time.Time) error {
+	if patch == (AttributesPatch{}) {
 		return nil
 	}
-	attributes, err := json.Marshal(values)
+	attributes, err := json.Marshal(patch)
 	if err != nil {
 		return fmt.Errorf("encode the attributes of priority %s: %w", id, err)
 	}
 	if err := moveNode(ctx, tx, `attributes = priority_nodes.attributes || $2::jsonb`, liveRow, id, attributes); err != nil {
 		return err
 	}
-	return appendTuples(ctx, tx, attributeTuples(id, values, actor, at))
+	var tuples [4]Tuple
+	return appendTuples(ctx, tx, appendAttributeTuples(tuples[:0], id, patch, actor, at))
 }
 
 // SetState moves the node row's state and appends the tuple that states it. Deleting a priority
@@ -161,12 +161,20 @@ func moveNode(ctx context.Context, tx pgx.Tx, assignment, rows, id string, value
 	return nil
 }
 
-// attributeTuples states each attribute of one write, in the name order of the attributes, so a
-// write of several states them in one order however the caller's map was built.
-func attributeTuples(id string, values map[string]string, actor model.Actor, at time.Time) []Tuple {
-	tuples := make([]Tuple, 0, len(values))
-	for _, name := range slices.Sorted(maps.Keys(values)) {
-		tuples = append(tuples, valueTuple(id, name, values[name], actor, at))
+// Preserve name order so existing history reads see multi-attribute writes in the same order.
+func appendAttributeTuples(tuples []Tuple, id string, patch AttributesPatch, actor model.Actor, at time.Time) []Tuple {
+	for _, field := range [...]struct {
+		name  string
+		value *string
+	}{
+		{AttributeDescription, patch.Description},
+		{AttributeOwner, patch.Owner},
+		{AttributeRank, patch.Rank},
+		{AttributeTitle, patch.Title},
+	} {
+		if field.value != nil {
+			tuples = append(tuples, valueTuple(id, field.name, *field.value, actor, at))
+		}
 	}
 	return tuples
 }
@@ -292,11 +300,6 @@ func tupleParams(tuples []Tuple) ([]any, error) {
 	return []any{fromKinds, fromIDs, kinds, toKinds, toIDs, at, who, events, asserted}, nil
 }
 
-// encodeAttributes writes an empty object for a node that carries no attribute, since the column
-// is `not null` and a nil map encodes as the JSON null, which is a value rather than no value.
-func encodeAttributes(attributes map[string]any) ([]byte, error) {
-	if attributes == nil {
-		return []byte("{}"), nil
-	}
+func encodeAttributes(attributes Attributes) ([]byte, error) {
 	return json.Marshal(attributes)
 }

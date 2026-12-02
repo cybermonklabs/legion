@@ -157,7 +157,7 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 	if err := testwait.Receive(t, "the sweep's answer once the create committed", swept); !errors.Is(err, ErrNotOrphaned) {
 		t.Errorf("the sweep queued behind the create answered %v, want ErrNotOrphaned", err)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("after the create and the sweep the node of %s is %+v (held %t, %v), want it live", ref, node, held, err)
 	}
@@ -201,7 +201,7 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	swept := make(chan error, 1)
 	go func() { swept <- StateOrphanedGone(ctx, sweeper, ref) }()
 	lockstep.Follow(t, database, "the orphan sweep", pid, swept, []*lockstep.Hold{owner, node, &state, project})
-	held, _, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
+	held, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || held.State != graphstore.StateGone {
 		t.Errorf("after the sweep the node of %s is %+v (%v), want it gone: the run the test followed is not one that committed", ref, held, err)
 	}
@@ -290,7 +290,7 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 			t.Fatalf("pass %d of one batch answered %+v (%v), want %d row(s) and More %t", run+1, pass, err, want.rows, want.more)
 		}
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindIssue, "ORPH-2"); err != nil || !held || node.Project != "ORPH" {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, "ORPH-2"); err != nil || !held || node.Project != "ORPH" {
 		t.Errorf("after the passes the node of issue ORPH-2 is %+v (held %t, %v), want it in ORPH", node, held, err)
 	}
 	var askNodes int
@@ -472,7 +472,7 @@ func TestAFailingKindHoldsBackNoOtherKind(t *testing.T) {
 	if err == nil {
 		t.Fatalf("the pass with ask nodes refused answered %+v and no error, want the asks' failure", pass)
 	}
-	if _, held, readErr := graphstore.ReadNode(ctx, database.Pool, graphstore.KindMessage, message); readErr != nil || !held {
+	if _, held, readErr := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindMessage, message); readErr != nil || !held {
 		t.Errorf("after the pass the message holds a node %t (%v), want it written beside the failing asks: %v", held, readErr, err)
 	}
 }
@@ -522,7 +522,7 @@ func TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow(t *testing.T) {
 		if strings.Contains(pass.Moved.Error(), orphanIssue+"/b-md") {
 			t.Errorf("pass %d left b-md as moved: %v", run, pass.Moved)
 		}
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, orphanIssue+"/b-md")
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, orphanIssue+"/b-md")
 		if err != nil || !held || node.Project != "ORPH" || node.State != graphstore.StateLive {
 			t.Errorf("after pass %d the node of b-md is %+v (held %t, %v), want it live in ORPH", run, node, held, err)
 		}
@@ -585,7 +585,7 @@ func TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject(t *test
 		{graphstore.KindArtifact, orphanIssue + "/b-md"},
 		{graphstore.KindComment, comment},
 	} {
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, want.kind, want.id)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, want.id)
 		if err != nil || !held || node.Project != "ORPH" {
 			t.Errorf("after the backfill the node of %s %s is %+v (held %t, %v), want it in ORPH", want.kind, want.id, node, held, err)
 		}

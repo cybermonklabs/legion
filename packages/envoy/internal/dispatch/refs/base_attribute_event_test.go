@@ -113,7 +113,7 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 	}
 
 	// The row is the projection of those tuples: what the last pass stated is what it reads.
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, address)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, address)
 	if err != nil || !held {
 		t.Fatalf("read the block's node: held=%t err=%v", held, err)
 	}

@@ -97,21 +97,15 @@ func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) b
 	return true
 }
 
-// priorityFrom is one node row as a route answers it. The four attributes a person writes are
-// read off the row's own JSON (prioritystore.Node.Attribute) rather than walked out of the
-// tuple log, which answers the same value at the cost of a read per attribute, and an attribute
-// never written reads as the empty string.
+// priorityFrom reads the current values from the node rather than walking its tuple log.
+// An attribute never written reads as the empty string.
 func priorityFrom(node prioritystore.Node) model.Priority {
-	title, _ := node.Attribute(prioritystore.AttributeTitle)
-	description, _ := node.Attribute(prioritystore.AttributeDescription)
-	owner, _ := node.Attribute(prioritystore.AttributeOwner)
-	order, _ := node.Attribute(prioritystore.AttributeRank)
 	return model.Priority{
 		ID:          node.ID,
-		Title:       title,
-		Description: description,
-		Owner:       owner,
-		Rank:        order,
+		Title:       node.Attributes.Title,
+		Description: node.Attributes.Description,
+		Owner:       node.Attributes.Owner,
+		Rank:        node.Attributes.Rank,
 		State:       node.State,
 		MadeAt:      node.MadeAt,
 		MadeBy:      node.MadeBy,
@@ -249,11 +243,11 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		return
 	}
 	at := time.Now().UTC()
-	values := map[string]string{
-		prioritystore.AttributeTitle:       input.Title,
-		prioritystore.AttributeDescription: input.Description,
-		prioritystore.AttributeOwner:       input.Owner,
-		prioritystore.AttributeRank:        order,
+	values := prioritystore.Attributes{
+		Title:       input.Title,
+		Description: input.Description,
+		Owner:       input.Owner,
+		Rank:        order,
 	}
 	if err := prioritystore.Create(r.Context(), tx, id, values, actor, at); err != nil {
 		if errors.Is(err, prioritystore.ErrPriorityExists) {
@@ -396,7 +390,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return
 	}
-	values := make(map[string]string, 3)
+	patch := prioritystore.AttributesPatch{Description: input.Description}
 	if input.Title != nil {
 		title := strings.TrimSpace(*input.Title)
 		if title == "" {
@@ -407,20 +401,18 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		if refusePriorityTitle(w, r, title) {
 			return
 		}
-		values[prioritystore.AttributeTitle] = title
-	}
-	if input.Description != nil {
-		values[prioritystore.AttributeDescription] = *input.Description
+		patch.Title = &title
 	}
 	if input.Owner != nil {
-		values[prioritystore.AttributeOwner] = strings.TrimSpace(*input.Owner)
+		owner := strings.TrimSpace(*input.Owner)
+		patch.Owner = &owner
 	}
 	expected, refusal := patchExpected(input)
 	if refusal != "" {
 		writeError(w, r, apicode.PriorityInput, refusal)
 		return
 	}
-	if len(values) == 0 && input.Rank == nil {
+	if patch == (prioritystore.AttributesPatch{}) && input.Rank == nil {
 		writeError(w, r, apicode.PriorityInput,
 			"a write names at least one of title, description, owner and rank")
 		return
@@ -458,7 +450,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 			return
 		}
 	}
-	if err := prioritystore.SetAttributes(r.Context(), tx, id, values, actor, at); err != nil {
+	if err := prioritystore.SetAttributes(r.Context(), tx, id, patch, actor, at); err != nil {
 		s.refusePriorityWrite(w, r, id, err)
 		return
 	}
@@ -541,13 +533,16 @@ const priorityChangedQuoteMax = 200
 // exactly too.
 func priorityChangedRefusal(id string, stored prioritystore.Node, expected map[string][]string) string {
 	var changed []string
-	for _, name := range []string{prioritystore.AttributeTitle, prioritystore.AttributeDescription} {
-		values, named := expected[name]
+	for _, field := range [...]struct{ name, value string }{
+		{prioritystore.AttributeTitle, stored.Attributes.Title},
+		{prioritystore.AttributeDescription, stored.Attributes.Description},
+	} {
+		values, named := expected[field.name]
 		if !named {
 			continue
 		}
-		if now, _ := stored.Attribute(name); !slices.Contains(values, now) {
-			changed = append(changed, fmt.Sprintf("its %s is now %s", name, priorityChangedQuote(now)))
+		if !slices.Contains(values, field.value) {
+			changed = append(changed, fmt.Sprintf("its %s is now %s", field.name, priorityChangedQuote(field.value)))
 		}
 	}
 	if len(changed) == 0 {

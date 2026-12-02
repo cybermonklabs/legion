@@ -64,7 +64,7 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 		t.Errorf("the backfill reports %+v for documents, want one node and the one state tuple it appended", done)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("after the backfill the document's node is %+v (held %t, %v), want live", node, held, err)
 	}
@@ -93,7 +93,7 @@ func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 	created := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	seedGoneRow(t, database, created, model.Actor{Kind: "user", ID: "alice"})
 	// The removed document's node was reserved for its author before it went.
-	removed, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	removed, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held {
 		t.Fatalf("read the removed document's node: held %t, %v", held, err)
 	}
@@ -108,7 +108,7 @@ func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 		t.Fatalf("run the backfill: %v", err)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held || node.State != graphstore.StateLive || node.Visibility != graphstore.VisibilityProject {
 		t.Errorf("after the backfill the new document's node is %+v (held %t, %v), want live and %s, as its own row makes it",
 			node, held, err, graphstore.VisibilityProject)
@@ -151,7 +151,7 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 	if written.Rows != 0 || written.Nodes != 0 {
 		t.Errorf("the batch wrote %+v, want no row and no node for a row removed after it read it", written)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "RACE-1/notes-md"); err != nil || (held && node.State == graphstore.StateLive) {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "RACE-1/notes-md"); err != nil || (held && node.State == graphstore.StateLive) {
 		t.Errorf("after the batch the removed document's node is %+v (held %t, %v), want gone or none", node, held, err)
 	}
 	census, err := ProjectCensus(ctx, database.Pool)
@@ -217,7 +217,7 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 		t.Fatalf("run the backfill: %v", err)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "REPL-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "REPL-1/notes-md")
 	if err != nil || !held {
 		t.Fatalf("read the node of REPL-1/notes-md: held %t, %v", held, err)
 	}
@@ -299,7 +299,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	}
 	requireComplete(t, ctx, database, "after the backfill")
 	for _, node := range []struct{ kind, id string }{{graphstore.KindIssue, "LATE-1"}, {graphstore.KindAsk, ask}} {
-		held, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 		if err != nil || !found || held.State != laterObjectState || held.Project != "LATE" {
 			t.Errorf("after the backfill the node of %s %s is %+v (held %t, %v), want it %s in project LATE",
 				node.kind, node.id, held, found, err, laterObjectState)

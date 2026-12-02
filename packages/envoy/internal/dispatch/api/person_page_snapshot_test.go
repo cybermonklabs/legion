@@ -41,7 +41,7 @@ func TestAPersonPageDecidesAndListsInOneSnapshot(t *testing.T) {
 	served.betweenPersonPageReads = func() {
 		reserved++
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, comment)
+			node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindComment, comment)
 			if err != nil {
 				return err
 			}

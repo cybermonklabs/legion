@@ -1535,7 +1535,7 @@ func requireTheRestoredBlockIsLive(t *testing.T, database *store.Store, refKey, 
 	t.Helper()
 	ctx := context.Background()
 	address := refKey + "#" + blockID
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, address)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, address)
 	if err != nil || !held {
 		t.Fatalf("read the node of the restored block %s: held %t, %v", address, held, err)
 	}

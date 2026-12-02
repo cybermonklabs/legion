@@ -318,7 +318,7 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 		map[string]any{"body": "The " + asOfSearchWord + " notes its author keeps to herself."}, brokerTestPerson)).ID
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, w.hidden)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindComment, w.hidden)
 		if err != nil {
 			return err
 		}

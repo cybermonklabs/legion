@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -591,7 +590,7 @@ func requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t *testing.T, ctx cont
 // as tuples.
 func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindSupertag)
+	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
 	if err != nil {
 		t.Fatalf("read the supertag nodes: %v", err)
 	}
@@ -729,19 +728,20 @@ func requireTypeNodeValuesAreTheirTuples(t *testing.T, ctx context.Context, pool
 // fails, since then nothing was compared.
 func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema) {
 	t.Helper()
-	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindSupertag)
+	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
 	if err != nil {
 		t.Fatalf("read the supertag nodes: %v", err)
 	}
-	want := strconv.Itoa(file.Version)
+	want := file.Version
 	compared := 0
 	for _, node := range nodes {
-		if blockType, _ := node.Attributes["block_type"].(bool); !blockType || node.State != graphstore.StateLive {
+		carried := node.Attributes.(schemanodes.SupertagAttributes)
+		if !carried.BlockType || node.State != graphstore.StateLive {
 			continue
 		}
 		compared++
-		if got, carried := node.Attributes["version"]; !carried || fmt.Sprint(got) != want {
-			t.Errorf("block type %s carries version %v, and %s declares version %s: a type migration moves every block type's supertag node to the file's version, and writes %s",
+		if got := carried.Version; got != want {
+			t.Errorf("block type %s carries version %d, and %s declares version %d: a type migration moves every block type's supertag node to the file's version, and writes %s",
 				node.ID, got, blockSchemaFile, want, typeMigrationShape)
 		}
 	}
@@ -759,7 +759,7 @@ func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Conte
 // ask/answer_state. Each type and attribute it fails on is recorded in drift.
 func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema, drift *schemaDrift) {
 	t.Helper()
-	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindAttribute)
+	nodes, err := graphstore.NodesOfKind[schemanodes.AttributeAttributes](ctx, pool, schemanodes.KindAttribute)
 	if err != nil {
 		t.Fatalf("read the attribute nodes: %v", err)
 	}
@@ -794,7 +794,7 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 				drift.add(id)
 				continue
 			}
-			requireAttributeNodeCarries(t, node, typ.Name, position, declared, drift)
+			requireAttributeNodeCarries(t, ctx, pool, node, typ.Name, position, declared, drift)
 		}
 		if len(tied) != len(typ.Attributes) {
 			t.Errorf("supertag %q is tied to %d attribute nodes, want the %d its type declares", typ.Name, len(tied), len(typ.Attributes))
@@ -812,37 +812,35 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 // requireAttributeNodeCarries holds one attribute node of type typeName to what the file says
 // about that attribute: its name and place, the store name schemanodes.StoreName gives it, and
 // each field a BlockAttributeSchema carries. A node that differs is recorded in drift.
-func requireAttributeNodeCarries(t *testing.T, node graphstore.Node, typeName string, position int, declared pmdoc.BlockAttribute, drift *schemaDrift) {
+func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.Pool, node graphstore.Node, typeName string, position int, declared pmdoc.BlockAttribute, drift *schemaDrift) {
 	t.Helper()
-	carried := node.Attributes
-	if name, _ := carried["name"].(string); name != declared.Name {
+	carried := node.Attributes.(schemanodes.AttributeAttributes)
+	if name := carried.Name; name != declared.Name {
 		t.Errorf("attribute node %q carries name %q, want %q", node.ID, name, declared.Name)
 		drift.add(node.ID)
 	}
-	if held, want := carried["store_name"], schemanodes.StoreName(typeName, declared.Name); held != want {
+	if held, want := carried.StoreName, schemanodes.StoreName(typeName, declared.Name); held != want {
 		t.Errorf("attribute node %q carries store name %v, want %q", node.ID, held, want)
 		drift.add(node.ID)
 	}
-	if at, ok := carried["position"].(float64); !ok || int(at) != position {
-		t.Errorf("attribute node %q carries position %v, want %d", node.ID, carried["position"], position)
+	// Typed fields lose the difference between a missing key and an explicit zero.
+	wanted := mustMarshal(t, declared.BlockAttributeSchema)
+	var hasPosition, matchesSchema bool
+	var stored string
+	if err := pool.QueryRow(ctx, `
+		select attributes ? 'position', schema = $3::jsonb, schema::text
+		from graph_nodes
+		cross join lateral (select attributes - array['name', 'store_name', 'position'] as schema) as shape
+		where kind = $1 and id = $2
+	`, node.Kind, node.ID, wanted).Scan(&hasPosition, &matchesSchema, &stored); err != nil {
+		t.Fatalf("read the stored keys of %s: %v", node.ID, err)
+	}
+	if !hasPosition || carried.Position != position {
+		t.Errorf("attribute node %q carries position %d (present: %t), want %d", node.ID, carried.Position, hasPosition, position)
 		drift.add(node.ID)
 	}
-	// The fields of BlockAttributeSchema, compared as the file writes them: the node's
-	// attributes are the attribute's own JSON with the name, the store name and the position
-	// beside it, so one encoding of each side names every difference at once.
-	stored := map[string]any{}
-	for key, value := range carried {
-		if key == "name" || key == "store_name" || key == "position" {
-			continue
-		}
-		stored[key] = value
-	}
-	wanted := map[string]any{}
-	if err := json.Unmarshal(mustMarshal(t, declared.BlockAttributeSchema), &wanted); err != nil {
-		t.Fatalf("read the file's attribute %q: %v", node.ID, err)
-	}
-	if string(mustMarshal(t, stored)) != string(mustMarshal(t, wanted)) {
-		t.Errorf("attribute node %q carries %s, want the file's %s", node.ID, mustMarshal(t, stored), mustMarshal(t, wanted))
+	if !matchesSchema {
+		t.Errorf("attribute node %q carries %s, want the file's %s", node.ID, stored, wanted)
 		drift.add(node.ID)
 	}
 }

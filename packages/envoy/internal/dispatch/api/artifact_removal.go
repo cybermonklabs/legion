@@ -119,7 +119,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	var removedAt time.Time
 	if fits {
 		var err error
-		if _, held, err = graphstore.ReadNode(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
+		if _, held, err = graphstore.ReadNode[graphstore.NoAttributes](r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

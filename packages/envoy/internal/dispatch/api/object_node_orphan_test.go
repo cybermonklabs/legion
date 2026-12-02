@@ -108,7 +108,7 @@ func removeAsTheReleaseBefore(t *testing.T, database *store.Store, artifact mode
 // readDocumentNode reads the document node at ref, which has to be there.
 func readDocumentNode(t *testing.T, database *store.Store, ref string) graphstore.Node {
 	t.Helper()
-	node, held, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindArtifact, ref)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !held {
 		t.Fatalf("read the node of %s: held %t, %v", ref, held, err)
 	}

@@ -111,7 +111,7 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		} else if stands {
 			return fmt.Errorf("%w: a row stands at %s", ErrNotOrphaned, ref)
 		}
-		node, _, err := graphstore.ReadNode(ctx, tx, graphstore.KindArtifact, ref)
+		node, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, ref)
 		if err != nil {
 			return err
 		}

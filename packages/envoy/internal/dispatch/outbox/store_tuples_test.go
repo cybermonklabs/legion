@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -119,13 +120,13 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 func requireBaseAttributes(t *testing.T, database *store.Store, written []graphstore.Node) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select kind, id from graph_nodes order by kind, id`)
+	rows, err := database.Pool.Query(ctx, `select kind, id, supertag from graph_nodes order by kind, id`)
 	if err != nil {
 		t.Fatalf("read the nodes the store holds: %v", err)
 	}
 	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) {
 		var node graphstore.Node
-		return node, row.Scan(&node.Kind, &node.ID)
+		return node, row.Scan(&node.Kind, &node.ID, &node.Supertag)
 	})
 	if err != nil {
 		t.Fatalf("read the nodes the store holds: %v", err)
@@ -136,7 +137,17 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 		}
 	}
 	for _, node := range held {
-		read, found, err := graphstore.ReadNode(ctx, database.Pool, node.Kind, node.ID)
+		var read graphstore.Node
+		var found bool
+		var err error
+		switch node.Supertag {
+		case schemanodes.KindSupertag:
+			read, found, err = graphstore.ReadNode[schemanodes.SupertagAttributes](ctx, database.Pool, node.Kind, node.ID)
+		case schemanodes.KindAttribute:
+			read, found, err = graphstore.ReadNode[schemanodes.AttributeAttributes](ctx, database.Pool, node.Kind, node.ID)
+		default:
+			read, found, err = graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.Kind, node.ID)
+		}
 		if err != nil || !found {
 			t.Fatalf("read the %s node %s: found %t, %v", node.Kind, node.ID, found, err)
 		}

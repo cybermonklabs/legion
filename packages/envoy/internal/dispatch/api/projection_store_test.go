@@ -1739,7 +1739,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 		t.Logf("%s: %d rows, each with its node and the facts its own transaction stated", table, written)
 	}
 	for _, comment := range run.comments {
-		node, found, err := graphstore.ReadNode(ctx, run.database.Pool, graphstore.KindComment, comment)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, run.database.Pool, graphstore.KindComment, comment)
 		if err != nil || !found {
 			t.Fatalf("read the node of comment %s: found %v, %v", comment, found, err)
 		}

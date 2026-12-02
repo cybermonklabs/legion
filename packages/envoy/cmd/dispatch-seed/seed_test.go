@@ -1038,7 +1038,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 			len(wrong), len(comments), wrong[:min(5, len(wrong))])
 	}
 	for author := range authors {
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, author[0], author[1])
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, author[0], author[1])
 		if err != nil {
 			t.Fatalf("read the node of %s:%s: %v", author[0], author[1], err)
 		}

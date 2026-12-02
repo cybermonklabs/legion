@@ -168,7 +168,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select node_id from document_blocks where artifact_id = $1 and block_id = 'another'`, id).Scan(&address); err != nil {
 		t.Fatalf("read the second decision's block address: %v", err)
 	}
-	node, found, err := graphstore.ReadNode(t.Context(), database.Pool, "block", address)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, "block", address)
 	if err != nil || !found || node.Supertag != "block" {
 		t.Fatalf("the second decision's node = %+v (found %t, %v), want a generic block", node, found, err)
 	}

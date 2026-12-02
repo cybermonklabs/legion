@@ -136,7 +136,7 @@ func requireBlockState(t *testing.T, document parentDocument, blockID, state, vi
 	t.Helper()
 	ctx := context.Background()
 	address := document.address(blockID)
-	node, held, err := graphstore.ReadNode(ctx, document.database.Pool, BlockNodeKind, address)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, document.database.Pool, BlockNodeKind, address)
 	if err != nil || !held {
 		t.Fatalf("read block %s's node: held %t, %v", blockID, held, err)
 	}

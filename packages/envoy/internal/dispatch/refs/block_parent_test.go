@@ -464,7 +464,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	}
 	// The block's node carries the same cause, and the write that made it names the version's
 	// writer and time.
-	node, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, nested.address("leaf"))
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, nested.address("leaf"))
 	if err != nil || !found {
 		t.Fatalf("read the node of the innermost block: %v, found %v", err, found)
 	}
@@ -503,7 +503,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 		if !slices.ContainsFunc(write.Nodes, func(node graphstore.Node) bool { return node.ID == nested.address("extra") }) {
 			t.Errorf("the pass that rolls back stated the nodes %+v, want the new block's among them", write.Nodes)
 		}
-		if _, found, err := graphstore.ReadNode(ctx, tx, BlockNodeKind, nested.address("extra")); err != nil || !found {
+		if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, BlockNodeKind, nested.address("extra")); err != nil || !found {
 			t.Errorf("before its rollback the pass holds no node of the new block: found %v, %v", found, err)
 		}
 		inside := nested.tuplesAfter(t, tx, before)
@@ -516,7 +516,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	if stated := nested.tuplesAfter(t, database.Pool, before); len(stated) != 0 {
 		t.Errorf("the rolled-back pass left %d tuples behind, want none", len(stated))
 	}
-	if _, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, nested.address("extra")); err != nil || found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, nested.address("extra")); err != nil || found {
 		t.Errorf("the rolled-back pass left the new block's node behind: found %v, %v", found, err)
 	}
 
@@ -846,7 +846,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 	}
 	joinedAt := document.joined(t)
 	for block := range wantParents {
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, document.address(block))
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, document.address(block))
 		if err != nil || !found {
 			t.Errorf("the store holds no node of block %s: found %v, %v", block, found, err)
 		} else if node.State != graphstore.StateLive {
@@ -1021,7 +1021,7 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 		}
 	}
 
-	if _, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, document.address("extra")); err != nil || found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, document.address("extra")); err != nil || found {
 		t.Errorf("the refused pass left the node of block extra, which only version %d holds: found %v, %v", own, found, err)
 	}
 	if stated := document.tuplesAfter(t, database.Pool, before); len(stated) != 0 {

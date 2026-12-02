@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -190,7 +191,7 @@ func scanNode(row pgx.Row) (Node, error) {
 		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent); err != nil {
 		return Node{}, err
 	}
-	if err := json.Unmarshal(attributes, &node.Attributes); err != nil {
+	if err := graphstore.DecodeAttributes(attributes, &node.Attributes); err != nil {
 		return Node{}, fmt.Errorf("decode attributes of priority %s: %w", node.ID, err)
 	}
 	if err := json.Unmarshal(madeBy, &node.MadeBy); err != nil {

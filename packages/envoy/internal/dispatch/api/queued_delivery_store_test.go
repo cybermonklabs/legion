@@ -71,7 +71,7 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 		attempts[0].SessionID == nil || *attempts[0].SessionID != brokerTestSession {
 		t.Fatalf("the mention's settled attempts = %#v, want one queued attempt pinned to %s", attempts, brokerTestSession)
 	}
-	if _, held, err := graphstore.ReadNode(context.Background(), rig.database.Pool, graphstore.KindSession, brokerTestSession); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), rig.database.Pool, graphstore.KindSession, brokerTestSession); err != nil || !held {
 		t.Errorf("the store holds the queued attempt's session as a node: %t (err %v), want it from the settle on", held, err)
 	}
 	// The proved session's comment ties it to its person (the alias_of tuple graphstore.AuthorFacts
@@ -105,7 +105,7 @@ func requireAPendingAttemptEarnsNothing(t *testing.T, database *store.Store, com
 		attempts[0].SessionID == nil || *attempts[0].SessionID != session {
 		t.Fatalf("the held mention's attempts = %#v, want one pending attempt pinned to %s", attempts, session)
 	}
-	if _, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session); err != nil || found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session); err != nil || found {
 		t.Errorf("the store holds the pending attempt's session %s as a node: %t (err %v), want none", session, found, err)
 	}
 	var naming, receipts int

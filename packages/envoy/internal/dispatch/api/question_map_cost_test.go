@@ -169,7 +169,7 @@ func reserveAskForItsAuthor(t *testing.T, database *store.Store, ask string, aut
 	t.Helper()
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindAsk, ask)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindAsk, ask)
 		if err != nil {
 			return err
 		}

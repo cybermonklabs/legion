@@ -940,7 +940,7 @@ func probeNode(value string, at time.Time, who model.Actor, event int64) Node {
 	return Node{
 		Kind: probeKind, ID: probeID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{probeAttribute: value},
+		Attributes: testBlockAttributes{Text: value},
 		MadeAt:     at, MadeBy: who, SourceEvent: event,
 	}
 }
@@ -968,7 +968,7 @@ func writeOneLongValue(t *testing.T, ctx context.Context, pool *store.Pool) stri
 	node := Node{
 		Kind: longValueKind, ID: longValueID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{longValueAttribute: value},
+		Attributes: testBlockAttributes{Text: value},
 		MadeAt:     at, MadeBy: who, SourceEvent: 9100001,
 	}
 	tuple := Tuple{

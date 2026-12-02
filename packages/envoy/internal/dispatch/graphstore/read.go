@@ -235,12 +235,12 @@ func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string
 }
 
 // ReadNode answers one node row, the projection of its tuples, and whether the store holds it.
-func ReadNode(ctx context.Context, q store.Queryer, kind, id string) (Node, bool, error) {
-	node, err := scanNode(q.QueryRow(ctx, `
+func ReadNode[A Attributes](ctx context.Context, q store.Queryer, kind, id string, options ...AttributeReadOption) (Node, bool, error) {
+	node, err := scanNode[A](q.QueryRow(ctx, `
 		select `+nodeColumns+`
 		from graph_nodes
 		where kind = $1 and id = $2
-	`, kind, id))
+	`, kind, id), slices.Contains(options, AllowUnknownAttributes))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Node{}, false, nil
 	}
@@ -260,7 +260,7 @@ const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at,
 // read this way (pmdoc/schemanodes), which is why the read takes a kind and no node id: a kind
 // the build knows nothing of is a row this answers and the caller skips, never a read that has
 // to name every node in advance.
-func NodesOfKind(ctx context.Context, q store.Queryer, kind string) ([]Node, error) {
+func NodesOfKind[A Attributes](ctx context.Context, q store.Queryer, kind string, options ...AttributeReadOption) ([]Node, error) {
 	rows, err := q.Query(ctx, `
 		select `+nodeColumns+`
 		from graph_nodes
@@ -271,9 +271,10 @@ func NodesOfKind(ctx context.Context, q store.Queryer, kind string) ([]Node, err
 		return nil, fmt.Errorf("read nodes of kind %s: %w", kind, err)
 	}
 	defer rows.Close()
+	allowUnknown := slices.Contains(options, AllowUnknownAttributes)
 	var nodes []Node
 	for rows.Next() {
-		node, err := scanNode(rows)
+		node, err := scanNode[A](rows, allowUnknown)
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +288,7 @@ func NodesOfKind(ctx context.Context, q store.Queryer, kind string) ([]Node, err
 
 // scanNode reads one node row, as ReadNode and NodesOfKind both take it. A null project_key is the
 // empty Project, and a null parties nil Parties.
-func scanNode(row pgx.Row) (Node, error) {
+func scanNode[A Attributes](row pgx.Row, allowUnknown bool) (Node, error) {
 	var node Node
 	var attributes, madeBy []byte
 	var project *string
@@ -298,9 +299,14 @@ func scanNode(row pgx.Row) (Node, error) {
 	if project != nil {
 		node.Project = *project
 	}
-	if err := json.Unmarshal(attributes, &node.Attributes); err != nil {
+	var decoded A
+	if !decoded.HasSupertag(node.Supertag) {
+		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %T does not declare supertag %q", node.Kind, node.ID, decoded, node.Supertag)
+	}
+	if err := decodeAttributes(attributes, &decoded, allowUnknown); err != nil {
 		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Kind, node.ID, err)
 	}
+	node.Attributes = decoded
 	if err := json.Unmarshal(madeBy, &node.MadeBy); err != nil {
 		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Kind, node.ID, err)
 	}

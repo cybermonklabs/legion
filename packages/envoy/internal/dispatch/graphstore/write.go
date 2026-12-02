@@ -2,7 +2,6 @@ package graphstore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -897,15 +896,6 @@ func tupleArrays(first int) string {
 
 // tupleArrayCount is how many arrays tupleArrays lists and tupleParams binds.
 const tupleArrayCount = 10
-
-// encodeAttributes writes an empty object for a node that carries no attribute, since the column
-// is `not null` and a nil map encodes as the JSON null, which is a value rather than no value.
-func encodeAttributes(attributes map[string]any) ([]byte, error) {
-	if attributes == nil {
-		return []byte("{}"), nil
-	}
-	return json.Marshal(attributes)
-}
 
 // tupleSelect is the select list of an unnest of tuples as tupleWriteColumns names them, each
 // cause column read through causeOf, so a tuple whose cause is the latest event is written with

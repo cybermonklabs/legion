@@ -356,7 +356,7 @@ func mergeBaseListPriorities(ctx context.Context, q store.Queryer) ([]priorityst
 	return nodes, nil
 }
 
-// mergeBaseScanNode is prioritystore's scanNode at the merge base.
+// mergeBaseScanNode uses the merge base's JSON decoder with the current node type.
 func mergeBaseScanNode(row pgx.Row) (prioritystore.Node, error) {
 	var node prioritystore.Node
 	var attributes, madeBy []byte
@@ -373,18 +373,14 @@ func mergeBaseScanNode(row pgx.Row) (prioritystore.Node, error) {
 	return node, nil
 }
 
-// mergeBasePriorityFrom is priorityFrom at the merge base, with the attribute names written out.
+// mergeBasePriorityFrom projects the fields the merge base answered.
 func mergeBasePriorityFrom(node prioritystore.Node) model.Priority {
-	title, _ := node.Attribute("title")
-	description, _ := node.Attribute("description")
-	owner, _ := node.Attribute("owner")
-	order, _ := node.Attribute("rank")
 	return model.Priority{
 		ID:          node.ID,
-		Title:       title,
-		Description: description,
-		Owner:       owner,
-		Rank:        order,
+		Title:       node.Attributes.Title,
+		Description: node.Attributes.Description,
+		Owner:       node.Attributes.Owner,
+		Rank:        node.Attributes.Rank,
 		State:       node.State,
 		MadeAt:      node.MadeAt,
 		MadeBy:      node.MadeBy,

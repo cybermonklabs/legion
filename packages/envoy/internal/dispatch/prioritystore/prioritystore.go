@@ -22,6 +22,9 @@
 // that answers them splices AdvancesTupleRead, the one reading of the log they rest on, into a
 // statement of its own (api/priority_queries.go, api/issue_queries.go, cmd/dispatch-seed),
 // because one statement over a page is not a read per issue.
+//
+// Priority reads reject unknown attributes. To keep both builds reading during a rolling
+// release, ship a new Attributes field in a release before any writer stores that key.
 package prioritystore
 
 import (
@@ -94,22 +97,28 @@ var (
 // them however often it is written again.
 type Node struct {
 	Kind, ID, Supertag, Visibility, State string
-	Attributes                            map[string]any
+	Attributes                            Attributes
 	MadeAt                                time.Time
 	MadeBy                                model.Actor
 	SourceEvent                           int64
 }
 
-// Attribute answers one of the node row's attributes as the text it was written as, and whether
-// the row carries it. A caller reads the current title, description, owner or order here rather
-// than off the log, which holds every value each of them was ever written with (History).
-func (n Node) Attribute(name string) (string, bool) {
-	held, carried := n.Attributes[name]
-	if !carried {
-		return "", false
-	}
-	text, isText := held.(string)
-	return text, isText
+// Attributes holds the values projected from a priority's attribute tuples.
+type Attributes struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Owner       string `json:"owner"`
+	Rank        string `json:"rank"`
+}
+
+func (Attributes) HasSupertag(name string) bool { return name == KindPriority }
+
+// AttributesPatch leaves a field unchanged when its pointer is nil.
+type AttributesPatch struct {
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Owner       *string `json:"owner,omitempty"`
+	Rank        *string `json:"rank,omitempty"`
 }
 
 // Tuple is one fact stated about a priority. ToKind KindValue makes it an attribute, whose ToID

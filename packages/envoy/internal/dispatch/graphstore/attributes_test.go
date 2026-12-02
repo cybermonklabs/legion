@@ -1,0 +1,95 @@
+package graphstore
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type testNodeAttributes struct {
+	Title string `json:"title"`
+	Rank  int    `json:"rank"`
+}
+
+func (testNodeAttributes) HasSupertag(name string) bool { return name == KindSession }
+
+func TestANodeWrittenFromAStructReadsBackEqual(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	node := Node{
+		Kind: KindSession, ID: "typed-attributes", Supertag: KindSession,
+		Visibility: VisibilityProject, State: StateLive,
+		MadeAt: time.Now(), MadeBy: model.Actor{Kind: "system", ID: "test"},
+	}
+	want := testNodeAttributes{Title: "stored title", Rank: 3}
+	node.Attributes = want
+	writeNode(t, ctx, database, node)
+	if got, held, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Kind, node.ID); err != nil || !held || got.Attributes != want {
+		t.Fatalf("read the typed node: attributes %+v, held %t, err %v; want %+v", got.Attributes, held, err, want)
+	}
+	node.Kind, node.ID, node.Supertag = KindArtifact, "bare-attributes", SupertagDocument
+	if _, _, err := WriteArms(1, []Node{node}, nil, nil); err == nil || !strings.Contains(err.Error(), node.Supertag) {
+		t.Fatalf("encode a node with the wrong struct: %v, want an error naming %q", err, node.Supertag)
+	}
+	node.Attributes = nil
+	arms, args, err := WriteArms(1, []Node{node}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, "with "+arms+" select 1", args...); err != nil {
+		t.Fatal(err)
+	}
+	if got, held, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID); err != nil || !held || got.Attributes != (NoAttributes{}) {
+		t.Fatalf("read the bare node: attributes %+v, held %t, err %v; want an empty object", got.Attributes, held, err)
+	}
+	if _, _, err := ReadNode[testNodeAttributes](ctx, database.Pool, node.Kind, node.ID); err == nil || !strings.Contains(err.Error(), node.Supertag) {
+		t.Fatalf("read a node with the wrong struct: %v, want an error naming %q", err, node.Supertag)
+	}
+}
+
+func TestReadNodeRefusesAnUnknownAttribute(t *testing.T) {
+	t.Run("typed node", func(t *testing.T) {
+		requireAttributeRefusal[testNodeAttributes](t, KindSession, KindSession, `{"unknown_key":1}`, "unknown_key", false)
+	})
+	t.Run("artifact", func(t *testing.T) {
+		requireAttributeRefusal[NoAttributes](t, KindArtifact, SupertagDocument, `{"x":1}`, "x", false)
+	})
+}
+
+func TestAReadRefusesAnAttributeInAnotherCase(t *testing.T) {
+	requireAttributeRefusal[testNodeAttributes](t, KindSession, KindSession, `{"Title":"x"}`, "Title", true)
+}
+
+func TestAReadRefusesARetypedAttribute(t *testing.T) {
+	requireAttributeRefusal[testNodeAttributes](t, KindSession, KindSession, `{"rank":"3"}`, "rank", false)
+}
+
+func TestAReadRefusesANullAttribute(t *testing.T) {
+	requireAttributeRefusal[testNodeAttributes](t, KindSession, KindSession, `{"title":null}`, "title", true)
+}
+
+func requireAttributeRefusal[A Attributes](t *testing.T, kind, supertag, attributes, key string, list bool) {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const id = "attribute-decode"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ($1, $2, $3, 'project', 'live', $4::jsonb, now(), '{"kind":"system","id":"test"}', 0)
+	`, kind, id, supertag, attributes); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if list {
+		_, err = NodesOfKind[A](ctx, database.Pool, kind)
+	} else {
+		_, _, err = ReadNode[A](ctx, database.Pool, kind, id)
+	}
+	if err == nil || !strings.Contains(err.Error(), key) {
+		t.Fatalf("read attributes %s: %v, want an error naming %q", attributes, err, key)
+	}
+}

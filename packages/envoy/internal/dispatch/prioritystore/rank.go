@@ -87,7 +87,7 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 	if err != nil {
 		return "", err
 	}
-	if err := SetAttributes(ctx, tx, id, map[string]string{AttributeRank: key}, actor, at); err != nil {
+	if err := SetAttributes(ctx, tx, id, AttributesPatch{Rank: &key}, actor, at); err != nil {
 		return "", err
 	}
 	return key, nil
