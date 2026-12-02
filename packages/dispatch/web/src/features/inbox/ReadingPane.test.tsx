@@ -11,6 +11,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -38,6 +39,7 @@ import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -47,10 +49,6 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
-
-/** The pane waits this long after the last change of the selected question before it opens
- *  another document (`DOCUMENT_SETTLE_MS` in `PaneDocument.tsx`). */
-const SETTLE_MS = 200;
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -847,6 +845,105 @@ test("an approval on a document that cannot be read leaves the column where the 
     expect(scroller.scrollTop).toBe(240);
   } finally {
     view.unmount();
+  }
+});
+
+test("an approval whose document read fails and then lands holds the box it then draws", async () => {
+  // `getArtifact` is refused by default, so the column first falls back to the card and draws no
+  // box under the question; the box mounts only when the document lands on a later read.
+  const resizing = installResizeObserver();
+  let client: QueryClient | undefined;
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (seeded) => {
+      client = seeded;
+    },
+  });
+
+  try {
+    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    const landing = client;
+    if (landing === undefined) throw new Error("renderPane seeded no query client");
+    act(() =>
+      seedDocument(
+        landing,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
+      )
+    );
+    const box = (await screen.findByTestId("pane-approval-question")).nextElementSibling;
+    if (box === null) throw new Error("the question has no box under it");
+    await waitFor(() =>
+      expect(resizing.observed().some((watched) => box.contains(watched))).toBe(true)
+    );
+  } finally {
+    view.unmount();
+    resizing.restore();
+  }
+});
+
+test("an approval's floor rises inside its observer's notification and comes down only on the next frame", async () => {
+  // A floor raised to what the block draws changes no size, so it lands at once, before anything
+  // can lay out a shorter box. A floor lowered after a width the reader set shrinks the box,
+  // which can take the column's scrollbar away and widen the watched block; written inside the
+  // notification, that can end the browser's observer loop with an error on the window. The
+  // browser layers run with scrollbars that take no room, so this row holds the timing itself:
+  // it says what the block draws, and it holds the frames the pane asks for until it lets them go.
+  const resizing = installResizeObserver();
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
+      ),
+  });
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  const requestFrame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    nextFrame += 1;
+    frames.set(nextFrame, callback);
+    return nextFrame;
+  });
+  const cancelFrame = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+
+  try {
+    const box = (await screen.findByTestId("pane-approval-question")).nextElementSibling;
+    if (!(box instanceof HTMLElement)) throw new Error("the question has no box under it");
+    const drawn = box.firstElementChild;
+    if (drawn === null) throw new Error("the box holds no block");
+    await waitFor(() => expect(resizing.observed()).toContain(drawn));
+    let size = new DOMRect(0, 0, 300, 500);
+    spyOn(drawn, "getBoundingClientRect").mockImplementation(() => size);
+
+    resizing.resize(drawn);
+    expect(box.style.minHeight).toBe("500px");
+
+    // The reader widens the column: the block draws shorter at the new width.
+    size = new DOMRect(0, 0, 400, 200);
+    resizing.resize(drawn);
+    await Promise.resolve();
+    expect(box.style.minHeight).toBe("500px");
+    // A newer reading before the frame replaces the lowering it had asked for.
+    size = new DOMRect(0, 0, 400, 260);
+    resizing.resize(drawn);
+    await Promise.resolve();
+    expect(box.style.minHeight).toBe("500px");
+    expect(frames.size).toBe(1);
+
+    act(() => {
+      for (const callback of [...frames.values()]) callback(0);
+      frames.clear();
+    });
+    expect(box.style.minHeight).toBe("260px");
+  } finally {
+    requestFrame.mockRestore();
+    cancelFrame.mockRestore();
+    view.unmount();
+    resizing.restore();
   }
 });
 
@@ -1906,7 +2003,7 @@ test("a selection changed twice inside the settle opens the second document alon
     await waitFor(() => expect(opened).toEqual(["artifact-2"]));
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     // Long past the settle, the first selection has still opened nothing.
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(opened).toEqual(["artifact-2"]);
   } finally {
     realClock();
@@ -2161,7 +2258,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
     expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/spec?comment=comment-1");
     // Nothing opened the document: an anchor nothing can be placed at opens no room.
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(runtime.connections).toHaveLength(0);
   } finally {
     realClock();

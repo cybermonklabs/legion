@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -19,9 +20,11 @@ type leasedFill struct {
 	// recorded itself finished.
 	fill func(context.Context) (int64, error)
 	done func(context.Context) (bool, error)
-	// retry is how long a try that neither finished the pass nor ran at all waits before the next:
-	// the value of the fill's package variable when its Run function built this, which is why a
-	// test sets that variable before it calls the Run function.
+	// retry is how long a try that neither finished the pass nor ran at all waits before the next,
+	// on the clock runLeasedFill is given. The embeddings project_key fill's is a constant whose
+	// test moves a fake clock to the next try (runEmbeddingProjectKeyFillOn); the search items
+	// fill's is the value of its package variable when RunSearchItemsFill built this, which is why
+	// its test sets that variable before it calls RunSearchItemsFill.
 	retry time.Duration
 	// gone is the store's sentinel for the pass's progress row not being there to read, and table
 	// the table that row lives in, which the line that says so names.
@@ -33,9 +36,9 @@ type leasedFill struct {
 }
 
 // runLeasedFill makes fill's pass under its lease, and keeps trying for that lease until the pass
-// reads done, whichever process finishes it, the progress row is gone, or ctx ends. The
-// embeddings project_key fill (RunEmbeddingProjectKeyFill) and the search items fill
-// (RunSearchItemsFill) make their passes through it.
+// reads done, whichever process finishes it, the progress row is gone, or ctx ends. Its wait
+// between two tries runs on c. The embeddings project_key fill (RunEmbeddingProjectKeyFill) and
+// the search items fill (RunSearchItemsFill) make their passes through it.
 //
 // Why it tries again rather than making one attempt. duty.Exclusive makes exactly one: a
 // process that finds the lease held logs duty's own "leased pass skipped" line and is done with
@@ -73,7 +76,7 @@ type leasedFill struct {
 // failure, since ctx ending is how every background pass stops. The one failure it does not try
 // again on is the progress row not being there to read - the row gone, or the table it lives in
 // gone (progressRowGone) - which is the loop's third way out.
-func runLeasedFill(ctx context.Context, leases duty.Leases, fill leasedFill) {
+func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, fill leasedFill) {
 	for {
 		finished, gone := false, false
 		duty.Exclusive(ctx, nil, leases, fill.lease, time.Time{}, 0, func(ctx context.Context) {
@@ -98,10 +101,8 @@ func runLeasedFill(ctx context.Context, leases duty.Leases, fill leasedFill) {
 		}
 		// The try was skipped or it failed. Jittered, so two processes that booted together do
 		// not try in step for the length of the pass.
-		select {
-		case <-ctx.Done():
+		if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
 			return
-		case <-time.After(duty.Jittered(fill.retry)):
 		}
 		// Another process may have finished it while this one waited, and that is this loop's
 		// other way out: one row read, no lease taken, and no "nothing to do" line of a pass that
