@@ -39,16 +39,16 @@ func TestHoldTheMinterReportsAllowancesArePrintedAndRecorded(t *testing.T) {
 
 	code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a minter run given two allowances")
 	require.Zero(t, code, "hold set with a report of two allowances: %s", stderr)
-	require.Contains(t, stderr, "the minter report's run was given --service-agent "+agent)
-	require.Contains(t, stderr, "the minter report's run was given --fleet none")
-	require.Contains(t, stderr, "the minter report credits "+worker+"'s create pods/exec in dispatch on cluster:operator-cluster")
-	require.Contains(t, stderr, "the minter report's residual of "+worker+"'s create pods/exec in dispatch on cluster:operator-cluster (RoleBinding dispatch/worker): its use on dispatch's other pods (tracked by LEGION-1)")
+	require.Contains(t, stderr, `the minter report's run was given "--service-agent `+agent+`"`)
+	require.Contains(t, stderr, `the minter report's run was given "--fleet none"`)
+	require.Contains(t, stderr, `the minter report credits "`+worker+`"'s "create pods/exec in dispatch" on "cluster:operator-cluster"`)
+	require.Contains(t, stderr, `the minter report's residual of "`+worker+`"'s "create pods/exec in dispatch" on "cluster:operator-cluster" ("RoleBinding dispatch/worker"): "its use on dispatch's other pods" (tracked by "LEGION-1")`)
 	done, ok := h.journal(h.row().HoldID).Latest(holdrecord.CommandSet, holdrecord.StateDone)
 	require.True(t, ok, "hold set wrote no done entry")
 	require.Equal(t, "--service-agent "+agent, done.Outputs["minters_allowance.0"])
 	require.Equal(t, "--fleet none", done.Outputs["minters_allowance.1"])
 	// The renders the run read are printed and recorded the same way.
-	require.Contains(t, stderr, "the minter report's run read the render rbac/cluster-grants at generation 1764000000000000, commit 0123456789abcdef0123456789abcdef01234567, run 1234567890")
+	require.Contains(t, stderr, `the minter report's run read the render "rbac/cluster-grants at generation 1764000000000000, commit 0123456789abcdef0123456789abcdef01234567, run 1234567890"`)
 	require.Equal(t, "rbac/cluster-grants at generation 1764000000000000, commit 0123456789abcdef0123456789abcdef01234567, run 1234567890", done.Outputs["minters_render.0"])
 	for key, value := range done.Outputs {
 		require.NotContains(t, value, worker, "the done entry records a credit or a residual under %s", key)
@@ -79,10 +79,10 @@ func TestHoldPreparePrintsTheHoldIdAloneOnStdout(t *testing.T) {
 	row := h.row()
 	require.NotEmpty(t, row.HoldID)
 	require.Equal(t, row.HoldID+"\n", stdout, "hold prepare's stdout is not the hold id alone")
-	require.Contains(t, stderr, "the minter report's run was given --fleet none")
-	require.Contains(t, stderr, "the minter report credits "+worker+"'s create pods/exec in dispatch on cluster:operator-cluster")
-	require.Contains(t, stderr, "the minter report's residual of "+worker+"'s create pods/exec in dispatch")
-	require.Contains(t, stderr, "the minter report's run read the render rbac/cluster-grants at generation 1764000000000000")
+	require.Contains(t, stderr, `the minter report's run was given "--fleet none"`)
+	require.Contains(t, stderr, `the minter report credits "`+worker+`"'s "create pods/exec in dispatch" on "cluster:operator-cluster"`)
+	require.Contains(t, stderr, `the minter report's residual of "`+worker+`"'s "create pods/exec in dispatch"`)
+	require.Contains(t, stderr, `the minter report's run read the render "rbac/cluster-grants at generation 1764000000000000`)
 }
 
 // A held command given --hold of a hold `hold prepare` made sets that hold itself (RunHeld), and
@@ -101,13 +101,13 @@ func TestHoldAHeldCommandSettingAPreparedHoldRecordsTheAllowances(t *testing.T) 
 
 	code, _, stderr := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowStreamsUpdate), "--reason", "prepared for streams update")
 	require.Zero(t, code, "hold prepare: %s", stderr)
-	require.Contains(t, stderr, "the minter report's run was given --fleet none")
+	require.Contains(t, stderr, `the minter report's run was given "--fleet none"`)
 	id := h.row().HoldID
 	h.awaitStreamLeaders()
 
 	code, _, stderr = h.streamsRun(nil, "update", "--hold", id, "--reason", "set by the held command")
 	require.Zero(t, code, "streams update --hold of the prepared hold: %s", stderr)
-	require.Contains(t, stderr, "the minter report's run was given --fleet none")
+	require.Contains(t, stderr, `the minter report's run was given "--fleet none"`)
 	done, ok := h.journal(id).Latest(holdrecord.CommandSet, holdrecord.StateDone)
 	require.True(t, ok, "the held command's set wrote no done entry")
 	require.Equal(t, "--fleet none", done.Outputs["minters_allowance.0"])

@@ -35,13 +35,21 @@ const (
 )
 
 // connectionName is the name the service's own connection carries in the server's listings:
-// `envoy-auth <build> hold-aware`, and in a stamped binary the build bus appends to every
-// connection name after it (`… hold-aware legion@<commit>`). The writer hold's report (envoy-infra
-// hold) admits a connection of the service's static user only under a name ending ` hold-aware`,
-// or ` hold-aware` and that one build word, the mark of a build whose decision refuses every
-// client but the operator while the hold row holds held (outsideTheHold); a replica of an older
-// build names its connection otherwise, and its connection stops the hold.
-func connectionName() string { return "envoy-auth " + buildName() + " hold-aware" }
+// `envoy-auth <build> hold-aware` when holdAware is true (this replica reads the hold row,
+// Deps.Hold != nil), or `envoy-auth <build>` when it does not, and in a stamped binary the build
+// bus appends to every connection name after it (`… legion@<commit>`). The writer hold's report
+// (envoy-infra hold) admits a connection of the service's static user only under a name ending
+// ` hold-aware`, or ` hold-aware` and that one build word, the mark of a replica whose decision
+// refuses every client but the operator while the hold row holds held (outsideTheHold); a replica
+// of an older build, or one that reads no hold row, names its connection without ` hold-aware`,
+// and its connection stops the hold.
+func connectionName(holdAware bool) string {
+	name := "envoy-auth " + buildName()
+	if holdAware {
+		return name + " hold-aware"
+	}
+	return name
+}
 
 // connectionBuild is the build this binary names after its connection names
 // (buildversion.ConnectionBuild): legion@<commit>, or "" for a build that holds no commit. A test
@@ -318,7 +326,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (
 	// second, and then backs off, capped at 2 s, while the hub stays away or refuses it, as a hub
 	// does whose auth_callout does not list it yet (internal/bus). WithInboxPrefix: its replies
 	// arrive under _INBOX_envoy_auth, which no other client of the hub takes.
-	conn, err := bus.Dial(connectionName(), settings.URLs, lookup,
+	conn, err := bus.Dial(connectionName(deps.Hold != nil), settings.URLs, lookup,
 		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(),
 		bus.WithInboxPrefix(inboxPrefix))
 	if err != nil {

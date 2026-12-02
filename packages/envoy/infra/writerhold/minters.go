@@ -225,7 +225,7 @@ func checkMinterReport(ctx context.Context, client kubernetes.Interface, source 
 	var refused []string
 	for _, f := range findings {
 		if !slices.ContainsFunc(accepted, func(a AcceptedMinter) bool { return a.accepts(f) }) {
-			refused = append(refused, f.Principal+" (role "+f.Role+" on "+f.Resource+")")
+			refused = append(refused, fmt.Sprintf("%q (role %q on %q)", f.Principal, f.Role, f.Resource))
 		}
 	}
 	if len(refused) > 0 {
@@ -239,18 +239,18 @@ func checkMinterReport(ctx context.Context, client kubernetes.Interface, source 
 // credited to the broker's pod fence, each residual it named and each render it read.
 func printMinterReading(stderr io.Writer, r MinterReading) {
 	for _, a := range r.Allowances {
-		fmt.Fprintf(stderr, "the minter report's run was given %s\n", a)
+		fmt.Fprintf(stderr, "the minter report's run was given %q\n", a.String())
 	}
 	for _, c := range r.Credited {
-		fmt.Fprintf(stderr, "the minter report credits %s's %s on %s (%s) to the broker's pod fence: %s refuses its use on the broker's pods (declared %s; live %s)\n",
+		fmt.Fprintf(stderr, "the minter report credits %q's %q on %q (%q) to the broker's pod fence: %q refuses its use on the broker's pods (declared %q; live %q)\n",
 			c.Principal, c.Right, c.Resource, c.GrantedAt, c.Policy, c.Declared, c.Live)
 	}
 	for _, res := range r.Residuals {
-		fmt.Fprintf(stderr, "the minter report's residual of %s's %s on %s (%s): %s (tracked by %s)\n",
+		fmt.Fprintf(stderr, "the minter report's residual of %q's %q on %q (%q): %q (tracked by %q)\n",
 			res.Principal, res.Right, res.Resource, res.GrantedAt, res.Residual, res.TrackedBy)
 	}
 	for _, render := range r.Renders {
-		fmt.Fprintf(stderr, "the minter report's run read the render %s\n", render)
+		fmt.Fprintf(stderr, "the minter report's run read the render %q\n", render.String())
 	}
 }
 

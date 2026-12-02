@@ -148,7 +148,7 @@ func TestHoldPreflightTheMinterReport(t *testing.T) {
 	}, nil))
 	t.Run("a principal not in the accepted list", func(t *testing.T) {
 		requireRefusal(t, preflightErr(ctx, client(list), withCI, now), StepPreflight,
-			"names holders that envoy-operator/envoy-operator-accepted-minters does not accept: "+legionCI+" (role "+adminRole+" on "+rootProject+")")
+			fmt.Sprintf("names holders that envoy-operator/envoy-operator-accepted-minters does not accept: %q (role %q on %q)", legionCI, adminRole, rootProject))
 	})
 	t.Run("the control: the report names legion-ci@ as a holder", func(t *testing.T) {
 		_, findings, _, _, err := readReportFile(t, withCI)
@@ -168,12 +168,12 @@ func TestHoldPreflightTheMinterReport(t *testing.T) {
 	} {
 		t.Run("a hold writer: "+writer.permission, func(t *testing.T) {
 			report := minterReportFile(t, reportAt(fresh, []map[string]any{finding(writer.principal, writer.role, writer.resource, writer.permission)}, nil))
-			requireRefusal(t, preflightErr(ctx, client(list), report, now), StepPreflight, writer.principal+" (role "+writer.role+" on "+writer.resource+")")
+			requireRefusal(t, preflightErr(ctx, client(list), report, now), StepPreflight, fmt.Sprintf("%q (role %q on %q)", writer.principal, writer.role, writer.resource))
 		})
 	}
 	t.Run("the same principal with another role", func(t *testing.T) {
 		report := minterReportFile(t, reportAt(fresh, []map[string]any{finding(applier, "roles/container.developer", infraProject, createToken)}, nil))
-		requireRefusal(t, preflightErr(ctx, client(list), report, now), StepPreflight, applier+" (role roles/container.developer on "+infraProject+")")
+		requireRefusal(t, preflightErr(ctx, client(list), report, now), StepPreflight, fmt.Sprintf("%q (role %q on %q)", applier, "roles/container.developer", infraProject))
 	})
 	t.Run("a report in the sentence form alone", func(t *testing.T) {
 		// The accepted list accepts the finding's principal and right, so only the shape stops it:
@@ -367,8 +367,8 @@ func TestHoldPreflightTheScriptsOwnMinterReport(t *testing.T) {
 	require.Equal(t, written.Residuals, reading.Residuals)
 	var printed bytes.Buffer
 	printMinterReading(&printed, reading)
-	require.Contains(t, printed.String(), "the minter report credits "+written.Credited[0].Principal+"'s "+written.Credited[0].Right)
-	require.Contains(t, printed.String(), "(tracked by "+written.Residuals[0].TrackedBy+")")
+	require.Contains(t, printed.String(), fmt.Sprintf("the minter report credits %q's %q", written.Credited[0].Principal, written.Credited[0].Right))
+	require.Contains(t, printed.String(), fmt.Sprintf("(tracked by %q)", written.Residuals[0].TrackedBy))
 
 	// changed is the script's report, its run_at fresh, with change made to it.
 	changed := func(t *testing.T, change func(report map[string]any)) string {
@@ -402,7 +402,7 @@ func TestHoldPreflightTheScriptsOwnMinterReport(t *testing.T) {
 		}
 	}
 	requireRefusal(t, preflightErr(ctx, client(acceptedMinters(t, other)), report, now), StepPreflight,
-		findings[0]["principal"].(string)+" (role "+findings[0]["role"].(string))
+		fmt.Sprintf("%q (role %q", findings[0]["principal"].(string), findings[0]["role"].(string)))
 
 	withUnknown, _ := scriptReport(t, minterNow.Add(-5*time.Minute), true)
 	requireUnknown(t, preflightErr(ctx, client(acceptedMinters(t, accepted)), withUnknown, now), StepPreflight)
@@ -414,4 +414,46 @@ func TestHoldPreflightTheScriptsOwnMinterReport(t *testing.T) {
 	sentenceReport := minterReportFile(t, map[string]any{"run_at": minterNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339), "findings": sentences,
 		"credited": []any{}, "residuals": []any{}, "unknown": []any{}, "allowances": []any{}, "renders": testRenders()})
 	requireUnknown(t, preflightErr(ctx, client(acceptedMinters(t, accepted)), sentenceReport, now), StepPreflight, "findings[0] lacks its role")
+}
+
+// TestHoldMinterOutputQuotesUntrustedFields shows that principals, rights, residuals, policies,
+// allowances and renders from the auditor's log are printed quoted (%q) so control characters
+// cannot inject terminal escapes or forge lines in the operator's output.
+func TestHoldMinterOutputQuotesUntrustedFields(t *testing.T) {
+	ctx := t.Context()
+	now := func() time.Time { return minterNow }
+	fresh := minterNow.Add(-5 * time.Minute)
+	client := fake.NewClientset(acceptedMinters(t, []AcceptedMinter{}))
+
+	evil := "sa\x1b[31m\nfake-line"
+	report := minterReportFile(t, reportAt(fresh, []map[string]any{
+		finding(evil, "role\x1b[0m", "res\ninjected", createToken),
+	}, nil))
+	err := preflightErr(ctx, client, report, now)
+	requireRefusal(t, err, StepPreflight, fmt.Sprintf("%q (role %q on %q)", evil, "role\x1b[0m", "res\ninjected"))
+	require.NotContains(t, err.Error(), "\x1b")
+	require.NotContains(t, err.Error(), "\n")
+
+	var printed bytes.Buffer
+	printMinterReading(&printed, MinterReading{
+		Allowances: []MinterAllowance{{Flag: "--fleet", Value: evil}},
+		Credited: []MinterCredit{{
+			Principal: evil, Right: "right\x1b[31m", Resource: "res\n1", GrantedAt: "rb\x1b[0m",
+			Policy: "pol\n2", Declared: "dec\x1b[1m", Live: "live\n3",
+		}},
+		Residuals: []MinterResidual{{
+			Principal: evil, Right: "right\x1b[31m", Resource: "res\n1", GrantedAt: "rb\x1b[0m",
+			Residual: "resid\x1b[31m\nforged", TrackedBy: "issue\x1b[0m",
+		}},
+		Renders: []MinterRender{{Object: evil, Generation: "1", Commit: "abc", RunID: "2"}},
+	})
+	out := printed.String()
+	require.NotContains(t, out, "\x1b")
+	require.Equal(t, 4, strings.Count(out, "\n"), "each reading entry prints as one line: %q", out)
+	require.Contains(t, out, fmt.Sprintf("was given %q\n", "--fleet "+evil))
+	require.Contains(t, out, fmt.Sprintf("credits %q's %q on %q (%q) to the broker's pod fence: %q refuses its use on the broker's pods (declared %q; live %q)\n",
+		evil, "right\x1b[31m", "res\n1", "rb\x1b[0m", "pol\n2", "dec\x1b[1m", "live\n3"))
+	require.Contains(t, out, fmt.Sprintf("residual of %q's %q on %q (%q): %q (tracked by %q)\n",
+		evil, "right\x1b[31m", "res\n1", "rb\x1b[0m", "resid\x1b[31m\nforged", "issue\x1b[0m"))
+	require.Contains(t, out, fmt.Sprintf("read the render %q\n", MinterRender{Object: evil, Generation: "1", Commit: "abc", RunID: "2"}.String()))
 }

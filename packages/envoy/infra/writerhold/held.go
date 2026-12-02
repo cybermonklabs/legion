@@ -105,6 +105,9 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 				return id, err
 			}
 			if err := preflight(); err != nil {
+				if latestIs(d, holdrecord.CommandSet, holdrecord.StateIntent) {
+					return id, appendStop(ctx, records, id, holdrecord.CommandSet, err)
+				}
 				return id, err
 			}
 		}

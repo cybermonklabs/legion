@@ -502,3 +502,47 @@ func TestHoldARenderVariableTheContainerDoesNotDeclareIsUnknown(t *testing.T) {
 	_, err = precondition(t, with("  \"writerhold_render_tag\": \"edge\",\n  \"server_tags\": [$writerhold_render_tag],\n"), authConf)
 	require.NoError(t, err, "a variable the render defines itself")
 }
+
+// TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile shows that an include naming an
+// absolute path or holding `..` is refused before the render writes or parses any file, so a
+// ConfigMap cannot make the reader open a file outside the ConfigMap.
+func TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile(t *testing.T) {
+	keys := testnats.NewCalloutKeys(t)
+	natsConf := holdtest.ChartNatsConf
+	authConf := holdtest.AuthConf(t, keys)
+
+	for _, c := range []struct {
+		name, directive, want string
+	}{
+		{"absolute path", "include /etc/passwd;", "/etc/passwd"},
+		{"quoted absolute path", `INCLUDE "/etc/passwd"`, "/etc/passwd"},
+		{"parent traversal", "include ../x;", "../x"},
+		{"quoted parent traversal", `include '../x'`, "../x"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			scratch := t.TempDir()
+			t.Setenv("TMPDIR", scratch)
+			// A file beside the render's temp dir holding invalid syntax: if the parser opens it,
+			// Precondition fails with a parse error rather than refusing the include beforehand.
+			require.NoError(t, os.WriteFile(filepath.Join(scratch, "x"), []byte("canary: \"unterminated\n"), 0o600))
+
+			_, err := precondition(t, strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  "+c.directive, 1), authConf)
+			requireUnknown(t, err, StepPreflight, "the render envoy/envoy-nats-config includes "+c.want+", which is not a file of the ConfigMap")
+		})
+	}
+
+	t.Run("parent traversal in included file", func(t *testing.T) {
+		scratch := t.TempDir()
+		t.Setenv("TMPDIR", scratch)
+		require.NoError(t, os.WriteFile(filepath.Join(scratch, "x"), []byte("canary: \"unterminated\n"), 0o600))
+
+		_, err := precondition(t, natsConf, authConf+"\ninclude ../x;\n")
+		requireUnknown(t, err, StepPreflight, "the render envoy/envoy-nats-config includes ../x, which is not a file of the ConfigMap")
+	})
+
+	t.Run("no temp dir is created or file read before refusal", func(t *testing.T) {
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "does-not-exist"))
+		_, err := precondition(t, strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  include ../x;", 1), authConf)
+		requireUnknown(t, err, StepPreflight, "the render envoy/envoy-nats-config includes ../x, which is not a file of the ConfigMap")
+	})
+}

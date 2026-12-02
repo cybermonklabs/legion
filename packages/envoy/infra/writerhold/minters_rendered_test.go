@@ -186,7 +186,7 @@ func TestHoldReadsTheRenderedAcceptedList(t *testing.T) {
 					client := fake.NewClientset(acceptedListOf(t, withEntry(entries, i, variant.entry)))
 					require.NoError(t, preflightErr(ctx, client, report(t, accepted), now), "the entry accepts its own finding")
 					requireRefusal(t, preflightErr(ctx, client, report(t, refused), now), StepPreflight,
-						principal+" (role "+refused["role"].(string)+" on "+refused["resource"].(string)+")")
+						fmt.Sprintf("%q (role %q on %q)", principal, refused["role"].(string), refused["resource"].(string)))
 				})
 			}
 		}
@@ -241,7 +241,7 @@ func TestHoldReadsTheRenderedAcceptedList(t *testing.T) {
 					finding(stranger, clusterRole, "cluster:"+cluster, "create pods"),
 				} {
 					requireRefusal(t, preflightErr(ctx, client, report(t, refused), now), StepPreflight,
-						refused["principal"].(string)+" (role "+clusterRole+" on "+refused["resource"].(string)+")")
+						fmt.Sprintf("%q (role %q on %q)", refused["principal"].(string), clusterRole, refused["resource"].(string)))
 				}
 			})
 		}

@@ -271,7 +271,7 @@ func TestHoldRunsTheMinterAuditor(t *testing.T) {
 		require.Contains(t, string(logged), "FINDING "+applier+": ", "the check's own finding line is in the log before the report")
 		// The same report not accepted is still refused after its exit 1.
 		_, _, err = auditorPreflight(t, auditorRun{report: withFinding})
-		requireRefusal(t, err, StepPreflight, applier+" (role "+adminRole+" on "+infraProject+")")
+		requireRefusal(t, err, StepPreflight, fmt.Sprintf("%q (role %q on %q)", applier, adminRole, infraProject))
 	})
 	t.Run("a check that exits 2 is UNKNOWN naming the code, its log unread", func(t *testing.T) {
 		unknown := reportAt(fresh, nil, []MinterUnknown{{Step: "live: RBAC", Reason: "the API server refused the list"}})
@@ -452,7 +452,7 @@ func TestHoldRunsTheMinterAuditor(t *testing.T) {
 		require.Zero(t, code, "hold set on the admissible pod: %s", stderr)
 		require.Equal(t, holdtest.MintersAuditorNode, runPodSpec(pod)["nodeName"], "the run pod is not bound to a node")
 		// The log is the report: its allowance is printed, on stderr, and recorded.
-		require.Contains(t, stderr, "the minter report's run was given --fleet none")
+		require.Contains(t, stderr, `the minter report's run was given "--fleet none"`)
 		done, ok := h.journal(h.row().HoldID).Latest(holdrecord.CommandSet, holdrecord.StateDone)
 		require.True(t, ok, "hold set wrote no done entry")
 		require.Equal(t, "--fleet none", done.Outputs["minters_allowance.0"])

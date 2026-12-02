@@ -846,6 +846,106 @@ func TestHoldAStoppedCreateThatChangedNothingReleases(t *testing.T) {
 	}
 }
 
+// A restore whose manifest or archive meta file names another stream is refused by ReadManifest,
+// naming both streams, before any hold entry is written or the target bucket is deleted.
+func TestRestoreRefusesAnotherStreamsArchiveBeforeDeletingTheBucket(t *testing.T) {
+	h := newHeldBuckets(t)
+	ctx := context.Background()
+	const wantKeys = 3
+	h.bigBucket(bus.SessionBucket, wantKeys)
+	h.bigBucket(bus.InterestBucket, 2)
+	srcDir := h.backupNow(bus.InterestBucket)
+	srcManifest, err := ReadManifest(srcDir, []string{bus.InterestBucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := h.row().HoldID
+	interestArchive := srcManifest.Buckets[bus.InterestBucket]
+
+	makeBadDir := func(manifestStream string) string {
+		dir := t.TempDir()
+		dstBucket := filepath.Join(dir, bus.SessionBucket)
+		if err := os.MkdirAll(dstBucket, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		srcBucket := filepath.Join(srcDir, bus.InterestBucket)
+		entries, err := os.ReadDir(srcBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			body, err := os.ReadFile(filepath.Join(srcBucket, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dstBucket, e.Name()), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		arch := interestArchive
+		arch.Stream = manifestStream
+		raw, err := json.Marshal(Manifest{Buckets: map[string]Archive{bus.SessionBucket: arch}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ManifestFile), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	sessionMsgs := func() (uint64, bool) {
+		nc, err := h.s.ConnectOperator(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer nc.Close()
+		js, err := jetstream.New(nc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := js.Stream(ctx, "KV_"+bus.SessionBucket)
+		if err != nil {
+			return 0, false
+		}
+		info, err := s.Info(ctx)
+		if err != nil {
+			return 0, false
+		}
+		return info.State.Msgs, true
+	}
+
+	for _, tc := range []struct {
+		name           string
+		manifestStream string
+	}{
+		{"manifest entry names another stream", "KV_" + bus.InterestBucket},
+		{"archive meta file names another stream", "KV_" + bus.SessionBucket},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badDir := makeBadDir(tc.manifestStream)
+			code, _, stderr := h.run("restore", "--hold", id, "--bucket", bus.SessionBucket, "--from", badDir)
+			if code == 0 {
+				t.Fatalf("restore with %s succeeded", tc.name)
+			}
+			if !strings.Contains(stderr, "KV_"+bus.InterestBucket) || !strings.Contains(stderr, "KV_"+bus.SessionBucket) {
+				t.Fatalf("restore refusal does not name both KV_%s and KV_%s:\n%s", bus.InterestBucket, bus.SessionBucket, stderr)
+			}
+			msgs, present := sessionMsgs()
+			if !present || msgs != wantKeys {
+				t.Fatalf("KV_%s after refused restore: present=%t msgs=%d, want present=true msgs=%d (stderr: %s)", bus.SessionBucket, present, msgs, wantKeys, stderr)
+			}
+			d, _, err := h.s.Records.Journal(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ran := d.Latest(CommandRestore, holdrecord.StateIntent); ran {
+				t.Fatalf("restore wrote an intent before validating the archive stream: %+v", d.Ops)
+			}
+		})
+	}
+}
+
 // slicesWithout is names less each of drop.
 func slicesWithout(names []string, drop ...string) []string {
 	var out []string

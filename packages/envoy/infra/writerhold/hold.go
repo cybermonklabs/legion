@@ -667,15 +667,22 @@ func onExpectedDisks(ctx context.Context, op *Operator, d holdrecord.Done) error
 func set(ctx context.Context, records *holdrecord.Client, op *Operator, o options, now func() time.Time,
 	servingBroker func(context.Context, BrokerSelection) (BrokerReading, error), stdout, stderr io.Writer) error {
 	id := o.holdID
+	pending := false
 	if id == "" {
 		if _, err := releasedRow(ctx, records); err != nil {
 			return err
 		}
-	} else if err := settable(ctx, records, id); err != nil {
-		return err
+	} else {
+		var err error
+		if pending, err = settable(ctx, records, id); err != nil {
+			return err
+		}
 	}
 	minters, err := preflightMinters(ctx, op, o.MintersJob, now, stderr)
 	if err != nil {
+		if pending {
+			return appendStop(ctx, records, id, holdrecord.CommandSet, err)
+		}
 		return err
 	}
 	if id == "" {
@@ -726,26 +733,27 @@ func settableRow(row holdrecord.Row, holdID string) error {
 	return nil
 }
 
-// settable reads the row and hold holdID's journal, and refuses what Set would refuse later anyway:
-// a row that is not prepare or held under holdID (settableRow), and a hold whose set is done, which
-// Set's admission refuses (holdrecord.ErrAlreadyDone). `hold set --hold` checks it before the minter
-// auditor's Job, so a run refused anyway creates no Job.
-func settable(ctx context.Context, records *holdrecord.Client, holdID string) error {
+// settable reads the row and hold holdID's journal, refuses what Set would refuse later anyway
+// (a row that is not prepare or held under holdID, or a hold whose set is already done), and
+// reports whether hold set's intent is currently pending. `hold set --hold` checks it before the
+// minter auditor's Job, so a run refused anyway creates no Job and a pending intent gets its stop
+// if the minter preflight fails.
+func settable(ctx context.Context, records *holdrecord.Client, holdID string) (bool, error) {
 	row, err := records.Row(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := settableRow(row, holdID); err != nil {
-		return err
+		return false, err
 	}
 	d, _, err := records.Journal(ctx, holdID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
-		return refusef(StepPreflight, "hold %s's %s is done, and a hold is set once (%v)", holdID, holdrecord.CommandSet, holdrecord.ErrAlreadyDone)
+		return false, refusef(StepPreflight, "hold %s's %s is done, and a hold is set once (%v)", holdID, holdrecord.CommandSet, holdrecord.ErrAlreadyDone)
 	}
-	return nil
+	return latestIs(d, holdrecord.CommandSet, holdrecord.StateIntent), nil
 }
 
 // Set runs hold set's steps on the hold holdID, prepared already, and returns the report's clean
@@ -892,14 +900,8 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err != nil {
 		return nil, stop(err)
 	}
-	for _, server := range reading.Servers {
-		for _, r := range restarted {
-			if r.Pod == server.Pod {
-				if err := CheckReload(StepReport, r.Pod, r.Varz, server.Varz); err != nil {
-					return nil, stop(err)
-				}
-			}
-		}
+	if err := checkReportReloads(restarted, reading); err != nil {
+		return nil, stop(err)
 	}
 	outputs := maps.Clone(recorded)
 	if outputs == nil {
@@ -1089,7 +1091,8 @@ func unclaimedRestored(restored, read map[string]string) []string {
 	return findings
 }
 
-// proveServers runs steps 3 to 6 on the hub's servers, each claim held to bindings, for a prove.
+// proveServers runs steps 3 to 6 on the hub's servers, each claim held to bindings, for a prove,
+// and checks that no server reloaded its configuration between its proof and the report.
 func proveServers(ctx context.Context, op *Operator, holdID string, bindings map[string]ClaimBinding) (*ReportReading, error) {
 	nc, err := op.Connect(ctx)
 	if err != nil {
@@ -1104,10 +1107,33 @@ func proveServers(ctx context.Context, op *Operator, holdID string, bindings map
 	if err != nil {
 		return nil, err
 	}
-	if _, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, bindings, nil); err != nil {
+	restarted, err := restartProveAndBarrier(ctx, op, nc, render, declared, holdID, bindings, nil)
+	if err != nil {
 		return nil, err
 	}
-	return Report{Hub: op.Hub, Declared: declared, AuthUser: render.AuthUser, Wait: op.Wait}.Run(ctx, nc)
+	reading, err := Report{Hub: op.Hub, Declared: declared, AuthUser: render.AuthUser, Wait: op.Wait}.Run(ctx, nc)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkReportReloads(restarted, reading); err != nil {
+		return nil, err
+	}
+	return reading, nil
+}
+
+// checkReportReloads stops the hold when any server in reading reloaded its configuration
+// (same server_id, different config_digest) after its proof in restarted.
+func checkReportReloads(restarted []Restarted, reading *ReportReading) error {
+	for _, server := range reading.Servers {
+		for _, r := range restarted {
+			if r.Pod == server.Pod {
+				if err := CheckReload(StepReport, r.Pod, r.Varz, server.Varz); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // RestartProveAndBarrier runs §3a's steps 3 to 5 on the hub inside hold holdID: every declared

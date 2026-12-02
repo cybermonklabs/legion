@@ -825,3 +825,47 @@ func TestHoldReportTheCallerAfterItsReconnect(t *testing.T) {
 		require.NotEqual(t, before.ServerID, server.Varz.ServerID, "control: pod %s still answers as the caller's server from before the restart", server.Pod)
 	}
 }
+
+// TestHoldReportStopsOnANoHoldReadReplica shows that with two real auth-service replicas, one
+// reading the hold row and one started with NoHoldRead (BROKER_NATS_HOLD_READ false), the report
+// stops naming the replica that is not hold-aware. Control: once the NoHoldRead replica closes,
+// the report passes with the hold-reading replica alone.
+func TestHoldReportStopsOnANoHoldReadReplica(t *testing.T) {
+	h := newHeldStack(t)
+	ctx := rowContext(t)
+	render, err := Precondition(ctx, h.op.Hub)
+	require.NoError(t, err)
+	declared, err := Discover(ctx, h.op.Hub)
+	require.NoError(t, err)
+
+	for i := range h.s.Cluster.Servers {
+		h.s.Cluster.Servers[i].Stop(t)
+		h.s.Cluster.Servers[i].Start(t)
+	}
+	h.s.Cluster.AwaitReady(t)
+
+	off := h.s.StartReplica(t, holdtest.ReplicaConfig{NoHoldRead: true})
+	nc, err := h.s.ConnectOperator(ctx)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+
+	_, err = Report{Hub: h.op.Hub, Declared: declared, AuthUser: render.AuthUser, Wait: (&waits{}).wait}.Run(ctx, nc)
+	requireRefusal(t, err, StepReport, fmt.Sprintf("user %q", render.AuthUser), `name "envoy-auth `)
+	require.NotContains(t, err.Error(), " hold-aware", "the non-hold-reading replica must not name itself hold-aware")
+
+	off.Close()
+	_, err = Report{
+		Hub:      h.op.Hub,
+		Declared: declared,
+		AuthUser: render.AuthUser,
+		Wait: func(ctx context.Context, _ time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+				return nil
+			}
+		},
+	}.Run(ctx, nc)
+	require.NoError(t, err, "control: once the NoHoldRead replica closes, the hold-reading replica alone passes the report")
+}

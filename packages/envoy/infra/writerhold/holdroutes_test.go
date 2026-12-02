@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -287,7 +289,9 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 // running replica's floor, reads unknown. Control, run first: a replica whose HoldKeys accept the
 // forger's key admits a listener under the forged released, during the hold; and a replica with
 // no floor, one started after the replay, admits a listener under the replayed released, the
-// residual of a broker that starts again. The `hold keygen` clause is the builder's. The row fails
+// residual of a broker that starts again. `hold keygen` prints only the public half, before Put so
+// a Put that fails after writing still leaves the operator with the public half, and refuses
+// without writing when that print fails; the private half is only in the key store. The row fails
 // if any route stores, or any reader trusts, a row its keys do not verify.
 func TestHoldEveryRowIsSigned(t *testing.T) {
 	ctx := t.Context()
@@ -432,7 +436,77 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	t.Logf("control: a replica started after the replay, with no floor, admitted a listener under the replayed released (the stated residual)")
 	fresh.Close()
 	restore(heldRow)
+
+	// `hold keygen`: prints only the public half (before Put), and the private half is only in the
+	// key store.
+	const secret = "projects/holdtest/secrets/" + SigningKeySecret
+	assertKeygenPublic := func(t *testing.T, stdout, stderr string, stored []byte) {
+		t.Helper()
+		require.Equal(t, 1, strings.Count(stdout, "\n"), "keygen stdout is one line: %q", stdout)
+		parsed, err := signedrecord.ParsePublicKeys("BROKER_NATS_HOLD_SIGNING_KEYS", strings.TrimSpace(stdout))
+		require.NoError(t, err, "keygen stdout parses with signedrecord.ParsePublicKeys: %q", stdout)
+		require.Len(t, parsed, 1, "keygen stdout holds one key")
+		seedBytes, err := base64.RawURLEncoding.DecodeString(string(stored))
+		require.NoError(t, err)
+		derived := ed25519.NewKeyFromSeed(seedBytes).Public().(ed25519.PublicKey)
+		require.True(t, parsed[0].Equal(derived), "keygen stdout does not derive from the stored seed")
+		require.NotContains(t, stdout, string(stored), "keygen stdout holds the stored private seed")
+		require.NotContains(t, stderr, string(stored), "keygen stderr holds the stored private seed")
+	}
+
+	t.Run("hold keygen prints only the public half", func(t *testing.T) {
+		store := &memoryKeys{versions: map[string][][]byte{}}
+		var stdout, stderr bytes.Buffer
+		code := CommandOn(ctx, []string{actionKeygen, "--signing-key-secret", secret}, &stdout, &stderr, Deps{
+			Keys: func(context.Context) (KeyStore, error) { return store, nil },
+		})
+		require.Zero(t, code, "hold keygen: %s", stderr.String())
+		version, stored, err := store.Current(ctx, secret)
+		require.NoError(t, err)
+		require.Equal(t, "1", version)
+		assertKeygenPublic(t, stdout.String(), stderr.String(), stored)
+	})
+
+	t.Run("hold keygen prints the public half even when Put fails after writing", func(t *testing.T) {
+		store := &failingAfterWriteKeys{memoryKeys: &memoryKeys{versions: map[string][][]byte{}}, err: errors.New("version 2 was written: overtaken")}
+		var stdout, stderr bytes.Buffer
+		code := CommandOn(ctx, []string{actionKeygen, "--signing-key-secret", secret}, &stdout, &stderr, Deps{
+			Keys: func(context.Context) (KeyStore, error) { return store, nil },
+		})
+		require.NotZero(t, code, "hold keygen must exit non-zero when Put fails")
+		_, stored, err := store.Current(ctx, secret)
+		require.NoError(t, err)
+		assertKeygenPublic(t, stdout.String(), stderr.String(), stored)
+	})
+
+	t.Run("hold keygen refuses and writes nothing when printing the public half fails", func(t *testing.T) {
+		store := &memoryKeys{versions: map[string][][]byte{}}
+		var stderr bytes.Buffer
+		code := CommandOn(ctx, []string{actionKeygen, "--signing-key-secret", secret}, errWriter{errors.New("broken pipe")}, &stderr, Deps{
+			Keys: func(context.Context) (KeyStore, error) { return store, nil },
+		})
+		require.NotZero(t, code, "hold keygen must exit non-zero when printing stdout fails")
+		_, _, err := store.Current(ctx, secret)
+		require.Error(t, err, "hold keygen wrote a secret version after printing the public half failed")
+	})
 }
+
+type failingAfterWriteKeys struct {
+	*memoryKeys
+	err error
+}
+
+func (f *failingAfterWriteKeys) Put(ctx context.Context, name string, value []byte) (string, error) {
+	version, err := f.memoryKeys.Put(ctx, name, value)
+	if err != nil {
+		return version, err
+	}
+	return version, f.err
+}
+
+type errWriter struct{ err error }
+
+func (w errWriter) Write([]byte) (int, error) { return 0, w.err }
 
 // TestHoldTheReadFlag shows the auth service's half of BROKER_NATS_HOLD_READ: a replica with no
 // HoldRead, the setting false, reads no row and admits the hold's probe while the row is held, its

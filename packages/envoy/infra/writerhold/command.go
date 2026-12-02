@@ -498,8 +498,10 @@ func brokerSays(err error) string {
 
 // keygen makes the operator's hold signing key: an Ed25519 pair, whose private half, the seed as
 // unpadded base64url, it adds as the first version of the secret; it prints the public half alone,
-// in the form BROKER_NATS_HOLD_SIGNING_KEYS takes (signedrecord.ParsePublicKeys). A secret that
-// already holds a version is refused by the store, and nothing is written.
+// in the form BROKER_NATS_HOLD_SIGNING_KEYS takes (signedrecord.ParsePublicKeys). It prints the
+// public half before Put, so if Put fails after writing a version the operator still has the
+// public half; if printing fails, it refuses without writing anything. A secret that already holds
+// a version is refused by the store, and nothing is written.
 func keygen(ctx context.Context, store KeyStore, secret string, stdout, stderr io.Writer) error {
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -510,12 +512,14 @@ func keygen(ctx context.Context, store KeyStore, secret string, stdout, stderr i
 	clear(seedBytes)
 	defer clear(value)
 	clear(private)
+	if _, err := fmt.Fprintln(stdout, base64.RawURLEncoding.EncodeToString(public)); err != nil {
+		return fmt.Errorf("print the public half of %s: %w; nothing was written", secret, err)
+	}
 	version, err := store.Put(ctx, secret, value)
 	if err != nil {
 		return fmt.Errorf("add the signing key to %s: %w", secret, err)
 	}
-	fmt.Fprintf(stderr, "envoy-infra hold keygen: wrote version %s of %s; the public half follows on standard output\n", version, secret)
-	fmt.Fprintln(stdout, base64.RawURLEncoding.EncodeToString(public))
+	fmt.Fprintf(stderr, "envoy-infra hold keygen: wrote version %s of %s; the public half is on standard output\n", version, secret)
 	return nil
 }
 

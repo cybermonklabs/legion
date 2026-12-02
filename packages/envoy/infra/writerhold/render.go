@@ -173,6 +173,9 @@ func readRender(ctx context.Context, hub KubeHub) (*Render, error) {
 		ClaimTemplate: spec.claimTemplate,
 		Digests:       map[string]string{}, Unresolved: map[string][]string{}, parsed: map[string]map[string]any{},
 	}
+	if err := checkIncludes(r); err != nil {
+		return nil, err
+	}
 	dir, err := os.MkdirTemp("", "writerhold-render-")
 	if err != nil {
 		return nil, unknownf(StepPreflight, err, "make a directory for the render's files")
@@ -453,6 +456,26 @@ func variableReferences(text string) []string {
 	}
 	return refs
 }
+
+// checkIncludes refuses, before any file is written or parsed, a render whose files name an
+// include whose path is absolute or holds `..`, so conf.ParseFileWithChecks never reads a file
+// outside the ConfigMap. It reads every `include` word at a token boundary, in a comment or a
+// string too, so it refuses whatever nats-server's lexer could take as an include, and more.
+func checkIncludes(r *Render) error {
+	for _, name := range sortedKeys(r.Files) {
+		for _, match := range includeDirective.FindAllStringSubmatch(r.Files[name], -1) {
+			if inc := match[1]; filepath.IsAbs(inc) || strings.Contains(inc, "..") {
+				return unknownf(StepPreflight, nil, "the render %s/%s includes %s, which is not a file of the ConfigMap", r.Namespace, r.ConfigMapName, inc)
+			}
+		}
+	}
+	return nil
+}
+
+// includeDirective matches the word include, in any case, at the start of the text or after a
+// character that ends a token in nats-server's configuration, then the path that follows it,
+// quoted or not, after any white space.
+var includeDirective = regexp.MustCompile(`(?i)(?:^|[\s,;:=\[\]{}()])include\s*['"]?([^'"\s;}]*)`)
 
 // configDigest is the digest nats-server 2.15.1 reports as /varz config_digest for a configuration
 // whose parse is parsed: conf's configDigest (v2.15.1 conf/parse.go:117-125), the sha256 of

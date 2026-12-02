@@ -41,8 +41,8 @@ func TestRecreateChecksTheManifestBytesItHashed(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []byte("the archive's data")
-	meta := []byte(`{"state":{"messages":4,"last_seq":4}}`)
-	other := []byte(`{"state":{"messages":0,"last_seq":0}}`)
+	meta := []byte(`{"config":{"name":"KV_` + bucket + `"},"state":{"messages":4,"last_seq":4}}`)
+	other := []byte(`{"config":{"name":"KV_` + bucket + `"},"state":{"messages":0,"last_seq":0}}`)
 	for name, body := range map[string][]byte{jsm.SnapshotDataFile: data, jsm.SnapshotMetaFile: other} {
 		if err := os.WriteFile(filepath.Join(bucketDir, name), body, 0o600); err != nil {
 			t.Fatal(err)

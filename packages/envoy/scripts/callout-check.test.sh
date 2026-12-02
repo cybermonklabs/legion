@@ -38,9 +38,10 @@
 # list is read once after the kill, still naming both connections, and then cannot be read FAILs
 # line 6 with the count it last read, at that bound; (k) a probe that says "not admitted" in words
 # that are not the server's FAILs lines 3 and 4; (l) with no stack exported, a --database-url
-# reaches the dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; and (m)
+# reaches the dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; (m)
 # brokers whose connections name their build after `envoy-auth <build> hold-aware` pass line 6, as
-# the bare name does.
+# the bare name does; and (n) brokers that read no hold row (`envoy-auth <build>`, bare or with
+# their build after it) pass line 6 too.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -191,6 +192,8 @@ callouts=2
 entries='{"name": "dispatch", "authorized_user": "dispatch/dev-stack-dispatch"}, {"name": "listener", "authorized_user": "listener/dev-stack-test"}, {"name": "envoy-broker-callout", "authorized_user": "UAUTHSERVICE"}, {"authorized_user": "UNNAMED"}'
 callout_name="envoy-auth 0123456789ab hold-aware"
 [ -e "$control/built-names" ] && callout_name="envoy-auth 0123456789ab hold-aware legion@0123456789abcdef0123456789abcdef01234567"
+[ -e "$control/no-hold-read" ] && callout_name="envoy-auth 0123456789ab"
+[ -e "$control/no-hold-read-built" ] && callout_name="envoy-auth 0123456789ab legion@0123456789abcdef0123456789abcdef01234567"
 for _ in $(seq 1 "$callouts"); do
   entries="$entries"', {"name": "'"$callout_name"'", "authorized_user": "UAUTHSERVICE"}'
 done
@@ -217,7 +220,7 @@ output=""
 status=0
 run_check() {
   local name
-  for name in grant-all no-connections silent slow other-words no-drop connz-down-after-kill connz-down-late read-after-kill one-broker built-names; do
+  for name in grant-all no-connections silent slow other-words no-drop connz-down-after-kill connz-down-late read-after-kill one-broker built-names no-hold-read no-hold-read-built; do
     rm -f "${control_dir}/${name}"
   done
   if [ "${CALLOUT_CHECK_GRANT_ALL:-}" = 1 ]; then
@@ -385,3 +388,13 @@ run_check built-names
   fail "brokers that name their build: line 6 is '$(line 6)'"
 [ "$(line 7)" = "all 6 assertions passed" ] && [ "$status" -eq 0 ] || fail "brokers that name their build: exit $status, last line '$(line 7)'"
 echo "PASS: brokers whose connections name their build after envoy-auth <build> hold-aware pass line 6"
+
+# (n) Brokers that read no hold row (`envoy-auth <build>`, bare or with their build after it) are
+# counted by callout_connections as auth service connections too.
+for variant in no-hold-read no-hold-read-built; do
+  run_check "$variant"
+  [[ "$(line 6)" =~ ^"PASS one broker killed and a new session admitted within 2 s: the hub dropped the killed broker's connection after "[0-9]+" ms" ]] ||
+    fail "brokers with ${variant}: line 6 is '$(line 6)'"
+  [ "$(line 7)" = "all 6 assertions passed" ] && [ "$status" -eq 0 ] || fail "brokers with ${variant}: exit $status, last line '$(line 7)'"
+done
+echo "PASS: brokers that read no hold row (envoy-auth <build>, bare or with build) pass line 6"

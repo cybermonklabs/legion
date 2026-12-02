@@ -41,9 +41,12 @@ type Archive struct {
 	Messages   uint64 `json:"messages"`
 }
 
-// snapshotMeta is the part of jsm.go's backup.json the manifest records: the stream's state at
-// the snapshot.
+// snapshotMeta is the part of jsm.go's backup.json the manifest records: the stream's name and
+// state at the snapshot.
 type snapshotMeta struct {
+	Config struct {
+		Name string `json:"name"`
+	} `json:"config"`
 	State struct {
 		Msgs    uint64 `json:"messages"`
 		LastSeq uint64 `json:"last_seq"`
@@ -194,7 +197,7 @@ func readArchive(bucketDir string) (Archive, error) {
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return Archive{}, fmt.Errorf("%s does not decode: %w", metaPath, err)
 	}
-	return Archive{SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs}, nil
+	return Archive{Stream: meta.Config.Name, SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs}, nil
 }
 
 // bytesSHA256 is raw's sha256, in hex.
@@ -227,7 +230,8 @@ func ReadManifest(dir string, buckets []string) (*Manifest, error) {
 }
 
 // decodeManifest decodes raw, dir's manifest as read, and validates each of buckets' archives
-// against it: the archive is there and its data and meta files hash to what the manifest records.
+// against it: the entry names KV_<bucket>, the archive is there, its data and meta files hash to
+// what the manifest records, its meta file names KV_<bucket>, and its state matches the manifest.
 func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -235,9 +239,14 @@ func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error)
 	}
 	var problems []string
 	for _, bucket := range buckets {
+		wantStream := "KV_" + bucket
 		want, ok := m.Buckets[bucket]
 		if !ok {
 			problems = append(problems, bucket+" is not in the backup")
+			continue
+		}
+		if want.Stream != wantStream {
+			problems = append(problems, fmt.Sprintf("%s's manifest entry names stream %q, not %s", bucket, want.Stream, wantStream))
 			continue
 		}
 		got, err := readArchive(filepath.Join(dir, bucket))
@@ -246,6 +255,8 @@ func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error)
 			problems = append(problems, fmt.Sprintf("%s's archive: %v", bucket, err))
 		case got.SHA256 != want.SHA256 || got.MetaSHA256 != want.MetaSHA256:
 			problems = append(problems, fmt.Sprintf("%s's archive does not hash to the manifest's sha256", bucket))
+		case got.Stream != wantStream:
+			problems = append(problems, fmt.Sprintf("%s's archive is of stream %q, not %s", bucket, got.Stream, wantStream))
 		case got.LastSeq != want.LastSeq || got.Messages != want.Messages:
 			problems = append(problems, fmt.Sprintf("%s's archive's state is not the manifest's", bucket))
 		}
