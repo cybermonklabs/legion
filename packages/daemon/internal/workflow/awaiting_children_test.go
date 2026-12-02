@@ -66,7 +66,8 @@ func cwSeedWaiting(t *testing.T, pool *pgxpool.Pool, key string, start phase.Pha
 
 // cwTransition applies one transition of key on trigger toward target, with handoff the row the
 // move carries and reason its words, as the handler that raises it would, inside a fact's own
-// commit scope.
+// commit scope. The move names target by its first place on the issue's walk (Walk.PlaceOf), and
+// names no place where target is "".
 func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, reason string) {
 	t.Helper()
 	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -78,7 +79,17 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 		if err != nil {
 			return err
 		}
-		if err := engine.transition(ctx, tx, *issue, trigger, target, handoff, pr, reason); err != nil {
+		var place record.TaskPlace
+		if target != "" {
+			w, err := engine.walk(ctx, tx, *issue)
+			if err != nil {
+				return err
+			}
+			if place, _ = w.PlaceOf(target); place == (record.TaskPlace{}) {
+				return fmt.Errorf("the walk of %s holds no place of %s", key, target)
+			}
+		}
+		if err := engine.transition(ctx, tx, *issue, trigger, place, handoff, pr, reason); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)

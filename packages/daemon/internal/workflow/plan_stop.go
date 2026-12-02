@@ -297,7 +297,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			return err
 		}
 	}
-	if err := e.moveTask(ctx, tx, &issue, &w, first, record.TaskRunning); err != nil {
+	if err := e.moveTask(ctx, tx, &issue, &w, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
 	issue.Hold, issue.Status = nil, status
@@ -347,7 +347,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // Dispatch status of its own (PhaseStatus), so none is written. The issue leaves held, which is a
 // movement (the rule in dispatchIssue). The act is task_released, which the log line names.
 func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, reason string) error {
-	if err := e.moveTask(ctx, tx, &issue, &w, phase.Admitted, record.TaskWaiting); err != nil {
+	if err := e.moveTask(ctx, tx, &issue, &w, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return err
 	}
 	issue.Hold = nil

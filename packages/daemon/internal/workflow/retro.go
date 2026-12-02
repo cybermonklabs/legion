@@ -147,7 +147,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return retroClosePlan{}, err
 	}
-	if step, ok := stepAt(w, issue, phase.Retro); ok {
+	if step, ok := stepAt(w, issue, standingIn(phase.Retro)); ok {
 		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {
 			return retroClosePlan{}, err

@@ -83,7 +83,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, tc.typ); err != nil {
 				t.Fatalf("store the type of %s: %v", tc.role, err)
 			}
-			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))

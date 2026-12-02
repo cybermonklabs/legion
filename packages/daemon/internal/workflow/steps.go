@@ -65,8 +65,8 @@ type standing struct {
 	at    phase.Phase
 }
 
-// standingStep is the step issue stands in on w, the walk of its run: stepAt the phase it stands
-// in (record.StandsAt, so a held issue's is the step of the phase its hold is from). Every writer
+// standingStep is the step issue stands in on w, the walk of its run: stepAt where it stands
+// (record.StandsAt, so a held issue's is the step of the phase its hold is from). Every writer
 // of a step's record takes the step it found, or, for a phase the issue has left, stepAt's
 // (reportEndedStep). An issue its plan holds stands in no step (planHold): a stopped task's run
 // ended with its stop, and a parent held for its children has not started its retro, so the end
@@ -75,26 +75,59 @@ func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	if planHold(issue, w.Stored) {
 		return standing{}, false
 	}
-	return stepAt(w, issue, record.StandsAt(issue))
+	return stepAt(w, issue, standingIn(record.StandsAt(issue)))
 }
 
-// stepAt is the one place that decides the step issue runs at phase at on w, the walk of its run,
-// and whether its runs are recorded (placeOnWalk), and false for a phase that runs no step —
-// admitted, awaiting a person, held, done, a phase the walk's line does not hold — or a record key
-// that is no issue key (recordsSteps).
-func stepAt(w Walk, issue record.Issue, at phase.Phase) (standing, bool) {
-	place, role, typ, ok := placeOnWalk(w, at)
-	return standing{place: place, role: role, typ: typ, at: at}, ok && recordsSteps(issue)
+// stepSite is the place a caller of stepAt asks for, made by standingIn or placeNamed, with the
+// phase at, which that place runs as. The zero stepSite is no place: stepAt answers false for it.
+type stepSite struct {
+	at    phase.Phase
+	place record.TaskPlace
+	named bool
 }
 
-// placeOnWalk is the step the run whose walk is w runs while its issue stands in at: the place its
-// count of starts is kept under, whose Place is its place in the task, its role and its type: the
-// step of its one task at the place at holds on the task's line (stepOfWalk), under the task's id.
-// An owner's plan of `implementer reviewer` records its implementer at step 1 of its own task and
-// has no step 3, 4 or 5, and a run with no plan rows runs today's steps of the task default
-// (todaysSteps), so an issue that ran before plan rows keeps the ids of its records.
-func placeOnWalk(w Walk, at phase.Phase) (place record.StepPlace, role stepRole, typ plan.Type, ok bool) {
-	stands, ok := w.PlaceOf(at)
+// standingIn is where the task stands while its issue stands in at: the place of at on the walk's
+// line (Walk.PlaceOf), where each phase stands once (oneStepOfStep), on a stored walk and on
+// today's line alike.
+func standingIn(at phase.Phase) stepSite { return stepSite{at: at} }
+
+// placeNamed is a place the caller names, which runs as at: place on a stored walk; on a walk with
+// no plan rows, whose line holds each phase once, the place of at on today's line, so an issue
+// that ran before plan rows keeps the ids of its records.
+func placeNamed(place record.TaskPlace, at phase.Phase) stepSite {
+	return stepSite{at: at, place: place, named: true}
+}
+
+// resolveSite is the place site names on w: a named place on a stored walk, and otherwise the
+// place of the site's phase on w's line (Walk.PlaceOf), which a walk with no plan rows reads on
+// today's line.
+func (w Walk) resolveSite(site stepSite) (record.TaskPlace, bool) {
+	if site == (stepSite{}) {
+		return record.TaskPlace{}, false
+	}
+	if site.named && w.Stored {
+		return site.place, true
+	}
+	return w.PlaceOf(site.at)
+}
+
+// stepAt is the one place that decides the step issue runs at site on w, the walk of its run, and
+// whether its runs are recorded (placeOnWalk), and false for no place and for a phase that runs no
+// step — admitted, awaiting a person, held, done, a phase the walk's line does not hold — or a
+// record key that is no issue key (recordsSteps).
+func stepAt(w Walk, issue record.Issue, site stepSite) (standing, bool) {
+	place, role, typ, ok := placeOnWalk(w, site)
+	return standing{place: place, role: role, typ: typ, at: site.at}, ok && recordsSteps(issue)
+}
+
+// placeOnWalk is the step the run whose walk is w runs at site: the place its count of starts is
+// kept under, whose Place is its place in the task, its role and its type: the step of its one
+// task at the site's place on the task's line (stepOfWalk), under the task's id. An owner's plan
+// of `implementer reviewer` records its implementer at step 1 of its own task and has no step 3,
+// 4 or 5, and a run with no plan rows runs today's steps of the task default (todaysSteps), so an
+// issue that ran before plan rows keeps the ids of its records.
+func placeOnWalk(w Walk, site stepSite) (place record.StepPlace, role stepRole, typ plan.Type, ok bool) {
+	stands, ok := w.resolveSite(site)
 	if !ok {
 		return record.StepPlace{}, "", "", false
 	}
@@ -206,20 +239,19 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
-// endStep writes the end of the run of the step before stands in (record.StandsAt, so a held issue
-// ends the step of the phase its hold is from) on w, the walk of that run, before being the issue
-// as it stood in that run. It writes the end of each run a step of its walk holds, and the fact's
-// settle is its one caller (settleRuns), which decides that an open run is over and reads w at the
-// run's own generation, so the end of a run the fact left names the step of that run's plan; a
-// run no step of that walk holds is ended from its kept start instead (endOffWalk). The record is
-// the one its start wrote: the same generation and the count of starts unchanged, and the agent
-// and the moment that start wrote, so the two writes agree whichever reaches Dispatch first. A
-// run no start of this release counted has an open row from the daemon's boot
-// (OpenUncountedRuns), which wrote the count and the agent its start would have named, so its end
-// is written the same way. endRun writes it. A phase that runs no step writes nothing, and neither
-// does a record key that is no issue key (recordsSteps).
-func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, before record.Issue, w Walk, end StepEnd) error {
-	step, ok := standingStep(w, before)
+// endStep writes the end of the run of the step at site on w, the walk of that run, before being
+// the issue as it stood in that run. It writes the end of each run a step of its walk holds, and
+// the fact's settle is its one caller (settleRuns), which decides that an open run is over, reads
+// w at the run's own generation and names the run's own place (placeNamed), so the end of a run
+// the fact left names the step of that run's plan; a run no step of that walk holds is ended from
+// its kept start instead (endOffWalk). The record is the one its start wrote: the same generation
+// and the count of starts unchanged, and the agent and the moment that start wrote, so the two
+// writes agree whichever reaches Dispatch first. A run no start of this release counted has an
+// open row from the daemon's boot (OpenUncountedRuns), which wrote the count and the agent its
+// start would have named, so its end is written the same way. endRun writes it. A phase that runs
+// no step writes nothing, and neither does a record key that is no issue key (recordsSteps).
+func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, before record.Issue, w Walk, site stepSite, end StepEnd) error {
+	step, ok := stepAt(w, before, site)
 	if !ok {
 		return nil
 	}
@@ -286,7 +318,7 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	step, ok := stepAt(w, issue, at)
+	step, ok := stepAt(w, issue, standingIn(at))
 	if !ok {
 		return nil
 	}
@@ -424,12 +456,12 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 }
 
 // endOfTransition is how a transition on trigger ends the step from, where the issue stood, moving
-// it into to with handoff as the completion's row: endOf's result, the place of to's step on w,
-// the walk of the issue's run, where the work goes back (placeOnWalk), and the handoff record
-// handoff names when its role is the role of from's phase. Its one caller names it for the step it
-// found the issue in (nameMoveEnd), so from runs a step, whose phase has a role, and a completion
-// of no role names no report.
-func endOfTransition(w Walk, trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow) StepEnd {
+// it into to with handoff as the completion's row: endOf's result, the place of the step at to on
+// w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the
+// transition moves the task to), and the handoff record handoff names when its role is the role of
+// from's phase. Its callers name it for the step they found the issue in (nameMoveEnd,
+// stopUnreturned), so from runs a step, and a completion of no role names no report.
+func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}
 	if into, _, _, ok := placeOnWalk(w, to); returns && ok {

@@ -378,7 +378,7 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, r
 	if err != nil {
 		return err
 	}
-	step, recorded := stepAt(w, issue, phase.Retro)
+	step, recorded := stepAt(w, issue, standingIn(phase.Retro))
 	if !recorded {
 		return nil
 	}

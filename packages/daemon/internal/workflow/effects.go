@@ -1213,7 +1213,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	raised.EntryTask = sent
 	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, raised)
 	if worker {
-		if place, _, _, ok := placeOnWalk(*w, record.StandsAt(issue)); w.Stored && ok {
+		if place, _, _, ok := placeOnWalk(*w, standingIn(record.StandsAt(issue))); w.Stored && ok {
 			row.StepTask, row.StepPlace = w.Task, place.Place
 		}
 	}

@@ -294,8 +294,8 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Is
 // holdForChildren moves issue to awaiting_children in place of the start of to that trigger's row
 // of w, the walk of issue's run, chose for it (awaitChildren). The move first names the end of
 // the step the issue stood in as the move would have (nameMoveEnd): the parent's wait is what
-// follows the step, not how it ended. The run's task then moves to the place of to (moveTask), as
-// a move into to moves it, and stands there through the wait, which the issue's write holds it to
+// follows the step, not how it ended. The run's task then moves to place (moveTask), as a move
+// into to moves it, and stands there through the wait, which the issue's write holds it to
 // (writeIssueOn). The hold keeps the task the start would have given its worker, built as
 // transition builds one (task) on a copy of issue standing in to, at the standing of the work
 // there (standingPart), as it was composed, with none of the decorations the start would have
@@ -310,14 +310,14 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Is
 // the role it leaves, or the daemon's own move on a review it read, which leaves the reviewer that
 // has just made that review.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
+	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 ) error {
-	if err := e.nameMoveEnd(ctx, w, issue, trigger, to, handoff); err != nil {
+	if err := e.nameMoveEnd(ctx, w, issue, trigger, placeNamed(place, to), handoff); err != nil {
 		return err
 	}
 	replaced := noticeFor(trigger, issue, issue.Phase, to, handoff, reason, ended)
 	moved := issue
-	if err := e.moveTask(ctx, tx, &moved, &w, to, record.TaskRunning); err != nil {
+	if err := e.moveTask(ctx, tx, &moved, &w, to, place, record.TaskRunning); err != nil {
 		return err
 	}
 	at, err := e.standingPart(ctx, tx, moved, w)
@@ -632,8 +632,8 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	// The run's task goes where the return goes, as a move into that phase moves it: an issue with
 	// plan rows stood at the place of the held start through the wait (awaitChildren), and a return
-	// to an earlier step moves it to the place of that step.
-	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, record.TaskRunning); err != nil {
+	// to an earlier step moves it to the place of that step (placeOfMove).
+	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, w.placeOfMove(back.Phase), record.TaskRunning); err != nil {
 		return err
 	}
 	role := RoleFor(back.Phase)
