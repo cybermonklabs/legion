@@ -355,9 +355,10 @@ function chipNames(within: Locator): Promise<string[]> {
 }
 
 /** The controls of the chips line of the control row `row` that the reader does not see whole
- *  (`shownOf`, handed in as `measure`): each chip, `+N more` and Clear filters, by its name. */
-function cutInChipsLine(row: Element, measure: string): string[] {
-  const shown = new Function(`return (${measure})`)() as typeof shownOf;
+ *  (`shown`, a handle of `shownOf` that Playwright made in the page from its source, since no page
+ *  function builds a function from a string: `LABELS_READING` in e2e/issue-page-p.ts says why):
+ *  each chip, `+N more` and Clear filters, by its name. */
+function cutInChipsLine(row: Element, shown: typeof shownOf): string[] {
   const line = row.lastElementChild;
   return [...(line?.querySelectorAll("a[href], button") ?? [])].flatMap((control) => {
     const reading = shown(control);
@@ -400,7 +401,8 @@ async function settledChipsLine(
     .toBe(count);
   // Every chip was drawn when the poll above passed, and the line is laid out again only when its
   // room or a chip changes size, so what it cuts is read from a settled line.
-  const cut = await row.evaluate(cutInChipsLine, shownOf.toString());
+  const shown = await row.page().evaluateHandle<typeof shownOf>(`(${shownOf.toString()})`);
+  const cut = await row.evaluate(cutInChipsLine, shown);
   expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
   return { left, line: await chipNames(row) };
 }

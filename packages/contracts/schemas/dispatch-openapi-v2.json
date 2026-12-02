@@ -4352,7 +4352,7 @@
     },
     "/api/v2/artifacts/{id}/versions/{number}": {
       "get": {
-        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, so no upload runs as a script, with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsByIdVersionsByNumber",
         "parameters": [
           {
@@ -4413,7 +4413,7 @@
             }
           },
           "200": {
-            "description": "a file version answers that file's bytes under its own content type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
+            "description": "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
             "content": {
               "*/*": {},
               "application/json": {

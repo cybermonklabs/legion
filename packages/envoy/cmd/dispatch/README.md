@@ -264,6 +264,12 @@ Under `envoy-infra`'s `gcp:Dispatch`, step 1 sets `publicOrigin` to the load bal
 Step 3 unsets the tailnet inputs and lists the tailnet name in `formerOrigins` (`packages/envoy/infra/README.md`, "Moving from the tailnet address to a load balancer's address").
 Where the load balancer needs more than 5 seconds to stop sending requests to a stopping pod, raise `preStopSeconds` and `terminationGracePeriodSeconds` (Running more than one process, below).
 
+`DISPATCH_CONVERSATION_FRAME_ORIGINS` lists, comma-separated, the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), each an `https` origin written as `DISPATCH_SERVED_ORIGINS` writes one.
+That page answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, which can name no site; unset or empty, it carries no frame protection, the answer it had before any page carried one.
+Every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the setting holds (Routes, below).
+The start is refused, naming the entry by its position, for an entry that is not `https` and for one on the host name, at any port, of `DISPATCH_SERVER_URL`, of a served or a former address or of a `DISPATCH_PROOF_ORIGINS` entry (`parseConversationFrameOrigins`, `checkConversationFrameOrigins`): a page on Dispatch's own host name is Dispatch's, and a frame of Dispatch inside Dispatch needs no setting.
+Under `envoy-infra`'s `gcp:Dispatch` the input `conversationFrameOrigins` renders it.
+
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names (`10.129.0.0/23`, not `10.129.0.5/23`).
 It is empty by default, so Dispatch trusts no proxy.
 An entry that is empty, no CIDR, an IPv4-mapped IPv6 prefix, not written as its network, or of length 0 refuses the start, named by its position (`parseTrustedProxyRanges`, through `netaddr.TrustedRange`, which `gcp:Dispatch` judges its `trustedProxyRanges` with too).
@@ -5848,6 +5854,16 @@ A hashed JavaScript, CSS or SVG file of at least 1 KiB goes out in brotli (`Cont
 Every JavaScript, CSS and SVG answer under `/assets/` carries `Vary: Accept-Encoding`, the smaller files that have no copy among them.
 A file of another build is read the same way, with one store read that names its accepted copies and then the file, best first, so a build published before the web build wrote copies is sent as it is, after that one read; the cache keeps the answer under that list of keys.
 The dashboard's pages (`index.html` and the shell served for a browser route) carry `Cache-Control: no-cache` and an `ETag` of their bytes, no `Last-Modified`, and its hashed `/assets` files `public, max-age=31536000, immutable`, so a browser keeps no page from another build.
+Every page Dispatch serves (`index.html`, any other `.html` file of the build, the shell served for a browser route, and the sign-in callback's refusal page) carries `Strict-Transport-Security: max-age=31536000; includeSubDomains` (over plain HTTP too, where a browser ignores it), `X-Content-Type-Options: nosniff`, a report-only policy and an enforced frame protection (`setPageHeaders`, `internal/dispatch/routes/page_headers.go`).
+The report-only policy is `Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' <hash sources>; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri /api/csp-reports`.
+`<hash sources>` is a `'sha256-…'` source for each inline script of the page served, which Dispatch reads from that page itself, once for each build's page, so a new web build needs no change to the server.
+`connect-src 'self'` takes the page's own `/ws/` sockets, which CSP Level 3 matches with `'self'`; a browser that does not match them sends a report.
+The policy names its route with `report-uri` alone, and no page carries `Reporting-Endpoints`: a browser that reads `report-to` ignores `report-uri`, Playwright's Chromium sent no `report-to` report in a local test, and Chrome, Firefox and Safari each send a `report-uri` report.
+The frame protection is enforced from the start: every page but an issue's conversation page carries `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+An issue's conversation page, `/issues/<key>/conversation` with nothing after it and any query, the path the web app's `parseIssuePath` reads as the conversation route, carries `Content-Security-Policy: frame-ancestors` and the origins `DISPATCH_CONVERSATION_FRAME_ORIGINS` names, in its order, and no `X-Frame-Options`, which cannot name a site;
+with the setting unset or empty it carries neither, as before any page carried a frame protection.
+Every file the dashboard serves, under `/assets` or not, and its `404` carry `X-Content-Type-Options: nosniff` from the router itself.
+A browser reports what the report-only policy would block to `POST /api/csp-reports` (below) and blocks nothing; INFRA-7181 enforces the policy later.
 
 
 In this list, header identity means only the test/local harness mode described above.
@@ -5924,6 +5940,22 @@ Each item below names a path with its method and identity, then its purpose.
   `400 DEV_SIGNIN_INPUT` without `login`, or for a `next` off the dashboard origin (another host, port or scheme, `//host`, userinfo, a relative path, a backslash), before anyone is recorded or any cookie minted; `403 DEV_SIGNIN_FORBIDDEN` for a non-loopback peer or a request carrying `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP` or `Via`.
   Each mint logs at WARN with the email and the peer.
   Not mounted otherwise.
+
+- `/api/csp-reports` (POST; none)
+
+  Take a browser's reports of what a page's report-only policy would block: one `application/csp-report` body, `{"csp-report": {...}}`, the report a policy's `report-uri` sends, read the same way as `application/json`, which some browsers send it as, or an `application/reports+json` list of Reporting API reports, of which each entry of `type` `csp-violation` is a report and every other entry is skipped.
+  A report names a directive: its `effective-directive` (`effectiveDirective` in a list), else the first word of its `violated-directive`.
+  It takes no credential and reads none, and the cookie-origin guard (`enforceCookieOrigin`) lets it through whatever cookie, `Origin` or `Sec-Fetch-Site` it carries: a browser sends a page's report with or without the reader's cookie and with an `Origin` of its own choice, and the route writes nothing as anyone.
+  Each report logs one INFO line, `dispatch: CSP report`, with `directive` (lowercased, or `other` for a name CSP Level 3 does not have), `format` (`csp-report` for the first two types, `reports+json` for a list), `blocked_origin` (what was blocked: an `http`, `https`, `ws` or `wss` URL's origin; a keyword a browser writes in place of a URL as it is, such as `inline`, `eval`, `data` or `blob`; another URL's scheme alone, with no colon, such as `data` or `chrome-extension`; `none` for an empty value; or `other`), `page` (the path of the page's URL, at most 256 bytes) and `disposition` (`report`, `enforce` or `other`), and counts once in `envoy_dispatch_csp_reports_total{directive, format}` (`/metrics`, below).
+  No line holds a whole URL, a query, a fragment, userinfo, a sample, a source file or the policy, since each can hold a reader's data.
+  The process takes at most 10 reports a second from every caller together, with a burst of 100, which holds ten readers who load at one time a page with ten refused images; it counts a body's reports once the body is read, and takes them all together or none of them.
+  `204` with no body;
+  `415 CSP_REPORT_TYPE_UNSUPPORTED` for any other `Content-Type`, or none;
+  `413 CSP_REPORT_TOO_LARGE` for a body over 64 KiB, or one of more than 100 reports, which the limit could never take at once;
+  `400 CSP_REPORT_INVALID` for a body that does not decode as its type's shape or holds no report;
+  `429 CSP_REPORTS_RATE_LIMITED` with `Retry-After` in whole seconds, at least 1, for a body whose reports the limit has no room for now.
+  A refusal logs no report and counts none, and counts once in `envoy_dispatch_csp_reports_refused_total{reason}`, `reason` being `too_large` (the `413`s), `not_a_report` (the `400`), `content_type` (the `415`) or `rate` (the `429`), so a flood of reports costs no log lines and the refused count says whether the report count is whole.
+  Any other method is the JSON `404` of an unknown `/api` path.
 
 - `/api/github/rest/...` (GET; cookie or trusted header)
 
@@ -6064,6 +6096,8 @@ Each item below names a path with its method and identity, then its purpose.
   A held mention copy's wait has no bound, so beside the gauges a copy held `model.MentionCopyHeldWarnAfter` (one minute) logs one WARN naming its owner, the earlier event and that event's `publish_error`; the event's own failed publish logs `dispatch outbox: publish event` at ERROR at each attempt.
   `envoy_dispatch_document_replacements_unguarded_total`, with no label, counts the whole-document uploads that replaced a document naming no token for the version they replace, which Dispatch takes unchecked until every deployed `dispatch` client sends one (INFRA-4980); each also logs one INFO line naming the artifact and the document (`api.noteUnguardedReplacement`), and no caller: the access log's line for the same upload names the caller and its User-Agent, so the two are joined on the upload's path and time.
   `envoy_dispatch_file_replacements_unguarded_total`, with no label, counts the same for files and pictures: the uploads that replaced one naming no token for the version they replace, which Dispatch takes unchecked until every client, the dashboard's upload included, sends one; each also logs one INFO line naming the artifact and the file (`api.noteUnguardedFileReplacement`), and no caller.
+  `envoy_dispatch_csp_reports_total{directive, format}` counts the CSP reports `POST /api/csp-reports` took, `directive` being the directive each names, lowercased, or `other` for a name CSP Level 3 does not have, and `format` `csp-report` or `reports+json`, so the labels' values are bounded though anyone who reaches the route writes them;
+  `envoy_dispatch_csp_reports_refused_total{reason}` counts the requests it took no report of, `reason` being `too_large`, `not_a_report`, `content_type` or `rate`.
   It is answered above the router, so it is never the dashboard's shell, and whoever reaches the HTTP port can read it.
   Nothing scrapes it yet.
 
@@ -7663,6 +7697,7 @@ Each item below names a path with its method and identity, then its purpose.
   `{id}` must be a UUID.
   A file whose bytes are in the bucket is `502 FILE_STORE_UNAVAILABLE` when the bucket does not answer, `503` on a server with no bucket configured.
   A file or image version, whoever owns it, is served as `Content-Disposition: attachment` under the artifact's stored name, with `-v<number>` before the name's last `.` for a version older than the latest (`report-v2.pdf`; `Makefile-v1` and `.env-v1` for a name with no `.` after its first character), so a saved file is not named after the version number its address ends in.
+  Its `Content-Type` is the type the version was stored under, but a JavaScript type, any of the MIME Sniffing standard's (`text/javascript`, `application/javascript` and the others, a part of a comma-separated list included), is answered as `text/plain; charset=utf-8` with the same bytes (`versionAnswerType`): under `nosniff` a browser runs no answer of another type as a script, so a person's upload never passes the page policy's `script-src 'self'`; the stored type does not change.
   It carries `Cache-Control: private, max-age=31536000, immutable` beside its `ETag` (the bytes' sha256), since a version's bytes never change and the route is authenticated;
   a document version read without `?download=true`, and every error, carries no cache header.
   `?download=true` is the download address, which the web app's Download links use (exactly `true`; any other value answers as without it):

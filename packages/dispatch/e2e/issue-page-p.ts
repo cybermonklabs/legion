@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type JSHandle, type Locator, type Page, test } from "@playwright/test";
 
 import type { IssueDecisions } from "../web/src/api/types";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
@@ -809,7 +809,7 @@ export interface LabelsAgainstTheCount {
 
 /** Reads `LabelsAgainstTheCount` off the header's properties line `line`, inside the page.
  *  Playwright sends the page a page function's own source and nothing it closes over, so this
- *  closes over nothing, and a page function builds it there from `LABELS_READING`. */
+ *  closes over nothing, and a page function takes it as a handle (`labelsReading`) and calls it. */
 function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   const box = line.querySelector('[data-testid="issue-header-labels"]');
   if (box === null) throw new Error("the header draws no labels' box");
@@ -838,11 +838,26 @@ function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   return { cut, left: Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"), whole };
 }
 
-/** The source of `readLabelsAgainstTheCount`, which a page function turns back into the reading
- *  with `new Function`, as `labelsAgainstTheCount` does. A row whose one page function reads the
- *  line at many widths reads with it too, so the two read a chip the same way. Dispatch sends no
- *  Content-Security-Policy, so the page may build a function from a string. */
-export const LABELS_READING = String(readLabelsAgainstTheCount);
+/** The source of `readLabelsAgainstTheCount`, which Playwright evaluates in the page into the
+ *  function itself (`labelsReading`): a handle a page function takes in its argument and calls, as
+ *  `labelsAgainstTheCount` does. A row whose one page function reads the line at many widths takes
+ *  the same handle, so the two read a chip the same way.
+ *
+ *  No page function builds a function from a string, with the `Function` constructor or `eval`:
+ *  Dispatch's Content-Security-Policy allows no `'unsafe-eval'`, so a page under the enforced
+ *  policy refuses it, and under the report-only policy each one is reported to `/csp-reports` as
+ *  if the app had made it. Playwright evaluates this string through its own protocol, which no
+ *  page policy governs. */
+const LABELS_READING = String(readLabelsAgainstTheCount);
+
+/** `readLabelsAgainstTheCount` in `page`, as a handle a page function takes in its argument and
+ *  calls (`LABELS_READING` says why). It lives as long as the page's document: a navigation takes
+ *  it away, so a row makes it again after each one. */
+export function labelsReading(
+  page: Page
+): Promise<JSHandle<(line: Element) => LabelsAgainstTheCount>> {
+  return page.evaluateHandle<(line: Element) => LabelsAgainstTheCount>(`(${LABELS_READING})`);
+}
 
 /**
  * Reads `LabelsAgainstTheCount` on the header's properties line. With `narrowBy`, it reads the
@@ -851,19 +866,19 @@ export const LABELS_READING = String(readLabelsAgainstTheCount);
  * much under its width and the chips are then read. The line keeps the inline width; the row
  * takes it off.
  */
-export function labelsAgainstTheCount(
+export async function labelsAgainstTheCount(
   page: Page,
   narrowBy?: number
 ): Promise<LabelsAgainstTheCount> {
+  const read = await labelsReading(page);
   return propertiesLine(page).evaluate(
-    (line, { narrowBy, reading }) => {
+    (line, { narrowBy, read }) => {
       if (narrowBy !== undefined) {
         line.style.maxWidth = `${line.getBoundingClientRect().width - narrowBy}px`;
       }
-      const read = new Function(`return ${reading}`)() as (line: Element) => LabelsAgainstTheCount;
       return read(line);
     },
-    { narrowBy, reading: LABELS_READING }
+    { narrowBy, read }
   );
 }
 

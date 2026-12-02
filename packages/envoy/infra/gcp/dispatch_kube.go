@@ -824,8 +824,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// DISPATCH_SERVED_ORIGINS and then DISPATCH_FORMER_ORIGINS follow it, each only with a list to
 	// render; DISPATCH_OUTSIDE_ORIGIN follows them only with outsideOrigin, and
 	// DISPATCH_SIGNIN_PASSKEY follows that only with signInPasskey, which needs outsideOrigin; then
-	// DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode. So a deployment
-	// that sets none of these inputs renders byte for byte what it always rendered.
+	// DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode, and
+	// DISPATCH_CONVERSATION_FRAME_ORIGINS, only with conversationFrameOrigins, in every mode that
+	// takes it. So a deployment that sets none of these inputs renders byte for byte what it always
+	// rendered.
 	// DISPATCH_PARENT_STATUS_RULE=on comes next, only with parentStatusRule, in every mode: it is
 	// no sign-in setting, and after the origins it moves none of the variables above it.
 	// DISPATCH_LEGION_STATUS_SCOPE=on comes after it, or in its place without parentStatusRule,
@@ -860,6 +862,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if len(s.trustedProxyRanges) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_TRUSTED_PROXY_RANGES", strings.Join(s.trustedProxyRanges, ",")))
+	}
+	if len(s.conversationFrameOrigins) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_CONVERSATION_FRAME_ORIGINS", strings.Join(s.conversationFrameOrigins, ",")))
 	}
 	if s.parentStatusRule {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE", "on"))

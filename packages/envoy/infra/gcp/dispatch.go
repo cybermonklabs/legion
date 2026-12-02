@@ -348,6 +348,17 @@ type DispatchArgs struct {
 	// name at any port as Dispatch compares them when it starts, which refuses every such pair:
 	// the component refuses each, naming the input resolved later. Unset renders nothing.
 	FormerOrigins []string `pulumi:"formerOrigins,optional"`
+	// ConversationFrameOrigins are the sites that may frame an issue's conversation page
+	// (/issues/<key>/conversation), rendered comma-joined, in the order given, as
+	// DISPATCH_CONVERSATION_FRAME_ORIGINS right after DISPATCH_TRUSTED_PROXY_RANGES, or after the
+	// last of Dispatch's address settings where that renders none: that page then answers
+	// Content-Security-Policy: frame-ancestors with these origins alone and no X-Frame-Options,
+	// and every other page refuses every frame whatever this holds. Each is an https origin
+	// weborigin.Parse takes, written as a browser writes it (one trailing slash is trimmed), on a
+	// host of none of Dispatch's own addresses (the canonical address, the front door's name,
+	// servedOrigins and formerOrigins, compared by name at any port), as Dispatch refuses to start
+	// on any other. Unset renders nothing, and the conversation page carries no frame protection.
+	ConversationFrameOrigins []string `pulumi:"conversationFrameOrigins,optional"`
 	// TrustedProxyRanges are the proxies, such as a load balancer's, whose X-Forwarded-For
 	// Dispatch trusts, rendered comma-joined, in the order given, as DISPATCH_TRUSTED_PROXY_RANGES
 	// after Dispatch's address settings: for a request whose connection comes from inside one of
@@ -870,6 +881,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("formerOrigins[%d]", i), true
 		}
 	}
+	for i, origin := range args.ConversationFrameOrigins {
+		if bus.HoldsSeed(origin) {
+			return fmt.Sprintf("conversationFrameOrigins[%d]", i), true
+		}
+	}
 	for i, cidr := range args.TrustedProxyRanges {
 		if bus.HoldsSeed(cidr) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
@@ -957,9 +973,10 @@ type Dispatch struct {
 // Input itself is rendered from args, since it may be another resource's output. servedOrigins
 // is what DISPATCH_SERVED_ORIGINS renders: the front door's name where publicOrigin is the
 // canonical address beside it, then the servedOrigins input's entries; formerOrigins is what
-// DISPATCH_FORMER_ORIGINS renders, and trustedProxyRanges what DISPATCH_TRUSTED_PROXY_RANGES
-// renders. Each entry of the two origin lists is written as a browser writes it
-// (newDispatchOriginList), and each of the three lists is empty where nothing renders.
+// DISPATCH_FORMER_ORIGINS renders, trustedProxyRanges what DISPATCH_TRUSTED_PROXY_RANGES
+// renders, and conversationFrameOrigins what DISPATCH_CONVERSATION_FRAME_ORIGINS renders. Each
+// entry of the three origin lists is written as a browser writes it (newDispatchOriginList,
+// newDispatchFrameOrigins), and each of the four lists is empty where nothing renders.
 // preStopSeconds and graceSeconds are the app pod's preStop wait and
 // terminationGracePeriodSeconds, with their defaults applied (newDispatchDrain).
 // With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
@@ -997,6 +1014,7 @@ type dispatchSettings struct {
 	outsideOrigin, publicOrigin                 string
 	servedOrigins, formerOrigins                []string
 	trustedProxyRanges                          []string
+	conversationFrameOrigins                    []string
 	iap                                         bool
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
@@ -1376,6 +1394,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
 		{"formerOrigins", len(args.FormerOrigins) > 0},
+		{"conversationFrameOrigins", len(args.ConversationFrameOrigins) > 0},
 		{"trustedProxyRanges", len(args.TrustedProxyRanges) > 0},
 		{"iapAudience", args.IapAudience != nil},
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
@@ -1667,6 +1686,39 @@ func newDispatchOriginList(input string, entries []string, googleSignIn bool, ta
 		origins = append(origins, origin.String())
 	}
 	return origins, taken, nil
+}
+
+// newDispatchFrameOrigins judges conversationFrameOrigins as Dispatch's boot judges
+// DISPATCH_CONVERSATION_FRAME_ORIGINS (parseConversationFrameOrigins and
+// checkConversationFrameOrigins in packages/envoy/cmd/dispatch/frame_origins.go), so no pod is
+// rendered with a list its boot refuses, and returns its entries as that variable renders them,
+// nil for none. Each entry must be a web origin weborigin.Parse takes, whose refusals it prefixes
+// with the entry's path; https, since a page served over plain HTTP may frame no page of
+// Dispatch's; and on a host none of taken has, every address of Dispatch's the component renders,
+// compared by name at any port as refuseDispatchSharedHost compares them, since the input names
+// other sites. Each refusal is a core.InputError naming the input, whose message names the entry
+// by its index; dispatchSeededInput has refused a seed in any entry already, so a refusal may
+// quote one.
+func newDispatchFrameOrigins(entries []string, taken []dispatchAddress) ([]string, error) {
+	const input = "conversationFrameOrigins"
+	var origins []string
+	for i, entry := range entries {
+		name := fmt.Sprintf("%s[%d]", input, i)
+		origin, err := weborigin.Parse(entry)
+		if err != nil {
+			return nil, core.InputErrorf(input, "%s: %w", name, err)
+		}
+		if origin.Scheme != "https" {
+			return nil, core.InputErrorf(input, "%s must be an https origin: a page served over plain HTTP may frame no page of Dispatch's", name)
+		}
+		for _, other := range taken {
+			if weborigin.SameHostName(origin, other.origin) {
+				return nil, core.InputErrorf(input, "%s's host %s is %s: the input names other sites, and a page of Dispatch's own needs no setting to frame one", name, origin.Hostname(), other.owner)
+			}
+		}
+		origins = append(origins, origin.String())
+	}
+	return origins, nil
 }
 
 // refuseDispatchTrustedProxyRanges judges trustedProxyRanges, which every mode that runs the app
@@ -2216,7 +2268,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	servedOrigins = append(servedOrigins, listed...)
 	// A former address serves no sign-in, so the Google client need list no callback of it.
-	formerOrigins, _, err := newDispatchOriginList("formerOrigins", args.FormerOrigins, false, taken)
+	formerOrigins, taken, err := newDispatchOriginList("formerOrigins", args.FormerOrigins, false, taken)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	// The sites that may frame the conversation page are none of the addresses taken above.
+	conversationFrameOrigins, err := newDispatchFrameOrigins(args.ConversationFrameOrigins, taken)
 	if err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2425,6 +2482,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.servedOrigins = servedOrigins
 	s.formerOrigins = formerOrigins
 	s.trustedProxyRanges = slices.Clone(args.TrustedProxyRanges)
+	s.conversationFrameOrigins = conversationFrameOrigins
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience

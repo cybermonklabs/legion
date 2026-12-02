@@ -125,6 +125,8 @@ A whole-document upload can say which version it replaces. `artifacts.go` reads 
 
 An upload creates a new document's row through `docs.QueueNewArtifact`, under `docs.LockProjectArtifacts` for a project's own document, and writes its whole text through `docs.WriteDocumentText`, the same write `docs.CreateDocument` makes without a request. `docs.QueueNewArtifact` also writes the new document's graph node, except where the document's reference key is longer than the graph store's address bound (`graphstore.MaxAddressBytes`, 1,024 bytes), which a new artifact's key may pass (`maxNewArtifactKeyBytes`, 2,692 bytes).
 
+A file version is answered under the type it was stored under, but a JavaScript type, which `serveFileVersion` answers as `text/plain; charset=utf-8` with the same bytes (`versionAnswerType`), so no upload runs as a script on Dispatch's origin; the stored type does not change.
+
 Both JSON fields a multipart upload carries, its `actor` and its `precondition`, are read as the JSON body is read (`api.multipartJSONField`): a member no field of the object names is ignored and logged at debug with the route (`logUndeclaredMembers`), so one build of a fleet takes an upload another build's member rides in.
 What a misspelled key cannot do is pass as the key it misspells: a precondition left naming nothing is refused `400 INVALID_PRECONDITION` by its own shape check, in a form field as in a body, and that upload writes nothing.
 
