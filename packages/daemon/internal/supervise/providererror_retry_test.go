@@ -1,0 +1,38 @@
+package supervise
+
+import "testing"
+
+// A claim whose sixth provider-error turn in a row fails it sends no notice (tellOfProviderErrors):
+// the failure holds the issue for its architect. When the architect retries the claim in the same
+// session and its next six turns end in a provider error that can clear, the controller is told of
+// that run once, as of any run of six: the failed turn ended the run it closed, so the run after
+// the retry counts from its own first turn.
+func TestARetriedClaimThatFailedAtItsSixthProviderErrorTellsTheRunAfterTheRetry(t *testing.T) {
+	var reasons []string
+	h := workingClaim(t, func(d *Deps) {
+		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	})
+	for turn := range providerErrorRunTold - 1 {
+		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.climbs(turn+1, promptRetryDelay(turn+1))
+	}
+	h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+	h.wantState(StateFailed)
+	beforeRetry := len(reasons)
+
+	h.must(RequestRetry{Claim: h.token, Decided: true})
+	h.relaunched()
+	h.must(StreamTurnStart{Claim: h.token})
+	for turn := range providerErrorRunTold {
+		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529, Model: "claude-opus-4-8"})
+		if turn < providerErrorRunTold-1 {
+			h.advance(promptRetryMax)
+			h.must(StreamTurnStart{Claim: h.token})
+		}
+	}
+
+	if after := reasons[beforeRetry:]; len(after) != 1 {
+		t.Fatalf("got %d provider-errors notices over the six provider errors after the retry, want 1: %q (the claim's run reads %d)",
+			len(after), after, h.claim().ProviderErrorRun)
+	}
+}
