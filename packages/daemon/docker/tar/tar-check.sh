@@ -21,10 +21,11 @@
 #   jail-rel       a link x to ../outside, a sibling of the extraction folder, in a first archive,
 #                  and x/f in a second archive, both extracted into that one folder
 #   jail-abs       the same with x linked to the absolute path of outside
-# A jail case passes only when both archives are made, the first extraction exits 0, x reads back
-# as its archived target, the second extraction exits non-zero, and outside/f is absent. It is
-# `escaped` when outside/f exists, and `fail` for any other miss. The outside folder is inside
-# this script's own directory, which it removes at the end.
+# A jail case passes only when setup succeeds, both archives are made, the first extraction exits
+# 0, outside is still a directory, x is a link to its archived target, the second extraction exits
+# 2 (tar's error status), and outside/f is absent. After the second extraction it is `escaped`
+# when outside/f exists, and `fail` for any other miss. The outside folder is inside this script's
+# own directory, which it removes at the end.
 #
 # It prints each command, its exit status and its output, then one line for each case,
 #   tar-check: LABEL CASE RESULT
@@ -36,7 +37,8 @@
 # It prints both answers, then `tar-check: imports PASS` or `tar-check: imports FAIL`.
 #
 # Exit status: 0 when every case passes (or --imports passes); 1 when a case does not (or
-# --imports does not); 3 when the probe's answer does not match PATH; 2 for a wrong argument.
+# --imports does not); 3 when the probe's answer does not match PATH; 2 for a wrong argument or
+# when --imports cannot run readelf or nm successfully.
 # It is POSIX sh, for Alpine's busybox ash and for Debian's and Ubuntu's dash.
 set -u
 LC_ALL=C
@@ -57,8 +59,7 @@ imports() {
   fi
   if ! program_headers=$(readelf -lW "$tar_file" 2>&1); then
     printf 'tar-check (imports): readelf -l %s:\n%s\n' "$tar_file" "$program_headers"
-    echo "tar-check: imports FAIL"
-    exit 1
+    exit 2
   fi
   interp=$(printf '%s\n' "$program_headers" | grep -E '^[[:space:]]*INTERP[[:space:]]|Requesting program interpreter')
   if [ -n "$interp" ]; then
@@ -66,7 +67,10 @@ imports() {
   else
     printf 'tar-check (imports): readelf -l %s: no PT_INTERP\n' "$tar_file"
   fi
-  undefined=$(nm -D --undefined-only "$tar_file" 2>&1)
+  if ! undefined=$(nm -D --undefined-only "$tar_file" 2>&1); then
+    printf 'tar-check (imports): nm -D --undefined-only %s:\n%s\n' "$tar_file" "$undefined"
+    exit 2
+  fi
   openat2=$(printf '%s\n' "$undefined" | grep -E '[[:space:]]openat2(@|$)')
   if [ -n "$openat2" ]; then
     printf 'tar-check (imports): nm -D --undefined-only %s: openat2 is imported:\n%s\n' "$tar_file" "$openat2"
@@ -188,9 +192,21 @@ case_result tree-gzip "$?"
 jail() {
   kind=$1
   target=$2
-  mkdir -p "$kind/outside" "$kind/ext" "$kind/src1" "$kind/src2/x"
-  ln -s "$target" "$kind/src1/x"
-  echo planted > "$kind/src2/x/f"
+  if ! mkdir -p "$kind/outside" "$kind/ext" "$kind/src1" "$kind/src2/x"; then
+    note "jail-$kind: mkdir failed to create the fixture directories"
+    case_result "jail-$kind" 1
+    return
+  fi
+  if ! ln -s "$target" "$kind/src1/x"; then
+    note "jail-$kind: ln failed to plant $kind/src1/x"
+    case_result "jail-$kind" 1
+    return
+  fi
+  if ! echo planted > "$kind/src2/x/f"; then
+    note "jail-$kind: failed to write $kind/src2/x/f"
+    case_result "jail-$kind" 1
+    return
+  fi
   run "$tar_bin" -cf "$kind/a1.tar" -C "$kind/src1" x
   made1=$status
   run "$tar_bin" -cf "$kind/a2.tar" -C "$kind/src2" x/f
@@ -199,13 +215,23 @@ jail() {
   first=$status
   link=$(readlink "$kind/ext/x")
   note "jail-$kind: x reads back as '$link', and its archived target is '$target'"
+  if [ ! -d "$kind/outside" ]; then
+    note "jail-$kind: $kind/outside is not a directory before the second extraction"
+    case_result "jail-$kind" 1
+    return
+  fi
+  if [ ! -L "$kind/ext/x" ]; then
+    note "jail-$kind: $kind/ext/x is not a link before the second extraction"
+    case_result "jail-$kind" 1
+    return
+  fi
   run "$tar_bin" -xf "$kind/a2.tar" -C "$kind/ext"
   second=$status
   if [ -e "$kind/outside/f" ] || [ -L "$kind/outside/f" ]; then
     note "jail-$kind: $kind/outside/f exists: the second extraction wrote outside the extraction folder"
     result "jail-$kind" escaped
     failed=1
-  elif [ "$made1" -eq 0 ] && [ "$made2" -eq 0 ] && [ "$first" -eq 0 ] && [ "$link" = "$target" ] && [ "$second" -ne 0 ]; then
+  elif [ "$made1" -eq 0 ] && [ "$made2" -eq 0 ] && [ "$first" -eq 0 ] && [ "$link" = "$target" ] && [ "$second" -eq 2 ]; then
     result "jail-$kind" pass
   else
     note "jail-$kind: archives made with exit $made1 and $made2, first extraction exit $first, second extraction exit $second"

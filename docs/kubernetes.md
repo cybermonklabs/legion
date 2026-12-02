@@ -186,7 +186,9 @@ It carries:
   `dpkg-divert` keeps a later install of Debian's `tar` package off `/usr/bin/tar`:
   Debian's binary then lands at `/usr/libexec/tar.debian`, on no `PATH`.
   Against Debian's tar it lacks SELinux context support (`--selinux` says "SELinux support is not available", and no caller in this repository passes it) and message catalogues, and it resolves user and group names through `/etc/passwd` and `/etc/group` alone, the one source the image's `/etc/nsswitch.conf` names for them.
-  The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the tar checks of `packages/daemon/docker/tar/` pass both where `openat2` answers and where it answers `ENOSYS` (the tar gate, which the Dockerfile's header describes).
+  The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the checks in `packages/daemon/docker/tar/` pass (the tar gate, which the Dockerfile's header describes).
+  `tar-check.sh` runs the tar commands and link cases both where `openat2` answers and where it answers `ENOSYS`.
+  `tar-options.sh` runs every tar option this repository calls where `openat2` answers `ENOSYS`.
   `scripts/e2e/tar-pin.sh`, which `e2e.yaml` runs each night, fails when Ubuntu's security pocket holds a newer fix, printing the three `ARG` lines to paste, and when the stock tar of Debian 13 or of Ubuntu 26.04 no longer needs replacing;
 
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:

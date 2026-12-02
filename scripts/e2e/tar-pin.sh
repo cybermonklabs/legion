@@ -181,7 +181,7 @@ in_ubuntu sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ub
 in_ubuntu cat /etc/apt/sources.list.d/ubuntu.sources > "$evidence/ubuntu.sources" ||
   fail "ubuntu 26.04 holds no /etc/apt/sources.list.d/ubuntu.sources"
 indent "$evidence/ubuntu.sources"
-in_ubuntu apt-get update -o Acquire::Retries=3 > "$evidence/ubuntu-apt.log" 2>&1 || {
+in_ubuntu apt-get update --error-on=any -o Acquire::Retries=3 > "$evidence/ubuntu-apt.log" 2>&1 || {
   indent "$evidence/ubuntu-apt.log"
   fail "apt-get update failed in ubuntu 26.04; its log is above"
 }
@@ -216,7 +216,7 @@ docker run -d --rm --cpus 2 --memory 2g --name "$debian" -v "$root:/repo:ro" -v 
   fail "docker run of debian trixie-slim failed"
 # shellcheck disable=SC2016 # expanded by the container's shell
 note "$(in_debian sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
-{ in_debian apt-get update -o Acquire::Retries=3 && in_debian apt-get install -y --only-upgrade tar; } > "$evidence/debian-apt.log" 2>&1 || {
+{ in_debian apt-get update --error-on=any -o Acquire::Retries=3 && in_debian apt-get install -y --only-upgrade tar; } > "$evidence/debian-apt.log" 2>&1 || {
   indent "$evidence/debian-apt.log"
   fail "apt-get update or the upgrade of tar failed in debian trixie-slim; its log is above"
 }

@@ -35,14 +35,14 @@ function call(fn: string, ...args: string[]): Run {
 type Pin = { version: string; orig: string; debian: string };
 
 const orig = "9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8";
-// The pin the fixtures were read against: worker.Dockerfile's, read 2026-12-01.
+// The pin the fixtures were read against: worker.Dockerfile's.
 const pinned: Pin = {
   version: "1.35+dfsg-4ubuntu0.4",
   orig,
   debian: "25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d",
 };
 // The pin before it: Ubuntu's 1.35+dfsg-4ubuntu0.3, whose debian.tar.xz Launchpad serves with this
-// SHA-256 (read 2026-12-01).
+// SHA-256.
 const older: Pin = {
   version: "1.35+dfsg-4ubuntu0.3",
   orig,
@@ -114,7 +114,7 @@ const passingUbuntu = {
   "ubuntu-enosys": ["tar-stage-enosys.txt", 0],
 } as const;
 
-// The reads of 2026-12-01 at the pin of that day. resolute-updates held 1.35+dfsg-4ubuntu0.4 too
+// The reads at the fixtures' pin. resolute-updates held 1.35+dfsg-4ubuntu0.4 too
 // (apt-cache madison in the same container), so its answer is the security pocket's.
 const current: Inputs = {
   pin: pinned,

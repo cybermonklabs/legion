@@ -293,19 +293,16 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # Sources index: its proof in e2e.yaml's nightly fails and prints them once resolute-security
 # holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f
 # script=tar-pin` prints them at any time. A commit that moves one line without the others fails
-# the tar stage's `sha256sum --check --strict`. These values were read on 2026-12-01 in an
-# ubuntu:26.04 container (the ci copy ubuntu-26.04-d66b366d), with deb-src on and after
-# `apt-get update`, from the tar stanza of the resolute-security main Sources index that
-# `apt-get indextargets` names, printed with `/usr/lib/apt/apt-helper cat-file`; `apt-get source
-# --download-only` there gave files with the same SHA-256s.
+# the tar stage's `sha256sum --check --strict`.
 ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
 ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
 # musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
-# and prints both versions. The SHA-256 is of musl-1.2.6.tar.gz from https://musl.libc.org/releases/,
-# taken on 2026-12-01 after musl-1.2.6.tar.gz.asc verified as a good signature from musl's release key
+# and prints both versions. The SHA-256 of musl-<MUSL_VERSION>.tar.gz from
+# https://musl.libc.org/releases/ is taken only after its detached signature,
+# musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
 # https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
 # commit.
@@ -942,50 +939,30 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # says, and /out, which that user owns. The next RUN writes to /out/licenses the licence texts of
 # the two libraries the binary links statically, each named with the version apk prints, for the
 # notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
-# release of that version, since Alpine's musl ships none. The licences RUN checks the archive
-# against ARG MUSL_SHA256 before extracting COPYRIGHT. The next RUN uses only the three TAR ARGs
-# to download both files from Launchpad and checks each against its pin with
-# `sha256sum --check --strict` before anything reads it.
-# The build RUN binds apply-patches.sh and the patches from the context and nothing else, so the
-# tar checks stay out of its cache key. In /tmp/tar-build, which it removes at its end, because
-# the suite writes about 10 GiB (sparse05 alone more than 8 GiB) and none of it may stay in a
-# layer, it unpacks both files, checks that debian/changelog's first line names ARG TAR_VERSION,
-# and runs apply-patches.sh: Ubuntu's debian/patches/series whole, in its order, as dpkg-source
-# applies it (patch -p1 -F 0), then each patch of packages/daemon/docker/tar/patches in name order,
-# printing each one's header and refusing an added patch whose header names no upstream commit,
-# CVE or upstream report. Then `AUTOPOINT=true autoreconf -f -i`, and configure with debian/rules'
-# options and flags and the flags of each hardening feature Ubuntu 26.04's dpkg-buildflags enables
-# on amd64, at Ubuntu's fortify level 3 (through fortify-headers). Omit a flag only if the toolchain
-# rejects it, and quote its error in the pull request. debian/rules' future=+lfs adds no flag on
-# amd64, where 64-bit off_t is built in. The build uses -static-pie for PIE and also adds
+# release of that version, since Alpine's musl ships none.
+# The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
+# cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
+# must not stay in a layer.
+# Configure uses the options and flags from debian/rules and each hardening flag Ubuntu 26.04's
+# dpkg-buildflags enables on amd64, at Ubuntu's fortify level 3 (through fortify-headers).
+# Omit a flag only if the toolchain rejects it. debian/rules' future=+lfs adds no flag on amd64,
+# where 64-bit off_t is built in. The build uses -static-pie for PIE and also adds
 # -Wl,-z,now, dpkg's bindnow feature, which Ubuntu does not enable by default. The other
 # dpkg-buildflags defaults (-g, LTO, frame pointers, -ffile-prefix-map, -Wdate-time,
 # -Wl,-Bsymbolic-functions and -Werror=implicit-function-declaration) are not hardening features
 # and are not taken. Configure also takes --disable-nls and ac_cv_func_openat2=no.
-# GNU env's -C and make's -C run each step in the source folder. The RUN prints the flags, and
-# fails unless config.h leaves HAVE_OPENAT2 undefined and `nm src/tar` lists gnulib's openat2
-# (` T openat2`). It runs the whole suite, `make check` with a job for each CPU, printing `df -h /`
-# before and after it, its summary and each test it skipped on its own conditions, and fails on
-# any failed test. It strips the binary to /out/tar, fails unless `file` calls it static, writes
-# /out/tar.sha256 and copies tar's COPYING to /out/licenses. /out/tar.sha256 is the line
-# `sha256sum --check` reads, naming /usr/bin/tar, the path the runtime stage copies the binary to,
-# so the runtime stage's tar gate checks the image's own file with it. autoreconf, configure, make
-# and the suite write their output to files, which the RUN prints only when that step fails (their
-# last lines, and the failed tests' part of tests/testsuite.log), so the log holds the series with
-# each header, the flags, the suite's result and every check.
-# openat2-enosys is compiled after the build, from the one file it binds. The last RUN binds
-# tar-check.sh alone and runs it on /out/tar as the user 1000: `--imports` (no PT_INTERP, so no C
-# library's openat2 can answer for gnulib's), then the tar commands and the two jail cases with
-# openat2 answering and under openat2-enosys. A file a RUN binds is in the cache key of that RUN
-# and of the layers after it in its stage, and of no layer before it, so a change to
-# openat2-enosys.c or tar-check.sh leaves the build's key as it was, and a change to
-# tar-options.sh, which this stage never binds, leaves every key of this stage as it was; a builder
-# that keeps this stage's layers reuses them. worker-image.yaml's cache does not keep them: it is
-# mode=min, which exports only the final image's layers, so in CI each step that reads this stage's
-# /out and must run again (the tar-control RUN, and the runtime stage's tar gate and its COPY of
-# /out/tar) builds this whole stage again, its test suite included.
-# /out ends holding tar, tar.sha256, openat2-enosys and licenses/, and the runtime stage copies
-# /out/tar alone: openat2-enosys and the scripts reach it only through bind mounts.
+# /out/tar.sha256 names /usr/bin/tar, so `sha256sum --check` in the runtime gate checks the
+# image's own file. autoreconf, configure, make and the suite write their output to files;
+# the RUN prints only the last lines of a failed step and the failed tests' part of
+# tests/testsuite.log, so the log holds the series with each header, the flags, the suite's
+# result and every check.
+# A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
+# of any layer before it. A change to openat2-enosys.c or tar-check.sh leaves the build's key
+# unchanged. Because this stage never binds tar-options.sh, a change to that script leaves
+# every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
+# worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
+# CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
+# gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
 # ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
@@ -1642,29 +1619,18 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # the tar gate's bind mounts below.
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
 COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
-# The tar gate. It binds the tar stage's /out, the tar-control stage's /out and the two tar checks
-# from the context, and writes nothing into the image. It runs as the runtime user, between the
-# USER 1000:1000 and the USER root around it, so every layer after it runs as root, as before, up
-# to the USER before the probe layer. It prints and checks that `readlink -f /usr/bin/tar` and
-# `command -v tar` are /usr/bin/tar, so the tar on the base's PATH is the COPY above (the final
-# step holds the image's own PATH, which the ENV below sets, to that path too); that /usr/bin/tar
-# matches /out/tar.sha256, the SHA-256 of the binary the tar stage built and tested; and that
-# `dpkg-divert --list /usr/bin/tar` names the diversion to /usr/libexec/tar.debian, which keeps a
-# later install of Debian's tar package off it. It then runs tar-check.sh on /usr/bin/tar with
-# openat2 answering (image-kernel) and under openat2-enosys (image-enosys), and tar-options.sh
-# under openat2-enosys: each tar option this repository's code, skills and image call, checked
-# against what its caller relies on (its header says how scripts/e2e/lib/worker-tar.test.ts holds
-# that list to the calls). Last it prints the tar-control stage's `tar-check:` lines and its
-# marker. Any failed check fails the build. It runs here, right after GNU tar's COPY, because all
-# it checks is in place there (the binary, the diversion, and runtime-base's gzip, xz, bzip2, zstd
-# and sha256sum), and it is the first layer of this stage to bind either check. So it reruns only
-# when runtime-base, the toolchain's copies, the tar stages or the two checks change, and a build
-# that changes a later layer (the module cache, the toolchain step, the plugins) leaves it cached
-# and does not rebuild the tar stage; BuildKit reads the bind mounts by content, so a rerun of the
-# tar stages that gives the same files leaves it cached too. A change to either check reruns it and
-# every layer after it. A rerun of it needs the tar stage's /out, which worker-image.yaml's cache
-# (mode=min, the final image's layers alone) does not hold, so in CI a rerun of it still builds
-# the whole tar stage again, its test suite included.
+# This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
+# here yet. The final step checks the image's own PATH. The diversion keeps a later install of
+# Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
+# everything it needs is already in place (the binary, the diversion, and runtime-base's gzip,
+# xz, bzip2, zstd and sha256sum), and this is the first layer of this stage to bind either check.
+# It reruns only when runtime-base, the toolchain's copies, the tar stages or the two checks
+# change. A build that changes a later layer (the module cache, the toolchain step, the plugins)
+# leaves it cached and does not rebuild the tar stage. BuildKit reads the bind mounts by content,
+# so a rerun of the tar stages that gives the same files leaves it cached too. A change to
+# either check reruns it and every layer after it. A rerun needs the tar stage's /out, which
+# worker-image.yaml's cache (mode=min, the final image's layers alone) does not hold.
+# In CI that means building the whole tar stage again, its test suite included.
 USER 1000:1000
 RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \

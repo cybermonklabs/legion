@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "./script-functions";
 
@@ -19,6 +20,7 @@ import { scriptFunctions } from "./script-functions";
 const root = join(import.meta.dir, "..", "..", "..");
 const tarTree = join(root, "packages", "daemon", "docker", "tar");
 const applyPatches = join(tarTree, "apply-patches.sh");
+const tarCheck = join(tarTree, "tar-check.sh");
 const tarOptions = join(tarTree, "tar-options.sh");
 const addedPatches = join(tarTree, "patches");
 const workerDockerfile = join(root, "packages", "daemon", "docker", "worker.Dockerfile");
@@ -255,6 +257,78 @@ describe("apply-patches.sh applies Ubuntu's series", () => {
       ...seriesNames.map((name) => seriesCall(got.src, name)),
       ...addedFirstLines.map((line) => addedCall(got.src, line)),
     ]);
+  });
+});
+
+const readelfHost = hostGate({ programs: ["readelf"] });
+const tarHost = hostGate({ programs: ["tar"] });
+const systemTar = hostTool("tar");
+
+describe("tar-check.sh", () => {
+  function stub(dir: string, name: string, body: string): string {
+    const path = join(dir, name);
+    writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return path;
+  }
+
+  test("--imports exits without a verdict when readelf fails", () => {
+    const dir = scratch();
+    stub(dir, "readelf", "echo 'readelf: cannot read program headers' >&2\nexit 1");
+    stub(dir, "nm", "exit 99");
+    const got = run(["sh", tarCheck, "--imports", "/bin/sh"], {
+      PATH: `${dir}:${process.env.PATH ?? ""}`,
+    });
+    expect(got.stdout + got.stderr).toContain("readelf: cannot read program headers");
+    expect(got.stdout + got.stderr).not.toMatch(/^tar-check: imports (PASS|FAIL)$/m);
+    expect(got.code).toBe(2);
+  });
+
+  readelfHost.test("--imports exits without a verdict when nm fails on a dynamic ELF", () => {
+    const dir = scratch();
+    stub(dir, "nm", "echo 'nm: cannot read undefined symbols' >&2\nexit 1");
+    const got = run(["sh", tarCheck, "--imports", "/bin/sh"], {
+      PATH: `${dir}:${process.env.PATH ?? ""}`,
+    });
+    expect(got.stdout).toContain("PT_INTERP:");
+    expect(got.stdout + got.stderr).not.toMatch(/^tar-check: imports (PASS|FAIL)$/m);
+    expect(got.stdout + got.stderr).toContain("nm: cannot read undefined symbols");
+    expect(got.code).toBe(2);
+  });
+
+  tarHost.describe("jail cases", () => {
+    test.each([
+      { status: 1, verdict: "fail", code: 1 },
+      { status: 2, verdict: "pass", code: 0 },
+    ])("second extraction exit $status makes both cases $verdict", ({ status, verdict, code }) => {
+      if (systemTar === null) throw new Error("tar is not on PATH");
+      const dir = scratch();
+      const probe = stub(
+        dir,
+        "openat2-enosys",
+        `[ "$1" = probe ] || exit 1
+echo 'openat2(AT_FDCWD, ".", O_RDONLY|O_DIRECTORY) = a file descriptor'`
+      );
+      const tar = stub(
+        dir,
+        "tar",
+        `case "$1 \${2-}" in
+  "-xf "*/a2.tar) exit "$SECOND_STATUS" ;;
+esac
+exec "$SYSTEM_TAR" "$@"`
+      );
+      const got = run(["sh", tarCheck, tar, "any", "L"], {
+        PATH: `${dir}:${process.env.PATH ?? ""}`,
+        TMPDIR: dir,
+        OPENAT2_ENOSYS: probe,
+        SYSTEM_TAR: systemTar,
+        SECOND_STATUS: String(status),
+      });
+      for (const kind of ["rel", "abs"]) {
+        expect(got.stdout).toContain(`-xf ${kind}/a2.tar -C ${kind}/ext -> exit ${status}`);
+        expect(got.stdout).toContain(`tar-check: L jail-${kind} ${verdict}\n`);
+      }
+      expect(got.code).toBe(code);
+    });
   });
 });
 
