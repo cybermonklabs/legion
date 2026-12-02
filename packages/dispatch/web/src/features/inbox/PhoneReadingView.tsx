@@ -13,7 +13,7 @@ import {
 } from "react";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/classes";
+import { canvasText, card } from "../../theme/shell-classes";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
@@ -80,8 +80,8 @@ const SCROLL_SLACK = 4;
  * over its top. In this order, which is also the order of the focus and of a screen reader:
  *
  * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
- *   shortens, the item's marks (`StripMark`: a question's urgency, an approval's state), the
- *   previous and the next item, and **More**. Each control is a shape and no word
+ *   shortens, the item's marks (`StripMark`: a question's urgency), the previous and the next
+ *   item, and **More**. Each control is a shape and no word
  *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
  *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
  *   in place.
@@ -90,7 +90,8 @@ const SCROLL_SLACK = 4;
  *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
  *   is open. The Inbox shows it through `more` for a key that reaches one of its controls.
  * - **Body**: the pane, whose scroller starts its content under the strip, and whose question
- *   card draws a short top (`AskCard`), so the item's words start right under the strip.
+ *   card draws a short top (`AskCard`), so the item's words start right under the strip. An
+ *   approval's state draws in the item, under its question, where it wraps (`ApprovalBody`).
  */
 export function PhoneReadingView({
   children,
@@ -112,8 +113,6 @@ export function PhoneReadingView({
   const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
-  // More is open for one row, and the strip hidden for one row: another row closes the one and
-  // shows the other.
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
   const menuOpen = menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);

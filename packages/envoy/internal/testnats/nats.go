@@ -62,10 +62,19 @@ import (
 // a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
-// HubImage is the NATS server image the GCP hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
-// nats:2.15.1-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read this
-// declaration and pull the image before their tests run; keep it a single-line string constant.
-const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
+// HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
+// copy of nats:2.15.3-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read
+// this declaration and pull the image before their tests run; keep it a single-line string
+// constant.
+const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
+
+// VMHubImage is the NATS server image the VM hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
+// nats:2.15.1-alpine (.github/ci-images.yaml). That server answers a JetStream reply aimed at
+// $JS.API., which nats-server 2.15.3 refuses, so the natsgrant rows that pin those reaches run on
+// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. The
+// envoy-go CI job reads this declaration and pulls the image before its tests run; keep it a
+// single-line string constant.
+const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
 
 // Images are the NATS server images the real-server tests run Envoy on, each with the short name
 // its subtest takes: the hub's alone, since Envoy requires a server whose scan of a consumer's
@@ -535,31 +544,47 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	// server's as well: a reload can neither move the one nor turn the other on or off.
 	opts.ConfigFile = s.configPath
 	opts.JetStream = jetStream
-	end := boundOf(t)
-	release, err := s.relay.hold(t, end)
-	if err == nil {
-		err = s.relay.barrier(t, end)
-	}
-	if err == nil {
-		err = awaitServed(t, srv, end)
-	}
-	if err != nil {
-		release()
-		t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
-	}
-	// ConfigureOptions and ReloadOptions meet over natsserver.FlagSnapshot, a package-level
-	// variable of nats-server; serverOptions clears it under the same lock this takes.
-	flagsMu.Lock()
-	err = srv.ReloadOptions(opts)
-	flagsMu.Unlock()
-	release()
-	if err != nil {
+	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
 		return err
 	}
 	if err := os.Rename(pending, s.configPath); err != nil {
 		t.Fatalf("keep the configuration the server took: %v", err)
 	}
 	return nil
+}
+
+// reloadHeld has srv take opts with its clients held still (Reload) and returns the server's
+// refusal; the relay's waits end at end. ConfigureOptions and ReloadOptions meet over
+// natsserver.FlagSnapshot, a package-level variable of nats-server, so the reload takes flagsMu,
+// which every server start and reload in the process takes too (serverOptions). Any other server's
+// reload keeps that lock for as long as the reload takes, which can be longer than a test's request
+// waits, so the clients are never held while the reload waits for it: when another goroutine holds
+// the lock once the clients are still, the reload lets them go, waits for the lock while they send,
+// and then holds them still again.
+func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
+	t.Helper()
+	for {
+		release, err := s.relay.hold(t, end)
+		if err == nil {
+			err = s.relay.barrier(t, end)
+		}
+		if err == nil {
+			err = awaitServed(t, srv, end)
+		}
+		if err != nil {
+			release()
+			t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
+		}
+		if flagsMu.TryLock() {
+			err = srv.ReloadOptions(opts)
+			flagsMu.Unlock()
+			release()
+			return err
+		}
+		release()
+		flagsMu.Lock()
+		flagsMu.Unlock()
+	}
 }
 
 // awaitServed returns once srv has served every request its clients sent before the relay's
@@ -905,7 +930,11 @@ func (s *Server) launch(t testing.TB) {
 	}
 	s.log.clearFatal()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	go srv.Start()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		srv.Start()
+	}()
 	launched := false
 	defer func() {
 		if !launched {
@@ -917,6 +946,11 @@ func (s *Server) launch(t testing.TB) {
 		// The log as the wait left it, before the shutdown, which has no bound of its own.
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
+	// nats-server says "Server is ready" as its Start returns (server.go, Start: `defer
+	// s.Noticef("Server is ready")`, v2.15.1), after its client listener accepts connections, which
+	// is all awaitReady reads. So a start also waits for Start to return, and the log then holds all
+	// that Start said: a test that read it as soon as the listener accepted could miss that line.
+	receive(t, boundOf(t), "nats-server's Start to return, saying \"Server is ready\"", returned)
 	// Before s.srv is set the relay refuses every connection, so no client request reaches the
 	// server before its system account's response timers are set past any test (responseThreshold).
 	if err := outliveResponseTimers(srv); err != nil {

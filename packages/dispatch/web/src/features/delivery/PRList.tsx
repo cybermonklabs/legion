@@ -19,18 +19,16 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { inlineWarningText, successText, surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  inlineWarningText,
   linkText,
-  successText,
   surfaceBg,
   surfaceMutedBg,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useKeymapScope } from "../shell/keymap";
 import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
 import {
