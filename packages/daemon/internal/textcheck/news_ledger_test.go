@@ -23,7 +23,7 @@ var newsLedgerUses = map[string][]string{
 // Each agent owns its own record, so each such call names its agent; a call this list does not
 // hold fails the test, so a new one is decided, and named with the test that holds it, rather than
 // reading or crediting another agent's record by chance.
-var newsLedgerReaders = map[roleForSite]inventoryReader{
+var newsLedgerReaders = map[readerSite]inventoryReader{
 	{file: "internal/admit/admit.go", fn: "Admission.readmit"}: {calls: 1, tests: []string{
 		"TestAHandedOverChildCarriesItsPhaseGateAndPullRequest"}},
 	{file: "internal/daemon/design_news.go", fn: "outbox.designChanges"}: {calls: 2, tests: []string{
@@ -72,7 +72,7 @@ var newsLedgerReaders = map[roleForSite]inventoryReader{
 // and not by its name alone. The test files are parsed for the test names the list points at.
 func TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent(t *testing.T) {
 	t.Parallel()
-	checkReaderInventory(t, newsLedgerReaders, false, func(_ roleForSite, info *types.Info, node ast.Node) bool {
+	checkReaderInventory(t, newsLedgerReaders, false, func(_ readerSite, info *types.Info, node ast.Node) bool {
 		return usesNewsLedger(info, node)
 	}, inventoryWording{
 		missing:  "%s's %s reads or writes the news record in this test's table and not in the source: remove the entry, or name the function that does now",
