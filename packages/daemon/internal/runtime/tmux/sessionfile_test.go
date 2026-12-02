@@ -355,36 +355,59 @@ func unreadable(t *testing.T, path string) {
 	}
 }
 
-// A resume resolves every sessions directory it reads before it reads any of them (resumeDirsOf),
-// so a sessions directory it cannot resolve fails the resume, whether the claim recorded a file
-// that is there or the session's id alone: the error wraps no runtime.ErrSessionFileMissing,
-// since what that directory holds is not known, and no pane opens.
+// Under a pane user a resume resolves every sessions directory it reads before it reads any of
+// them (resumeDirsOf), since the carry, which runs before that user's search, reads them: so a
+// sessions directory it cannot resolve fails the resume, whether the claim recorded a file that
+// is there or the session's id alone, and no carry and no search reach that user's helper. With
+// no pane user it fails a resume by the id alone, whose search reads every directory; a recorded
+// file that is there resumes with none resolved
+// (TestAResumeWithNoPaneUserOfARecordedFileThatIsThereNeedsNoSessionsDirectory). Each failure
+// names why and wraps no runtime.ErrSessionFileMissing, since what that directory holds is not
+// known, and no pane opens.
 func TestAResumeWhoseSessionsDirectoryCannotBeResolvedIsNoMissingSession(t *testing.T) {
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
-	for by, set := range map[string]func(t *testing.T, spec *runtime.SpawnSpec){
-		"a recorded file that is there": func(t *testing.T, spec *runtime.SpawnSpec) {
-			spec.ResumeSessionFile = filepath.Join(t.TempDir(), "sessions", resumeFolder, name)
-			writeSession(t, spec.ResumeSessionFile, time.Now())
+	unresolved := func(o *Options) {
+		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp")}}
+	}
+	refused := func(t *testing.T, f *fakeServerRuntime, err error) {
+		t.Helper()
+		if err == nil || errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), errNoHome.Error()) {
+			t.Errorf("Resume whose sessions directory cannot be resolved = %v; want its error, %q, and no runtime.ErrSessionFileMissing", err, errNoHome)
+		}
+		if opened(f.argvs) {
+			t.Error("a resume whose sessions directory cannot be resolved opened a pane")
+		}
+	}
+
+	for by, resume := range map[string]func(t *testing.T, p *paneUserRuntime) error{
+		"a recorded file that is there": func(t *testing.T, p *paneUserRuntime) error {
+			file := filepath.Join(p.paneSessions(), resumeFolder, name)
+			writeSession(t, file, time.Now())
+			return p.resumeRecorded(t, file, resumeSessionID)
 		},
-		"its id alone": func(_ *testing.T, spec *runtime.SpawnSpec) { spec.ResumeSession = resumeSessionID },
+		"its id alone": func(t *testing.T, p *paneUserRuntime) error { return p.resume(t, "", resumeSessionID) },
 	} {
-		t.Run(by, func(t *testing.T) {
-			f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
-				o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp")}}
-			})
-			spec := f.spec(t, claim.RoleTester)
-			set(t, &spec)
+		t.Run("under a pane user, "+by, func(t *testing.T) {
+			host := &paneUserSessions{}
+			p := newPaneUserRuntimeWith(t, host, nil, func(o *Options, _ paneuser.Account) { unresolved(o) })
 
-			_, err := f.Resume(context.Background(), nil, spec)
+			refused(t, p.fakeServerRuntime, resume(t, p))
 
-			if err == nil || errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), errNoHome.Error()) {
-				t.Errorf("Resume whose sessions directory cannot be resolved = %v; want its error, %q, and no runtime.ErrSessionFileMissing", err, errNoHome)
-			}
-			if opened(f.argvs) {
-				t.Error("a resume whose sessions directory cannot be resolved opened a pane")
+			if len(host.ops) != 0 {
+				t.Errorf("the launch sent the pane user's helper the ops %q, want none: the directories are resolved before the carry and the search", host.ops)
 			}
 		})
 	}
+
+	t.Run("with no pane user, its id alone", func(t *testing.T) {
+		f := newFakeServerRuntimeWith(t, staticCredential, nil, unresolved)
+		spec := f.spec(t, claim.RoleTester)
+		spec.ResumeSession = resumeSessionID
+
+		_, err := f.Resume(context.Background(), nil, spec)
+
+		refused(t, f, err)
+	})
 }
 
 // errNoHome is why unresolvedSessions resolves no sessions directory.

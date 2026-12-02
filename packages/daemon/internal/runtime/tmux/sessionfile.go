@@ -296,10 +296,10 @@ type resumeDirs struct {
 
 // resumeDirsOf resolves the sessions directories a resume of spec reads (resumeDirs), for its
 // pane working in workDir and running launcher's harness. Every one of them is resolved before
-// anything is read, whether or not the resume then reads it, so no step of the resume depends on
-// another having resolved them first. A directory it cannot resolve is the resume's error, which
-// wraps no runtime.ErrSessionFileMissing: what that directory holds is not known, so the claim
-// keeps its session and the launch is tried again.
+// any of them is read, whether or not the resume then reads it, so no step of the resume depends
+// on another having resolved them first. A directory it cannot resolve is the resume's error,
+// which wraps no runtime.ErrSessionFileMissing: what that directory holds is not known, so the
+// claim keeps its session and the launch is tried again.
 func (r *Runtime) resumeDirsOf(spec runtime.SpawnSpec, launcher Launcher, workDir string) (resumeDirs, error) {
 	backend := runtime.Of(spec.Backend)
 	harness := runtime.Backends[backend].Name
@@ -332,27 +332,43 @@ func (r *Runtime) resumeDirsOf(spec runtime.SpawnSpec, launcher Launcher, workDi
 }
 
 // resumedSession is the file a resume of spec continues, its pane working in workDir and running
-// launcher's harness (launch): the sessions directories the resume reads are resolved first
-// (resumeDirsOf), then the session is found by the file the claim recorded
+// launcher's harness (launch): the session is found by the file the claim recorded
 // (resumeByRecordedFile) or, for a claim that recorded no file of it, by its id alone
-// (resumeByID). A session found in no folder searched wraps runtime.ErrSessionFileMissing,
-// naming what was searched for and where: the caller starts a fresh agent in its place, charged
-// nothing and reported (supervise's start). A search that fails — a sessions directory that
-// cannot be resolved, a recorded path that cannot be checked, or a searched sessions directory
-// itself that cannot be read — wraps none: what it could not read may hold the session, so the
-// caller keeps the session, charges the launch failure and tries again. A folder of a sessions
-// directory that cannot be read, or a matching file in one that cannot be checked, is no
-// failure: the search runs as the user Oh My Pi runs as, so what that user cannot read holds no
-// session Oh My Pi could resume, and the search skips it as holding none (newestOneFolderDown)
-// and names it in one warning (warnSkipped).
+// (resumeByID), over the sessions directories the resume reads, which are resolved before either
+// reads them (resumeDirsOf). A session found in no folder searched wraps
+// runtime.ErrSessionFileMissing, naming what was searched for and where: the caller starts a
+// fresh agent in its place, charged nothing and reported (supervise's start). A search that
+// fails — a sessions directory that cannot be resolved, a recorded path that cannot be checked,
+// or a searched sessions directory itself that cannot be read — wraps none: what it could not
+// read may hold the session, so the caller keeps the session, charges the launch failure and
+// tries again. A folder of a sessions directory that cannot be read, or a matching file in one
+// that cannot be checked, is no failure: the search runs as the user Oh My Pi runs as, so what
+// that user cannot read holds no session Oh My Pi could resume, and the search skips it as
+// holding none (newestOneFolderDown) and names it in one warning (warnSkipped).
+//
+// With no pane user the daemon's own search reads a recorded path before any sessions directory
+// (sessionFileOf), so a recorded file that is there resumes with no directory resolved: the
+// directories are resolved only where the daemon finds nothing at the recorded path, and a
+// directory that cannot be resolved fails only a resume that searches it.
 //
 // Under a pane user every search runs as that user, in a helper of its own (searchForSession),
 // and reads only the directories the pane keeps its own data in. This daemon's own panes'
 // sessions directories (sessionsOfTheDaemonsOwnPanes) are none of that user's, so the daemon
 // reads them itself, before that search, and carries a session its own panes left there into
 // the pane's own sessions directory (carrySession); only where it carried nothing does the pane
-// user search.
+// user search. The carry reads the directories, so under a pane user they are resolved first,
+// whatever the claim recorded.
 func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, launcher Launcher, workDir string) (string, error) {
+	if spec.ResumeSessionFile != "" && r.pane == nil {
+		// A recorded path that is not there, or that cannot be checked, is sessionFileOf's to
+		// judge, over the directories resolved below.
+		if _, err := os.Stat(spec.ResumeSessionFile); err == nil {
+			backend := runtime.Of(spec.Backend)
+			r.log.Info("tmux runtime: resuming a recorded "+runtime.Backends[backend].Name+" session",
+				"claim", spec.Claim, "backend", backend, "session", spec.ResumeSessionFile)
+			return spec.ResumeSessionFile, nil
+		}
+	}
 	dirs, err := r.resumeDirsOf(spec, launcher, workDir)
 	if err != nil {
 		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
