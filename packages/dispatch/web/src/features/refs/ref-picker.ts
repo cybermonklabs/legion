@@ -456,15 +456,15 @@ export const REF_PICKER_PARTS_WORDS: Record<
 export const REF_PICKER_INSTRUCTION = "Type to search.";
 
 /** What a role's row says after its role where no running session holds it, in the picker's own
- *  words. It is true of every box but the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`):
- *  a comment's mention of such a role is refused at once rather than kept for its next session
- *  (`resolveDeliveryTarget` in the Go API), and every other write tells nobody it names. */
-const REF_PICKER_STOPPED_ROLE = "not running, not told";
+ *  words, in every box: the role's state, which reads the same on every page. A write that names
+ *  such a role still reaches it: Dispatch publishes a comment's mention, a message and an answer
+ *  on the role's topic, and the listener defers each for the role's next holder and reports the
+ *  role's wake to Legion (`unheldRoleTarget` in the Go API). */
+const REF_PICKER_STOPPED_ROLE = "not running";
 
 /**
  * The picker's words, including the kind names a screen reader reads for its flat list.
- * The issue page supplies its own words through `OutlineLook.picker`. The ask card's answer
- * box uses `REF_PICKER_ASK_ANSWER_WORDS` for its stopped-role notice. Other hosts use
+ * The issue page supplies its own words through `OutlineLook.picker`. Other hosts use
  * `REF_PICKER_DEFAULT_WORDS`.
  */
 export interface RefPickerWords {
@@ -492,7 +492,7 @@ export interface RefPickerWords {
 
 /** The picker's own words: the constants above, and the refilling notice every view of the agent
  *  list says (`AGENT_LIST_REFILLING`). Every host draws them but the issue page's box, which has
- *  its own, and the ask card's answer box, which says its own of a stopped role. */
+ *  its own. */
 export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
   instruction: REF_PICKER_INSTRUCTION,
   kinds: REF_PICKER_KIND_NAMES,
@@ -501,17 +501,4 @@ export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
   parts: REF_PICKER_PARTS_WORDS,
   states: REF_PICKER_WORDS,
   stoppedRole: REF_PICKER_STOPPED_ROLE,
-};
-
-/** The picker's own words in the ask card's answer box, but for what a role's row says of a role
- *  no running session holds. That box makes two writes, which treat such a role apart. Answer
- *  goes to each agent and role its text names (`answerPartiesOf` in the Go API's
- *  ask_transitions.go), and the outbox keeps the answer for a role nobody holds, so a session that
- *  claims the role within three hours is handed it (`maxRoleKeeps` in outbox/role_expiry.go, of
- *  the listener's one-hour `roleKeepWindow`). Ask back is a comment, whose mention of such a role
- *  is refused at once and kept for no later holder (`resolveDeliveryTarget`). So `not told` would
- *  be false of the answer. */
-export const REF_PICKER_ASK_ANSWER_WORDS: RefPickerWords = {
-  ...REF_PICKER_DEFAULT_WORDS,
-  stoppedRole: "not running: an answer waits for it, Ask back does not tell it",
 };

@@ -1103,9 +1103,7 @@ test("a picker holding only stopped roles does not say no agent matches", async 
   await user.keyboard("@");
 
   await waitFor(() => expect(drawnRows()).toEqual(["Roles: reviewer"]));
-  expect(screen.getByRole("option")).toHaveTextContent(
-    "Reviewer · reviewer · not running, not told"
-  );
+  expect(screen.getByRole("option")).toHaveTextContent("Reviewer · reviewer · not running");
   expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-list-unreachable")).not.toBeInTheDocument();
 });

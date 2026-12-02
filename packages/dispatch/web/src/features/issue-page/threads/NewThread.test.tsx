@@ -158,7 +158,7 @@ describe("New thread (R10, R11, R15)", () => {
     try {
       await openNewThread(user);
       const stopped = option(STOPPED_ROLE);
-      expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running, not told`);
+      expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running`);
       const filter = inPanel().getByRole("textbox", { name: THREADS_WORDS.chooser_filter });
       expect(filter).toHaveAttribute("placeholder", THREADS_WORDS.chooser_filter);
       await user.type(filter, "running");

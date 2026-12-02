@@ -46,7 +46,6 @@ import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -431,7 +430,6 @@ export function AskBody({
                 if (!refusing) upload.paste(event, uploadOwner, ask.id);
               }
         }
-        pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
         placeholder={answerPlaceholder}
         project={askDocumentProject(ask, displayedAsk, owner)}
         readOnly={holdsFocus && refusing}

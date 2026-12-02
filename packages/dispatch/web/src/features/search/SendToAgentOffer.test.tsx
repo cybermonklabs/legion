@@ -229,7 +229,7 @@ test("a send the listener queued for a session that has stopped says so, and is 
 
     await waitFor(() =>
       expect(screen.getByTestId("search-send-to-agent-said").textContent).toMatch(
-        /^Queued: .+ is stopped; it gets the message if it runs again within 72 hours$/
+        /^Queued for .+\. Its agent is not running\. The listener delivers the message if the agent starts within 72 hours\.$/
       )
     );
     expect(screen.queryByText(offerLabel)).toBeNull();

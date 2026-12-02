@@ -291,12 +291,12 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
 // What a stopped role's mention does once it is sent. The reader links the role, because the
 // issue's collaborators record it (`role-holders.ts`). No live session holds the implementer, and
 // its newest registry entry is of a project whose daemon does not answer (the fake's answering
-// flag is false), so the Go API keeps the mention for the role (`unheldRoleTarget`): it publishes
-// it on the role's topic, which the listener keeps for the role's next session and hands to Legion
-// as the role's wake, and records the attempt queued, naming no session. The comment's card says
-// it was kept, with no Retry: the listener took it, and a second copy is what the keep makes
-// unnecessary.
-test("a stopped role's mention is stored as a link to the role and kept for the role, with no Retry", async ({
+// flag is false), so the Go API queues the mention for the role (`unheldRoleTarget`): it
+// publishes it on the role's topic, where the listener defers it for the role's next holder and
+// reports the role's wake to Legion, and records the attempt queued, naming no session. The
+// comment's card says it is queued for the role, with no Retry: the listener stored it, and a
+// second copy would add nothing.
+test("a stopped role's mention is stored as a link to the role and queued for the role, with no Retry", async ({
   browser,
 }) => {
   const { issueKey, tokens } = await seed();
@@ -308,9 +308,10 @@ test("a stopped role's mention is stored as a link to the role and kept for the 
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
-    // The row says what a send to it does: nobody is told.
+    // The row says the role's state, and nothing of what a send to it does.
     const implementer = list.getByRole("option", { name: tokens.implementer });
-    await expect(implementer).toContainText("implementer · not running, not told");
+    await expect(implementer).toContainText("implementer · not running");
+    await expect(implementer).not.toContainText("told");
     await implementer.click();
     await expect(field).toHaveValue(
       `[@${tokens.implementer}](dispatch://role/${tokens.implementer})`
@@ -330,11 +331,11 @@ test("a stopped role's mention is stored as a link to the role and kept for the 
     await expect(role).toHaveText(`@${tokens.implementer}`);
     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
 
-    // The mention was kept for the role: its card says who gets it, offers no Retry, and does not
-    // read as failed.
+    // The mention is queued for the role: its card says the listener defers it for the role's
+    // next holder, offers no Retry, and does not read as failed.
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText(
-      `Kept for role:${tokens.implementer}: the role's next session gets it if one takes the role within one hour`
+      `Queued for role:${tokens.implementer}. No live session is its holder. The listener defers the message for its next holder, for one hour.`
     );
     await expect(deliveries).not.toContainText("failed");
     await expect(deliveries).not.toContainText("no holder");

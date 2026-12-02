@@ -15,7 +15,7 @@ import type {
 import { compareTimestamps } from "../../lib/timestamps";
 import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
-import { keptForRole } from "../conversation/delivery";
+import { deferredForRole } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -638,8 +638,8 @@ function threadEntry(
 /**
  * The line of `event`, as today's Activity tab writes it (`activityDescription`), with what that
  * line names by a token in the page's words, as an address is no name: a delivery's target by
- * the agent it went to, never its address or `session:<id>`, save an attempt kept for a role's
- * next session, which no agent holds yet, whose line names that role by its address
+ * the agent it went to, never its address or `session:<id>`, save an attempt deferred for a
+ * role's next holder, which no agent holds yet, whose line names that role by its address
  * (`deliveredTo`); the status a reopened issue went into by its word; and a block it names by a
  * UUID by a part holding the page's word for the node's kind as a stand-in, with that block and
  * the part's place (`withBlock`), which `history-entries.tsx`'s `BlockLine` replaces with the
@@ -777,7 +777,7 @@ function withBlock(
 }
 
 /** Who a delivery's line names: the role, by its address, where the attempt is queued and was
- *  kept for that role's next session (`keptForRole`), as the focused row's deliveries
+ *  deferred for that role's next holder (`deferredForRole`), as the focused row's deliveries
  *  (`FocusedNodeFacts.tsx`) and the Conversation tab's mention line name it, since no session
  *  holds it yet; else the agent it went to (`recipient`). */
 function deliveredTo(
@@ -786,7 +786,7 @@ function deliveredTo(
   title: string | undefined,
   target: string | undefined
 ): AgentPart {
-  return state === "queued" && target !== undefined && keptForRole(target, sessionId)
+  return state === "queued" && target !== undefined && deferredForRole(target, sessionId)
     ? target
     : recipient(sessionId, title, target);
 }

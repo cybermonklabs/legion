@@ -438,7 +438,7 @@ export const BROADCAST_REFUSED = "no selected session can receive this message";
  *  itself. It is spelt out here rather than imported from the SPA, so a change to the SPA's
  *  wording fails the rows that read it rather than passing with it. */
 export const QUEUED = (name: string) =>
-  `Queued: ${name} is stopped; it gets the message if it runs again within 72 hours`;
+  `Queued for ${name}. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.`;
 
 /** Refuses every broadcast POST as Dispatch does one no selected session can receive (400
  *  `BROADCAST_EMPTY`), until `allow()`. A broadcast tries a failed fetch, a 5xx or a 429 again

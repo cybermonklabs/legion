@@ -1,8 +1,8 @@
 import type { MessageDelivery } from "../../api/types";
 import {
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
-  keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
@@ -11,9 +11,9 @@ import type { AgentPart } from "../refs/AgentName";
 /** A message's delivery attempts as `TargetedMessageCard` shows them. Each names the session it
  *  reached (an agent part, drawn by `AgentName`), so an earlier attempt keeps naming that session
  *  after a role hands off; an attempt that recorded none names `targetName`. `target` is the
- *  message's address, which says whether a queued attempt that recorded no session was kept for
- *  a role (`keptForRole`). Shared by an agent card's conversation and by a broadcast's recipient
- *  list, so a delivery reads the same wherever it is shown. */
+ *  message's address, which says whether a queued attempt that recorded no session was deferred
+ *  for a role (`deferredForRole`). Shared by an agent card's conversation and by a broadcast's
+ *  recipient list, so a delivery reads the same wherever it is shown. */
 export function deliveryAttempts(
   deliveries: readonly MessageDelivery[],
   targetName: AgentPart,
@@ -33,7 +33,7 @@ export function deliveryAttempts(
       delivery: deliveryMode(attempt.delivery) ?? "steer",
       duplicate: attempt.duplicate,
       error: attempt.error,
-      keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
+      deferredForRole: state === "queued" && deferredForRole(target, attempt.session_id),
       state,
       targetName:
         attempt.session_id === ""

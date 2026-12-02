@@ -17,9 +17,10 @@ import type { Agent, IssueCollaboratorAgent, IssueCollaboratorLegionAgent } from
  * sessions the one no later session replaced (`legion.replaced_by` null).
  *
  * Delivery follows the first half alone. A comment's role mention goes to the role's holder,
- * live or unresponsive, and fails at once where the role has none: the Go API's
- * `resolveDeliveryTarget`, through the Envoy client's `Role`. A recorded role nobody holds is
- * linked and not told.
+ * live or unresponsive, through the Envoy client's `Role` (`resolveDeliveryTarget` in the Go API).
+ * Where the role has none, Dispatch publishes the mention on the role's topic, and the listener
+ * defers it for the role's next holder (`unheldRoleTarget`). A recorded role nobody holds is
+ * linked, and its mention is queued for it.
  *
  * It is a module of its own rather than part of the picker's options, because the renderer reads
  * it too and the options module is the picker's.

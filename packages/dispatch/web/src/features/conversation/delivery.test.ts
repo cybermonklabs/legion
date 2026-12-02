@@ -10,12 +10,12 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
   broadcastDelivery,
   type DeliveryOutcome,
+  deferredForRole,
+  deferredForRoleParts,
   deliveryModesOf,
   deliveryOutcomeState,
   duplicateText,
   isSafeRetry,
-  keptForRole,
-  keptForRoleParts,
   noDeliveryLine,
   plainDelivery,
   queuedParts,
@@ -65,31 +65,31 @@ test("a delivered attempt has no failure to retry", () => {
 // INFRA-626. The listener took a queued attempt and stored it for a session that is not running,
 // so there is nothing to retry: a repeat would store a second copy for the same session to read
 // when it comes back.
-test("a queued attempt is never offered a retry, and reads as stored for a stopped session", () => {
+test("a queued attempt is never offered a retry, and reads as queued for a session whose agent is not running", () => {
   expect(isSafeRetry(attempt({ state: "queued" }), now)).toBe(false);
   expect(queuedParts({ sessionId: "s1", storedTitle: undefined })).toEqual([
-    "Queued: ",
+    "Queued for ",
     { sessionId: "s1", storedTitle: undefined },
-    " is stopped; it gets the message if it runs again within 72 hours",
+    ". Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",
   ]);
 });
 
-// A queued attempt that names no session was kept by the listener for a role's first holder: the
-// role it was addressed to, which no live session holds and the Legion agent registry holds no
-// entry for while its project answers (publishForRole). It waits on the role's kept lane for one
-// hour, for the role's next session. A queued attempt that names a session was stored for that
-// session, a role's holder included, and keeps the session wording.
-test("a queued role attempt with no session reads as kept for the role's next session", () => {
+// A queued attempt that names no session was deferred by the listener for a role's next holder:
+// the role it was addressed to, which no live session holds and which no answering session of the
+// agent registry takes (unheldRoleTarget). It waits on the role's lane for one hour, for the
+// role's next holder. A queued attempt that names a session was stored for that session, a role's
+// holder included, and reads the session wording.
+test("a queued role attempt with no session reads as deferred for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
-  expect(keptForRole(role, "")).toBe(true);
-  expect(keptForRole(role, null)).toBe(true);
-  expect(keptForRole(role, "s1")).toBe(false);
-  expect(keptForRole("session:s1", "")).toBe(false);
-  expect(keptForRole(null, "")).toBe(false);
-  expect(keptForRoleParts(role)).toEqual([
-    "Kept for ",
+  expect(deferredForRole(role, "")).toBe(true);
+  expect(deferredForRole(role, null)).toBe(true);
+  expect(deferredForRole(role, "s1")).toBe(false);
+  expect(deferredForRole("session:s1", "")).toBe(false);
+  expect(deferredForRole(null, "")).toBe(false);
+  expect(deferredForRoleParts(role)).toEqual([
+    "Queued for ",
     role,
-    ": the role's next session gets it if one takes the role within one hour",
+    ". No live session is its holder. The listener defers the message for its next holder, for one hour.",
   ]);
 });
 

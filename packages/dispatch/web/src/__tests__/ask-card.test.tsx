@@ -3043,12 +3043,10 @@ test("a document ask links its project and document page", async () => {
   }
 });
 
-// The answer box makes two writes that treat a role nobody runs apart: Answer keeps its copy for a
-// session that claims the role within three hours (`maxRoleKeeps` in the Go outbox), and Ask
-// back, a comment, does not tell it (`resolveDeliveryTarget`). So the picker's `not told`, true of
-// a comment's mention, is false here: the role's row says what each write does
-// (`REF_PICKER_ASK_ANSWER_WORDS`).
-test("the ask's @ picker says an answer waits for a Not running role and Ask back does not tell it", async () => {
+// A role nobody runs reads the same in the answer box as in every other box: its state alone, since
+// Answer and Ask back both reach the role (Dispatch publishes each on the role's topic, and the
+// listener defers it for the role's next holder), so the box draws the picker's own words.
+test("the ask's @ picker says only that a Not running role is not running", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
@@ -3085,7 +3083,7 @@ test("the ask's @ picker says an answer waits for a Not running role and Ask bac
       name: /legion-p-core-1-reviewer/,
     });
     expect(within(reviewer).getByLabelText("Not running")).toBeDefined();
-    expect(reviewer.textContent).toMatch(/answer waits.*Ask back does not tell/);
+    expect(reviewer.textContent).toContain("reviewer · reviewer · not running Role");
   } finally {
     view.unmount();
     architecture.mockRestore();

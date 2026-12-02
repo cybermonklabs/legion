@@ -52,7 +52,11 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
-import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
+import {
+  answeredWithErrorGuidance,
+  deferredForRoleWait,
+  queuedWait,
+} from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1865,7 +1869,7 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     expect(retryOf(old)).toBeNull();
     // A queued mention is neither delivered nor refused, so it has nothing to retry.
     const reviewer = queued.querySelector('[data-agent-name="reviewer"]')?.textContent;
-    expect(queued.textContent).toContain(`Queued: ${reviewer} ${queuedWait}`);
+    expect(queued.textContent).toContain(`Queued for ${reviewer}. ${queuedWait}`);
     expect(queued.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
     expect(retryOf(queued)).toBeNull();
 
@@ -1948,11 +1952,11 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   }
 });
 
-// A queued mention of a role that names no session is one Dispatch kept for the role's first
-// session, so its line says it was kept for the role, naming the role by its address, and who
-// gets it within the keep window rather than calling the role a stopped session. A queued mention
-// that names the role's holder is still one stored for that stopped session.
-test("a queued mention kept for a role reads as kept for the role's next session", async () => {
+// A queued mention of a role that names no session is one the listener deferred for the role's
+// next holder, so its line says it is queued for the role, naming the role by its address, and
+// for how long the listener defers it, rather than calling the role a session whose agent is not
+// running. A queued mention that names the role's holder is still one stored for that session.
+test("a queued mention deferred for a role reads as deferred for the role's next holder", async () => {
   const facts = drawCommentFacts(
     bobsComment("comment-2", {
       deliveries: [
@@ -1966,14 +1970,16 @@ test("a queued mention kept for a role reads as kept for the role's next session
     await waitFor(() =>
       expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(2)
     );
-    const [kept, stored] = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
-    expect(kept?.textContent).toContain(
-      `Kept for role:legion-p-core-1-reviewer: ${keptForRoleWait}`
+    const [deferred, stored] = [
+      ...document.querySelectorAll<HTMLElement>("[data-deliveries] > li"),
+    ];
+    expect(deferred?.textContent).toContain(
+      `Queued for role:legion-p-core-1-reviewer. ${deferredForRoleWait}`
     );
-    expect(kept?.textContent).not.toContain(queuedWait);
-    expect(stored?.textContent).toContain(`Queued: `);
+    expect(deferred?.textContent).not.toContain(queuedWait);
+    expect(stored?.textContent).toContain("Queued for ");
     expect(stored?.textContent).toContain(queuedWait);
-    expect(stored?.textContent).not.toContain(keptForRoleWait);
+    expect(stored?.textContent).not.toContain(deferredForRoleWait);
   } finally {
     facts.unmount();
   }

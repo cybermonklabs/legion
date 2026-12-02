@@ -221,37 +221,37 @@ test("a mention receipt says whether the mention reached its target", () => {
   expect(activityDescription(commentDelivery({ state: "failed" }))).toEqual([
     "could not deliver a comment mention to session:planner",
   ]);
-  // INFRA-626: the listener holds a queued mention for a session that is not running, which is
-  // neither a delivery nor a refusal, and the line says so as every queued attempt does.
+  // INFRA-626: the listener stores a queued mention for a session whose agent is not running,
+  // which is neither a delivery nor a refusal, and the line says so as every queued attempt does.
   expect(activityDescription(commentDelivery({ state: "queued" }))).toEqual([
-    "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a comment mention for session:planner. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",
   ]);
   // A repeat the stream already held reached nobody new, which the line says rather than
   // counting it as a second delivery.
   expect(activityDescription(commentDelivery({ duplicate: true, state: "sent" }))).toEqual([
     "already delivered a comment mention to session:planner",
   ]);
-  // A queued repeat still waits for a session that is not running, so it reads as queued rather
-  // than as delivered.
+  // A queued repeat still waits for a session whose agent is not running, so it reads as queued
+  // rather than as delivered.
   expect(activityDescription(commentDelivery({ duplicate: true, state: "queued" }))).toEqual([
-    "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a comment mention for session:planner. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",
   ]);
 });
 
-// A mention of a role's first holder - a Legion role no live session holds that the agent
-// registry names no answering session for (unheldRoleTarget, publishForRole) - is kept by the
-// listener for the role's next session, so the line says it was kept for the role and who gets it
-// within the keep window rather than calling the role a stopped session. A role's holder whose
-// session stopped is still a session the message was stored for.
-test("a mention receipt kept for a role says the role's next session gets it", () => {
+// A mention of a role's next holder - a Legion role no live session holds that the agent
+// registry names no answering session for (unheldRoleTarget, publishForRole) - is deferred by the
+// listener for the role's next holder, so the line says it is queued for the role and for how
+// long the listener defers it, rather than calling the role a session whose agent is not running.
+// A role's holder whose session stopped is still a session the message was stored for.
+test("a mention receipt deferred for a role says the listener defers it for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(commentDelivery({ state: "queued", target: role }))).toEqual([
-    `kept a comment mention for ${role}; the role's next session gets it if one takes the role within one hour`,
+    `queued a comment mention for ${role}. No live session is its holder. The listener defers the message for its next holder, for one hour.`,
   ]);
   expect(
     activityDescription(commentDelivery({ session_id: "planner", state: "queued", target: role }))
   ).toEqual([
-    `queued a comment mention for ${role}, which is stopped; it gets the message if it runs again within 72 hours`,
+    `queued a comment mention for ${role}. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.`,
   ]);
 });
 
@@ -292,20 +292,21 @@ function messageDelivery(
   };
 }
 
-// A message the listener holds for a session that is not running has not reached that session.
-test("a message receipt says a queued message waits for the stopped session", () => {
+// A message the listener stored for a session whose agent is not running has not reached that
+// session.
+test("a message receipt says a queued message waits for the session's agent to start", () => {
   expect(activityDescription(messageDelivery("sent"))).toEqual(["delivered a message"]);
   expect(activityDescription(messageDelivery("queued"))).toEqual([
-    "queued a message for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
+    "queued a message for session:planner. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",
   ]);
 });
 
-// A role-routed message the listener keeps for the first holder of a role no session has held yet
+// A role-routed message the listener defers for the next holder of a role no live session holds
 // names no session.
-test("a message receipt kept for a role says the role's next session gets it", () => {
+test("a message receipt deferred for a role says the listener defers it for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([
-    `kept a message for ${role}; the role's next session gets it if one takes the role within one hour`,
+    `queued a message for ${role}. No live session is its holder. The listener defers the message for its next holder, for one hour.`,
   ]);
 });
 

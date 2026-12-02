@@ -1880,7 +1880,7 @@ test("stopped role options leave out held roles and name each role once", () => 
   const answerAgents = collaboratorsAnswer.agents ?? [];
   const reviewerOnly = stoppedRoleOptions([planner], answerAgents, storedNames);
   expect(reviewerOnly.map((option) => [option.target, option.sessionId, option.detail])).toEqual([
-    ["role:legion-p-core-1-reviewer", "new-reviewer", "reviewer · not running, not told"],
+    ["role:legion-p-core-1-reviewer", "new-reviewer", "reviewer · not running"],
   ]);
   // The holder the filter matches and the detail tooltip names: that session's own name.
   expect(reviewerOnly.map((option) => option.holder)).toEqual(["New reviewer"]);
