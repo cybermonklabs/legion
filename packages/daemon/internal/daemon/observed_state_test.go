@@ -110,8 +110,10 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // awaiting_children), a parent held before its retro for the child at work beneath it
 // (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
 // merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
-// stand in the phases the first part leaves out — planning, testing, reviewing, accepting, retro
-// and held — and its third the phases rows, pull requests and claims both views of the state
+// stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
+// a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
+// merged child whose close waits for its checks) and held — and its third the phases rows, pull
+// requests and claims both views of the state
 // read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
 // an architect, claims on issues the workflow does not record, and the daemon's own controller's
 // claim.
@@ -143,7 +145,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		Reason: "a review asked for changes, while these Dispatch children of LEGION-186 were open: LEGION-187 (todo)", Since: releasedAt}
 	// A child at the step of a role the deployment defines: its task's plan, `implementer
 	// checker`, stands at step 2, so the issue's record reads the checker as its step's role.
-	atStep := observedIssue("LEGION-307", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
+	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
 	issues := []record.Issue{
 		observedIssue("LEGION-100", "LEGION-100", "", "done", phase.Done),
 		observedIssue("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted),
@@ -176,6 +178,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-303", "LEGION-300", "LEGION-300", "needs_review", phase.Reviewing),
 		observedIssue("LEGION-304", "LEGION-300", "LEGION-300", "needs_review", phase.Accepting),
 		observedIssue("LEGION-305", "LEGION-300", "LEGION-300", "in_progress", phase.Retro),
+		// A merged child whose close waits for the checks of its goal: verifying holds no slot,
+		// and Dispatch shows it at testing.
+		observedIssue("LEGION-307", "LEGION-300", "LEGION-300", "testing", phase.Verifying),
 		held,
 		atStep,
 	}
@@ -203,7 +208,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		{Issue: "LEGION-306", Role: claim.RoleImplementer, Claim: "legion-legion-legion-306-implementer"},
 	}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		version := record.PlanVersion{Issue: atStep.Key, Generation: atStep.Generation, Version: 1, ArtifactID: "artifact-plan-307",
+		version := record.PlanVersion{Issue: atStep.Key, Generation: atStep.Generation, Version: 1, ArtifactID: "artifact-plan-308",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-300-architect", GivenAt: opened}
 		task := record.PlanTask{Issue: atStep.Key, Generation: atStep.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}

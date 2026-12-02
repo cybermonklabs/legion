@@ -80,7 +80,7 @@ func googleAnswer(r *http.Request, status int, body string) *http.Response {
 // keeps, not a transport error's own words. A userinfo answer that names a person still makes
 // that person the owner (the control: the stand-in is the endpoint the form reached).
 func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:93); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it replaces a value of the whole process (main.useGoogleAPIsStandIn, http.DefaultTransport set at secret_gcp_printed_test.go:56); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:93).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it replaces a value of the whole process (main.useGoogleAPIsStandIn, which sets http.DefaultTransport); it sets a package variable the package's other tests read (main.refuseValueReads, which sets secretStdin).
 	const secret = "hunter2pw-userinfo-4b7e19"
 	real := gcp.Options{}.WithDefaults().Userinfo // Google's own userinfo read, armed by name
 	for _, row := range []struct {
@@ -619,7 +619,7 @@ func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T
 // fixed words. Control: a service account's email still prints in both places, so the check sees
 // the answer.
 func TestAnAccountGooglesAnswerNamesPrintsOnlyWhereItIsAServiceAccounts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:642); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:93).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.refuseValueReads, which sets secretStdin).
 	planted := "hunter2pw-" + "accountanswer-" + "c71d"
 	for _, row := range []struct {
 		name, email, want string
