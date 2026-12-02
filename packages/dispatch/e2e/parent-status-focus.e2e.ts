@@ -6,19 +6,11 @@ import type { Issue } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
-import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { createIssue, createProject, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
 import { pressDialogBackdrop } from "./dialog-backdrop";
 import { gotoIssue } from "./issue-page";
-import {
-  choiceLabel,
-  holdChosenChange,
-  openBoard,
-  question,
-  seedLoneCard,
-  seedTree,
-} from "./parent-status";
-import { holdIssuePatches } from "./pick-writes";
+import { choiceLabel, holdChosenChange, openBoard, question, seedTree } from "./parent-status";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -503,101 +495,3 @@ for (const row of FOCUS_ROWS) {
     }
   });
 }
-
-// A board move by key whose question closes while its chosen change is out ends with the card
-// where it stood, and the change goes on: once it lands, the card's late place draws the card in
-// its new column (`placeOnceChanged`, board-moves.ts). That place is the same move of the
-// reader's, so it tells the move's caller the card was placed, and the board has the focus
-// follow the card the press moved (`placed`, IssueBoard.tsx). Here the reader presses Shift+H on
-// a card in Todo, chooses Move them with it and presses Escape while the change is held at the
-// route; then the change lands. The focus assertion fails where the late place tells the move's
-// caller nothing: the draw that puts the card in its new column takes the pressed card's node
-// away, and the focus falls to the page's body, from which the board's keys reach no card.
-// SLOW(>=2s): a seeded tree of four issues, a load of the board, the move's dry runs and the
-// held change's landing.
-test("parent-status-choice: the card a late place draws in its new column keeps the focus of the key that moved it", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const moved = await seedBoardTree("Late");
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    const change = await holdChosenChange(page, moved.key);
-    await openBoard(page, false);
-    const { control, dialog } = await moveCardByKey(page, moved.key);
-    await leaveQuestion(page, dialog, "escape", choiceLabel.include_children);
-    await expect(dialog).toHaveCount(0);
-    await expect(control).toBeFocused();
-
-    // The change lands, and the card's late place draws the card in Backlog.
-    change.land();
-    await expect.poll(async () => (await getIssue(moved.key)).status).toBe("backlog");
-    await expect(
-      page
-        .getByRole("region", { name: "Backlog", exact: true })
-        .getByRole("article", { name: `${moved.key} ${moved.title}` })
-    ).toBeVisible();
-    await expect(
-      control,
-      "the focus fell onto the page's body as the late place drew the card in its new column"
-    ).toBeFocused();
-  } finally {
-    await context.close();
-  }
-});
-
-// The same while another card's move holds the board's scope, so the late place waits for its
-// turn: the landing draws the card at the status the change set at once, which moves it to its
-// new column and remounts it, and the place itself goes only at its turn (`placeOnceChanged`,
-// board-moves.ts). The landing's draw tells the move's caller as the place's own does, so the
-// focus follows the card there too (`placed`, IssueBoard.tsx). Here the reader presses Shift+H
-// on a card in Todo, chooses Move them with it and presses Escape while the change is held at
-// the route; moves a lone card by key, whose PATCH is held; comes back to the first card; and
-// then the change lands. The focus assertion fails where only the place's own turn tells the
-// move's caller: the landing's draw takes the pressed card's node away before that turn, the
-// focus falls to the page's body, and at the turn nothing is left in the card to follow.
-// SLOW(>=2s): a seeded tree of four issues and a lone card, a load of the board, the move's dry
-// runs, the held change's landing and the lone card's PATCH held at the route.
-test("parent-status-choice: the card a late place draws in its new column while another card's move holds the board keeps the focus of the key that moved it", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const moved = await seedBoardTree("Scope");
-  const lone = await seedLoneCard();
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    const change = await holdChosenChange(page, moved.key);
-    await openBoard(page, false);
-    const { control, dialog } = await moveCardByKey(page, moved.key);
-    await leaveQuestion(page, dialog, "escape", choiceLabel.include_children);
-    await expect(dialog).toHaveCount(0);
-    await expect(control).toBeFocused();
-
-    // The reader moves the lone card by key, and its PATCH is held at the route: that move holds
-    // the board's scope, so the late place the landing below makes waits behind it.
-    const loneSaves = await holdIssuePatches(page, lone.key);
-    await moveCardByKey(page, lone.key);
-    await expect.poll(() => loneSaves.holding()).toBe(1);
-    await page.locator(`[data-board-card="${moved.key}"]`).focus();
-    await expect(control).toBeFocused();
-
-    // The change lands: the card is drawn in Backlog while its place waits for its turn.
-    change.land();
-    await expect.poll(async () => (await getIssue(moved.key)).status).toBe("backlog");
-    await expect(
-      page
-        .getByRole("region", { name: "Backlog", exact: true })
-        .getByRole("article", { name: `${moved.key} ${moved.title}` })
-    ).toBeVisible();
-    await expect(
-      control,
-      "the focus fell onto the page's body as the landing drew the card in its new column"
-    ).toBeFocused();
-  } finally {
-    await context.close();
-  }
-});

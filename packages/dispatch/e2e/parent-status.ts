@@ -5,7 +5,7 @@
  *  `parent-status-focus.e2e.ts` the focus every way out of it gives back, so each takes this one
  *  body; this module holds no row. */
 
-import { expect, type Locator, type Page, type Request } from "@playwright/test";
+import { expect, type Locator, type Page, type Route } from "@playwright/test";
 
 import type { Issue, StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
@@ -108,8 +108,7 @@ export function madeChanges(posts: readonly KeyedWrite<StatusChangeInput>[]): St
 }
 
 /** The bodies of `patches` that carry a card's place - its rank, its lane's priority, or both.
- *  A place goes whole or not at all, so a row that holds a place to going reads this list empty
- *  (`board-place.ts`). */
+ *  A row that checks no place went out reads this list empty. */
 export function placeBodies(patches: readonly KeyedWrite<unknown>[]): unknown[] {
   return patches
     .map(({ input }) => input)
@@ -213,28 +212,35 @@ export async function holdChosenChange(page: Page, key: string): Promise<HeldCha
   };
 }
 
-/** Watches the PATCHes of `key` the page has out, and answers a wait for a quiet window of two
- *  seconds with none out: a card's late place goes within a moment of its change's landing, so a
- *  row that waits for the window reads Dispatch as that place left it, whether it wrote or not. */
-function patchesQuiet(page: Page, key: string): () => Promise<void> {
-  let out = 0;
-  let movedAt = Date.now();
-  const isPatch = (request: Request) =>
-    request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1/issues/${key}`;
-  const ended = (request: Request) => {
-    if (!isPatch(request)) return;
-    out -= 1;
-    movedAt = Date.now();
-  };
-  page.on("request", (request) => {
-    if (!isPatch(request)) return;
-    out += 1;
-    movedAt = Date.now();
+/** The dry run `holdDryRun` holds at the route: `held` settles once the dry run reaches the route,
+ *  and `land` lets it through to Dispatch. */
+interface HeldDryRun {
+  readonly held: Promise<void>;
+  readonly land: () => void;
+}
+
+/** Holds the dry-run `POST` of `key`'s status change at the route until the row lets it through
+ *  to Dispatch (`land`). */
+export async function holdDryRun(page: Page, key: string): Promise<HeldDryRun> {
+  const arrived = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  const url = `**/api/v1/issues/${key}/status-change`;
+  await page.route(url, async (route: Route) => {
+    const request = route.request();
+    if (
+      request.method() !== "POST" ||
+      (request.postDataJSON() as StatusChangeInput).dry_run !== true
+    ) {
+      return route.fallback();
+    }
+    arrived.resolve();
+    await answer.promise;
+    await route.fallback();
   });
-  page.on("requestfinished", ended);
-  page.on("requestfailed", ended);
-  return () =>
-    expect.poll(() => out === 0 && Date.now() - movedAt > 2_000, { timeout: 15_000 }).toBe(true);
+  return {
+    held: arrived.promise,
+    land: () => answer.resolve(),
+  };
 }
 
 /** Opens CORE's board, with the lanes on where `lanes` asks for them. The board keeps the
@@ -271,19 +277,17 @@ export async function leaveBoardForInbox(page: Page): Promise<void> {
 }
 
 /** The tail every drop that leaves its question closed ends with: the parent `parent`'s card
- *  dragged onto `backlog` - at its middle, or `yOffset` below its top - the choice `choice` (Move
- *  them with it, unless a row names another), which puts the chosen change out, and Escape once
- *  the question says Saving…, which closes it while that change is still held at the route. */
+ *  dragged onto `backlog`, Move them with it chosen, which puts the chosen change out, and Escape
+ *  once the question says Saving…, which closes it while that change is still held at the route. */
 export async function dropIntoBacklogLeftOut(
   page: Page,
   parent: string,
   card: Locator,
-  backlog: Locator,
-  { choice = choiceLabel.include_children, yOffset }: { choice?: string; yOffset?: number } = {}
+  backlog: Locator
 ): Promise<void> {
-  await mouseDrag(page, card, backlog, yOffset);
+  await mouseDrag(page, card, backlog);
   const shelving = question(page, parent, "backlog");
-  await shelving.getByRole("button", { name: choice, exact: true }).click();
+  await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
   await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
   // Escape closes the question while the change is out, and the change goes on.
   await page.keyboard.press("Escape");
@@ -292,43 +296,31 @@ export async function dropIntoBacklogLeftOut(
 
 /** The lane drop `laneDropLeftOut` leaves a row at, once its question has closed. */
 interface LaneDropLeftOut {
-  readonly card: Locator;
-  readonly cell: Locator;
   readonly change: HeldChange;
-  readonly p0Backlog: Locator;
   readonly patches: KeyedWrite<unknown>[];
-  readonly quiet: () => Promise<void>;
   readonly tree: SeededTree;
 }
 
 /**
  * The lane drop the rows of `parent-status-choice.e2e.ts` begin with, its question closed while
- * its chosen change is out: the P0 lane's anchor and the tree `name`, with `seeded` run on that
- * tree before the board loads for a row that seeds more; that tree's parent's chosen change held
- * at the route (`holdChosenChange`); the board with its lanes on (`openBoard`); the parent's card
- * dragged from the No priority lane into the P0 lane's Backlog; Move them with it, which puts the
- * change out; and Escape once the question says Saving…, which closes it while the change is
- * still held. Answers that card, the cell of the No priority lane it is drawn in, the held change,
- * the P0 lane's Backlog it was dropped in, the card's PATCHes from before the board loaded
- * (`watchWrites`), a wait for a window with none of them out (`patchesQuiet`) and the tree.
+ * its chosen change is out: the P0 lane's anchor and the tree `name`; that tree's parent's chosen
+ * change held at the route (`holdChosenChange`); the board with its lanes on (`openBoard`); the
+ * parent's card dragged from the No priority lane into the P0 lane's Backlog; Move them with it,
+ * which puts the change out; and Escape once the question says Saving…, which closes it while the
+ * change is still held. Answers the held change, the card's PATCHes from before the board loaded
+ * (`watchWrites`) and the tree.
  */
-export async function laneDropLeftOut(
-  page: Page,
-  name: string,
-  seeded?: (tree: SeededTree) => Promise<void>
-): Promise<LaneDropLeftOut> {
+export async function laneDropLeftOut(page: Page, name: string): Promise<LaneDropLeftOut> {
   await createProject({ key: "CORE", name: "Core" });
   // The P0 lane is drawn for the issue in it.
   const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
   await patchIssue(anchor.key, { priority: 0, status: "todo" });
   const tree = await seedTree(name);
-  await seeded?.(tree);
   const parent = tree.parent.key;
   await page.setViewportSize({ width: 1920, height: 900 });
   // The chosen change, which is no dry run, waits at the route until the row lets it through.
   const change = await holdChosenChange(page, parent);
   const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
-  const quiet = patchesQuiet(page, parent);
   await openBoard(page, true);
   const cell = page
     .getByRole("region", { name: "No priority lane" })
@@ -338,7 +330,7 @@ export async function laneDropLeftOut(
     .getByRole("region", { name: "P0 lane" })
     .getByRole("region", { name: "Backlog", exact: true });
   await dropIntoBacklogLeftOut(page, parent, card, p0Backlog);
-  return { card, cell, change, p0Backlog, patches, quiet, tree };
+  return { change, patches, tree };
 }
 
 /** What `boardDropLeftOut` seeds: the tree, and a lone card in Todo that a row moves once the
