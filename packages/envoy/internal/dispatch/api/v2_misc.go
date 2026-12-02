@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
@@ -49,6 +50,7 @@ var (
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
 	searchPastTheFillRefusal        = apicode.Refusal{Condition: apicode.SearchPastTheFill, Code: apicode.AsOfSearchNotFilled}
+	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
 	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
 	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
 	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
@@ -283,11 +285,11 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
-	"A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over "+
-	"%d characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
-	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. ",
+	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
+	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
+	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
 	contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax) + searchTimeoutDescription()
+	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
 type searchResultsV2Query struct {
@@ -320,7 +322,8 @@ type searchFiltersV2 struct {
 
 // searchResultsV2 is GET /api/v2/search-results's answer: GET /api/v1/search/results's, its
 // results the envelope's items, and what describes the page beside them, each hit and the reading
-// of the query as /api/v2 answers them (searchResultV2, searchQueryReadingV2).
+// of the query as /api/v2 answers them (searchResultV2, searchQueryReadingV2), and the id of the
+// search's record (search_id, optional, as on /api/v1's answer).
 type searchResultsV2 struct {
 	page[searchResultV2]
 	Reachable int                  `json:"reachable"`
@@ -328,11 +331,12 @@ type searchResultsV2 struct {
 	Degraded  string               `json:"degraded,omitempty"`
 	Query     searchQueryReadingV2 `json:"query"`
 	Filters   searchFiltersV2      `json:"filters"`
+	SearchID  string               `json:"search_id,omitempty"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
 // (searchAnswer), over the projects the request names, read as the acting person (actingReader),
-// as /api/v1's is.
+// as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
 //
 // At a cut it searches as /api/v1's search does at the cut (readSearchCut): one project or every
 // project, since two or more project values and a to are refused before the handler runs
@@ -340,10 +344,16 @@ type searchResultsV2 struct {
 // ask hit leaving out what the records at the cut do not give of it, at its place among the items
 // (searchAsksAtTheCut).
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
+	record := s.startSearchRecord(w, r)
+	defer record.finish()
+	w, r = &record.writer, record.request
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	// Once the caller is resolved, since the origin names the caller the authentication layer
+	// noted on the request's line (accesslog.Caller).
+	origin := searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	query := v2Query[searchResultsV2Query](r)
 	parameters, problem := searchParametersV2(r, query)
 	if problem != nil {
@@ -356,7 +366,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.readSearchCut(w, r, &parameters) {
 		return
 	}
-	response, err := s.searchAnswer(r, parameters, "/items")
+	response, err := s.searchAnswer(r, origin, parameters, "/items")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -377,7 +387,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, searchResultsV2{
 		page:      newPage(newSearchResultsV2(response.Results), response.Total, query.pageQuery),
 		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
-		Query: newSearchQueryReadingV2(response.Query), Filters: filters,
+		Query: newSearchQueryReadingV2(response.Query), Filters: filters, SearchID: response.SearchID,
 	})
 }
 

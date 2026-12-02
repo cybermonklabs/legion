@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // theInventorysV2Cuts is the inventory of the 24 /api/v2 GET routes that answer at a cut, written
@@ -83,7 +84,7 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 	"GET /api/v2/issues/{key}": {
 		"include=blocks": true, "include=comment_count": true, "include=open_asks": true, "include=children": true,
 		"include=progress": true, "include=design_gates": true, "include=reach": true, "include=referenced_by_count": true,
-		"as_of": true, "no include": true,
+		"exclude=artifacts": true, "as_of": true, "no include": true,
 		"include=legion": false,
 	},
 	"GET /api/v2/issues/{key}/artifacts": {
@@ -415,7 +416,7 @@ func TestAV2CutRefusesAMalformedARepeatedOrAFutureAsOf(t *testing.T) {
 // which a token with no cut is refused 400 INVALID_AS_OF; each answers that answer.
 func TestAV2CutTokenReadsAtItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
-	rig := newAsOfRigOn(t, nil)
+	rig := newAsOfRigOn(t, storetest.Open(t))
 	const project = "ACUT"
 	asOfWrite(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A cut on /api/v2"}, "alice")
 	issue := asOfIssue(t, rig.handler, map[string]any{"project": project, "title": "Corrections at a cut"})

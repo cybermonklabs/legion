@@ -209,10 +209,11 @@ secrets as a profile of its own name, whose release is the JSON of its installat
 `api.github.test` for `GET` and `HEAD` alone, the first with GitHub's eight reads and the second
 with those and `administration`, `members` and `organization_administration`.
 The broker asks GitHub for each profile's permissions cut to what the App's installation holds,
-names what the cut left out in the release's `github_left_out` and in one log line for each
-entry, `broker: a profile's permission was left out, since the installation does not hold it`,
-and refuses a release whose cut leaves nothing but `metadata` of a profile that asks for more,
-`PROFILE_MINT_REFUSED`.
+and names what the cut left out in each release's `github_left_out`. Its log names each entry
+once, when a release starts leaving it out, `broker: a profile's permission was left out, since
+the installation does not hold it`, and once more when a release stops leaving it out,
+`broker: a profile's permission is no longer left out`. The broker refuses a release whose cut
+leaves nothing but `metadata` of a profile that asks for more, `PROFILE_MINT_REFUSED`.
 The stand's own map of what each installation holds leaves out `issues`, `workflows` and
 `statuses` at write, so a release of `DEMO_GITHUB_APP` here names those three.
 
@@ -730,16 +731,22 @@ the decoder refuses that value too. After an edit of the memory secrets file, th
 reread of the name (`reread <NAME>`, or a `curl -s -X POST "$AGENT_SECRETS_URL/v1/secrets/<NAME>/reread"`
 with no proof, which the broker rereads after its answer) or the five-minute reload.
 
-The same release wrote one line for each permission the cut of `DEMO_GITHUB_APP`'s permissions to
-what the stand's installation holds left out: `issues`, which the installation holds none of,
-`statuses` at `write`, which it holds at `read` alone and the release asked for at that level, and
-`workflows`:
+The same release, the first of `DEMO_GITHUB_APP` since the broker started, wrote one line for each
+permission the cut of its permissions to what the stand's installation holds left out: `issues`,
+which the installation holds none of, `statuses` at `write`, which it holds at `read` alone and the
+release asked for at that level, and `workflows`:
 
 ```json
 {"time":"2026-11-20T12:19:02.141142511Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"issues"}
 {"time":"2026-11-20T12:19:02.141235956Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"statuses:write"}
 {"time":"2026-11-20T12:19:02.141247275Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"workflows"}
 ```
+
+A second release of `DEMO_GITHUB_APP` leaves out the same three and writes none of these lines
+again, since the installation has not changed; its answer names them in `github_left_out` all the
+same, and `agent-secrets` prints its line about them again. The broker writes them again only after
+a restart, or after a release that no longer leaves one out has written `broker: a profile's
+permission is no longer left out` for it.
 
 ## Reach a secret behind the airlock
 

@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/store_registry_test.go
-//
-// agent-secrets reads the store registry and names no store: a settings body keeps each store's
-// own fields, whatever store they belong to, and a store this build does not register is refused
-// before any store is called.
 package main
 
 import (
@@ -32,7 +27,7 @@ func TestSettingsKeepEachStoresFields(t *testing.T) {
 			if err := json.Unmarshal(raw, &settings); err != nil {
 				t.Fatal(err)
 			}
-			fixed := map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true}
+			fixed := map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true}
 			kept := 0
 			for name, value := range record {
 				if fixed[name] {
