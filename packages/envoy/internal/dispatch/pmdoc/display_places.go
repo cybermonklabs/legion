@@ -9,8 +9,9 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// displayPlaces is where the display read of a text draws code, and where the text's top-level
-// blocks stand, each a range of the text's own bytes as it was handed in (readDisplayPlaces).
+// displayPlaces is where the display read of a text draws code, where the text's top-level blocks
+// stand, each a range of the text's own bytes as it was handed in, and how many matches its tree
+// marks (readDisplayPlaces).
 type displayPlaces struct {
 	// code is the bytes the read draws as code text, in order, with ranges that touch merged: each
 	// byte of the text that a code span's text or a code block's text is copied from, and none the
@@ -28,6 +29,8 @@ type displayPlaces struct {
 	// the front matter, and each block of the body from where it opens to where the next one
 	// opens (displaySpans).
 	blocks []textRange
+	// marks is how many matches the tree the reader is shown marks (treeMarks).
+	marks int
 }
 
 // drawsCode reports whether the read draws any code: a code text, or a fenced block that may hold
@@ -37,15 +40,17 @@ func (places displayPlaces) drawsCode() bool {
 }
 
 // readDisplayPlaces is the places of markdown's display read in mode, read by ReadForDisplay's own
-// driver (readForDisplay), which hands placesRead each tree it draws. A read that leaves no tree,
-// markdown displayRoot refuses as a whole or a panic, is literal text: it draws no code and is one
-// block. Each offset of the read is mapped back to the byte of markdown it stands for
-// (offsetsBack).
-func readDisplayPlaces(markdown string, mode DisplayMode) displayPlaces {
+// driver (readForDisplay), which hands placesRead each tree it draws, and the matches the tree
+// ReadForDisplay answers marks, start being the sentinel each match opens with: the drawn tree is
+// finished with the mode's steps (displayModeSteps) and its marks counted (treeMarks). A read that
+// leaves no tree, markdown displayRoot refuses as a whole or a panic, is literal text: it draws no
+// code and is one block, and its marks are the literal text's. Each offset of the read is mapped
+// back to the byte of markdown it stands for (offsetsBack).
+func readDisplayPlaces(markdown string, mode DisplayMode, start string) displayPlaces {
 	var read placesRead
-	readForDisplay(markdown, mode, &read)
+	marks := treeMarks(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start)
 	if read.noTree {
-		return displayPlaces{blocks: []textRange{{0, len(markdown)}}}
+		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}
 	}
 	back := offsetsBack(markdown)
 	return displayPlaces{
@@ -53,7 +58,30 @@ func readDisplayPlaces(markdown string, mode DisplayMode) displayPlaces {
 		skipped: mergedRanges(mappedBack(read.skipped, back)),
 		fences:  mergedRanges(mappedBack(read.fences, back)),
 		blocks:  mappedBack(read.blocks, back),
+		marks:   marks,
 	}
+}
+
+// treeMarks is how many matches node's tree marks as DisplaySnippetJSON marks them
+// (highlightSnippet): the start sentinels its text nodes and its html nodes' values hold. One in
+// an attribute, as a link's address or a code block's language, marks nothing, and an empty start
+// is none.
+func treeMarks(node *Node, start string) int {
+	if node == nil || start == "" {
+		return 0
+	}
+	marks := 0
+	switch node.Type {
+	case "text":
+		marks = strings.Count(node.Text, start)
+	case "html":
+		value, _ := node.Attrs["value"].(string)
+		marks = strings.Count(value, start)
+	}
+	for _, child := range node.Children {
+		marks += treeMarks(child, start)
+	}
+	return marks
 }
 
 // placesRead is readDisplayPlaces's visitor of the display read (displayVisitor): the places of the
@@ -428,6 +456,7 @@ func (places displayPlaces) opensFenceOn(start, stop int) bool {
 // fence line as the bytes of the source it holds (sourceRanges), and each block from the byte of
 // the source its first byte maps to. A byte no piece maps, a sentinel, is no byte of the source,
 // so a range it alone holds is none and a block that opens at it opens at the source's next byte.
+// The marks are the text's tree's, which no map moves.
 func (places displayPlaces) in(pieces []sourcePiece) displayPlaces {
 	// offset is the byte of the source the text's byte at offset maps to, or the next one it does.
 	offset := func(offset int) int {
@@ -454,6 +483,7 @@ func (places displayPlaces) in(pieces []sourcePiece) displayPlaces {
 		skipped: sourceRanges(places.skipped, pieces),
 		fences:  sourceRanges(places.fences, pieces),
 		blocks:  blocks,
+		marks:   places.marks,
 	}
 }
 

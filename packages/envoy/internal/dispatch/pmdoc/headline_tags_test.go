@@ -16,6 +16,13 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 	t.Parallel()
 	longComment := "<!-- " + strings.Repeat("x", 2100) + " -->"
 	bareComment := "<!--" + strings.Repeat("x", 2100) + "-->"
+	// short is 25 words of no more than three letters, at none of which ts_headline starts or ends
+	// its window (ShortWord, 3 by default), and counted is 23 longer words.
+	const (
+		short   = " w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25"
+		counted = " one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
+			"sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree"
+	)
 	for _, test := range []struct {
 		name, source, headline, want string
 		checks                       []func(t *testing.T, snippet string)
@@ -154,6 +161,39 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 				"twentyfour twentyfive twentysix twentyseven",
 			headline: "  one two three four five six seven eight nine ten eleven twelve",
 			want:     "<!-- note --> one two three four five six seven eight nine ten eleven twelve",
+		},
+		{
+			// The window starts at the matched word, past the short words before it and the tag,
+			// so the token the word stands in, `href="https://x.example/a">zqai</a>`, starts inside
+			// the tag, which holds a space: the snippet holds the tag whole.
+			name:     "a tag that holds a space right before the window's first word",
+			source:   "Before" + short + ` <a href="https://x.example/a">zqai</a>` + counted + " twentyfour twentyfive",
+			headline: snippetStart + "zqai" + snippetStop + " " + counted,
+			want:     `<a href="https://x.example/a">` + snippetStart + "zqai" + snippetStop + "</a>" + counted,
+			checks:   []func(*testing.T, string){readsText("zqai" + counted), readsHTML(`<a href="https://x.example/a">`, "</a>")},
+		},
+		{
+			// The window ends at its last word, and the tag after it, which holds a space, is the
+			// rest of that word's token up to the space: the snippet holds the tag whole.
+			name:     "a tag that holds a space right after the window's last word",
+			source:   "Before" + short + " zqai" + counted + `<a href="https://x.example/b">more</a> words after it here`,
+			headline: snippetStart + "zqai" + snippetStop + counted,
+			want:     snippetStart + "zqai" + snippetStop + counted + `<a href="https://x.example/b">more</a>`,
+			checks:   []func(*testing.T, string){readsText("zqai" + counted + "more"), readsHTML(`<a href="https://x.example/b">`, "</a>")},
+		},
+		{
+			// The window starts at the matched word, past the short words before it and the
+			// comment, which holds a backtick. CommonMark reads the comment first, so the backtick
+			// after it and the one before zqai are a code span, and the cut, widened over that
+			// span to the edge of its token, would start inside the comment. It widens over the
+			// whole comment to its `<!--` instead: the line it starts reads as a block of HTML,
+			// which draws no code and whose value marks the match, and the balancer takes the `*`
+			// out as a leftover.
+			name:     "a comment that holds a backtick before the window's first word",
+			source:   "Before" + short + "\n\nx <!-- `-->` `zqai*`" + counted + " twentyfour twentyfive",
+			headline: snippetStart + "zqai" + snippetStop + "*`" + counted,
+			want:     "<!-- `-->` `" + snippetStart + "zqai" + snippetStop + "`" + counted,
+			checks:   []func(*testing.T, string){readsHTML("<!-- `-->` `" + snippetStart + "zqai" + snippetStop + "`" + counted), marksAsADocument("zqai")},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -452,6 +492,18 @@ func readsHTML(tags ...string) func(*testing.T, string) {
 		}
 		if !slices.Equal(read, tags) {
 			t.Errorf("%q reads the HTML %q, want %q", snippet, read, tags)
+		}
+	}
+}
+
+// marksAsADocument checks that the snippet's tree as a document hit's is read (DisplaySnippetJSON
+// in DisplayLatest) marks words, in order (readHTMLSnippet).
+func marksAsADocument(words ...string) func(*testing.T, string) {
+	return func(t *testing.T, snippet string) {
+		t.Helper()
+		tree := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayLatest)
+		if _, marked := readHTMLSnippet(t, tree); !slices.Equal(marked, words) {
+			t.Errorf("%q reads as %s, which marks %q, want %q", snippet, tree, marked, words)
 		}
 	}
 }

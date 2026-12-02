@@ -459,6 +459,38 @@ func TestASearchSnippetReadsAHitInTheModeItsTextIsShownIn(t *testing.T) {
 	}
 }
 
+// A snippet's tree marks each match the whole hit's tree marks, read in the hit's mode. For zqai
+// in the body below, ts_headline answers zqai and bold, the tag between them a space, since its
+// window starts and ends at no word of three letters or fewer (measured on PostgreSQL 18.7 with
+// headlineOptions), and the cut widened to its tokens is `<!--zqai <b>bold</b>`. A line that opens
+// with `<!--` opens a block of HTML, of which a body shows nothing, so the cut's tree in
+// DisplayBody is one empty paragraph. The source's line opens with `To`: it is a paragraph, whose
+// `<!--` that nothing closes is text, and the whole hit's tree marks zqai. So a body's snippet is
+// the run of the source's top-level blocks that holds the cut, that paragraph. A document's tree
+// keeps the block of HTML as an html node whose value marks the match, so a document's snippet is
+// the cut.
+func TestASearchSnippetsTreeMarksEachMatchItsHitsTreeMarks(t *testing.T) {
+	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	source := "Before" + words.String() + "\n\nTo <!--zqai <b>bold</b>" + words.String() + " and more words here\n\nAfter."
+	headline := marked + "  bold"
+	if got, want := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest), "<!--"+marked+" <b>bold</b>"; got != want {
+		t.Errorf("SearchSnippet(%q, %q) of a document = %q, want %q", headline, source, got, want)
+	}
+	got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayBody)
+	tree := DisplaySnippetJSON(got, snippetStart, snippetStop, DisplayBody)
+	if _, highlighted := readHTMLSnippet(t, tree); !slices.Equal(highlighted, []string{"zqai"}) {
+		t.Errorf("SearchSnippet(%q, %q) of a body = %q, whose tree %s marks %q, want zqai", headline, source, got, tree, highlighted)
+	}
+	if want := "To <!--" + marked + " <b>bold</b>" + words.String() + " and more words here"; got != want {
+		t.Errorf("SearchSnippet(%q, %q) of a body = %q, want %q", headline, source, got, want)
+	}
+}
+
 // A headline SearchSnippet cannot find in its source is read alone, as the snippet was read
 // before the source was: whole when it is shorter than the window, balanced when it is the window
 // wide. ts_headline returns a short body whole (measured: `Use ** for bold and anchor here` ->
@@ -513,14 +545,12 @@ func TestASearchSnippetReadAloneKeepsAMatchACutLinksDestinationHolds(t *testing.
 // In the first the comment that starts the line makes the line a block of HTML, which the code
 // span after it is text of, and the cut alone reads that span as code. In the second the three
 // backticks stand in the middle of a line, where they are text, and the cut that starts with them
-// opens a fenced code block. In the third the comment holds a backtick, which is none to the
-// display read: it pairs the backtick after the comment with the one before `a*` and draws the
-// space between them as code, where the cut alone draws `a*`. In the fourth the comment that opens
-// a block of HTML stands two lines above the cut's paragraph, past a blank line, and the block runs
-// to the line that holds `-->`, which is that paragraph: the run is that block, from the line that
-// opens the comment. In the fifth nothing closes the comment that starts the source, and the run is
-// the whole source. In the sixth the cut runs from a line that is a block of HTML into the
-// paragraph after it, and the run is both.
+// opens a fenced code block. In the third the comment that opens a block of HTML stands two lines
+// above the cut's paragraph, past a blank line, and the block runs to the line that holds `-->`,
+// which is that paragraph: the run is that block, from the line that opens the comment. In the
+// fourth nothing closes the comment that starts the source, and the run is the whole source. In the
+// fifth the cut runs from a line that is a block of HTML into the paragraph after it, and the run
+// is both.
 func TestASearchSnippetThatWouldDrawCodeWhereItsSourceDrawsNoneIsTheRunOfBlocksThatHoldsTheCut(t *testing.T) {
 	t.Parallel()
 	const (
@@ -544,12 +574,6 @@ func TestASearchSnippetThatWouldDrawCodeWhereItsSourceDrawsNoneIsTheRunOfBlocksT
 			source:   between("end ``` *CORE-1* ] " + window + rest),
 			headline: "``` *" + snippetCore1 + "* ] " + window,
 			want:     "end ``` *" + snippetCore1 + "* ] " + window + rest,
-		},
-		{
-			name:     "a comment that holds a backtick before the cut",
-			source:   between("x <!-- `-->` `a*` " + window + rest),
-			headline: "`" + marked("a") + "*` " + window,
-			want:     "x <!-- `-->` `" + marked("a") + "*` " + window + rest,
 		},
 		{
 			name:     "a paragraph in a block of HTML that a comment opens above a blank line",
@@ -847,16 +871,16 @@ func TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws(t *testin
 			end := at + len(plain)
 			from, to := snippetLineStart(test.source, at), snippetLineEnd(test.source, end)
 			setBack := headlineSetBack{headline: headline, start: snippetStart, stop: snippetStop, at: at, end: end}
-			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest).
+			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest, snippetStart).
 				in(setBack.pieces(nil, 0, 0, len(test.source)))
 			cut := test.source[from:at] + headline + test.source[end:to]
 			joined := test.opener + cut
 			pieces := setBack.pieces(appendPiece(nil, 0, len(test.opener), strings.Index(test.source, test.opener)), len(test.opener), from, to)
-			if !held.drawsOutside(readDisplayPlaces(joined, DisplayLatest), pieces, nil) {
+			if !held.drawsOutside(readDisplayPlaces(joined, DisplayLatest, snippetStart), pieces, nil) {
 				t.Errorf("the check passes %q, which draws %q as code where its source %q draws %q",
 					joined, codeTextsDrawn(joined), test.source, codeTextsDrawn(test.source))
 			}
-			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest), setBack.pieces(nil, 0, from, to), nil) {
+			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest, snippetStart), setBack.pieces(nil, 0, from, to), nil) {
 				t.Errorf("the check fails %q, which draws %q as code where its source %q draws %q",
 					cut, codeTextsDrawn(cut), test.source, codeTextsDrawn(test.source))
 			}
@@ -927,11 +951,13 @@ func TestASearchSnippetDrawsCodeOnlyWhereItsSourceDrawsCode(t *testing.T) {
 	}
 }
 
-// A hit is read three times at most: the source where the answer draws some code, or before the
-// answer where a cut inside a code block starts below the block's first line; the answer; and the
-// run where it draws code at a place the source draws none. A headline read alone is read twice at
-// most, balanced and as it stands. Each row is a hit and the reads it makes, the rows of the cost
-// row among them at the window's size (searchSnippetCostRows).
+// A hit is read three times at most: the source where the answer draws some code or its tree
+// marks fewer matches than the headline holds, or before the answer where a cut inside a code
+// block starts below the block's first line; the answer; and the run where it draws code at a
+// place the source draws none or marks fewer matches than the source. A headline read alone is
+// read twice at most, balanced and as it stands. Each row is a hit, the mode it is read in and the
+// reads it makes, the rows of the cost row among them at the window's size
+// (searchSnippetCostRows).
 func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 	t.Parallel()
 	const (
@@ -943,32 +969,38 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 	code := "`" + marked("y") + "-z` " + window
 	type hit struct {
 		name, source, headline string
+		mode                   DisplayMode
 		reads                  int
 	}
 	hits := []hit{
-		{"an answer that draws no code", "Some words " + window + rest, marked("one") + strings.TrimPrefix(window, "one"), 1},
-		{"an answer whose code its source draws there", "Some words `y-z` " + window + rest, code, 2},
-		{"an answer the run of its blocks stands for", "Before.\n\n<!--x--> `y-z` " + window + rest + "\n\nAfter.", code, 3},
-		{"an answer whose run is the whole source", "<!--\n\n`y-z` " + window + rest, code, 2},
-		{"a headline read alone whose balanced text draws code", "a source the headline was not cut from", "word word word " + window + "\n```a`", 2},
+		{"an answer that draws no code", "Some words " + window + rest, marked("one") + strings.TrimPrefix(window, "one"), DisplayLatest, 1},
+		{"an answer whose code its source draws there", "Some words `y-z` " + window + rest, code, DisplayLatest, 2},
+		{"an answer the run of its blocks stands for", "Before.\n\n<!--x--> `y-z` " + window + rest + "\n\nAfter.", code, DisplayLatest, 3},
+		{"an answer whose run is the whole source", "<!--\n\n`y-z` " + window + rest, code, DisplayLatest, 2},
+		{"a headline read alone whose balanced text draws code", "a source the headline was not cut from", "word word word " + window + "\n```a`", DisplayLatest, 2},
 		{
 			"a cut below the first line of a fenced block in a list item, whose run stands for it",
 			"Some words " + window + rest + "\n\n1. step\n\n    ```go\n    first\n    last zqai " + window + "\n    ```",
-			"last " + marked("zqai") + " " + window, 3,
+			"last " + marked("zqai") + " " + window, DisplayLatest, 3,
+		},
+		{
+			"a body's answer whose tree marks fewer matches than the hit's, whose run stands for it",
+			"Before" + strings.Repeat(" w", 25) + "\n\nTo <!--zqai <b>bold</b>" + strings.Repeat(" w", 25) + rest + "\n\nAfter.",
+			marked("zqai") + "  bold", DisplayBody, 3,
 		},
 	}
 	for _, row := range searchSnippetCostRows() {
 		headline, source := row.build(searchSnippetWindow)
-		hits = append(hits, hit{row.name, source, headline, row.reads})
+		hits = append(hits, hit{row.name, source, headline, DisplayLatest, row.reads})
 	}
 	for _, test := range hits {
 		t.Run(test.name, func(t *testing.T) {
 			reads := 0
 			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
 				reads++
-				return readDisplayPlaces(markdown, DisplayLatest)
+				return readDisplayPlaces(markdown, test.mode, snippetStart)
 			})
-			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != want {
+			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, test.mode); got != want {
 				t.Fatalf("searchSnippet answered %q where SearchSnippet answers %q", got, want)
 			}
 			if reads != test.reads {

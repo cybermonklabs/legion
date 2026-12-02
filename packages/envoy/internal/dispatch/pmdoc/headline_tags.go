@@ -65,25 +65,21 @@ func (tag headlineTag) viewEnd() int {
 
 // placeTaggedHeadline sets headline back into a source whose tags ts_headline wrote as spaces:
 // plain, the headline without its sentinels, is found in source as ts_headline writes it
-// (headlineView), and the answer is the range [at, end) of source it stands at, with placed, the
-// source's own text of that range holding each sentinel where headline holds it. ok is false
-// when source holds no tag or its view does not hold plain either, and then SearchSnippet reads
-// the headline alone, its fallback. The view is built only here, and SearchSnippet asks for it
-// only where the plain search of the source found no place for the headline or found one that
-// takes a byte of a tag, so a headline that stands in its source clear of every tag costs no
-// view.
+// (headlineView), tags being every tag the parser reads in source (headlineTags), and the answer
+// is the range [at, end) of source it stands at, with placed, the source's own text of that range
+// holding each sentinel where headline holds it. ok is false when source holds no tag or its view
+// does not hold plain either, and then SearchSnippet reads the headline alone, its fallback. The
+// view is built only here, and SearchSnippet asks for it only where the plain search of the
+// source found no place for the headline or found one that takes a byte of a tag, so a headline
+// that stands in its source clear of every tag costs no view.
 //
 // A sentinel stands between two bytes of the view, and a dropped tag can stand there too. A start
 // sentinel marks what follows it, so it goes before the source of the view's next byte, past the
 // dropped tag; a stop sentinel marks what precedes it, so it goes after the source of the view's
 // byte before it, ahead of the dropped tag. The range is read the same way, from the source of
 // its first byte to the end of its last, and no sentinel goes before an earlier one or past end.
-func placeTaggedHeadline(headline, plain, source, start, stop string) (placed string, at, end int, ok bool) {
-	if plain == "" {
-		return "", 0, 0, false
-	}
-	tags := headlineTags(source)
-	if len(tags) == 0 {
+func placeTaggedHeadline(headline, plain, source string, tags []headlineTag, start, stop string) (placed string, at, end int, ok bool) {
+	if plain == "" || len(tags) == 0 {
 		return "", 0, 0, false
 	}
 	view := headlineView(source, tags)

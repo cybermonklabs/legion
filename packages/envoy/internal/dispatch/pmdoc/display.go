@@ -125,7 +125,16 @@ const (
 // U+0000 is neither punctuation nor a symbol and U+FFFD is both, so the replacement ends a
 // directive's name where the raw character would have stood inside it (displayDirectiveName).
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	doc := readForDisplay(markdown, mode, unvisitedDisplay{})
+	return displayModeSteps(readForDisplay(markdown, mode, unvisitedDisplay{}), mode)
+}
+
+// displayModeSteps is doc, a tree the display read drew in mode (readForDisplay), rewritten in
+// place by the steps mode adds: every mode but DisplayVersion strips the server-owned attributes
+// (StripServerOwnedAttrs), and DisplayBody reads raw HTML as a body shows it (readAsBody). It is
+// the one copy of those steps: ReadForDisplay takes them, and so does the read of where a text
+// draws code and what its tree marks (readDisplayPlaces), which counts the matches of the tree a
+// reader is shown.
+func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 	if mode != DisplayVersion {
 		StripServerOwnedAttrs(doc)
 	}
@@ -137,11 +146,9 @@ func ReadForDisplay(markdown string, mode DisplayMode) *Node {
 
 // readForDisplay is ReadForDisplay's read of markdown in mode, handing visit where what it draws
 // stands in the text it reads (displayVisitor), up to the steps that rewrite the tree it draws for
-// the mode (StripServerOwnedAttrs, readAsBody), which ReadForDisplay takes. It is the display
-// read's one driver: the read of where a text draws code (readDisplayPlaces) goes through it too,
-// in the mode of the tree its reader is shown, so that read is of the trees ReadForDisplay draws.
-// That read has no use for the steps it leaves out, since they rewrite a server-owned attribute
-// and a raw HTML node's value, and neither is code.
+// the mode (displayModeSteps), which its callers take. It is the display read's one driver: the
+// read of where a text draws code (readDisplayPlaces) goes through it too, in the mode of the tree
+// its reader is shown, so that read is of the trees ReadForDisplay draws.
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
 	return displayDocument(nulAsReplacement(LineFeeds(markdown)), mode, visit)
 }
