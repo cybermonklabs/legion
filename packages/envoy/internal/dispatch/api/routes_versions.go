@@ -449,8 +449,8 @@ type routeRow struct {
 	// every scopeProject row names (undecidableWrites).
 	ProjectOf projectPath
 	// SessionPath is the path value that names the one session a scopeSession write belongs to
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	// empty where the path names none.
+	// (`session_id`), which the caller gate of a callerOwnSession row holds a credential that
+	// proved a session to; empty where the path names none.
 	SessionPath string
 	// IDs is what the path's {id} and {block_id} name, which the prefix layer resolves
 	// (resolveIDPrefixes); every route whose pattern carries one names it, and nil means none.

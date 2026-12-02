@@ -136,9 +136,6 @@ type legionIssueRead struct {
 // board is. Its one refusal beside authentication is a key Dispatch holds no issue of, which is
 // 404 NOT_FOUND as GET /api/v1/issues/{key} answers it (readLegionIssue).
 func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	answer, err := s.readLegionIssue(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

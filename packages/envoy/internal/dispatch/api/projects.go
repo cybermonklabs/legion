@@ -52,9 +52,6 @@ func scanListedProject(row pgx.Row) (model.Project, error) {
 }
 
 func (s *server) listProjects(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), projectListQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

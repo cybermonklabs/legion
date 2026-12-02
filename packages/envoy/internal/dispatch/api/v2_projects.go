@@ -134,9 +134,6 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 // each with its default assignee where include=default_assignee asks for it, which GET
 // /api/v1/settings/project-default-assignees answered (the route map's J17).
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[projectListV2Query](r)
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects`).Scan(&total); err != nil {
@@ -203,9 +200,6 @@ type patchProjectV2Input struct {
 // names included, as the PUT's write class refuses it (scopeDeployment); the row's own class,
 // scopeProject, is the other fields'.
 func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	project, err := s.loadProject(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
@@ -231,7 +225,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	var actor model.Actor
 	var ok bool
 	if body.DefaultAssignee != nil || (body.ProvenSessions != nil && !*body.ProvenSessions) {
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.requireActingPerson(w, r)
 	} else {
 		actor, ok = s.requireActor(w, r, body.Actor)
 	}
@@ -332,7 +326,7 @@ func (s *server) requireProjectV2(w http.ResponseWriter, r *http.Request, key st
 // /api/v1/projects/{key}/architecture answers (getArchitectureTree), the project held to exist
 // first.
 func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
+	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.getArchitectureTree(w, r)
@@ -356,9 +350,6 @@ type projectPlansV2Query struct {
 // those with a plan or a rating with planned_or_rated=true. The page is its limit and offset, so
 // the read takes no limit of /api/v1's and answers none of its counts but the page's total.
 func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireProjectV2(w, r, key) {
 		return
@@ -384,9 +375,6 @@ type architectureSourcesV2Query struct {
 // listProjectArchitectureSourcesV2 answers GET /api/v2/projects/{key}/architecture-sources: one
 // page of the sources GET /api/v1/projects/{key}/architecture-sources lists (querySources).
 func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireProjectV2(w, r, key) {
 		return
@@ -403,7 +391,7 @@ func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http
 // the removal DELETE /api/v1 makes there (deleteArchitectureSourceAs), a bearer naming its session
 // in actor.
 func (s *server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
+	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
 	actor, ok := s.requireActor(w, r, v2Body[actorInput](r).Actor)
@@ -417,7 +405,7 @@ func (s *server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Reque
 // the save PUT /api/v1 makes there (putArchitectureSourceFrom), under the no-op rule of
 // dispatch://INFRA-4071/spec R8 (architectureSourceSaveChangesNothing).
 func (s *server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
+	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.putArchitectureSourceFrom(w, r, v2Body[putArchitectureSourceInput](r), architectureSourceSaveChangesNothing)
@@ -450,9 +438,6 @@ type architectureSyncV2Input struct {
 // while the sync runs is the 404 of a source the project does not hold, once those before it are
 // imported.
 func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireProjectV2(w, r, key) {
 		return
@@ -517,7 +502,7 @@ type relatedSearchV2Query struct {
 // offers the answered questions of other projects only where include=other_projects asks for them
 // (the route map's J30); /api/v1's POST always offered them.
 func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
+	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
 	request := v2Body[relatedRequest](r)
@@ -562,9 +547,6 @@ select count(*)
 // place of /api/v1's after and next_after, since this read is none of the logs of
 // dispatch://INFRA-4071/spec R5.
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	// Ahead of the project check, which reads the pool too: a server with no store is answered
 	// DATABASE_UNAVAILABLE rather than a read of a pool it does not have.
 	pool, err := s.readyPool()
@@ -607,9 +589,6 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/near-copy-checks/{id} reads (readNearCopyCheck), an id that is no uuid naming no row
 // either (dispatch://INFRA-4071/spec R7).
 func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -675,9 +654,6 @@ type priorityWorkParkedV2 struct {
 // which fills no priority's row and reads no fault row, unless include=fault_issues asks for the
 // rows, which only the whole read reads.
 func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[prioritiesV2Query](r)
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
@@ -739,7 +715,7 @@ func (s *server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id st
 // deletePriorityV2 answers DELETE /api/v2/priorities/{id}: the delete DELETE /api/v1/priorities/{id}
 // makes (deletePriorityAs), a bearer naming its session in actor.
 func (s *server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requirePriorityV2(w, r, r.PathValue("id")) {
+	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.requireActor(w, r, v2Body[actorInput](r).Actor)
@@ -752,7 +728,7 @@ func (s *server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
 // patchPriorityV2 answers PATCH /api/v2/priorities/{id}: the write PATCH /api/v1/priorities/{id}
 // makes (patchPriorityFrom).
 func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requirePriorityV2(w, r, r.PathValue("id")) {
+	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.patchPriorityFrom(w, r, v2Body[patchPriorityInput](r))
@@ -768,9 +744,6 @@ type priorityActsV2Query struct {
 // /api/v1/priorities/{id}/history answers (priorityActsOf), newest first, or oldest first with
 // sort=at (the route map's J29).
 func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requirePriorityV2(w, r, id) {
 		return
@@ -821,9 +794,6 @@ type relatedCheckStatsV2 struct {
 // getRelatedCheckStatsV2 answers GET /api/v2/related-check-stats: the counts GET
 // /api/v1/related-checks answers (relatedChecksReportOf), of every project project= names.
 func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[relatedCheckStatsV2Query](r)
 	projects := []string{}
 	for _, project := range query.Project {

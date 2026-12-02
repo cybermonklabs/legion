@@ -22,9 +22,6 @@ import (
 // in one of its documents. Under order=activity it answers threads, and the artifact scope
 // applies to the root so the page keeps its replies.
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerCommentList(
 		w, r,
 		issueOwner(r.PathValue("key")),
@@ -274,13 +271,10 @@ type commentRead struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -579,10 +573,7 @@ func (s *server) freshComment(ctx context.Context, who model.Actor, id string) (
 // comment as it stands now, read for the caller the repeat answers (freshComment), shaped as those
 // routes shape it, an accept's lost kept from the first answer.
 func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	comment, err := s.freshComment(r.Context(), who, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -609,10 +600,7 @@ func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id s
 // for the caller the repeat answers (freshComment). /api/v1 keys no DELETE (keyedMethod), so its
 // route rereads nothing. rereadCommentReply answers a stored reply by it too.
 func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	comment, err := s.freshComment(r.Context(), who, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

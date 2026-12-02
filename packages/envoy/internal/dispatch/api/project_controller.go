@@ -58,10 +58,6 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 }
 
 func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -58,9 +58,6 @@ const (
 )
 
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1173,9 +1170,6 @@ func (s *server) storeArtifact(
 }
 
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1228,9 +1222,6 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
 	// Dispatch hands a reader that sent it the answer written for one that did not.
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1338,9 +1329,6 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1413,9 +1401,6 @@ func (s *server) describeBlocks(ctx context.Context, artifactID string, blocks [
 }
 
 func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1547,9 +1532,6 @@ func parseVersionNumber(text string) (int, bool) {
 // text as artifactVersionText, or as its Markdown under its file name at the download address,
 // and a file's or an image's bytes (serveFileVersion).
 func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
 		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("version number must be from 1 to %d", maxIntegerColumn))
@@ -1733,9 +1715,6 @@ type createVersionInput struct {
 }
 
 func (s *server) createNamedVersion(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createVersionInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1921,9 +1900,6 @@ type editArtifactResponse struct {
 }
 
 func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input editArtifactInput
 	body, err := decodeJSONBody(r, &input)
 	if err != nil {
@@ -3072,8 +3048,5 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 // once every process has closed its documents (runTestHookEverywhere): a room still open on
 // another process would write to the tables the harness truncates next.
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hookQuiesceDocuments})
 }

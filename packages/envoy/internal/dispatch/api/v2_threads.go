@@ -347,24 +347,9 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 		errorf(apicode.MessageNotFound, "no message has the id %s", id))
 }
 
-// requireBearerCaller answers whether the request carries a bearer credential, and where it does
-// not writes refusal, the 403 a route only an agent's session may call answers a person's cookie.
-// The caller has already been held to a credential that resolves (requireAuthenticated), so a
-// request with none at all is answered 401 NO_IDENTITY before this.
-func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, refusal, message)
-		return false
-	}
-	return true
-}
-
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
 // /api/v1/comments/{id} reads them (readCommentThread), and its blocks with include=blocks.
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireCommentV2(w, r, id) {
 		return
@@ -389,7 +374,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
 // (editCommentAs), by the caller correctionActor resolves from the body's actor.
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editCommentInput](r)
@@ -404,7 +389,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 // makes (deleteCommentAs), by the caller correctionActor resolves from the body's actor, a body
 // the request may leave out.
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -417,7 +402,7 @@ func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
 // listCommentCorrectionsV2 answers GET /api/v2/comments/{id}/corrections: a page of the bodies GET
 // /api/v1/comments/{id}/history reads, read by whoever reads the comment.
 func (s *server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerPostCorrectionsV2(w, r, refs.ItemComment)
@@ -509,13 +494,11 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 }
 
 // replyCommentV2 answers POST /api/v2/comments/{id}/replies: the mentioned session's answer POST
-// /api/v1/comments/{id}/reply records (answerCommentDelivery). The caller is held to a bearer
-// credential before the comment is read, as /api/v1 holds it, so a person's cookie is refused
-// whatever comment the path names.
+// /api/v1/comments/{id}/reply records (answerCommentDelivery). The route's caller rule holds the
+// caller to a bearer credential before the comment is read, as /api/v1's holds it, so a person's
+// cookie is refused whatever comment the path names (callerBearer, gateCallerRule).
 func (s *server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
-		!s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerCommentDelivery(w, r, v2Body[commentReplyInput](r))
@@ -559,9 +542,6 @@ func commentStateSetter(comment model.Comment) putSetter {
 // else 409 ALREADY_ACTIONED, as an accept or a reject of it is: a resolve would record somebody
 // else as the one who decided it.
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireCommentV2(w, r, id) {
 		return
@@ -581,7 +561,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 	case commentStateInput:
 		state = body.State
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.requireActingPerson(w, r)
 		unchanged = func(current string, setter putSetter) bool {
 			return putChangesNothing(body, commentStateInput{State: current}, setter, actorIdentity(actor))
 		}
@@ -648,9 +628,6 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 // own statement says whether the issue is there (readCommentListBasis), as an issue's event log
 // reads it (listIssueEventsV2), and only the page it answers is hydrated.
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	query := v2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
@@ -709,9 +686,6 @@ func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner
 // createIssueCommentV2 answers POST /api/v2/issues/{key}/comments: the comment POST
 // /api/v1/issues/{key}/comments writes (writeComment).
 func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -723,9 +697,6 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 // the read rule of GET /api/v1/messages/{id} (readableThreadAs) with the session the decoded query
 // names, and the blocks of the message the path names with include=blocks.
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireMessageV2(w, r, id) {
 		return
@@ -749,7 +720,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 // editMessageV2 answers PATCH /api/v2/messages/{id}: the edit PATCH /api/v1/messages/{id} makes
 // (editMessageAs), by the caller correctionActor resolves from the body's actor.
 func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editMessageInput](r)
@@ -764,7 +735,7 @@ func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
 // makes (deleteMessageAs), by the caller correctionActor resolves from the body's actor, a body
 // the request may leave out.
 func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -778,9 +749,6 @@ func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/messages/{id}/history reads, under the read rule of GET /api/v2/messages/{id}
 // (readableThreadAs) with the session the decoded query names.
 func (s *server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireMessageV2(w, r, id) {
 		return
@@ -817,10 +785,6 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 // of dispatch://INFRA-4071/spec R8 has found the body is a change. The attempt already accepted as
 // the same session answers the attempt and writes nothing (putChangesNothing).
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireMessageV2(w, r, id) {
 		return
@@ -879,11 +843,10 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 
 // replyMessageV2 answers POST /api/v2/messages/{id}/replies: the targeted session's answer POST
 // /api/v1/messages/{id}/reply records (answerMessageDelivery), its follow_up the decoded query's.
-// The caller is held to a bearer credential before the message is read, as /api/v1 holds it.
+// The route's caller rule holds the caller to a bearer credential before the message is read, as
+// /api/v1's holds it (callerBearer, gateCallerRule).
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
-		!s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerMessageDelivery(w, r, v2Body[messageReplyInput](r), v2Query[messageRepliesV2Query](r).FollowUp, nil)
@@ -893,9 +856,6 @@ func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key}/messages lists, the roots read by the statement both versions run
 // (issueRootMessages) and only the page's threads hydrated.
 func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -1022,9 +982,6 @@ func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
 // (handoffByIDQuery), an id that is no uuid naming no handoff, 404 HANDOFF_NOT_FOUND, as every
 // other id no handoff has (dispatch://INFRA-4071/spec R7).
 func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	missing := "handoff " + id + " not found"
 	if _, err := uuid.Parse(id); err != nil {
@@ -1058,9 +1015,6 @@ func handoffListOrder(sort querySort) string {
 // contracts.DispatchHandoffBodyMax, which the decoder holds before the handler runs
 // (issueHandoffsV2Query's renders tag).
 func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[issueHandoffsV2Query](r)
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
@@ -1119,17 +1073,10 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 
 // createIssueHandoffV2 answers POST /api/v2/issues/{key}/handoffs: the handoff POST
 // /api/v1/issues/{key}/handoffs/{phase} records (recordHandoffInput), its phase a member of the
-// body. The caller is held to a bearer credential before the issue is read, as /api/v1 holds it.
+// body. The route's caller rule holds the caller to a bearer credential before the issue is read,
+// as /api/v1's holds it (callerBearer, gateCallerRule).
 func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if human {
-		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
-		return
-	}
+	actor, _, _ := s.optionalActor(r)
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}

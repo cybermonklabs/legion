@@ -621,7 +621,7 @@ func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testi
 // its {number} is no version. A credential without the person scope - a machine's broker token
 // that names no person, or a personal token holding no scope - and a person's broker token on a
 // machine, which holds the person scope and never approve (brokerTokenActor), are each refused 403
-// OAUTH_SCOPE_REQUIRED by the row's scope gate (gateRouteScopes), which runs before the handler.
+// OAUTH_SCOPE_REQUIRED by the row's caller gate (gateCallerRule), which runs before the handler.
 // The person's broker token is refused the same on POST /api/v2/artifacts/{id}/reviews, the
 // /api/v2 route that answers this one, with the version in its body, before its decoder reads it.
 // A personal token of the same person holding approve

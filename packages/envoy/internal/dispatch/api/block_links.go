@@ -16,10 +16,7 @@ import (
 // edge kind, and when and in which version of its document the source block first held it. A link
 // counts only while both of its blocks are current blocks of their documents.
 func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	query := r.URL.Query()
 	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.Get("from"), query.Get("to")}, apicode.NotFound)
 	if err != nil {

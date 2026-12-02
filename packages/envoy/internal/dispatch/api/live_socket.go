@@ -769,9 +769,6 @@ func (s *server) rotateLiveSockets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) shutLiveSockets(w http.ResponseWriter, r *http.Request, hook string) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hook})
 }
 

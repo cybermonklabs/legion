@@ -310,9 +310,9 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 // gone: nothing else would ever store that run's ending until the sweep ran. A run given a post
 // that has since been deleted is written goingWithdrawal's frame and nothing else.
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
-	// Resolved once rather than through requireAuthenticated and a second resolution: the actor
-	// is what this route compares the run's author with, and a credential resolves at a cost -
-	// a token row, the sign-in issuer's confirmation - worth paying once.
+	// Resolved once, as the caller gate resolved it (resolvedCallerKey): the actor is what this
+	// route compares the run's author with, and a credential resolves at a cost - a token row,
+	// the sign-in issuer's confirmation - worth paying once.
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -477,8 +477,5 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 // read it, which is why the answer names no endpoint, no deployment and no credential - a reader
 // learns that a question can be asked, never where it is answered.
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, goingCapability{ModelConfigured: s.deps.Answerer != nil})
 }

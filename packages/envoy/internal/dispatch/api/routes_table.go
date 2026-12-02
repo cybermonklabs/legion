@@ -37,13 +37,14 @@ const (
 	// caller another way, each one read:
 	//
 	//   - The rows whose path names a session — the `agents/{session_id}` writes and
-	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
-	//     which refuses a credential that proved another session (project_scope.go). Only a
-	//     broker-issued token proves one; `POST /api/v1/agents/{session_id}/messages` and
+	//     `PUT /api/v1/me/agents/{session_id}/state` — whose caller rule is callerOwnSession are
+	//     held to it by the caller gate, which refuses a credential that proved another session
+	//     (gateCallerRule, refusesSessionOtherThanProved). Only a broker-issued token proves one;
+	//     `POST /api/v1/agents/{session_id}/messages` and
 	//     `POST /api/v2/agents/{session_id}/messages`, the stream publish and the `me` state row
-	//     need the `person` scope besides, since a person writing to a session is writing to
-	//     someone else's conversation by design, and that scope is what lets their own
-	//     credential past the session check (withinSessionScope).
+	//     state callerPerson instead, since a person writing to a session is writing to someone
+	//     else's conversation by design, and the person scope that rule implies is what lets their
+	//     own credential write into another session.
 	//   - `POST /api/v1/messages/{id}/deliveries/{attempt}/accept` and
 	//     `POST /api/v1/messages/{id}/reply`, and their /api/v2 routes
 	//     `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` and
@@ -174,7 +175,7 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 }
 
 // routeScopeSet is the OAuth scopes one route needs of the credential that calls it, every one
-// of which that credential must hold (gateRouteScopes): the set its caller rule implies
+// of which that credential must hold (gateCallerRule): the set its caller rule implies
 // (callerRule.scopes), or the set an authority rule needs (authorityRule.Scopes). An empty set is
 // a route any authenticated caller may reach.
 type routeScopeSet []string
@@ -213,9 +214,9 @@ type routeDecl struct {
 	// Caller is who may call the route: the kind of caller it admits, and the code a refused
 	// caller gets where that code is the route's own (callerRule, route_callers.go). v1Route copies
 	// it onto the mounted route, a test hook's two routes included (testHookRoutes), and register
-	// refuses a route that states none (callerRuleRefusals). The router enforces the scopes it
-	// implies (callerRule.scopes, gateRouteScopes); the rest of the rule is a check the handler
-	// still makes. GET /api/v1 and `envoy-dispatch routes` list it as the route's auth and scopes.
+	// refuses a route that states none (callerRuleRefusals). The router enforces the rule before
+	// the handler runs (gateCallerRule, gateCallerRuleLate). GET /api/v1 and `envoy-dispatch
+	// routes` list it as the route's auth and scopes.
 	Caller callerRule
 	// OwnerRules are the owner operations the route's handler may make (store.OwnerRule): the
 	// rule of each store.AsOwner, store.AsOwnerIn and store.QueueAsOwner it reaches, and each

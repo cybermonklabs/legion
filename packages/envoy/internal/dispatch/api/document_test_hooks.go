@@ -34,9 +34,6 @@ const liveWriteParkedWait = 10 * time.Second
 // requireDocumentTestHooks authenticates the caller, as every test hook does, and answers the
 // document service's test hooks.
 func (s *server) requireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (documentTestHooks, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	hooks, ok := s.deps.Docs.(documentTestHooks)
 	if !ok {
 		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)

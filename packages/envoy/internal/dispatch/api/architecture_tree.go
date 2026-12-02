@@ -18,9 +18,6 @@ import (
 // unassigned, declared not architectural, or linked only to retired components. 404
 // SOURCE_NOT_FOUND when the project has no architecture source.
 func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project := r.PathValue("key")
 	pool := s.deps.Store.Pool
 	var tree model.ArchitectureTree

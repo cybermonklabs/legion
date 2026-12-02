@@ -111,9 +111,6 @@ func (s *server) injectArtifactNewerContent(w http.ResponseWriter, r *http.Reque
 
 // injectArtifactForTest runs a docs test hook on the request's document and answers 204.
 func (s *server) injectArtifactForTest(w http.ResponseWriter, r *http.Request, inject func(ctx context.Context, artifactID string) error) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

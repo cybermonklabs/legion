@@ -996,10 +996,7 @@ func (s *server) documentMentionExcerpts(ctx context.Context, who model.Actor, q
 // under its own ETag; absent, empty or all is the full answer. A repeated versions is refused
 // rather than read by its first value.
 func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	versionsValues := r.URL.Query()["versions"]
 	if len(versionsValues) > 1 {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "versions must be given once, as all or latest"))
@@ -1208,10 +1205,7 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 }
 
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

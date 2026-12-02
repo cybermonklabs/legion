@@ -7,10 +7,12 @@ package api
 // event hangs from and whether that owner is still open, and decides no authority at all.
 // These resolvers decide authority.
 //
-// Each check runs in one place — withinProjectScope and withinSessionScope, which register
-// wraps around every mutating route after the caller is resolved and before the handler —
-// rather than in each of the seventy routes that write. Two things make a pre-handler read
-// sound, and both were read out of the tree rather than assumed:
+// Each check runs in one place — withinProjectScope, which register wraps around every mutating
+// route after the caller is resolved and before the handler, and the caller gate of a
+// callerOwnSession route, which holds the session its path names to the session the credential
+// proved (gateCallerRule, refusesSessionOtherThanProved) — rather than in each of the seventy
+// routes that write. Two things make a pre-handler read sound, and both were read out of the tree
+// rather than assumed:
 //
 //   - Nothing moves an object between projects. An issue's, an artifact's, an ask's, a comment's
 //     and a message's project is written when the row is inserted and updated by no route: no
@@ -386,8 +388,8 @@ func unaddressed(err error) bool {
 }
 
 // withinProjectScope runs the project check in front of one mutating route's handler. The row's
-// class is decided once here, at mount, as withinSessionScope decides its own: a class this
-// check does not cover returns the handler unchanged, so no route it leaves alone pays for it.
+// class is decided once here, at mount: a class this check does not cover returns the handler
+// unchanged, so no route it leaves alone pays for it.
 //
 // For a caller whose credential names no project, a covered route costs one header read and
 // calls the handler. For one that names a project, the check resolves the target's project and
@@ -469,9 +471,9 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		}
 	default:
 		// A write that belongs to the calling session (scopeSession, held to its own session by
-		// withinSessionScope), the issue create and the going request, whose project each
-		// handler reads from the body (scopeProjectInBody), and a row that writes nothing at
-		// all (scopeNoWrite).
+		// the caller gate of its rule, callerOwnSession), the issue create and the going request,
+		// whose project each handler reads from the body (scopeProjectInBody), and a row that
+		// writes nothing at all (scopeNoWrite).
 		return handler
 	}
 }
@@ -490,60 +492,25 @@ func outsideProjectScopeError(covers string) *apiError {
 		"this request's credential names project %s, and this write resolves to no project", covers)
 }
 
-// withinSessionScope runs the session check in front of one mutating route's handler. A row
-// classed scopeSession whose pattern addresses a session by id belongs to that session alone,
-// so a caller whose credential proved a session — a broker-issued token, the one credential
-// that proves one — may address only its own. Every other credential proves no session and
-// names one in the body where a route needs it, so the check leaves it to the handler, which is
-// the rule those routes have always kept.
-//
-// A row whose caller rule implies OAuth scopes passes whatever session the credential proved,
-// because those rows are the person's own writes into someone else's conversation:
-// `POST /api/v1/agents/{session_id}/messages` and `PUT /api/v1/me/agents/{session_id}/state`
-// need the `person` scope (their caller rule is callerPerson), and a person writing to a session
-// is by design writing into a session that is not theirs. Without this a person's own
-// broker-issued credential could only ever address the session it was issued for, which is
-// nobody's conversation but its own. The row decides it, not the request: gateRouteScopes stands
-// ahead of this wrapper and has already refused every credential that does not hold the row's
-// whole set, so on a row whose rule implies any, the caller holds them. A row whose rule implies
-// none is open to every authenticated caller, and this check refuses a session other than the
-// one it proved as it always did.
-//
-// Every other row returns the handler unchanged, so no route it does not cover pays for it. A
-// /api/v2 row whose path names a session for one kind of object alone, or whose body names
-// several, is held by gateV2Authorities (sessionAddressing) to the session the credential proved,
-// and there the scopes the row's caller rule implies exempt nothing
-// (refusesSessionOtherThanProved): the agent marks of PATCH /api/v2/me/marks/{kind}/{id} and
-// PATCH /api/v2/me/marks need the person scope, and a broker token of one session that holds it
-// is still refused 403 SESSION_SCOPE for another session's agent mark (c-authority of
-// dispatch://INFRA-4071).
-func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if !addressesOneSession(route) {
-		return handler
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		if s.refusesAnotherSession(w, r, route, r.PathValue(route.SessionPath)) {
-			return
-		}
-		handler(w, r)
-	}
-}
-
-// refusesAnotherSession holds one session a route's write goes into, addressed, to the rule
-// withinSessionScope's comment gives: on a row whose caller rule implies no OAuth scopes it
-// refuses as refusesSessionOtherThanProved does, and on a row whose rule implies any it writes
-// nothing and reports false.
-func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
-	return len(route.Caller.scopes()) == 0 && s.refusesSessionOtherThanProved(w, r, route, addressed)
-}
-
 // refusesSessionOtherThanProved holds one session a route's write goes into, addressed, to the
-// session the caller's credential proved, whatever OAuth scopes the row's caller rule implies: it
-// answers 403 SESSION_SCOPE and reports true when the credential proved a session other than
-// addressed, and otherwise writes nothing and reports false. A credential that proves no session
-// (callerSession) is held to none. gateV2Authorities holds each session a /api/v2 body names to it
-// (sessionAddressing), and refusesAnotherSession holds a path's session to it on a row whose
-// caller rule implies no OAuth scopes.
+// session the caller's credential proved: it answers 403 SESSION_SCOPE and reports true when the
+// credential proved a session other than addressed, and otherwise writes nothing and reports
+// false. A credential that proves no session (callerSession) is held to none: a cookie, a personal
+// token or the shared token names the session it writes as in the body, where a route needs one.
+// Two places hold a session to it. The caller gate of a callerOwnSession route holds the session
+// its path names (addressesOneSession), from the raw path value, before anything looks it up
+// (gateCallerRule). gateV2Authorities holds each session a /api/v2 body names
+// (sessionAddressing), whatever OAuth scopes the row's caller rule implies: the agent marks of
+// PATCH /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks need the person scope, and a broker
+// token of one session that holds it is still refused 403 SESSION_SCOPE for another session's
+// agent mark (c-authority of dispatch://INFRA-4071).
+//
+// A row whose path names a session and whose caller rule is callerPerson passes whatever session
+// the credential proved, because those rows are the person's own writes into someone else's
+// conversation: `POST /api/v1/agents/{session_id}/messages` and
+// `PUT /api/v1/me/agents/{session_id}/state`. A person writing to a session is by design writing
+// into a session that is not theirs, and a person's own broker-issued credential could otherwise
+// only ever address the session it was issued for, which is nobody's conversation but its own.
 func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
 	proved, provedOne := s.callerSession(r)
 	if !provedOne || addressed == proved {
@@ -557,7 +524,7 @@ func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Re
 
 // addressesOneSession answers whether route is a write to the rows of the one session its path
 // names: the scopeSession rows whose path names a session (routeRow.SessionPath; a v1 route's
-// {session_id}).
+// {session_id}). The caller gate holds that session on the rows whose rule is callerOwnSession.
 func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }
@@ -584,7 +551,7 @@ func addressesOneSession(route apiRoute) bool {
 //
 // A token naming no person that writes under one of the named scopes has its writes recorded
 // under its service (model.Actor.Service), so it reaches the handler as a credential naming a
-// person does, and it is held to the routes its lack of OAuth scope leaves it (gateRouteScopes).
+// person does, and it is held to the routes its lack of OAuth scope leaves it (gateCallerRule).
 // The test is on the project scope the broker answered, one of writingServiceScopes and nothing
 // else, so a scope this check does not know is refused as a machine's is.
 //
@@ -655,8 +622,8 @@ func writesAsItsService(credential *model.Credential) bool {
 // undecidableWrites names every mutating route the project check cannot decide: one that states no
 // write class - a route file in its declaration's WriteClass, a routeRow in its Scope column - and
 // one classed scopeProject whose path names no object to resolve (ProjectOf). Every other class is
-// decided: scopeDeployment and scopeProjectInBody by the class itself, scopeSession by
-// withinSessionScope and the handlers behind it, and scopeNoWrite by writing nothing at all.
+// decided: scopeDeployment and scopeProjectInBody by the class itself, scopeSession by the caller
+// gate of its rule and the handlers behind it, and scopeNoWrite by writing nothing at all.
 // TestEveryMutatingRouteIsClassed walks the table through it, and register refuses to mount a
 // table it names anything in, so a route added later cannot be left undecided. A class naming no
 // route cannot happen: a class is a field of the route's own declaration or row.

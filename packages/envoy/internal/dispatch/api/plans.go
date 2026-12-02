@@ -88,13 +88,13 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // putIssuePlanFrom is the write both versions make of the plan of one run of an issue, input its
-// body: the writer held to the issue's daemon's session (requireIssueDaemon), then the write,
-// answering the plan. unchanged is /api/v2's no-op rule (dispatch://INFRA-4071/spec R8), asked of
-// the plan the issue already holds under the id, read on the pool before the write: where it
-// answers true, the plan is answered as it stands and nothing is written. /api/v1 passes nil, and
-// writes.
+// body: the writer, whom the route's caller rule has held to the issue's daemon's session
+// (issueRecordWriter), then the write, answering the plan. unchanged is /api/v2's no-op rule
+// (dispatch://INFRA-4071/spec R8), asked of the plan the issue already holds under the id, read on
+// the pool before the write: where it answers true, the plan is answered as it stands and nothing
+// is written. /api/v1 passes nil, and writes.
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a plan")
+	actor, key, ok := s.issueRecordWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -173,9 +173,6 @@ func (input planRecordInput) document() workflowstore.PlanDocument {
 // or a rating alone with ?planned_or_rated=true, and at most ?limit= of them, with the two counts
 // the limit's answer carries.
 func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	window, err := parsePlansWindow(query)
 	if err != nil {

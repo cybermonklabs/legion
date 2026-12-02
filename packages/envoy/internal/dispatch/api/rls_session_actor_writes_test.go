@@ -813,10 +813,10 @@ func sessionActorWrites() map[string]sessionActorWrite {
 		v2(method, core, write)
 	}
 	// scoped is a route the shared token is refused before the route reads anything: it needs a
-	// scope (callerRule.scopes) that a credential holding none does not hold (gateRouteScopes).
+	// scope (callerRule.scopes) that a credential holding none does not hold (gateCallerRule).
 	scoped := func(setup func(t *testing.T, sweep *actorSweep, session string) actorRequest) sessionActorWrite {
 		return sessionActorWrite{setup: setup, refused: http.StatusForbidden,
-			why: "the route needs the person scope, which the shared token does not hold: gateRouteScopes refuses it 403 OAUTH_SCOPE_REQUIRED before the handler"}
+			why: "the route needs the person scope, which the shared token does not hold: the caller gate refuses it 403 OAUTH_SCOPE_REQUIRED before the handler"}
 	}
 	onIssue := func(body func(t *testing.T, sweep *actorSweep, issue tourIssue, session string) map[string]any) sessionActorWrite {
 		return sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {

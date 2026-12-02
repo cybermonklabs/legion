@@ -42,9 +42,6 @@ type deliveryMeasuresResponse struct {
 // (readDeliveryPopulation) and measured by deliveryMeasuresCompute, the two halves the live hub
 // calls too.
 func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {

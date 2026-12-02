@@ -49,20 +49,13 @@ type createHandoffInput struct {
 
 // createHandoff records one phase handoff: POST /api/v1/issues/{key}/handoffs/{phase}. Only a
 // bearer naming its session writes one, since the Legion daemon accepts a handoff only from the
-// session that holds the phase's claim. The version is the next of the issue's phase, taken under
-// the issue's owner lock, and handoff.recorded is appended in the same transaction. A handoff gets
-// no write advice and no reference edges, and its event notifies no one (events.Broker.Notify
-// wakes on a person's writes only).
+// session that holds the phase's claim: the route's caller rule refuses a person's sign-in
+// before the handler runs (callerBearer, gateCallerRule). The version is the next of the issue's
+// phase, taken under the issue's owner lock, and handoff.recorded is appended in the same
+// transaction. A handoff gets no write advice and no reference edges, and its event notifies no
+// one (events.Broker.Notify wakes on a person's writes only).
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if human {
-		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
-		return
-	}
+	actor, _, _ := s.optionalActor(r)
 	phase := r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
 		writeHandoffPhaseError(w, r, phase)
@@ -150,9 +143,6 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 // listHandoffs is every handoff of one issue without its body, newest first: GET
 // /api/v1/issues/{key}/handoffs. A closed issue's handoffs read as an open one's.
 func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		select `+handoffColumns+`
 		from handoffs
@@ -176,9 +166,6 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 // getLatestHandoff is the newest handoff of one phase of an issue, with its body: GET
 // /api/v1/issues/{key}/handoffs/{phase}/latest.
 func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	issueKey, phase := r.PathValue("key"), r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
 		writeHandoffPhaseError(w, r, phase)
@@ -195,9 +182,6 @@ func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 
 // getHandoff is one handoff by id, with its body: GET /api/v1/handoffs/{id}.
 func (s *server) getHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "handoff", apicode.HandoffIDInput) {
 		return
 	}

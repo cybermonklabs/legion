@@ -12,10 +12,7 @@ func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	owner, ok := s.documentOwnerForHandler(w, r)
 	if !ok {
 		return
@@ -43,9 +40,6 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r)
 	if !ok {
 		return
@@ -57,9 +51,6 @@ func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
 // under the same validator and keeping the same answer (answerCommentList), scoped to the one
 // document the route names rather than to an issue.
 func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r)
 	if !ok {
 		return
@@ -68,9 +59,6 @@ func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r)
 	if !ok {
 		return
@@ -79,10 +67,7 @@ func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	owner, ok := s.documentOwnerForHandler(w, r)
 	if !ok {
 		return

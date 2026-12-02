@@ -117,6 +117,23 @@ type tourMissing struct {
 	Code  apicode.Code
 }
 
+// naming is request with its path value missing.Param naming no stored object (missing.Value). On
+// a Legion daemon's route whose missing value is the issue key, the body names the daemon of that
+// key's project in place of the daemon of the issue the step made: that is the one writer the
+// shared token writes an issue's records as (isIssueDaemon), and the route's caller rule refuses
+// every other writer before the handler looks the issue up (gateCallerRuleLate), so the 404 of an
+// issue no one holds is that writer's answer.
+func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
+	request.Path = maps.Clone(request.Path)
+	request.Path[missing.Param] = missing.Value
+	if body, ok := request.Body.(map[string]any); ok && route.Caller.Kind == callerLegionDaemon && missing.Param == "key" {
+		body = maps.Clone(body)
+		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
+		request.Body = body
+	}
+	return request
+}
+
 // tourCaller is the credential a step's request carries: a person signed in at a browser
 // (Login), a bearer token (Token: a personal token, the shared agent token), a broker-issued token
 // (Token, with Broker, the key it is bound to, which proves it under DPoP), or none at all.
@@ -305,8 +322,7 @@ func TestV2RouteTour(t *testing.T) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
+					request = missing.naming(route, request)
 					response := tour.send(t, route, request, "")
 					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,

@@ -53,9 +53,6 @@ type askFollowersRead struct {
 
 // GET /api/v1/asks/{id}/followers  (any authenticated actor)
 func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	askID, err := parseAskID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

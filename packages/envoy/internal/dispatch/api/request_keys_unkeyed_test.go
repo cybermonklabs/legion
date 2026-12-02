@@ -84,11 +84,12 @@ func (rig *lookupRig) write(_ int32, w http.ResponseWriter, r *http.Request) {
 //   - a body that declared no length ran past the limit as it was spooled (body.size): the same.
 //   - every write row of the table the keyed layer keys (keyedMethod), each a row of the walk:
 //     whether its chain held a handler back from a failed lookup was up to the layer that looked
-//     first. A row that names OAuth scopes was held back by its scope gate (gateRouteScopes),
-//     which resolves the caller ahead of the keyed layer and refuses one it cannot; every other
-//     row ran its handler and left the refusal to it, and a handler that never looks up its
-//     caller would have written with no key. The layer's own refusal now holds every row back,
-//     whatever its handler does.
+//     first. A row that named OAuth scopes was held back by its scope gate, which resolved the
+//     caller ahead of the keyed layer and refused one it could not; every other row ran its
+//     handler and left the refusal to it, and a handler that never looks up its caller would have
+//     written with no key. The keyed layer's own refusal now holds a write back whatever its
+//     handler does, and the caller gate holds every row back ahead of it, whatever its rule
+//     (gateCallerRule).
 //
 // A write with no key runs unkeyed by design and is no path of this census. Each row's control is
 // a subtest of its own, so a row that fails still runs it.
@@ -165,14 +166,14 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// or a test hook), each through the chain register mounts it behind
 	// (routeHandler), with its handler replaced by a recorder that resolves no caller, as the
 	// read-only walk builds them (read_only_token_test.go): a keyed write whose caller lookup fails
-	// runs no handler, whichever layer of the row looks first, and its resend under the key, once
-	// the lookup works, runs it once. Each row's control is the fallback the layer took before: the
-	// write handed on with no key, which a row that names OAuth scopes holds back at its scope gate
-	// (gateRouteScopes) and every other row runs. The walk's chain is one it builds, so each row is
-	// also sent through the server's own mux with a malformed key, which only the keyed layer
-	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
-	// fails here. That every write the server mounts is a row of this table is the routes package's
-	// TestAKeyedWriteNeverRunsUnkeyed.
+	// runs no handler, and its resend under the key, once the lookup works, by a caller its rule
+	// admits (admittedCaller, admittedBody), runs it once. Each row's control is the write handed
+	// on with no key, which the caller gate holds back as it holds the keyed one, since it resolves
+	// the caller of every row ahead of the keyed layer (gateCallerRule). The walk's chain is one it
+	// builds, so each row is also sent through the server's own mux with a malformed key by a caller
+	// its rule admits, which only the keyed layer answers (400 KEY_INVALID, before any handler
+	// runs): a row register mounted without that layer fails here. That every write the server
+	// mounts is a row of this table is the routes package's TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
@@ -195,7 +196,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Fatalf("a bare mount answered status=%d body=%s, the keyed layer's refusal", answer.Code, answer.Body.String())
 			}
 		})
-		walked, handedOn := 0, 0
+		walked := 0
 		for row, route := range readOnlyTable() {
 			if !keyedMethod(route) {
 				continue
@@ -216,12 +217,18 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			if _, member, arm, union := unionProbe(route, nil); union && member == "kind" {
 				path = strings.ReplaceAll(path, "{kind}", arm)
 			}
-			// send sends the row's probe under key, none when key is empty, with every caller
-			// lookup failing while failing is set.
+			// send sends the row's probe under key, none when key is empty: while failing is set,
+			// as alice, whose every caller lookup fails; otherwise as a caller the row's rule admits.
 			send := func(key string, failing bool) *httptest.ResponseRecorder {
-				request := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
+				body := routeProbeBody(route)
+				header, value := "X-Dispatch-User", "alice"
+				if !failing {
+					body = admittedBody(route, "TEST-1", body)
+					header, value = admittedCaller(route)
+				}
+				request := httptest.NewRequest(route.Method, path, strings.NewReader(body))
 				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("X-Dispatch-User", "alice")
+				request.Header.Set(header, value)
 				if key != "" {
 					request.Header.Set(contracts.IdempotencyKeyHeader, key)
 				}
@@ -235,15 +242,10 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
-					want := int32(1)
-					if len(route.Caller.scopes()) > 0 {
-						want = 0
-					} else {
-						handedOn++
-					}
 					before := ran.Load()
-					if response := send("", true); ran.Load()-before != want {
-						t.Fatalf("handed on with no key: handler runs=%d status=%d body=%s, want %d", ran.Load()-before, response.Code, response.Body.String(), want)
+					if response := send("", true); ran.Load() != before || response.Code != http.StatusServiceUnavailable {
+						t.Fatalf("handed on with no key: handler runs=%d status=%d body=%s, want the caller gate's 503 and no run",
+							ran.Load()-before, response.Code, response.Body.String())
 					}
 				})
 
@@ -257,9 +259,9 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())
 				}
 
-				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
+				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(admittedBody(route, "TEST-1", routeProbeBody(route))))
 				mounted.Header.Set("Content-Type", "application/json")
-				mounted.Header.Set("X-Dispatch-User", "alice")
+				mounted.Header.Set(admittedCaller(route))
 				mounted.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, mounted)
@@ -277,10 +279,10 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				mounted++
 			}
 		}
-		if walked == 0 || walked != mounted || handedOn == 0 {
-			t.Fatalf("walked %d write rows (%d handed on with no key), want every one of the %d the server mounts and some handed on", walked, handedOn, mounted)
+		if walked == 0 || walked != mounted {
+			t.Fatalf("walked %d write rows, want every one of the %d the server mounts", walked, mounted)
 		}
-		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their scope gate",
-			walked, handedOn, walked-handedOn)
+		t.Logf("walked %d keyed write rows of the table (test hooks in): the caller gate held each back from a failed lookup, with no key and with one",
+			walked)
 	})
 }

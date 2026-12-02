@@ -115,8 +115,10 @@ func asOfNotServedMessage(name string) string {
 }
 
 // asOfProbe is the request the walks below send route: the probe path (readOnlyProbePath) with
-// query, the probe body (routeProbeBody), a valid Idempotency-Key and the person alice by the
-// test identity's header, whose credential holds every scope a row asks for.
+// query, the probe body (routeProbeBody), a valid Idempotency-Key and a caller the route's rule
+// admits (admittedCaller): the person alice by the test identity's header, whose credential holds
+// every scope a row asks for, or the shared token on a route whose rule refuses a person at a
+// browser. A caller the rule refuses is refused before its as_of is read (gateCallerRule).
 func asOfProbe(route apiRoute, query string) *http.Request {
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {
@@ -124,7 +126,7 @@ func asOfProbe(route apiRoute, query string) *http.Request {
 	}
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(routeProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(admittedCaller(route))
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
@@ -282,8 +284,9 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 
 // TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
-// request with as_of, its probe body and a valid Idempotency-Key from a person whose credential
-// holds every scope. Every row that does not answer as_of, every method, answers 400
+// request with as_of, its probe body and a valid Idempotency-Key from a caller its rule admits
+// (asOfProbe): a person whose credential holds every scope, or the shared token on a row that
+// refuses a person at a browser. Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
@@ -293,8 +296,8 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 // runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
 // to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
 // records the person it resolves, a write, and the store refuses every write under a cut, so a row
-// whose own scopes resolve the caller behind the gate (GET /api/v1/inbox) runs its handler only
-// when the gate resolved the caller before it put the cut on the context. Each row is counted
+// whose own scopes resolve the caller (GET /api/v1/inbox) runs its handler only when the caller
+// gate resolved the caller before the as_of gate put the cut on the context. Each row is counted
 // once its assertions have run, and the count is held to the rows the registered server mounts at
 // both versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {

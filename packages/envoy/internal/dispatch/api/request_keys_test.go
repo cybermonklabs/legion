@@ -1017,7 +1017,9 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // tree, which no rule of /api/v2 binds. A GET writes nothing and is never wrapped. The table is
 // read without its test hooks. A route whose body is a union is sent a body its decoder reads
 // (unionProbe): the decoder refuses one naming no arm before the keyed layer judges the key, the
-// order in which a refused body claims no key, so `{}` would never reach the layer this holds.
+// order in which a refused body claims no key, so `{}` would never reach the layer this holds. Each
+// is sent by a caller its rule admits (admittedCaller, admittedBody), since a caller the rule
+// refuses is refused before any key is read (gateCallerRule, gateCallerRuleLate).
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -1040,9 +1042,9 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 			target = strings.Replace(target, "{"+name+"}", value, 1)
 			target = strings.Replace(target, "{"+name+"...}", value, 1)
 		}
-		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
+		request := httptest.NewRequest(route.Method, target, strings.NewReader(admittedBody(route, "x", body)))
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
+		request.Header.Set(admittedCaller(route))
 		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)

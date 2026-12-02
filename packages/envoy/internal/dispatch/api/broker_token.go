@@ -29,8 +29,8 @@ import (
 
 // decideBrokerToken decides a request's DPoP presentation before its handler runs and carries
 // the decision as the caller every layer behind it resolves (resolvedCallerKey), because a DPoP
-// proof is single use: a route that resolves its caller more than once (an issue create is
-// requireAuthenticated and then requireActor, and a keyed write resolves before its handler)
+// proof is single use: a route that resolves its caller more than once (the caller gate resolves
+// it and then an issue create's requireActor, and a keyed write resolves before its handler)
 // would present one proof twice and refuse the second as the replay it would be. The refusal is
 // carried too, so a caller is told why it was refused rather than told its sound proof was
 // spent.
@@ -123,7 +123,7 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // judges it as it judges a person's named token for that project; a `public` one names no one
 // project, so the project check holds it to none and its writes that belong to the deployment
 // follow the rule of a token naming no project. It holds no OAuth scope, so the rows that need
-// `person` or `approve` turn it away (gateRouteScopes).
+// `person` or `approve` turn it away (gateCallerRule).
 //
 // A caller that names a service and no person under the project scope named and names no project
 // is an account entry's that names no person and no project (cipher/identity/kubernetes's AccountEntry): its
@@ -131,14 +131,14 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // under that account, as the session the token names acting for that service and for no person
 // (model.Actor.Service). writeNeedsASignedInPerson lets it write, since there is somebody to
 // record the write under: the account the operator listed. It holds no OAuth scope, so a route
-// that needs `person` or `approve` refuses it (gateRouteScopes), and it names no project, so it
+// that needs `person` or `approve` refuses it (gateCallerRule), and it names no project, so it
 // writes wherever Dispatch's own rules let a credential naming none write.
 //
 // A caller that names a service and no person under the project scope person is a machine nobody
 // has signed in on (`agent-secrets login`). It reads as any session does, and
 // writeNeedsASignedInPerson refuses its every write at the one chokepoint, so no write is
 // recorded for a machine nobody stands behind. It holds no OAuth scope either, so the rows a
-// person's own credential reaches turn it away earlier still (gateRouteScopes): there is no
+// person's own credential reaches turn it away earlier still (gateCallerRule): there is no
 // person for it to act as.
 //
 // A read-only token writes nothing (ciphertoken.Caller.ReadOnly, which only a verifier built with

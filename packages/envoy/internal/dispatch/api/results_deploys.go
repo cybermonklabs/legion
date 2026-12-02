@@ -158,9 +158,6 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 // listDeploys is GET /api/v1/deploys: every program's current deploy in the repository ?repo=
 // names (currentDeploysIn).
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	repo, deploys, err := s.currentDeploysIn(r.Context(), r.URL.Query().Get("repo"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -172,9 +169,6 @@ func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 // listDeploysV2 is GET /api/v2/deploys: one page of the current deploys GET /api/v1/deploys lists
 // whole (currentDeploysIn), each naming its repository.
 func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[deploysV2Query](r)
 	_, deploys, err := s.currentDeploysIn(r.Context(), query.Repo)
 	if err != nil {

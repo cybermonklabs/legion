@@ -161,9 +161,6 @@ func (s *server) readPriorityTrees(r *http.Request, rows []model.PriorityRow) {
 // whether Parse takes the description whole, which says whether a writer's editor may take the
 // markdown in (readPriorityTrees).
 func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	projects := make([]string, 0, len(query["project"]))
 	for _, project := range query["project"] {
@@ -642,9 +639,6 @@ func priorityEvent(actor model.Actor, id, change string) model.Event {
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the
 // row is there, and the delete is the last act of it.
 func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {

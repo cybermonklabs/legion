@@ -145,7 +145,9 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 
 // Every write route of the table - each POST, PATCH, PUT and DELETE - checks Dispatch-Login before
 // its handler runs: register wraps every route but a read in the check, so no write route can be
-// added that a retry on another person's session runs.
+// added that a retry on another person's session runs. Each is pressed by bob on alice's session,
+// or, on a route whose rule refuses a person at a browser, which is refused before the check reads
+// the header (gateCallerRule), by bob on the deployment's shared token (admittedCaller).
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -166,15 +168,19 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			}
 			path = append(path, segment)
 		}
-		refused := pressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, "alice", &bob, "")
+		caller := "alice"
+		if header, _ := admittedCaller(route); header == "Authorization" {
+			caller = "agent-token"
+		}
+		refused := pressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, caller, &bob, "")
 		// A route the check let through answers whatever its handler does, which need not be JSON.
 		var refusal struct {
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
 		if refused.Code != http.StatusConflict || refusal.Code != contracts.DispatchLoginChanged {
-			t.Errorf("%s %s pressed by bob on alice's session: status=%d body=%.200s, want 409 %s",
-				route.Method, route.Pattern, refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+			t.Errorf("%s %s pressed by bob on %s's session: status=%d body=%.200s, want 409 %s",
+				route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
 		}
 	}
 	if writes == 0 {

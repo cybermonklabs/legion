@@ -717,9 +717,6 @@ type issueCheckResults struct {
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if refuseResultsCommitAtCut(w, r) {
 		return
 	}

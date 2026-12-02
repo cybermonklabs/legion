@@ -2,23 +2,35 @@ package api
 
 // route_callers.go is who may call each route (R1 of dispatch://INFRA-7328/spec): the caller rule
 // every row of the route table and each socket beside it declares (routeDecl.Caller,
-// routeRow.Caller), and the sockets' own declarations (socketMounts). register refuses a table
-// in which a route or a socket states no rule (callerRuleRefusals).
-//
-// The router does not yet enforce the whole rule. It holds a request to the parts it enforced
-// before the rule was declared: the scopes callerPerson and callerPersonApprove imply
-// (callerRule.scopes, gateRouteScopes), and on a callerOwnSession write the session its path names
-// (withinSessionScope). Every other part of a rule describes a check the route's handler or the
-// document service still makes: the refusal of a caller that resolves to nobody on a route whose
-// rule implies no scope, a bearer route's refusal of a browser, a Legion daemon's route's refusal
-// of every other writer, and the document socket's refusal of a bearer.
+// routeRow.Caller), the sockets' own declarations (socketMounts), and the router's enforcement of
+// the rule. register refuses a table in which a route or a socket states no rule
+// (callerRuleRefusals), and holds every request to its route's rule before the route's handler
+// runs: the early part, which reads the caller's credential alone, outside every layer that reads
+// the request's query, body or path ids (gateCallerRule, and each socket's gate, socketGate), and
+// the late part of the two rules that judge a writer a body names, once the body is read
+// (gateCallerRuleLate). No handler refuses a caller for its route's rule again. A handler still
+// builds the actor it records (actingPerson, requireActor, bearerSessionActor), and still makes
+// each check that reads a value of the request or a row it loaded: a scope that one value of a
+// request needs (requireActingPerson, an authority rule of gateV2Authorities), the project an issue
+// create or a going request names in its body, an ask's kind, a delivery attempt's session.
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // callerKind is the kind of caller a route admits. Its zero value, callerUndeclared, is a route
@@ -42,8 +54,9 @@ const (
 	callerPerson
 	// callerPersonApprove admits a credential that holds the scopes person and approve.
 	callerPersonApprove
-	// callerOwnSession admits the caller's own session, as withinSessionScope and
-	// refusesSessionOtherThanProved decide it, case by case.
+	// callerOwnSession admits the caller's own session: a credential that proved a session is held
+	// to the session the path names (refusesSessionOtherThanProved), and to the sessions and the
+	// actor its body names once the body is read (gateV2Authorities, gateCallerRuleLate).
 	callerOwnSession
 	// callerLegionDaemon admits the Legion daemon, as isIssueDaemon decides it with
 	// Deps.LegionStatusScope.
@@ -98,8 +111,8 @@ func (rule callerRule) auth() string {
 
 // scopes is the OAuth scopes every request to the route needs of the credential that calls it:
 // person for callerPerson, person and approve for callerPersonApprove, and none for every other
-// kind. gateRouteScopes enforces them, and GET /api/v1, GET /api/v2, the OpenAPI documents and
-// `envoy-dispatch routes` list them.
+// kind. The caller gate enforces them (gateCallerRule), and GET /api/v1, GET /api/v2, the OpenAPI
+// documents and `envoy-dispatch routes` list them.
 //
 // The routes whose rule implies any are the routes Dispatch refused every bearer token on until
 // INFRA-1017, and two scopes decide them now: `person`, "this credential acts as its person",
@@ -127,7 +140,7 @@ func (rule callerRule) auth() string {
 // reads.
 //
 // A route that takes an id written short needs no scope of its own for it: the prefix layer
-// (resolveIDPrefixes, ID) runs inside the scope gate, so a credential that holds none of the
+// (resolveIDPrefixes, ID) runs inside the caller gate, so a credential that holds none of the
 // route's scopes is refused before any id is read, and the one check a request meets ahead of the
 // route's scopes is whether a limited token may call the route at all (refuseLimitedToken). The
 // layer only rewrites the path value, so a short id reaches exactly the scopes the whole id
@@ -174,9 +187,343 @@ const docSocketPattern = "/ws/doc/{room}"
 
 // socketMounts is the declaration of each socket register mounts beside the route table, at its
 // whole pattern: GET /ws/live, which a browser sign-in or a bearer token opens, and GET
-// /ws/doc/{room}, which only a person at a browser opens. Handler is the server's method that
-// serves a socket; the document socket has none, since the document service serves it.
+// /ws/doc/{room}, which only a person at a browser opens. register mounts each from here, behind
+// the gate its rule names (socketGate). Handler is the server's method that serves a socket; the
+// document socket has none, since the document service serves it.
 var socketMounts = []routeDecl{
 	{Method: http.MethodGet, Pattern: liveSocketPattern, Caller: callerRule{Kind: callerSignedIn}, Handler: (*server).serveLiveSocket},
 	{Method: http.MethodGet, Pattern: docSocketPattern, Caller: callerRule{Kind: callerBrowser}},
+}
+
+// declaredSocket is the declaration socketMounts holds for the socket at pattern. Every chain a
+// socket is mounted behind reads its rule here, so a socket without one is a mistake register
+// would have refused (callerRuleRefusals), and it panics naming the pattern.
+func declaredSocket(pattern string) routeDecl {
+	for _, socket := range socketMounts {
+		if socket.Pattern == pattern {
+			return socket
+		}
+	}
+	panic("api: socketMounts declares no socket at " + pattern)
+}
+
+// chainLayer names a layer of a route's chain, or of a socket's, that tells chainProbe as a
+// request passes it.
+type chainLayer uint8
+
+const (
+	// chainCallerGate is the caller gate admitting a request: gateCallerRule, or a socket's gate.
+	chainCallerGate chainLayer = iota + 1
+	// chainQuery is a layer that reads the query: the as_of gate (asOfGate), which every row
+	// runs, or the decoder's query layer (readV2Query).
+	chainQuery
+	// chainBody is a decoder reading the body: the decoder's (readV2Body), or the late part of a
+	// caller rule reading a /api/v1 body's actor (gateCallerRuleLate).
+	chainBody
+	// chainIDs is the id resolver (resolveIDPrefixes) on a route whose path holds an id.
+	chainIDs
+)
+
+// passed tells chainProbe that r passed layer. A server the deployment builds sets no probe, and
+// this reads one field and tells nothing.
+func (s *server) passed(r *http.Request, layer chainLayer) {
+	if s.chainProbe != nil {
+		s.chainProbe(r, layer)
+	}
+}
+
+// gateCallerRule is the early part of the route's caller rule, the one place the router holds a
+// request to who may call its route. routeHandler wraps every row of the table in it, inside the
+// limited-token gate (refuseLimitedToken), which answers a limited credential first, and outside
+// every layer that reads the request's query, body or path ids: the as_of gate, the decoder, the
+// stored-text check, the id resolver, the write checks, the keyed layer and the handler. So a
+// caller the rule does not admit is refused whatever else its request holds, costs no lookup of an
+// id and reads no body, and claims no idempotency key, so the person who ticks a scope back is
+// not answered a stored refusal under the same key. It reads the caller optionalActor resolves,
+// once, and carries it on the context to every layer behind it (resolvedCallerKey). By the rule's
+// kind:
+//
+//   - callerNone admits every caller, so the gate is not mounted.
+//   - On every other kind a caller that resolves to nobody is refused as writeAuthenticationError
+//     answers it: 401 NO_IDENTITY for a request with no credential, the credential's own refusal
+//     for one that does not resolve (an unknown or revoked token, a broker token that names no
+//     session), and 503 SIGNIN_UNAVAILABLE for a person whose confirmation could not be renewed.
+//   - callerSignedIn admits every caller that resolves.
+//   - callerBearer refuses a person at a browser (a sign-in cookie or an Identity-Aware Proxy
+//     assertion: a request that presents no Authorization header) with the rule's Refusal.
+//   - callerBrowser refuses every caller but a person at a browser, 401 NO_IDENTITY. The one socket
+//     whose rule it is has a gate of its own (socketGate); no row of the table states it.
+//   - callerPerson and callerPersonApprove refuse a credential that does not hold a scope the rule
+//     implies (callerRule.scopes), the first in that order, 403 OAUTH_SCOPE_REQUIRED under the
+//     challenge RFC 6750 section 3.1 gives it (refuseMissingScope).
+//   - callerOwnSession refuses, on a write to the rows of the one session its path names
+//     (addressesOneSession), a credential that proved a session other than that one, 403
+//     SESSION_SCOPE (refusesSessionOtherThanProved), reading the path value as it was sent, before
+//     anything looked it up. A credential that proves no session, a cookie or a personal token,
+//     names the session it writes as in its body, and the route judges that.
+//   - callerLegionDaemon refuses a credential that holds person with the rule's Refusal: a person
+//     at a browser, a personal token, a broker token that acts for its person. No such credential
+//     writes an issue's records as its daemon, whatever session its body names (isIssueDaemon).
+//     Every other credential is judged by the actor its body names, once the body is read
+//     (gateCallerRuleLate).
+func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule := route.Caller
+	if rule.Kind == callerNone {
+		return next
+	}
+	scopes := rule.scopes()
+	sessionPath := ""
+	if rule.Kind == callerOwnSession && addressesOneSession(route) {
+		sessionPath = route.SessionPath
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		switch rule.Kind {
+		case callerBearer:
+			if human {
+				writeError(w, r, rule.Refusal, bearerRefusalMessage(rule.Refusal))
+				return
+			}
+		case callerBrowser:
+			if !human {
+				writeError(w, r, apicode.NoIdentity, fmt.Sprintf(
+					"%s %s takes a person at a browser: a sign-in cookie or an Identity-Aware Proxy assertion", route.Method, route.Pattern))
+				return
+			}
+		case callerPerson, callerPersonApprove:
+			for _, scope := range scopes {
+				if !actor.Credential.Holds(scope) {
+					refuseMissingScope(w, r, scope, fmt.Sprintf(
+						"this request's credential does not hold the %s scope, which this route requires", scope))
+					return
+				}
+			}
+		case callerOwnSession:
+			if sessionPath != "" && s.refusesSessionOtherThanProved(w, r, route, r.PathValue(sessionPath)) {
+				return
+			}
+		case callerLegionDaemon:
+			if actor.Credential.Holds(model.ScopePerson) {
+				s.refuseNotTheDaemon(w, r, route)
+				return
+			}
+		}
+		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		s.passed(r, chainCallerGate)
+		next(w, r)
+	}
+}
+
+// gateCallerRuleLate is the late part of the route's caller rule: the part of callerLegionDaemon
+// and of callerOwnSession that judges the writer a body names, which R1 lets run once the body is
+// read and before the handler. routeHandler wraps every row in it after the body is read where the
+// decoder reads it (readV2Body, gateV2Authorities) and outside the keyed layer and the upload's
+// spool, so a writer it refuses claims no idempotency key; every rule but those two returns next
+// unwrapped. The actor is the body's actor member (bodyActor). By the rule's kind:
+//
+//   - callerLegionDaemon builds the actor the write records from the caller and that member as the
+//     handler builds it (recordedActor, which requireActor and requestWriter run), and answers its
+//     refusal as they answer it: 400 ACTOR_KIND for a credential that proves no session and a body
+//     that names none, 403 ACTOR_SESSION_MISMATCH for a body naming a writer other than the
+//     session the credential proved. It then refuses with the rule's Refusal an actor that is no
+//     writer of the records of the path's issue (isIssueDaemon), and, on the publication of an
+//     issue's role holders (a Refusal of ROLE_HOLDER_FORBIDDEN) where Deps.LegionStatusScope is
+//     on, any credential but a Legion daemon's own broker token (roleHoldersDaemonProven).
+//   - callerOwnSession, on a /api/v1 route, refuses a credential that proved a session and a JSON
+//     body whose actor names another writer, 403 ACTOR_SESSION_MISMATCH (bearerSessionActor). The
+//     sessions a /api/v2 body names are gateV2Authorities' (sessionAddressing). An upload sent as
+//     a multipart form, or as any body the upload reads as no JSON, is left to the handler: the
+//     upload's reader reads the actor of a form from its part, and the handler refuses the same
+//     mismatch as it builds the actor (requireActor).
+func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	switch rule := route.Caller; {
+	case rule.Kind == callerLegionDaemon:
+		return func(w http.ResponseWriter, r *http.Request) {
+			supplied, ok := s.bodyActor(w, r, route)
+			if !ok {
+				return
+			}
+			caller, human, _ := s.optionalActor(r)
+			actor, err := recordedActor(r, caller, human, supplied)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			key := r.PathValue("key")
+			writes := s.isIssueDaemon(r, actor, key)
+			if rule.Refusal == apicode.RoleHolderForbidden && s.deps.LegionStatusScope {
+				writes = roleHoldersDaemonProven(caller.Credential, key, writes)
+			}
+			if !writes {
+				s.refuseNotTheDaemon(w, r, route)
+				return
+			}
+			next(w, r)
+		}
+	case rule.Kind == callerOwnSession && !route.decoded():
+		return func(w http.ResponseWriter, r *http.Request) {
+			caller, _, _ := s.optionalActor(r)
+			if !credentialProvesSession(caller) {
+				next(w, r)
+				return
+			}
+			if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+				next(w, r)
+				return
+			}
+			supplied, ok := s.bodyActor(w, r, route)
+			if !ok {
+				return
+			}
+			if _, err := bearerSessionActor(r, caller, supplied); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			next(w, r)
+		}
+	}
+	return next
+}
+
+// bodyActor is the writer a JSON body names in its actor member, nil where it names none, for the
+// late part of a caller rule (gateCallerRuleLate). On a route the decoder reads it is read from
+// the body's bytes the decoder kept (v2Request.raw), which it has decoded already. On every other
+// route the body is read here whole, within the route's body bound (readBounded), its actor is
+// decoded as decodeJSON decodes a body (readJSONBody), and the bytes are put back as r.Body for the
+// handler, which decodes the whole body itself, as readV2Body puts them back for the keyed layer:
+// a body this cannot read is answered as decodeJSON answers it, 415 for one that is no JSON, 400
+// INVALID_JSON, and the route's 413 among them. ok is false once it has written that answer.
+func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, route apiRoute) (supplied *model.Actor, ok bool) {
+	var body struct {
+		Actor *model.Actor `json:"actor"`
+	}
+	if decoded, read := decodedV2(r); read && decoded.bodyRead {
+		if len(decoded.raw) > 0 {
+			if err := json.Unmarshal(decoded.raw, &body); err != nil {
+				s.writeHandlerError(w, r, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err))
+				return nil, false
+			}
+		}
+		return body.Actor, true
+	}
+	s.passed(r, chainBody)
+	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return nil, false
+	}
+	data, err := readBounded(r, route.BodyLimit)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	if _, err := readJSONBody(r, &body, route.BodyLimit.Bytes, route.BodyLimit.TooLarge); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	return body.Actor, true
+}
+
+// roleHoldersDaemonProven is whether credential is a Legion daemon's own broker token for the
+// role holders of the issue key: it holds legion-status, which the broker grants to a daemon's
+// token alone, and proves the session of the issue's project's daemon, or that of another
+// project's daemon whose project it names (issueDaemon, isIssueDaemon's answer for the
+// publication's actor). With Deps.LegionStatusScope on, only such a token publishes the set
+// (gateCallerRuleLate), and each pair a publication stores records whether it was such a token
+// (putIssueRoleHoldersFrom).
+func roleHoldersDaemonProven(credential *model.Credential, key string, issueDaemon bool) bool {
+	return credential != nil && credential.Holds(model.ScopeLegionStatus) &&
+		(credential.Session == legionDaemonSessionOf(key) || issueDaemon)
+}
+
+// bearerRefusalMessage is the message of the 403 a callerBearer route answers a person at a
+// browser with, by the rule's Refusal, in the words each route's handler wrote it in before the
+// gate took the check over.
+func bearerRefusalMessage(refusal apicode.Code) string {
+	switch refusal {
+	case apicode.AcceptForbidden:
+		return "accept requires an agent bearer token"
+	case apicode.HandoffForbidden:
+		return "a handoff is written by an agent session under a bearer token, naming itself in actor"
+	case apicode.ReplyForbidden:
+		return "reply requires an agent bearer token"
+	}
+	return "this route takes an agent's bearer token, and this request presents a person's sign-in"
+}
+
+// refuseNotTheDaemon answers a writer of a Legion daemon's route that is no writer of the records
+// of the issue its path names, with the rule's Refusal: 403 ROLE_HOLDER_FORBIDDEN on the
+// publication of the issue's role holders, naming what Deps.LegionStatusScope asks of it, and 403
+// STEP_WRITER on the writes of its step records, their ratings, experiments and commits, and its
+// plans, naming what record and whose.
+func (s *server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, route apiRoute) {
+	key := r.PathValue("key")
+	daemon := legionDaemonSessionOf(key)
+	rule := route.Caller
+	switch {
+	case rule.Refusal == apicode.RoleHolderForbidden && s.deps.LegionStatusScope:
+		writeError(w, r, rule.Refusal, fmt.Sprintf(
+			"only a Legion daemon's own broker token publishes the roles of %s. It holds the %s scope, and it proves session %s, or it proves session legion-daemon:<P> and names project P.",
+			key, model.ScopeLegionStatus, daemon))
+	case rule.Refusal == apicode.RoleHolderForbidden:
+		writeError(w, r, rule.Refusal, fmt.Sprintf(
+			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
+			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
+	default:
+		record := "a step record"
+		if strings.Contains(route.Pattern, "/plans/") {
+			record = "a plan"
+		}
+		writeError(w, r, rule.Refusal, fmt.Sprintf(
+			"only a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
+			record, key, daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
+	}
+}
+
+// socketGate is the caller gate of the socket socketMounts declares at pattern, by its rule: the
+// document socket's, which admits a person at a browser alone (gateBrowserCaller), and the live
+// socket's, which is a row's gate (gateCallerRule) with the socket's own declaration. The live
+// socket's chain runs it behind the limited-token gate, as a row's does.
+func (s *server) socketGate(pattern string, next http.HandlerFunc) http.HandlerFunc {
+	socket := declaredSocket(pattern)
+	if socket.Caller.Kind == callerBrowser {
+		return s.gateBrowserCaller(next)
+	}
+	return s.gateCallerRule(apiRoute{routeRow: routeRow{Method: socket.Method, Pattern: socket.Pattern, Caller: socket.Caller}}, next)
+}
+
+// gateBrowserCaller is callerBrowser's gate on the document socket, ahead of the document
+// service's admission. It admits a request the deployment's sign-in (Deps.Identity) reads as a
+// person, which is a sign-in cookie or an Identity-Aware Proxy assertion, and refuses every other
+// as that admission refuses a caller it does not resolve: 503 SIGNIN_UNAVAILABLE for a person
+// whose lapsed confirmation the sign-in issuer could not renew (identity.WriteError), and a plain
+// 401 for every other, a bearer token among them, since the document service reads no bearer.
+// The chain has no decideBrokerToken, so the gate reads no token: a DPoP proof the request
+// carries is never spent here. The login it admitted rides the request (docs.WithAdmittedLogin),
+// and the document service admits the socket as that person without reading the sign-in again,
+// so an admission resolves its caller once.
+func (s *server) gateBrowserCaller(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.deps.Identity == nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		login, err := s.deps.Identity.Login(r)
+		if err != nil {
+			if errors.Is(err, identity.ErrSignInUnavailable) {
+				identity.WriteError(w, err)
+				return
+			}
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		r = r.WithContext(docs.WithAdmittedLogin(r.Context(), login))
+		s.passed(r, chainCallerGate)
+		next(w, r)
+	}
 }

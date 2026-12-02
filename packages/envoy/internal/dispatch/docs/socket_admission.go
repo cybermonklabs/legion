@@ -603,17 +603,32 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 // else. The socket once took the shared agent token too, with the session named in a header the
 // caller wrote; that was a second, weaker door into Dispatch, and only the browser - a same-origin
 // cookie - ever connected through it (INFRA-264). The cookie proved the login, so the person is
-// Proven, as the API's cookie caller is.
+// Proven, as the API's cookie caller is. Where the request carries the login the API's caller gate
+// admitted it as (WithAdmittedLogin), that is the answer, so an admission resolves its caller once;
+// every other request is resolved here.
 func (s *Service) requestActor(r *http.Request) (model.Actor, error) {
-	if s.identity == nil {
-		return model.Actor{}, errors.New("document identity required")
-	}
-	login, err := s.identity.Login(r)
-	if err != nil {
-		return model.Actor{}, err
+	login, admitted := r.Context().Value(admittedLoginKey{}).(string)
+	if !admitted {
+		if s.identity == nil {
+			return model.Actor{}, errors.New("document identity required")
+		}
+		var err error
+		if login, err = s.identity.Login(r); err != nil {
+			return model.Actor{}, err
+		}
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
 	return model.Actor{Kind: "user", ID: login, Proven: true}, nil
+}
+
+// admittedLoginKey carries the login a socket's request was admitted as (WithAdmittedLogin).
+type admittedLoginKey struct{}
+
+// WithAdmittedLogin is ctx carrying login, the person the API's caller gate admitted a document
+// socket's request as, read from the deployment's sign-in (identity.Identity.Login) on that very
+// request: ServeHTTP takes it in place of reading the sign-in again (requestActor).
+func WithAdmittedLogin(ctx context.Context, login string) context.Context {
+	return context.WithValue(ctx, admittedLoginKey{}, login)
 }
 
 // errViewerUnread is readAdmittedIssue's answer when it could not read what the person sees, which

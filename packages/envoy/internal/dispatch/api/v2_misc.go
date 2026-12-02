@@ -114,9 +114,6 @@ type sessionAnswersV2 struct {
 // /api/v1/agents/{session_id}/answers reads (sessionanswers.List), over [from, to), one page of
 // them, the page cut at max_chars as /api/v1 cuts its whole list (sessionAnswersWithin).
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -179,9 +176,6 @@ type blockLinksV2 struct {
 // getBlockLinksV2 answers GET /api/v2/block-links: one page of the links GET /api/v1/block-links
 // answers whole, a document that does not exist answered with its own 404.
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[blockLinksV2Query](r)
 	who := s.requestReader(r)
 	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
@@ -212,9 +206,6 @@ type referenceTargetsV2Query struct {
 // an ETag of its own. The trees are resolved before the tag is made, as the v1 read resolves them,
 // because the tag hashes them.
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	targets, err := s.referenceTargets(r.Context(), s.requestReader(r), query.Ref, trees)
@@ -309,16 +300,13 @@ type searchResultsV2 struct {
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
-// (searchAnswer), over the projects the request names, read as the acting person (actingReader),
+// (searchAnswer), over the projects the request names, read as the acting person (requestReader),
 // as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	// Once the caller is resolved, since the origin names the caller the authentication layer
 	// noted on the request's line (accesslog.Caller).
 	origin := searchorigin.FromRoute(r, searchorigin.V2SearchResults)
@@ -412,9 +400,6 @@ type goingActionsV2Query struct {
 // listGoingActionsV2 answers GET /api/v2/going-actions: the /api/v2 catalogue (goingToolRoutesV2),
 // as GET /api/v1/going/catalogue answers the /api/v1 one.
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, pageOf(s.goingV2.actionsV2, v2Query[goingActionsV2Query](r).pageQuery))
 }
 
@@ -463,9 +448,6 @@ type dashboardBuildV2 struct {
 // /api/v1/dashboard/builds answers as live (liveDashboardEntries), each marked whether this process
 // serves it.
 func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	entries, err := s.liveDashboardEntries(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -495,7 +477,7 @@ func (s *server) requireSessionGroupV2(w http.ResponseWriter, r *http.Request, i
 // /api/v1/delivery/session-groups/{id} makes (deleteDeliverySessionGroupAs), the group held to
 // exist first.
 func (s *server) deleteSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
+	if !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.deleteDeliverySessionGroupAs(w, r, v2Body[actorInput](r))
@@ -505,7 +487,7 @@ func (s *server) deleteSessionGroupV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/delivery/session-groups/{id} writes (updateDeliverySessionGroupFrom), the group held to
 // exist first.
 func (s *server) updateSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
+	if !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.updateDeliverySessionGroupFrom(w, r, v2Body[updateDeliverySessionGroupInput](r))
@@ -516,9 +498,6 @@ func (s *server) updateSessionGroupV2(w http.ResponseWriter, r *http.Request) {
 // within the row's own bound and without its refusal of U+0000, which the answer makes in the
 // upload's words (requestBody.TextChecked).
 func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerMarkdownRoundTrip(w, r, v2Body[markdownRoundTripInput](r))
 }
 
@@ -528,9 +507,6 @@ func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request)
 // refuses a U+0000 in the file's bytes in the upload's words, and one in a member the body does
 // not declare is ignored (requestBody.TextChecked).
 func (s *server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerFileRoundTrip(w, r, v2Body[fileRoundTripInput](r))
 }
 
@@ -548,9 +524,6 @@ type ciReconcilePassesV2Query struct {
 // hours before the database's clock on, that instant included, which /api/v1's window leaves out;
 // one naming to alone reads the 24 hours before it.
 func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[ciReconcilePassesV2Query](r)
 	from := query.From
 	if from == nil && query.To != nil {

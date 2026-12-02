@@ -4,7 +4,9 @@ package api
 // (INFRA-7328, plan A3 and B8): TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit sends every
 // mount's valid request (sweepRequests) as each kind of caller, on the sweep's world
 // (route_sweep_world_test.go), and holds each answer to its row of
-// testdata/caller_answers_base.json, the table captured from the base's own code. Run with
+// testdata/caller_answers_base.json, the table captured from the base's own code. It sends each
+// request through the mount's chain with its handler replaced too, and reads which layers it
+// passed (callerProbe), and it sends each refused caller's request made malformed. Run with
 // -capture-caller-answers, it writes that table in place of reading it.
 
 import (
@@ -20,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // captureCallerAnswers makes TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit write the table
@@ -223,7 +227,8 @@ func (r callerIAPRule) Person(claims oidc.Claims) (string, error) {
 }
 
 // callerRig is what every world of one run shares: the keys an Identity-Aware Proxy assertion and
-// a service-account token are verified with, and one of each.
+// a service-account token are verified with, and one of each, and the probes every world's server
+// tells (callerProbe).
 type callerRig struct {
 	// iap verifies assertion, which names rlsOwner, on a clock that stands still, so the
 	// assertion is live however long the run takes.
@@ -232,6 +237,8 @@ type callerRig struct {
 	// service verifies serviceToken, a workload's projected service-account token.
 	service      ServiceTokenVerifier
 	serviceToken string
+	// probe is told what each request sent through a probe chain passed.
+	probe *callerProbe
 	// worlds is how many worlds the run made, and making the nanoseconds their making took, summed
 	// over the lanes, which the run's tally says.
 	worlds, making atomic.Int64
@@ -253,6 +260,7 @@ func newCallerRig(t *testing.T) *callerRig {
 		}),
 		service:      issuer.verifier(t),
 		serviceToken: issuer.mint(t, serviceTokenAudience),
+		probe:        &callerProbe{seen: map[string]callerSeen{}},
 	}
 }
 
@@ -291,7 +299,7 @@ type callerWorld struct {
 }
 
 // world is a world of its own on a clone of sweep-full, served as server names, holding every
-// kind's credential.
+// kind's credential, its server telling the rig's probe each layer a request passes (chainProbe).
 func (rig *callerRig) world(t *testing.T, server callerServer) *callerWorld {
 	t.Helper()
 	began := time.Now()
@@ -309,6 +317,7 @@ func (rig *callerRig) world(t *testing.T, server callerServer) *callerWorld {
 			}
 		},
 	})
+	world.served.chainProbe = rig.probe.layer
 	generation, err := sessions.EnsureSession(t.Context(), rlsOwner)
 	if err != nil {
 		t.Fatalf("start %s's browser session: %v", rlsOwner, err)
@@ -748,7 +757,8 @@ func readCallerAnswers(t *testing.T) callerAnswers {
 }
 
 // callerRun is one run of the test over every mount: in capture, the answers it got, and
-// otherwise the table's rows and which of them an answer was held to.
+// otherwise the table's rows, which of them an answer was held to, and each pass's failures and
+// counts.
 type callerRun struct {
 	rig     *callerRig
 	capture bool
@@ -756,19 +766,60 @@ type callerRun struct {
 	got     []callerAnswer
 	want    map[callerRow]callerAnswer
 	held    map[callerRow]bool
+	// failures and counts are each pass's, by its name (callerPasses).
+	failures map[string][]string
+	counts   map[string]map[string]int
+}
+
+// The passes of TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit (plan B8), each a subtest of
+// that name once every mount has been sent.
+const (
+	passBase      = "pass (a): each answer is the base's"
+	passProbes    = "pass (b): the caller gate's probe and the handler's"
+	passMalformed = "pass (c): a refused caller's malformed query, body and path id"
+	passOwners    = "pass (d): own sessions and Legion daemons"
+)
+
+var callerPasses = []string{passBase, passProbes, passMalformed, passOwners}
+
+// fail records a failure of pass, which its subtest reports.
+func (run *callerRun) fail(pass, format string, args ...any) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.failures[pass] = append(run.failures[pass], fmt.Sprintf(format, args...))
+}
+
+// count counts one send pass judged, under label.
+func (run *callerRun) count(pass, label string) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if run.counts[pass] == nil {
+		run.counts[pass] = map[string]int{}
+	}
+	run.counts[pass][label]++
 }
 
 // answers sends mount's valid request on world, served as server names, as each kind of caller
 // in turn, and takes each answer (take). A mount that writes is sent a target made fresh for
 // each caller that follows an answer which may have changed the last one (leavesItsTarget), so no
-// caller finds what another's call changed.
+// caller finds what another's call changed. Outside capture each request goes through the
+// mount's probe chain first (callerMount.probed, probeKind), which writes nothing, so the real
+// chain then finds what the probe chain found; and on a server with Deps.LegionStatusScope on, a
+// Legion daemon's route is sent the person's token and the shared token through the probe chain
+// alone, since the table holds no row of them there (pass (d)).
 func (run *callerRun) answers(t *testing.T, world *callerWorld, server callerServer, mount callerMount) {
 	t.Helper()
 	request, send, daemon := mount.on(t, world)
+	var chain http.Handler
+	if !run.capture {
+		chain = mount.probed(world, run.rig.probe)
+	}
 	var built sweepSend
 	untouched := false
 	for _, kind := range capturedCallers {
-		if server.legionStatusScope && !kind.daemon {
+		captured := !server.legionStatusScope || kind.daemon
+		owned := !run.capture && mount.ownersSend(server, kind)
+		if !captured && !owned {
 			continue
 		}
 		if untouched {
@@ -776,14 +827,22 @@ func (run *callerRun) answers(t *testing.T, world *callerWorld, server callerSer
 		} else {
 			built = request(t)
 		}
-		reply := send(t, kind.present(t, world, mount, built))
-		untouched = !mount.writes() || reply.leavesItsTarget()
-		run.take(t, callerAnswer{
+		answer := callerAnswer{
 			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(server.hooks), Caller: kind.id,
 			LegionStatusScope: callerSetting(server.legionStatusScope),
-			Status:            reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
-			Refusal: mount.refusal(kind, reply, daemon),
-		})
+		}
+		if chain != nil {
+			run.probeKind(t, world, chain, server, mount, kind, built, captured, answer.row())
+		}
+		if !captured {
+			untouched = true
+			continue
+		}
+		reply := send(t, kind.present(t, world, mount, built))
+		untouched = !mount.writes() || reply.leavesItsTarget()
+		answer.Status, answer.Code, answer.WWWAuthenticate, answer.Connection = reply.status, reply.code, reply.challenge, reply.connection
+		answer.Refusal = mount.refusal(kind, reply, daemon)
+		run.take(t, answer)
 	}
 }
 
@@ -799,44 +858,426 @@ func callerRekeyed(send sweepSend) sweepSend {
 }
 
 // take keeps got for the table in capture. Otherwise it holds got to its row of the table: the
-// status, the code, the WWW-Authenticate header and the Connection header, each or its absence.
+// status, the code, the WWW-Authenticate header and the Connection header, each or its absence
+// (pass (a)).
 func (run *callerRun) take(t *testing.T, got callerAnswer) {
 	t.Helper()
 	run.mu.Lock()
-	defer run.mu.Unlock()
 	if run.capture {
 		run.got = append(run.got, got)
+		run.mu.Unlock()
 		return
 	}
-	where := fmt.Sprintf("%s %s as %s, on a server with test hooks %s and LegionStatusScope %s", got.Method, got.Pattern, got.Caller, got.Hooks, got.LegionStatusScope)
 	want, ok := run.want[got.row()]
-	if !ok {
-		t.Errorf("%s answered %s, and %s holds no row for it: a mount or a caller the table was not captured with", where, got.answered(), callerAnswersPath)
-		return
+	if ok {
+		run.held[got.row()] = true
 	}
-	run.held[got.row()] = true
-	if got.Status != want.Status || got.Code != want.Code || got.WWWAuthenticate != want.WWWAuthenticate || got.Connection != want.Connection {
-		t.Errorf("%s answered %s, and the base answered %s", where, got.answered(), want.answered())
+	run.mu.Unlock()
+	where := got.where()
+	switch {
+	case !ok:
+		run.fail(passBase, "%s answered %s, and %s holds no row for it: a mount or a caller the table was not captured with", where, got.answered(), callerAnswersPath)
+	case !got.reply().same(want):
+		run.fail(passBase, "%s answered %s, and the base answered %s", where, got.answered(), want.answered())
+	default:
+		run.count(passBase, want.Refusal)
 	}
 }
 
+// where names the row's mount, caller and server in words.
+func (answer callerAnswer) where() string {
+	return fmt.Sprintf("%s %s as %s, on a server with test hooks %s and LegionStatusScope %s",
+		answer.Method, answer.Pattern, answer.Caller, answer.Hooks, answer.LegionStatusScope)
+}
+
+// reply is the parts of the row's answer the table holds.
+func (answer callerAnswer) reply() callerReply {
+	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection}
+}
+
+// same is whether reply is want's answer: its status, its code, its WWW-Authenticate and its
+// Connection header, each or its absence.
+func (reply callerReply) same(want callerAnswer) bool {
+	return reply == want.reply()
+}
+
+// callerProbeHeader carries the id of a request sent through a probe chain (callerMount.probed),
+// under which the chain's probes tell the run what the request passed. The real chain is sent
+// none, and its layers tell nothing.
+const callerProbeHeader = "X-Caller-Probe"
+
+// callerSeen is what one request sent through a probe chain passed: each layer that told the
+// server's chain probe (chainLayer: the caller gate admitting it, a layer reading its query or its
+// body, the id resolver), and whether the handler's probe ran in place of the mount's handler.
+type callerSeen struct {
+	layers  uint8
+	handler bool
+}
+
+func (seen callerSeen) passed(layer chainLayer) bool { return seen.layers&(1<<layer) != 0 }
+
+// callerLayerNames names each layer that tells the chain probe, for a failure's words.
+var callerLayerNames = map[chainLayer]string{
+	chainCallerGate: "the caller gate", chainQuery: "a query layer", chainBody: "a body decoder", chainIDs: "the id resolver",
+}
+
+// String names what the request passed, in words.
+func (seen callerSeen) String() string {
+	var passed []string
+	for layer, name := range callerLayerNames {
+		if seen.passed(layer) {
+			passed = append(passed, name)
+		}
+	}
+	slices.Sort(passed)
+	if seen.handler {
+		passed = append(passed, "the handler's probe")
+	}
+	if len(passed) == 0 {
+		return "no probe ran"
+	}
+	return "it passed " + strings.Join(passed, ", ")
+}
+
+// callerProbe is pass (b)'s two probes: the server's chain probe (server.chainProbe, which a
+// world's server tells as a request passes the caller gate and each layer that names itself), and
+// the handler's probe, which stands in for a mount's handler on its probe chain (handler). Each
+// records what a request passed under its id (callerProbeHeader).
+type callerProbe struct {
+	ids  atomic.Int64
+	mu   sync.Mutex
+	seen map[string]callerSeen
+}
+
+func (p *callerProbe) layer(r *http.Request, layer chainLayer) {
+	id := r.Header.Get(callerProbeHeader)
+	if id == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	seen := p.seen[id]
+	seen.layers |= 1 << layer
+	p.seen[id] = seen
+}
+
+// handler is the handler's probe: it records that it ran and answers 204, writing nothing.
+func (p *callerProbe) handler(w http.ResponseWriter, r *http.Request) {
+	if id := r.Header.Get(callerProbeHeader); id != "" {
+		p.mu.Lock()
+		seen := p.seen[id]
+		seen.handler = true
+		p.seen[id] = seen
+		p.mu.Unlock()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// take is what the request of id passed, once it has been answered.
+func (p *callerProbe) take(id string) callerSeen {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	seen := p.seen[id]
+	delete(p.seen, id)
+	return seen
+}
+
+// probed is the mount's own chain on world's server, as register builds it (routeHandler,
+// liveSocketHandler, docSocketHandler), with the handler, or the socket's upgrade, replaced by the
+// probe's handler, as read_only_token_test.go replaces it, on a mux of its own so the path's values
+// reach every layer.
+func (mount callerMount) probed(world *callerWorld, probe *callerProbe) http.Handler {
+	mux := http.NewServeMux()
+	switch {
+	case !mount.socket:
+		route := mount.route
+		route.Handler = probe.handler
+		mux.HandleFunc(mount.name(), world.served.routeHandler(route))
+	case mount.pattern == liveSocketPattern:
+		mux.Handle(mount.name(), world.served.liveSocketHandler(world.served.withViewer(probe.handler)))
+	default:
+		mux.Handle(mount.name(), world.served.docSocketHandler(probe.handler))
+	}
+	return mux
+}
+
+// rule is the mount's caller rule: its row's, or its socket's declaration's (socketMounts).
+func (mount callerMount) rule() callerRule {
+	if mount.socket {
+		return declaredSocket(mount.pattern).Caller
+	}
+	return mount.route.Caller
+}
+
+// refusalName is code as the mount's version names it.
+func (mount callerMount) refusalName(code apicode.Code) string {
+	name, _, _ := codePair(cmp.Or(mount.route.Version, apiV1), code)
+	return name
+}
+
+// ownersSend is whether pass (d) sends kind to the mount on server: each route whose rule is
+// callerOwnSession as its own session, another session and a personal token, which proves none,
+// on a server with Deps.LegionStatusScope off; and each route whose rule is callerLegionDaemon as
+// its project's daemon, another project's daemon, a person's token and the shared token, with the
+// setting off and on.
+func (mount callerMount) ownersSend(server callerServer, kind capturedCaller) bool {
+	switch mount.rule().Kind {
+	case callerOwnSession:
+		return !server.legionStatusScope && slices.Contains([]string{"session-own", "session-other", "personal-person"}, kind.id)
+	case callerLegionDaemon:
+		return slices.Contains([]string{"daemon", "daemon-other", "personal-person", "shared"}, kind.id)
+	}
+	return false
+}
+
+// probe sends send as kind through the mount's probe chain, under an Idempotency-Key of its own
+// where it carries one, so no key the real chain is sent next is claimed, and under an id of its
+// own, and answers what the chain answered and what the request passed.
+func (run *callerRun) probe(t *testing.T, world *callerWorld, chain http.Handler, mount callerMount, kind capturedCaller, send sweepSend) (callerReply, callerSeen) {
+	t.Helper()
+	id := strconv.FormatInt(run.rig.probe.ids.Add(1), 10)
+	send = callerRekeyed(send)
+	send.header = send.header.Clone()
+	if send.header == nil {
+		send.header = http.Header{}
+	}
+	send.header.Set(callerProbeHeader, id)
+	request := kind.present(t, world, mount, send)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		chain.ServeHTTP(response, request)
+		answered <- response
+	}()
+	response := testwait.Receive(t, request.Method+" "+request.URL.String()+" to answer through its probe chain", answered)
+	return callerReplyOf(response.Code, response.Header(), response.Body), run.rig.probe.take(id)
+}
+
+// probeKind sends built as kind through the mount's probe chain and judges what it passed: pass
+// (b) against the row of the table the real chain's answer is held to, pass (c) with the request
+// made malformed where that row is a refusal of the caller rule, and pass (d) where the mount's
+// rule and the kind are ones it sends (ownersSend).
+func (run *callerRun) probeKind(t *testing.T, world *callerWorld, chain http.Handler, server callerServer, mount callerMount, kind capturedCaller, built sweepSend, captured bool, row callerRow) {
+	t.Helper()
+	reply, seen := run.probe(t, world, chain, mount, kind, built)
+	where := callerAnswer{Method: row.method, Pattern: row.pattern, Hooks: row.hooks, Caller: row.caller, LegionStatusScope: row.legionStatusScope}.where()
+	want, held := callerAnswer{}, false
+	if captured {
+		want, held = run.want[row]
+	}
+	if held {
+		run.judgeProbes(where, mount, want, reply, seen)
+		run.judgeMalformed(t, world, chain, where, mount, kind, built, want, seen)
+	}
+	if mount.ownersSend(server, kind) {
+		run.judgeOwners(where, server, mount, kind, want, held, reply, seen)
+	}
+}
+
+// judgeProbes is pass (b) for one row: a caller refused at or before the caller gate at the base
+// (early) reaches neither probe; one refused by a late part of its rule (late) passes the gate's
+// and not the handler's; one its rule admits (none) passes the gate's, but on a route of
+// callerNone, which mounts no gate, and the handler's unless a layer after the gate answered,
+// which answers as the base did; and one refused by a handler's own check that no rule states
+// yet (unknown: the results token's, the going request's author, a follower and a search record
+// another caller made) passes both, since that check stays in the handler for now. Each refusal
+// answers through the probe chain as the base did.
+func (run *callerRun) judgeProbes(where string, mount callerMount, want callerAnswer, reply callerReply, seen callerSeen) {
+	gate := seen.passed(chainCallerGate)
+	switch want.Refusal {
+	case refusalEarly:
+		if gate || seen.handler {
+			run.fail(passProbes, "%s was refused at or before the caller gate at the base (%s), and through the probe chain %s", where, want.answered(), seen)
+		}
+	case refusalLate:
+		if !gate || seen.handler {
+			run.fail(passProbes, "%s was refused by a late part of its rule at the base (%s), and through the probe chain %s: want the caller gate and not the handler's probe", where, want.answered(), seen)
+		}
+	case refusalNone:
+		if mount.rule().Kind != callerNone && !gate {
+			run.fail(passProbes, "%s was admitted by its rule at the base (%s), and through the probe chain %s: the caller gate's probe did not run", where, want.answered(), seen)
+		}
+	case refusalUnknown:
+		if !gate || !seen.handler {
+			run.fail(passProbes, "%s was refused by its handler's own check at the base (%s), which stays in the handler for now, and through the probe chain %s: want the caller gate and the handler's probe", where, want.answered(), seen)
+		}
+	}
+	if !seen.handler && !reply.same(want) {
+		run.fail(passProbes, "%s answered %d %s through the probe chain before its handler, and the base answered %s", where, reply.status, cmp.Or(reply.code, "with no code"), want.answered())
+	}
+	run.count(passProbes, want.Refusal)
+}
+
+// callerMalformedQuery spoils a request's query twice: an as_of that does not decode, which the
+// as_of gate refuses, and a key no route declares, which the decoder refuses. callerMalformedBody
+// is a JSON body that ends before its first member's value, and callerMalformedID a path id
+// written short, which the id resolver would look up.
+const (
+	callerMalformedQuery = asOfParameter + "=%zz&zz_undeclared=1"
+	callerMalformedBody  = `{"malformed": `
+	callerMalformedID    = "deadbeef"
+)
+
+// callerMalformed is one request made malformed, and which part of it was.
+type callerMalformed struct {
+	part, what string
+	send       sweepSend
+}
+
+// malformed is send made malformed each way a layer inside the caller gate reads a request: its
+// query (callerMalformedQuery), its body (callerMalformedBody) and a path id (callerMalformedID, in
+// the pattern's {id}, else its {block_id}, else its first wildcard). A pattern with no wildcard
+// holds no path id, and that send is left out.
+func (mount callerMount) malformed(send sweepSend) []callerMalformed {
+	path, query, queried := strings.Cut(send.target, "?")
+	spoiledQuery := send
+	spoiledQuery.target = path + "?" + callerMalformedQuery
+	if queried && query != "" {
+		spoiledQuery.target += "&" + query
+	}
+	spoiledBody := send
+	spoiledBody.body, spoiledBody.raw, spoiledBody.contentType = nil, []byte(callerMalformedBody), "application/json"
+	variants := []callerMalformed{
+		{"query", "a malformed query, " + callerMalformedQuery, spoiledQuery},
+		{"body", "a malformed body, " + callerMalformedBody, spoiledBody},
+	}
+	segments, values := strings.Split(mount.pattern, "/"), strings.Split(path, "/")
+	at := -1
+	for index, segment := range segments {
+		if !strings.HasPrefix(segment, "{") || strings.HasSuffix(segment, "...}") || index >= len(values) {
+			continue
+		}
+		if at < 0 || segment == "{id}" || (segment == "{block_id}" && segments[at] != "{id}") {
+			at = index
+		}
+	}
+	if at >= 0 {
+		values[at] = callerMalformedID
+		spoiledID := send
+		spoiledID.target = strings.Join(values, "/")
+		if queried {
+			spoiledID.target += "?" + query
+		}
+		variants = append(variants, callerMalformed{"path id", "a malformed path id, " + segments[at] + " " + callerMalformedID, spoiledID})
+	}
+	return variants
+}
+
+// judgeMalformed is pass (c) for one row. A caller refused at or before the caller gate at the
+// base (early) sends its request made malformed each way (malformed): each is answered the
+// caller's refusal, and no layer that reads the query, the body or a path id, and no handler,
+// ran. A caller only a late part of its rule refuses (late) was refused after a body decoder ran
+// and before the handler (seen, its valid request's), and its request with a malformed body is
+// answered 400 by that decoder, as R1 allows.
+func (run *callerRun) judgeMalformed(t *testing.T, world *callerWorld, chain http.Handler, where string, mount callerMount, kind capturedCaller, built sweepSend, want callerAnswer, seen callerSeen) {
+	t.Helper()
+	switch want.Refusal {
+	case refusalEarly:
+		for _, variant := range mount.malformed(built) {
+			reply, spoiled := run.probe(t, world, chain, mount, kind, variant.send)
+			if spoiled.layers != 0 || spoiled.handler {
+				run.fail(passMalformed, "%s with %s, a caller refused before its request is read: %s, want no probe", where, variant.what, spoiled)
+			}
+			if reply.status != want.Status || reply.code != want.Code {
+				run.fail(passMalformed, "%s with %s answered %d %s, want the caller's refusal, %s", where, variant.what, reply.status, cmp.Or(reply.code, "with no code"), want.answered())
+			}
+			run.count(passMalformed, "refused early, with a malformed "+variant.part)
+		}
+	case refusalLate:
+		if !seen.passed(chainBody) || seen.handler {
+			run.fail(passMalformed, "%s was refused by a late part of its rule (%s), and %s: want a body decoder and not the handler", where, want.answered(), seen)
+		}
+		spoiled := built
+		spoiled.body, spoiled.raw, spoiled.contentType = nil, []byte(callerMalformedBody), "application/json"
+		reply, body := run.probe(t, world, chain, mount, kind, spoiled)
+		if reply.status != http.StatusBadRequest || !body.passed(chainBody) || body.handler {
+			run.fail(passMalformed, "%s with a malformed body answered %d %s and %s: want the body decoder's 400 and not the handler", where, reply.status, cmp.Or(reply.code, "with no code"), body)
+		}
+		run.count(passMalformed, "refused late, valid and with a malformed body")
+	}
+}
+
+// judgeOwners is pass (d) for one send: what the rule of a route of the caller's own session or
+// of a Legion daemon decides for kind, through the probe chain. The rows the table holds of these
+// sends answer as the base did (want, held); the person's token and the shared token on a daemon's
+// route with Deps.LegionStatusScope on are rows it holds none of, and the base's answer for them
+// is read off putIssueRoleHoldersFrom and requireIssueDaemon at the base: with the setting on, a
+// publication of role holders is refused every credential but a daemon's own broker token, 403
+// ROLE_HOLDER_FORBIDDEN, and the steps and plans do not read the setting.
+func (run *callerRun) judgeOwners(where string, server callerServer, mount callerMount, kind capturedCaller, want callerAnswer, held bool, reply callerReply, seen callerSeen) {
+	rule := mount.rule()
+	gate, body, handler := seen.passed(chainCallerGate), seen.passed(chainBody), seen.handler
+	refused := func(code apicode.Code) bool {
+		return reply.status == http.StatusForbidden && reply.code == mount.refusalName(code)
+	}
+	var verdict string
+	var ok bool
+	switch {
+	case rule.Kind == callerOwnSession && kind.id == "session-other":
+		verdict = "refused by the early part, 403 SESSION_SCOPE: its token proves another session than the path names"
+		ok = !gate && !handler && refused(apicode.SessionScope)
+	case rule.Kind == callerOwnSession:
+		verdict = "admitted: its token proves the session the path names, or it proves none and names it in its body"
+		ok = gate && (handler || held && reply.same(want))
+	case kind.id == "daemon":
+		verdict = "admitted: the issue's project's daemon, on its own broker token"
+		ok = gate && handler
+	case kind.id == "daemon-other":
+		verdict = "admitted by the early part, since it holds no person, and refused the private project by the project check before the late part reads its body, as the base refused it"
+		ok = gate && !body && !handler && held && reply.same(want)
+	case kind.id == "personal-person":
+		verdict = "refused by the early part with the rule's code, since it holds person"
+		ok = !gate && !handler && refused(rule.Refusal)
+	case server.legionStatusScope && rule.Refusal == apicode.RoleHolderForbidden:
+		verdict = "refused by the late part, 403 ROLE_HOLDER_FORBIDDEN: with the setting on only a daemon's own broker token publishes"
+		ok = gate && body && !handler && refused(rule.Refusal)
+	default:
+		verdict = "admitted: it acts for no person, and its body names the daemon's session"
+		ok = gate && body && handler
+	}
+	if !ok {
+		run.fail(passOwners, "%s, whose rule is %s: want %s; answered %d %s, and %s", where, rule.Kind, verdict, reply.status, cmp.Or(reply.code, "with no code"), seen)
+	}
+	run.count(passOwners, fmt.Sprintf("%s as %s, LegionStatusScope %s", rule.Kind, kind.id, callerSetting(server.legionStatusScope)))
+}
+
 // TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit holds every mount to the answer the base
-// gives each kind of caller (spec R1 of INFRA-7328, plan A3 and B8, pass (a)). The mounts are read
-// from the code (callerMounts): each row of the route table, the test hooks among them, and the
-// two sockets. Each is sent its valid request, the one its entry of sweepRequests builds for its
-// control credential, as each kind of caller (capturedCallers), on a server that mounts it, a test
-// hook on one with the test hooks on and every other mount on one with them off, and as each
-// Legion daemon on such a server with Deps.LegionStatusScope on too (callerServers). Each
-// answer's status, code, WWW-Authenticate and Connection must be its row's of
-// testdata/caller_answers_base.json; a mount or a caller with no row fails, and so does a row no
-// answer was held to.
+// gives each kind of caller, and to its caller rule, which the router enforces before the handler
+// (spec R1 of INFRA-7328, plan A3 and B8). The mounts are read from the code (callerMounts): each
+// row of the route table, the test hooks among them, and the two sockets. Each is sent its valid
+// request, the one its entry of sweepRequests builds for its control credential, as each kind of
+// caller (capturedCallers), on a server that mounts it, a test hook on one with the test hooks on
+// and every other mount on one with them off, and as each Legion daemon on such a server with
+// Deps.LegionStatusScope on too (callerServers). Once every mount has been sent, each pass is a
+// subtest of its own:
+//
+//   - (a) Each answer's status, code, WWW-Authenticate and Connection must be its row's of
+//     testdata/caller_answers_base.json; a mount or a caller with no row fails, and so does a row
+//     no answer was held to. The rows the base's own tests assert must hold (requireTheBaseRows).
+//   - (b) Each request goes through the mount's own chain with its handler replaced by a probe
+//     (callerMount.probed), and the server's chain probe tells which layers it passed
+//     (callerProbe): the caller gate's probe and the handler's, judged against the row's refusal
+//     (judgeProbes).
+//   - (c) Each caller the early part of its rule refuses sends its request with a malformed query,
+//     a malformed body and a malformed path id, and is answered its refusal with no layer that
+//     reads them run; a caller only a late part refuses is refused after the body decoder ran
+//     (judgeMalformed).
+//   - (d) Each route of the caller's own session and each route of a Legion daemon is sent the
+//     callers whose answers its rule decides, with Deps.LegionStatusScope on and off for a
+//     daemon's (judgeOwners).
+//
+// Five routes keep their handlers' own caller checks for now, and a later commit gives them rule
+// values of their own: the results token's (recordSpecCheckResult), the going request's author
+// (goingAsker, both versions) and a follower's (askFollowerActor, both methods). Their rows'
+// refusal is unknown, and pass (b) holds them to their handler's refusal, as it holds the
+// opened hits' SEARCH_RECORD_NOT_YOURS, a check of the search record the path names that stays in
+// the handler; the test says so in its output.
 //
 // With -capture-caller-answers the test writes that table from the answers it gets, with the
 // kind of each refusal (callerRefusalRules), and the bodies GET /api/v1 and GET /api/v2 answer
-// with the test hooks off and on (callerRouteIndexPath). The table is the base's only where the
-// tree's product code is: it names the base's commit and the command.
-//
-// Either way the rows the base's own tests assert must hold (requireTheBaseRows).
+// with the test hooks off and on (callerRouteIndexPath), and judges no pass but the base's rows.
+// The table is the base's only where the tree's product code is: it names the base's commit and
+// the command.
 //
 // No call changes what another mount's call finds: a mount that writes has a world of its own
 // for each server, a clone of sweep-full, and the mounts that write nothing share one
@@ -848,7 +1289,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
 	mounts := callerMounts(t)
-	run := &callerRun{rig: newCallerRig(t), capture: *captureCallerAnswers}
+	run := &callerRun{rig: newCallerRig(t), capture: *captureCallerAnswers, failures: map[string][]string{}, counts: map[string]map[string]int{}}
 	if !run.capture {
 		run.want, run.held = map[callerRow]callerAnswer{}, map[callerRow]bool{}
 		for _, row := range readCallerAnswers(t).Rows {
@@ -881,22 +1322,64 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			Callers: callerEntries(),
 		}.write(t)
 		run.captureRouteIndexes(t)
-	} else {
-		var unheld []string
-		for name, row := range run.want {
-			rows = append(rows, row)
-			if !run.held[name] {
-				unheld = append(unheld, fmt.Sprintf("%s %s as %s, test hooks %s, LegionStatusScope %s", row.Method, row.Pattern, row.Caller, row.Hooks, row.LegionStatusScope))
-			}
-		}
-		if len(unheld) > 0 {
-			slices.Sort(unheld)
-			t.Errorf("%d rows of %s name a mount or a caller that no answer was held to: nothing serves the mount, or no caller is of the kind:\n\t%s",
-				len(unheld), callerAnswersPath, strings.Join(unheld, "\n\t"))
+		requireTheBaseRows(t, rows)
+		t.Logf("%s", callerTally(rows, lanes, time.Since(began), run.rig))
+		return
+	}
+	var unheld []string
+	for name, row := range run.want {
+		rows = append(rows, row)
+		if !run.held[name] {
+			unheld = append(unheld, row.where())
 		}
 	}
-	requireTheBaseRows(t, rows)
 	t.Logf("%s", callerTally(rows, lanes, time.Since(began), run.rig))
+	for _, pass := range callerPasses {
+		t.Run(pass, func(t *testing.T) {
+			if pass == passBase {
+				if len(unheld) > 0 {
+					slices.Sort(unheld)
+					t.Errorf("%d rows of %s name a mount or a caller that no answer was held to: nothing serves the mount, or no caller is of the kind:\n\t%s",
+						len(unheld), callerAnswersPath, strings.Join(unheld, "\n\t"))
+				}
+				requireTheBaseRows(t, rows)
+			}
+			if pass == passProbes {
+				t.Logf("held to their handler's own refusal for now, since no rule states it yet (refusal unknown): %s", callerUnknownRows(rows))
+			}
+			failures := slices.Sorted(slices.Values(run.failures[pass]))
+			for _, failure := range failures {
+				t.Error(failure)
+			}
+			counts := run.counts[pass]
+			judged := 0
+			var lines []string
+			for _, label := range slices.Sorted(maps.Keys(counts)) {
+				judged += counts[label]
+				lines = append(lines, fmt.Sprintf("%s: %d", label, counts[label]))
+			}
+			t.Logf("%d sends judged, %d failures; by kind:\n\t%s", judged, len(failures), strings.Join(lines, "\n\t"))
+			if judged == 0 {
+				t.Error("the pass judged no send")
+			}
+		})
+	}
+}
+
+// callerUnknownRows is the rows whose refusal is unknown, by mount and answer, with how many
+// callers each.
+func callerUnknownRows(rows []callerAnswer) string {
+	counted := map[string]int{}
+	for _, row := range rows {
+		if row.Refusal == refusalUnknown {
+			counted[fmt.Sprintf("%s %s %d %s", row.Method, row.Pattern, row.Status, row.Code)]++
+		}
+	}
+	var listed []string
+	for _, name := range slices.Sorted(maps.Keys(counted)) {
+		listed = append(listed, fmt.Sprintf("%s (%d callers)", name, counted[name]))
+	}
+	return strings.Join(listed, "; ")
 }
 
 // callerLanesFor is how many lanes TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit deals its

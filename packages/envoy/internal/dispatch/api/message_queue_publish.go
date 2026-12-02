@@ -215,9 +215,6 @@ type queuedMessage struct {
 // itself for a session no store of the listener's held, oldest first. It answers 404
 // QUEUED_ON_BUS on a process that publishes them to the bus, where the stream is what holds them.
 func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	recorder, ok := s.deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
 		writeError(w, r, apicode.QueuedOnBus,

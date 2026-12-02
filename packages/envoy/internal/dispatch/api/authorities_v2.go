@@ -2,10 +2,10 @@ package api
 
 // authorities_v2.go holds a /api/v2 request to the authority each state, field and query value
 // needs (R1.8 of dispatch://INFRA-2946/spec; R1 of dispatch://INFRA-4071/spec). A route's own
-// scopes, which every request to it needs, are the ones its caller rule implies (callerRule.scopes, gateRouteScopes); a
-// scope only one value of a request needs is a rule of its Authorities column, and
-// gateV2Authorities refuses a request whose credential lacks it before the handler runs, so the
-// table, not a handler, says who may do what.
+// scopes, which every request to it needs, are the ones its caller rule implies
+// (callerRule.scopes, gateCallerRule); a scope only one value of a request needs is a rule of its
+// Authorities column, and gateV2Authorities refuses a request whose credential lacks it before the
+// handler runs, so the table, not a handler, says who may do what.
 //
 // A route declares its rules on its own row, each one authorityRule. A state is a value of the
 // body member `state`, a field a body member's presence, a query value a value of a query key:
@@ -21,9 +21,10 @@ package api
 // value is in the table"): the `approve` scope of an answer to an approval ask (recordAnswer),
 // the author-or-person rule of an ask's reword (rewordAsk), and the holder's `force` of a claim.
 //
-// A write to the rows of one session the path names, on a row that declares no OAuth scopes, is
-// held to that session by withinSessionScope (the row's SessionPath); a row that declares any
-// passes whatever session the credential proved. Where the path names a session only for one kind
+// A write to the rows of one session the path names, on a row whose caller rule is
+// callerOwnSession, is held to that session by the caller gate (gateCallerRule, the row's
+// SessionPath); a row whose rule is callerPerson passes whatever session the credential proved.
+// Where the path names a session only for one kind
 // of object, or the body names several, the body's type names them (sessionAddressing), and this
 // gate holds each to the session the caller's credential proved whatever OAuth scopes the row
 // declares (refusesSessionOtherThanProved). Rows declare such a body: PATCH
@@ -106,9 +107,9 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern))
 			return
 		}
-		// The caller is resolved once a request, at the first rule that holds, and carried on the
-		// request as the route's scope gate carries it (gateRouteScopes), so a second rule, the
-		// layers behind this one and the handler read it rather than look a token up again.
+		// The caller is resolved once a request, by the route's caller gate (gateCallerRule), and
+		// carried on the request (resolvedCallerKey), so each rule, the layers behind this one and
+		// the handler read it rather than look a token up again.
 		resolved := false
 		for _, rule := range rules {
 			if !rule.holdsFor(decoded) {

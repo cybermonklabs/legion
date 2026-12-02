@@ -767,9 +767,6 @@ type goingCatalogueBody struct {
 // getGoingCatalogue serves the catalogue whole. It is a list a reader scans, so there is nothing
 // to search and nothing to page.
 func (s *server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	actions := s.going.Actions()
 	WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
 }

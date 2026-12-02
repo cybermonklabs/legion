@@ -354,11 +354,11 @@ func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
 //
 // An agent mark names a session, in the path's {id} or in an item's, and gateV2Authorities holds
 // each to the session the caller's credential proved (sessionAddressing). Marks writes need
-// the person scope, so a broker token that lacks it is refused by the route's own gate
-// (gateRouteScopes) before any session rule; one that holds it marks, through the path or the
+// the person scope, so a broker token that lacks it is refused by the route's caller gate
+// (gateCallerRule) before any session rule; one that holds it marks, through the path or the
 // items, its own session's agent conversation and is refused 403 SESSION_SCOPE for any other's,
-// though the row declares OAuth scopes (refusesSessionOtherThanProved, which exempts no such row
-// as refusesAnotherSession does). A credential that proves no session
+// though the row's caller rule is callerPerson (refusesSessionOtherThanProved). A credential that
+// proves no session
 // marks the person's agent conversation with any session. The filter form names
 // no session, and sessionsAddressed names only the items, so a filter of kind agent
 // (`{"filter": {"kind": ["agent"]}, "set": {...}}`, patchMarksByFilter) marks the agent replies of

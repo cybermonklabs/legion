@@ -182,9 +182,6 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 // agentRows is the list both versions of the agents route answer (listAgents says how it is
 // read), newest heartbeat first, then by session id, or the refusal it writes and false.
 func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return nil, false

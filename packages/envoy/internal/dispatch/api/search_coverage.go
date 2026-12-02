@@ -29,9 +29,6 @@ import (
 // to ask again later rather than read a failure; every other error answers as the handler's errors
 // do.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	identity := ""
 	if s.deps.Embedder != nil {
 		identity = s.deps.Embedder.Identity()

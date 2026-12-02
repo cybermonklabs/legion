@@ -140,9 +140,6 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 // answers [], and one that does not exist is still a 404, as listProjectArchitectureSources
 // answers it.
 func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	pool, err := s.readyPool()
 	if err != nil {

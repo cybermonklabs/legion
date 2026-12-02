@@ -81,10 +81,7 @@ type decisionSection struct {
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
+	who := s.requestReader(r)
 	key := r.PathValue("key")
 	// One reader for the whole answer: the open questions are the same ask rows the ask list
 	// answers, so a caller that asked for the trees is given each question's here too. The

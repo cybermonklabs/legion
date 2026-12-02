@@ -209,9 +209,6 @@ func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, inp
 // decodeRoundTrip decodes the body of the round trip at pattern into input, within that route's
 // own limit (routeBody), and reports whether it did; a refusal is written here.
 func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, pattern string, input any) bool {
-	if !s.requireAuthenticated(w, r) {
-		return false
-	}
 	limit, tooLarge := routeBody(http.MethodPost, pattern)
 	body, err := readJSONBodyAllowingNUL(r, input, limit, tooLarge)
 	if err != nil {

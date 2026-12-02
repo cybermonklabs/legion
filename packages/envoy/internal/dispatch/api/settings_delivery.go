@@ -16,9 +16,6 @@ import (
 // getDeliverySettings answers GET /api/v1/settings/delivery and GET /api/v2/settings/delivery with
 // the one delivery_settings row, or null when none has been written yet.
 func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	settings, err := delivery.GetSettings(r.Context(), s.deps.Store.Pool)
 	if err != nil {
 		if errors.Is(err, delivery.ErrNoSettings) {

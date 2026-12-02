@@ -259,9 +259,6 @@ func jobRefusal(err error) error {
 // at ?commit=, of ?check= alone when it is given, newest first by record number. A results token
 // never reaches it (refuseLimitedToken): it writes results and reads nothing.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
 	if !resultCommitSHA.MatchString(commit) {

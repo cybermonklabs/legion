@@ -687,6 +687,39 @@ func routeProbeBody(route apiRoute) string {
 	return `{"actor":{"kind":"session","id":"s1"}}`
 }
 
+// admittedCaller is the credential a walk of the table sends route under where it holds what a
+// layer inside the caller gate does to a caller the route's rule admits: the person alice by the
+// test identity's header, or, on a route whose rule refuses a person at a browser (callerBearer,
+// callerLegionDaemon, gateCallerRule), the deployment's shared token, which acts for no person. It
+// answers the header and its value. A Legion daemon's route admits the shared token for a body
+// that names the daemon of the issue its path names alone (admittedBody).
+func admittedCaller(route apiRoute) (header, value string) {
+	switch route.Caller.Kind {
+	case callerBearer, callerLegionDaemon:
+		return "Authorization", "Bearer agent-token"
+	}
+	return "X-Dispatch-User", "alice"
+}
+
+// admittedBody is body with its actor the session of the Legion daemon of the issue key on a route
+// whose rule is callerLegionDaemon, the one writer the shared token writes an issue's records as
+// (isIssueDaemon, gateCallerRuleLate), and body as it is on every other route.
+func admittedBody(route apiRoute, key, body string) string {
+	if route.Caller.Kind != callerLegionDaemon {
+		return body
+	}
+	members := map[string]any{}
+	if err := json.Unmarshal([]byte(body), &members); err != nil {
+		panic(fmt.Sprintf("%s %s: the probe body %s is no JSON object: %v", route.Method, route.Pattern, body, err))
+	}
+	members["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(key)}
+	encoded, err := json.Marshal(members)
+	if err != nil {
+		panic(fmt.Sprintf("%s %s: encode the probe body: %v", route.Method, route.Pattern, err))
+	}
+	return string(encoded)
+}
+
 // routeRequestTypes is the zero value of each Go type route's request may be: its shape's request
 // (apiRoute.shape), or for a state or kind union, whose shape leaves the request out, each of its
 // arms. The decision-block guard reads a route's body off it (mountedRequests), and so does

@@ -115,7 +115,7 @@ func onePersonRead(t *testing.T) {
 		t.Fatalf("the person read's caller rule is %s, want %s: a person reaches it and nobody else", read.Caller.Kind, callerPerson)
 	}
 	if want := []string{model.ScopePerson}; !slices.Equal([]string(read.Caller.scopes()), want) {
-		t.Fatalf("the person read needs %v, want %v, which is how gateRouteScopes refuses the shared token",
+		t.Fatalf("the person read needs %v, want %v, which is how the caller gate refuses the shared token (gateCallerRule)",
 			read.Caller.scopes(), want)
 	}
 	// What a caller may hand it: the login the path names, and the page. A node kind, a filter
@@ -1138,8 +1138,8 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 //
 //   - the step write, its commits write, its rating, its experiment and the plan write each record
 //     only for the session of the Legion daemon of the key's project and refuse any other writer
-//     403 STEP_WRITER before they read the id (putIssueStep, putIssueStepCommits, the rating's,
-//     the experiment's and putIssuePlan's requireIssueDaemon, and the /api/v2 handlers alike),
+//     403 STEP_WRITER before the handler reads the id (their caller rule, callerLegionDaemon,
+//     gateCallerRule and gateCallerRuleLate),
 //     so each is sent over the deployment's shared agent credential, which proves no session,
 //     naming the session of the other project's daemon, with a body each accepts: the rating
 //     carries one, the experiment write an experiment and its variant, and the plan write the

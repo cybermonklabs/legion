@@ -11,9 +11,6 @@ import (
 // enforces it, so a client prints them (`dispatch limits`) rather than carrying a copy that can
 // drift from what the server refuses.
 func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, model.DispatchLimits{
 		BlockUnits:     contracts.DispatchBlockUnits,
 		ItemBlocks:     contracts.DispatchItemBlocks,
