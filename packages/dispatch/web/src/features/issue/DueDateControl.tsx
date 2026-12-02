@@ -166,8 +166,8 @@ export type DueDateControlFailure = {
  * Whichever of the text and the box takes the other's place takes the focus the other held, where
  * that focus fell to the document with it. Escape in the box's place is the box's alone there:
  * marked `defaultPrevented` and stopped, it passes by the dialog binding of a sheet around the
- * box, as Details is on a phone. On a closed issue the row draws the day, or "None", as plain
- * text, with no box to open.
+ * box, as Details is on a phone. On a closed issue the row draws the day, or "None", as its text
+ * button, disabled, with the same name, and no box to open.
  *
  * Its groups, in this order: the box (or the text in its place) with its clear control, one
  * group; then the line that says a refusal.
@@ -287,9 +287,15 @@ export function DueDateControl({
         ref={place}
       >
         {showsText && disabled ? (
-          <span className={dueDate === null ? pageQuietText : ON_PAGE.day} {...textMark}>
+          <button
+            aria-label={dueDateTextControlName(issueKey, { dueDate, words: page })}
+            className={`min-h-11 min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
+            disabled
+            type="button"
+            {...textMark}
+          >
             {text}
-          </span>
+          </button>
         ) : showsText ? (
           <button
             aria-label={dueDateTextControlName(issueKey, { dueDate, words: page })}

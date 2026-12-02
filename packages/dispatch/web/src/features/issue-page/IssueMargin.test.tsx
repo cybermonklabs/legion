@@ -5351,7 +5351,7 @@ test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's word
 });
 
 // Dispatch refuses the due date of a closed issue (`ISSUE_CLOSED`), so a closed issue's row draws
-// its day as text, with no box and nothing that would open one; and a day still out as the issue
+// its day as its text button, disabled, with no box to open; and a day still out as the issue
 // closes is refused with no Retry, which Dispatch would refuse again.
 test("a closed issue's due date row offers no box and no Retry", async () => {
   const user = userEvent.setup();
@@ -5364,10 +5364,9 @@ test("a closed issue's due date row offers no box and no Retry", async () => {
     const closedRow = detailsRow(PROPERTY_LABELS.due_date);
     expect(closedRow).toHaveTextContent("2026-12-03");
     expect(within(closedRow).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
-    expect(
-      within(closedRow).queryByRole("button"),
-      "a closed issue's Due date row draws a control"
-    ).toBeNull();
+    const text = within(closedRow).getByRole("button");
+    expect(text).toHaveAccessibleName(dueDateTextName("2026-12-03"));
+    expect(text, "a closed issue's Due date row draws an enabled control").toBeDisabled();
     view.unmount();
 
     const reason = "CORE-1 is closed; reopen it first";
