@@ -14,12 +14,6 @@ import {
 } from "./page-words";
 import { JOINED_TABLES, WORD_FILES } from "./page-words-parts";
 
-// The Legion block's words (dispatch://INFRA-4870/spec#b-r-block): the phase words and the
-// claim-state words of the parent's "Words for the state" (dispatch://INFRA-1336/spec), which
-// `page-words-dashboard.ts` holds once, and the block's own place, wait and read words under
-// `CONTROL_LABELS.legion`.
-
-/** Each string `value` holds, however deeply, with its path from `path`. */
 function entriesIn(value: unknown, path: string): readonly (readonly [string, string])[] {
   if (typeof value === "string") return [[path, value]];
   if (typeof value === "object" && value !== null) {
@@ -28,12 +22,10 @@ function entriesIn(value: unknown, path: string): readonly (readonly [string, st
   return [];
 }
 
-/** Each string `value` holds, however deeply. */
 function phrasesOf(value: unknown): readonly string[] {
   return entriesIn(value, "").map(([, phrase]) => phrase);
 }
 
-/** The words of `phrase` that `DECLARED_WORDS` does not hold. */
 function undeclared(phrase: string): readonly string[] {
   return wordsIn(phrase).filter((word) => !DECLARED_WORDS.includes(word));
 }
@@ -109,8 +101,6 @@ test("every claim state the contract lists has one word, and retired has none", 
   }
 });
 
-// A phrase elsewhere that holds one of the two lists' words where it says another thing, by its
-// path, with the thing it says.
 const HOMONYMS: Readonly<Record<string, string>> = {
   "NODE_FACT_LABELS.failed": "a fact of a check's result",
   "CONTROL_LABELS.step_results.failed": "how a run of a step ended",
@@ -162,10 +152,6 @@ test("an ordinal ends as English ends it", () => {
   ]);
 });
 
-// The rules `page-words.test.ts` holds every unasked phrase to, read on the block's own words:
-// no word names Dispatch or a press, no phrase is a sentence (only an empty, gap or state line
-// is), none is a check state's word or says requirement, none holds an internal word, and none
-// says node. `CONTROL_LABELS` is one of the unasked sources, so that file's cases read them too.
 test("the block's words keep the rules of unasked words", () => {
   expect(UNASKED_SOURCES).toContain(CONTROL_LABELS);
   const checkWords: readonly string[] = Object.values(NODE_STATE_WORDS.check);
@@ -189,8 +175,6 @@ test("the block's words keep the rules of unasked words", () => {
   expect(CONTROL_LABELS.collaborators_legion).not.toContain(CONTROL_LABELS.legion.heading);
 });
 
-// The parent's "Words for the state": the page does not write the word "slot"
-// (dispatch://INFRA-3221/ask/bb6606c6-1254-43e7-8ab3-bf98bceb6509).
 test("no word of the block is slot", () => {
   const phrases = [
     ...phrasesOf(CONTROL_LABELS.legion),
