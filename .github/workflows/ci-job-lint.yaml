@@ -22,16 +22,23 @@ on:
         required: true
       changes-result:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.result`: the two notices steps and the
-          release-path check below run when `changes` did not succeed, as they do in ci.yaml.
+          `.github/workflows/ci.yaml#needs.changes.result`: the Go notices, release paths,
+          Dispatch lint and baseline steps below run when `changes` did not succeed.
         type: string
         required: true
       go_notices:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps and
-          the release-path check below run when that filter matched.
+          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the Go notices,
+          release paths, Dispatch lint and baseline steps below run when that filter matched.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On workflow_dispatch, the commit to compare the SQL baseline with, from ci.yaml's
+          input of the same name. A dispatch on main must name it.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -311,6 +318,40 @@ jobs:
       - name: Check every Go release archive's third-party notices can be written and the cross-built commands compile
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
+
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Restore the custom Dispatch linter
+        id: custom-gcl
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/custom-gcl
+          key: custom-gcl-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('.custom-gcl.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/sqlcheck/**', 'packages/envoy/internal/dispatch/tables/**', 'packages/envoy/internal/dispatch/architecture/notes/**', 'packages/envoy/internal/dispatch/text/**', 'packages/envoy/internal/fold/**', 'packages/envoy/internal/weborigin/**') }}
+
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Dispatch reaches Envoy through public packages
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        run: |
+          version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' tools/quality/internal/tools/golangci.go)
+          [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::GolangciVersion must name the golangci-lint pin"; exit 1; }
+          [ "$(sed -n 's/^version: //p' .custom-gcl.yml)" = "$version" ] || { echo "::error file=.custom-gcl.yml::version must match GolangciVersion ($version)"; exit 1; }
+          if [ ! -x "$RUNNER_TEMP/custom-gcl" ]; then
+            GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+            "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" custom -v --destination "$RUNNER_TEMP"
+          fi
+          cd packages/envoy
+          # shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
+          "$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Check the Dispatch SQL and pgx baselines only shrink
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          cd packages/envoy
+          go run ./sqlcheck/cmd/sqlbaseline -check -base "$base"
 
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       - name: Check every tracked path has a quality class

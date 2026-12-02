@@ -278,6 +278,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
+      migration-base: ${{ inputs.migration-base }}
 
   # Runs on every non-draft run, also when `changes` failed, as lint does.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails

@@ -7,7 +7,7 @@
 # the notices step. The tools module's tests run in the text-checks job (text-checks.py).
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
-], reads=reads(
+], exact=boundary_steps(), reads=reads(
     (NOTICES_LOOPS, f"{at('lint', NOTICES_STEP)} runs it; it holds the loops"),
     (NOTICES, f"{NOTICES_LOOPS} runs it once per release target"),
     (f"{SCRIPTS}/release-push.sh", f"{NOTICES_LOOPS} runs its legion-targets for the legion loop"),
@@ -15,6 +15,14 @@ GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     (RELEASE_BUILD_LEGION, f"{NOTICES_LOOPS} runs its link mode for each legion target"),
     (CLIENT_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
     (INFRA_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
+    (BOUNDARY_CONFIG, f"{at('lint', BOUNDARY_STEP)} passes this configuration to custom-gcl"),
+    (".custom-gcl.yml", f"{at('lint', BOUNDARY_STEP)} checks its version and uses it to build custom-gcl"),
+    (BOUNDARY_PIN, f"{at('lint', BOUNDARY_STEP)} reads GolangciVersion"),
+    (".dispatch/architecture/**", f"{at('lint', BOUNDARY_STEP)} reads module claims through sqlowner"),
+    (f"{ENVOY}/internal/dispatch/tables/**", f"{at('lint', BOUNDARY_STEP)} reads {BOUNDARY_PACKAGE_FILE}; the analyzer and baseline step read the table records and baselines"),
+    (f"{ENVOY}/sqlcheck/**", f"{at('lint', BOUNDARY_STEP)} builds the plugin and {at('lint', BASELINE_STEP)} reads the rules registry"),
+    (f"{SCRIPTS}/edited-migrations-base.sh", f"{at('lint', BASELINE_STEP)} resolves and fetches the base commit"),
+    (f"{SCRIPTS}/fetch-depth-if-shallow.sh", f"{SCRIPTS}/edited-migrations-base.sh runs it to fetch the base"),
 ))
 GATE = with_reads(GATE, [
     Read('**/*.go', "filter go_notices held **/*.go by hand before the filters were computed: it selected 945 file(s) no other read of this gate declares", but=('**/*_test.go', 'tools/**')),

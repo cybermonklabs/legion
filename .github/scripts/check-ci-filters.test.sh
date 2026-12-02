@@ -6005,6 +6005,18 @@ if [ -z "${CI_FILTERS_FILE:-}" ]; then
 fi
 check "the repository's filters are computed" \
   "$(is "$([ -s "$real_filters" ] && ! grep -q '^# FAIL-OPEN:' "$real_filters" && echo yes || echo no)" yes)"
+echo "case: changing only a Dispatch module note selects go_notices"
+note_selects_go_notices=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
+import sys, yaml
+from workflow_paths import PathsFilter
+
+with open(sys.argv[1]) as source:
+    filters = yaml.safe_load(source)
+print(PathsFilter(filters["go_notices"], "some-with-excludes").covers(".dispatch/architecture/dispatch-platform.md"))
+PY
+)
+check "go_notices selects the module note" "$(is "$note_selects_go_notices" True)"
+
 uncovered=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" "$script_dir/../.." <<'PY'
 import re, sys, tempfile, yaml, workflow_paths as wp
 from pathlib import Path

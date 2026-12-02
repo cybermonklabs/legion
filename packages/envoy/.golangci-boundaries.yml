@@ -1,0 +1,467 @@
+# Blocking Dispatch lint, separate from the root .golangci.yml that only reports.
+# From packages/envoy, run:
+#   ../../custom-gcl run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+# Each rule keeps its own file scope when the package list changes.
+version: "2"
+
+run:
+  relative-path-mode: cfg
+  tests: false
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - forbidigo
+    - sqlowner
+  settings:
+    custom:
+      sqlowner:
+        type: module
+        settings: {root: ../..}
+    depguard:
+      rules:
+        dispatch-reaches-envoy-through-public-packages:
+          # A longer allow entry takes precedence over the denied internal/ prefix.
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/**"
+            - "**/cmd/dispatch/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/sjawhar/envoy/internal
+              desc: Dispatch reaches Envoy only through its public packages (dispatch://INFRA-7180)
+          # A trailing $ permits one package; a trailing / permits the packages under it.
+          allow:
+            - github.com/sjawhar/envoy/internal/dispatch/ # Dispatch's own packages
+            - github.com/sjawhar/envoy/internal/contracts$ # dispatch://INFRA-6472, until dispatch://INFRA-7099 and dispatch://INFRA-7100 publish Envoy's wire
+            - github.com/sjawhar/envoy/internal/cipher/ # dispatch://INFRA-6724: Cipher, not Envoy
+            - github.com/sjawhar/envoy/internal/ciphertoken$ # dispatch://INFRA-6724: Cipher, not Envoy
+            # Shared kits: more than one product imports them; they hold none of Envoy's state or protocol.
+            - github.com/sjawhar/envoy/internal/buildversion$
+            - github.com/sjawhar/envoy/internal/nettimeout$
+            - github.com/sjawhar/envoy/internal/clock$
+            - github.com/sjawhar/envoy/internal/metrics$
+            - github.com/sjawhar/envoy/internal/pglisten$
+            - github.com/sjawhar/envoy/internal/pgmigrate$
+            - github.com/sjawhar/envoy/internal/redact$
+            - github.com/sjawhar/envoy/internal/fold$
+            - github.com/sjawhar/envoy/internal/oidc$
+            - github.com/sjawhar/envoy/internal/principal$
+            - github.com/sjawhar/envoy/internal/redirects$
+            - github.com/sjawhar/envoy/internal/weborigin$
+            - github.com/sjawhar/envoy/internal/githubappjwt$
+            - github.com/sjawhar/envoy/internal/googleidentity$
+            - github.com/sjawhar/envoy/internal/serverwait$
+            - github.com/sjawhar/envoy/internal/legionclaim$
+            - github.com/sjawhar/envoy/internal/ratelimit$
+            - github.com/sjawhar/envoy/internal/logging$
+            # Shared kits imported by Dispatch's non-_test.go test helpers.
+            - github.com/sjawhar/envoy/internal/testwait$
+            - github.com/sjawhar/envoy/internal/testcleanup$
+            - github.com/sjawhar/envoy/internal/logtest$
+            - github.com/sjawhar/envoy/internal/testpg/testdb$
+            - github.com/sjawhar/envoy/internal/explaintest$
+        dispatch-pgx-in-stores:
+          list-mode: lax
+          files:
+            - '$all'
+            - '!$test'
+            - '!**/*store/*.go'
+            - '!**/*test/**'
+            - '!**/internal/dispatch/testlimits/**'
+            - '!**/internal/dispatch/benchtime/**'
+            - '!**/internal/tests3/**'
+            - '!**/internal/dispatch/platform/**'
+            # The platform directories and baseline files can only shrink.
+            # platform
+            - '!${config-path}/internal/dispatch/dashboard/*.go'
+            - '!${config-path}/internal/dispatch/duty/*.go'
+            - '!${config-path}/internal/dispatch/events/*.go'
+            - '!${config-path}/internal/dispatch/files/*.go'
+            - '!${config-path}/internal/dispatch/outbox/*.go'
+            - '!${config-path}/internal/dispatch/processes/*.go'
+            - '!${config-path}/internal/dispatch/startup/*.go'
+            - '!${config-path}/sqlcheck/*.go'
+            # baseline
+            - '!${config-path}/cmd/dispatch-seed/embeddings.go'
+            - '!${config-path}/cmd/dispatch-seed/main.go'
+            - '!${config-path}/cmd/dispatch-seed/report.go'
+            - '!${config-path}/cmd/dispatch-seed/run.go'
+            - '!${config-path}/cmd/dispatch-seed/term_statistics.go'
+            - '!${config-path}/cmd/dispatch-seed/write_core.go'
+            - '!${config-path}/cmd/dispatch-seed/write_deliveries.go'
+            - '!${config-path}/cmd/dispatch-seed/write_docs.go'
+            - '!${config-path}/cmd/dispatch-seed/write_events.go'
+            - '!${config-path}/cmd/dispatch-seed/write_items.go'
+            - '!${config-path}/cmd/dispatch-seed/write_priorities.go'
+            - '!${config-path}/cmd/dispatch/main.go'
+            - '!${config-path}/cmd/dispatch/project_owner.go'
+            - '!${config-path}/internal/dispatch/access/access.go'
+            - '!${config-path}/internal/dispatch/access/answer.go'
+            - '!${config-path}/internal/dispatch/access/store.go'
+            - '!${config-path}/internal/dispatch/answerswindow/answerswindow.go'
+            - '!${config-path}/internal/dispatch/api/agent_artifacts.go'
+            - '!${config-path}/internal/dispatch/api/agent_tokens.go'
+            - '!${config-path}/internal/dispatch/api/anchors.go'
+            - '!${config-path}/internal/dispatch/api/approve_policy.go'
+            - '!${config-path}/internal/dispatch/api/architecture_source.go'
+            - '!${config-path}/internal/dispatch/api/architecture_tree.go'
+            - '!${config-path}/internal/dispatch/api/artifact_files.go'
+            - '!${config-path}/internal/dispatch/api/artifact_removal.go'
+            - '!${config-path}/internal/dispatch/api/artifact_rename.go'
+            - '!${config-path}/internal/dispatch/api/artifacts.go'
+            - '!${config-path}/internal/dispatch/api/ask_rows.go'
+            - '!${config-path}/internal/dispatch/api/ask_snooze.go'
+            - '!${config-path}/internal/dispatch/api/ask_transitions.go'
+            - '!${config-path}/internal/dispatch/api/asks.go'
+            - '!${config-path}/internal/dispatch/api/broadcasts.go'
+            - '!${config-path}/internal/dispatch/api/comment_actions.go'
+            - '!${config-path}/internal/dispatch/api/comment_create.go'
+            - '!${config-path}/internal/dispatch/api/comment_delete.go'
+            - '!${config-path}/internal/dispatch/api/comment_delivery.go'
+            - '!${config-path}/internal/dispatch/api/comment_mention_claims.go'
+            - '!${config-path}/internal/dispatch/api/comment_projection.go'
+            - '!${config-path}/internal/dispatch/api/comment_queries.go'
+            - '!${config-path}/internal/dispatch/api/dashboard_builds.go'
+            - '!${config-path}/internal/dispatch/api/decisions.go'
+            - '!${config-path}/internal/dispatch/api/decisions_versions.go'
+            - '!${config-path}/internal/dispatch/api/delivery.go'
+            - '!${config-path}/internal/dispatch/api/delivery_live_hub.go'
+            - '!${config-path}/internal/dispatch/api/delivery_sweep.go'
+            - '!${config-path}/internal/dispatch/api/document_as_of.go'
+            - '!${config-path}/internal/dispatch/api/duplicates.go'
+            - '!${config-path}/internal/dispatch/api/envoy_resolve.go'
+            - '!${config-path}/internal/dispatch/api/event_stream_relay.go'
+            - '!${config-path}/internal/dispatch/api/events.go'
+            - '!${config-path}/internal/dispatch/api/going.go'
+            - '!${config-path}/internal/dispatch/api/going_routes.go'
+            - '!${config-path}/internal/dispatch/api/handler_errors.go'
+            - '!${config-path}/internal/dispatch/api/handoff_bodies.go'
+            - '!${config-path}/internal/dispatch/api/handoffs.go'
+            - '!${config-path}/internal/dispatch/api/id_prefix.go'
+            - '!${config-path}/internal/dispatch/api/inbox_dismiss.go'
+            - '!${config-path}/internal/dispatch/api/inbox_read.go'
+            - '!${config-path}/internal/dispatch/api/issue_advances.go'
+            - '!${config-path}/internal/dispatch/api/issue_ask_lifecycle.go'
+            - '!${config-path}/internal/dispatch/api/issue_ask_repair.go'
+            - '!${config-path}/internal/dispatch/api/issue_assignee.go'
+            - '!${config-path}/internal/dispatch/api/issue_claim.go'
+            - '!${config-path}/internal/dispatch/api/issue_components.go'
+            - '!${config-path}/internal/dispatch/api/issue_create.go'
+            - '!${config-path}/internal/dispatch/api/issue_design_gates.go'
+            - '!${config-path}/internal/dispatch/api/issue_event_fields.go'
+            - '!${config-path}/internal/dispatch/api/issue_parent.go'
+            - '!${config-path}/internal/dispatch/api/issue_patch.go'
+            - '!${config-path}/internal/dispatch/api/issue_queries.go'
+            - '!${config-path}/internal/dispatch/api/issue_rank.go'
+            - '!${config-path}/internal/dispatch/api/issue_refs.go'
+            - '!${config-path}/internal/dispatch/api/issue_role_holders.go'
+            - '!${config-path}/internal/dispatch/api/issue_route_status.go'
+            - '!${config-path}/internal/dispatch/api/issue_summary.go'
+            - '!${config-path}/internal/dispatch/api/issue_write_queue.go'
+            - '!${config-path}/internal/dispatch/api/issue_write_state.go'
+            - '!${config-path}/internal/dispatch/api/item_blocks.go'
+            - '!${config-path}/internal/dispatch/api/legion_board.go'
+            - '!${config-path}/internal/dispatch/api/legion_issue.go'
+            - '!${config-path}/internal/dispatch/api/legion_status_scope.go'
+            - '!${config-path}/internal/dispatch/api/message_corrections.go'
+            - '!${config-path}/internal/dispatch/api/message_delivery.go'
+            - '!${config-path}/internal/dispatch/api/messages.go'
+            - '!${config-path}/internal/dispatch/api/near_copy_checks.go'
+            - '!${config-path}/internal/dispatch/api/owner.go'
+            - '!${config-path}/internal/dispatch/api/p0_scope.go'
+            - '!${config-path}/internal/dispatch/api/parent_status_fix.go'
+            - '!${config-path}/internal/dispatch/api/parent_status_rule.go'
+            - '!${config-path}/internal/dispatch/api/person_nodes.go'
+            - '!${config-path}/internal/dispatch/api/post_history.go'
+            - '!${config-path}/internal/dispatch/api/project_controller.go'
+            - '!${config-path}/internal/dispatch/api/project_default_assignee.go'
+            - '!${config-path}/internal/dispatch/api/project_default_repository.go'
+            - '!${config-path}/internal/dispatch/api/project_gated_steps.go'
+            - '!${config-path}/internal/dispatch/api/project_proven_sessions.go'
+            - '!${config-path}/internal/dispatch/api/project_scope.go'
+            - '!${config-path}/internal/dispatch/api/projects.go'
+            - '!${config-path}/internal/dispatch/api/references.go'
+            - '!${config-path}/internal/dispatch/api/related_routes.go'
+            - '!${config-path}/internal/dispatch/api/related_terms.go'
+            - '!${config-path}/internal/dispatch/api/replies.go'
+            - '!${config-path}/internal/dispatch/api/replies_agent.go'
+            - '!${config-path}/internal/dispatch/api/reply_blocks.go'
+            - '!${config-path}/internal/dispatch/api/request_keys.go'
+            - '!${config-path}/internal/dispatch/api/results.go'
+            - '!${config-path}/internal/dispatch/api/results_retract.go'
+            - '!${config-path}/internal/dispatch/api/results_rows.go'
+            - '!${config-path}/internal/dispatch/api/results_settled_check.go'
+            - '!${config-path}/internal/dispatch/api/reviews.go'
+            - '!${config-path}/internal/dispatch/api/role_route_reply.go'
+            - '!${config-path}/internal/dispatch/api/search.go'
+            - '!${config-path}/internal/dispatch/api/search_as_of.go'
+            - '!${config-path}/internal/dispatch/api/search_opened_hits.go'
+            - '!${config-path}/internal/dispatch/api/search_request.go'
+            - '!${config-path}/internal/dispatch/api/server.go'
+            - '!${config-path}/internal/dispatch/api/spec_form.go'
+            - '!${config-path}/internal/dispatch/api/spec_parent_history.go'
+            - '!${config-path}/internal/dispatch/api/spec_source.go'
+            - '!${config-path}/internal/dispatch/api/spec_terms.go'
+            - '!${config-path}/internal/dispatch/api/spec_writer.go'
+            - '!${config-path}/internal/dispatch/api/standing_review_advice.go'
+            - '!${config-path}/internal/dispatch/api/state.go'
+            - '!${config-path}/internal/dispatch/api/status_change_recovery.go'
+            - '!${config-path}/internal/dispatch/api/steps.go'
+            - '!${config-path}/internal/dispatch/api/subscribers.go'
+            - '!${config-path}/internal/dispatch/api/suggestion_outcomes.go'
+            - '!${config-path}/internal/dispatch/api/suggestions.go'
+            - '!${config-path}/internal/dispatch/api/system_message.go'
+            - '!${config-path}/internal/dispatch/api/test_hooks_fanout.go'
+            - '!${config-path}/internal/dispatch/api/thread_followers.go'
+            - '!${config-path}/internal/dispatch/api/thread_logins.go'
+            - '!${config-path}/internal/dispatch/api/thread_pages.go'
+            - '!${config-path}/internal/dispatch/api/v2_asks.go'
+            - '!${config-path}/internal/dispatch/api/v2_issues.go'
+            - '!${config-path}/internal/dispatch/api/v2_logs.go'
+            - '!${config-path}/internal/dispatch/api/v2_me.go'
+            - '!${config-path}/internal/dispatch/api/v2_projects.go'
+            - '!${config-path}/internal/dispatch/api/v2_threads.go'
+            - '!${config-path}/internal/dispatch/api/write_advice.go'
+            - '!${config-path}/internal/dispatch/api/write_queue.go'
+            - '!${config-path}/internal/dispatch/architecture/importer.go'
+            - '!${config-path}/internal/dispatch/architecture/push.go'
+            - '!${config-path}/internal/dispatch/asks/followers.go'
+            - '!${config-path}/internal/dispatch/asks/settle.go'
+            - '!${config-path}/internal/dispatch/cireconcile/passes.go'
+            - '!${config-path}/internal/dispatch/cireconcile/verify.go'
+            - '!${config-path}/internal/dispatch/delivery/branch.go'
+            - '!${config-path}/internal/dispatch/delivery/changes.go'
+            - '!${config-path}/internal/dispatch/delivery/deploys.go'
+            - '!${config-path}/internal/dispatch/delivery/groups.go'
+            - '!${config-path}/internal/dispatch/delivery/measure_rows.go'
+            - '!${config-path}/internal/dispatch/delivery/merges.go'
+            - '!${config-path}/internal/dispatch/delivery/pull_request_heads.go'
+            - '!${config-path}/internal/dispatch/delivery/store.go'
+            - '!${config-path}/internal/dispatch/delivery/window_facts.go'
+            - '!${config-path}/internal/dispatch/delivery/window_reconcile.go'
+            - '!${config-path}/internal/dispatch/docs/anchor_blocks.go'
+            - '!${config-path}/internal/dispatch/docs/anchor_refresh.go'
+            - '!${config-path}/internal/dispatch/docs/api.go'
+            - '!${config-path}/internal/dispatch/docs/append_gate.go'
+            - '!${config-path}/internal/dispatch/docs/append_writes.go'
+            - '!${config-path}/internal/dispatch/docs/approval_ask.go'
+            - '!${config-path}/internal/dispatch/docs/approval_carry.go'
+            - '!${config-path}/internal/dispatch/docs/approval_review.go'
+            - '!${config-path}/internal/dispatch/docs/ask_authors.go'
+            - '!${config-path}/internal/dispatch/docs/ask_blocks.go'
+            - '!${config-path}/internal/dispatch/docs/ask_lifecycle.go'
+            - '!${config-path}/internal/dispatch/docs/ask_roll_window.go'
+            - '!${config-path}/internal/dispatch/docs/ask_row.go'
+            - '!${config-path}/internal/dispatch/docs/ask_text.go'
+            - '!${config-path}/internal/dispatch/docs/block_index.go'
+            - '!${config-path}/internal/dispatch/docs/block_index_roll.go'
+            - '!${config-path}/internal/dispatch/docs/ci_check.go'
+            - '!${config-path}/internal/dispatch/docs/closed_version_blocks.go'
+            - '!${config-path}/internal/dispatch/docs/compaction.go'
+            - '!${config-path}/internal/dispatch/docs/compaction_sweep.go'
+            - '!${config-path}/internal/dispatch/docs/copied_asks.go'
+            - '!${config-path}/internal/dispatch/docs/decided_wording.go'
+            - '!${config-path}/internal/dispatch/docs/decision_step.go'
+            - '!${config-path}/internal/dispatch/docs/edit_notices.go'
+            - '!${config-path}/internal/dispatch/docs/flush.go'
+            - '!${config-path}/internal/dispatch/docs/fold.go'
+            - '!${config-path}/internal/dispatch/docs/ledger.go'
+            - '!${config-path}/internal/dispatch/docs/mutation.go'
+            - '!${config-path}/internal/dispatch/docs/new_document.go'
+            - '!${config-path}/internal/dispatch/docs/pending_author_rows.go'
+            - '!${config-path}/internal/dispatch/docs/pending_authors.go'
+            - '!${config-path}/internal/dispatch/docs/persistence.go'
+            - '!${config-path}/internal/dispatch/docs/rebuild.go'
+            - '!${config-path}/internal/dispatch/docs/reference_excerpts.go'
+            - '!${config-path}/internal/dispatch/docs/reply_blocks.go'
+            - '!${config-path}/internal/dispatch/docs/room_appends.go'
+            - '!${config-path}/internal/dispatch/docs/room_sync.go'
+            - '!${config-path}/internal/dispatch/docs/service.go'
+            - '!${config-path}/internal/dispatch/docs/settlement.go'
+            - '!${config-path}/internal/dispatch/docs/storedorder.go'
+            - '!${config-path}/internal/dispatch/docs/task_progress.go'
+            - '!${config-path}/internal/dispatch/embedqueue/active.go'
+            - '!${config-path}/internal/dispatch/embedqueue/counts.go'
+            - '!${config-path}/internal/dispatch/embedqueue/coverage.go'
+            - '!${config-path}/internal/dispatch/evals/independent/cmd/main.go'
+            - '!${config-path}/internal/dispatch/evals/independent/independent.go'
+            - '!${config-path}/internal/dispatch/githubapp/ratelimit/ratelimit.go'
+            - '!${config-path}/internal/dispatch/graphcensus/backfill.go'
+            - '!${config-path}/internal/dispatch/graphcensus/backfill_asks.go'
+            - '!${config-path}/internal/dispatch/graphcensus/backfill_block_refs.go'
+            - '!${config-path}/internal/dispatch/graphcensus/backfill_blocks.go'
+            - '!${config-path}/internal/dispatch/graphcensus/backfill_fence.go'
+            - '!${config-path}/internal/dispatch/graphcensus/backfill_marks.go'
+            - '!${config-path}/internal/dispatch/graphcensus/census.go'
+            - '!${config-path}/internal/dispatch/graphcensus/orphans.go'
+            - '!${config-path}/internal/dispatch/graphcensus/projects.go'
+            - '!${config-path}/internal/dispatch/graphcensus/projects_backfill.go'
+            - '!${config-path}/internal/dispatch/graphcensus/sizing.go'
+            - '!${config-path}/internal/dispatch/graphcensus/sizing_backlog.go'
+            - '!${config-path}/internal/dispatch/graphcensus/sizing_kinds.go'
+            - '!${config-path}/internal/dispatch/graphcensus/sizing_replay.go'
+            - '!${config-path}/internal/dispatch/legion/apply.go'
+            - '!${config-path}/internal/dispatch/legion/cursor.go'
+            - '!${config-path}/internal/dispatch/legion/metrics/population.go'
+            - '!${config-path}/internal/dispatch/legion/state_message.go'
+            - '!${config-path}/internal/dispatch/legion/store.go'
+            - '!${config-path}/internal/dispatch/legionfacts/independent/independent.go'
+            - '!${config-path}/internal/dispatch/legionfacts/independent/read.go'
+            - '!${config-path}/internal/dispatch/outbox/copyrule/copyrule.go'
+            - '!${config-path}/internal/dispatch/pmdoc/schemanodes/schemanodes.go'
+            - '!${config-path}/internal/dispatch/refs/ask_blocks.go'
+            - '!${config-path}/internal/dispatch/refs/backlink_counts.go'
+            - '!${config-path}/internal/dispatch/refs/block_stand.go'
+            - '!${config-path}/internal/dispatch/refs/blocks.go'
+            - '!${config-path}/internal/dispatch/refs/closure.go'
+            - '!${config-path}/internal/dispatch/refs/comment_nodes.go'
+            - '!${config-path}/internal/dispatch/refs/excerpts.go'
+            - '!${config-path}/internal/dispatch/refs/graph.go'
+            - '!${config-path}/internal/dispatch/refs/issues.go'
+            - '!${config-path}/internal/dispatch/refs/item_block_nodes.go'
+            - '!${config-path}/internal/dispatch/refs/item_blocks.go'
+            - '!${config-path}/internal/dispatch/refs/prefix.go'
+            - '!${config-path}/internal/dispatch/refs/rebuild.go'
+            - '!${config-path}/internal/dispatch/refs/refs.go'
+            - '!${config-path}/internal/dispatch/refs/reply_blocks.go'
+            - '!${config-path}/internal/dispatch/refs/scope.go'
+            - '!${config-path}/internal/dispatch/refs/target_texts.go'
+            - '!${config-path}/internal/dispatch/sessionanswers/sessionanswers.go'
+            - '!${config-path}/internal/dispatch/specresults/specresults.go'
+            - '!${config-path}/internal/dispatch/texttreefill/texttreefill.go'
+            - '!${config-path}/internal/dispatch/texttrees/texttrees.go'
+            - '!${config-path}/internal/dispatch/textversions/bodies.go'
+            - '!${config-path}/internal/dispatch/textversions/fill.go'
+            - '!${config-path}/internal/dispatch/textversions/reread.go'
+            - '!${config-path}/internal/dispatch/textversions/rules.go'
+            - '!${config-path}/internal/dispatch/textversions/run.go'
+            # Only explicitly named files outside every Dispatch module may go here.
+            # shared
+          deny:
+            - pkg: github.com/jackc/pgx/v5
+              desc: Dispatch imports pgx only from store packages, platform or test support (dispatch://INFRA-7373)
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^bus\.Client\.(JS|Connection|Conn|AddReconnectHook|ConfirmMarkedBy)$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles (dispatch://INFRA-7180)
+  exclusions:
+    # An exemption applies only to the named import or selector at the named path.
+    warn-unused: true
+    rules:
+      # The forbidigo rule has the same file scope as the public-packages rule.
+      - linters: [forbidigo]
+        text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
+        path-except: ^(internal/dispatch|cmd/dispatch)/
+      - linters: [forbidigo]
+        text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
+        path: _test\.go$
+      # dispatch://INFRA-7179 deletes cireconcile, the redeliver sweep and the window's cistore reads.
+      - path: ^cmd/dispatch/cireconcile\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+      - path: ^cmd/dispatch/cireconcile\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(Connection|JS)`
+      - path: ^cmd/dispatch/redeliver\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/redeliver\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS|Conn)`
+      - path: ^internal/dispatch/cireconcile/heads\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/cireconcile/verify\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/redeliver/index\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(kvwatch)'
+      - path: ^internal/dispatch/redeliver/state\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|kvwatch)'
+      - path: ^internal/dispatch/redeliver/sweep\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/window_checks\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/delivery/window_facts\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/delivery/window_reconcile\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      # dispatch://INFRA-7347 moves role intents and subscriber queries.
+      - path: ^internal/dispatch/api/subscribers\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(routing)'
+      - path: ^internal/dispatch/outbox/role\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles|session)'
+      - path: ^internal/dispatch/outbox/role_expiry_notices\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
+      - path: ^cmd/dispatch/main\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|envconf|roles)'
+      - path: ^internal/dispatch/outbox/publisher\.go$ # roles: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
+      # dispatch://INFRA-7349 moves other bus imports and raw handles to public Envoy operations.
+      - path: ^internal/dispatch/agentstream/agentstream\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/api/message_delivery\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/held_durable\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/held_durable\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
+      - path: ^internal/dispatch/delivery/held_durable_export\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intake\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intake_delivery\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intake_tuning\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intakes\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/jobs\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/takeover_start\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/takeover_start\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
+      - path: ^internal/dispatch/legion/intake\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/outbox/batch\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/outbox/mentions\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/outbox/send_answer\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

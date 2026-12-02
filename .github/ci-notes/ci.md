@@ -545,6 +545,7 @@ restore: it asks `go list -deps` of each legion target as the notices step does,
 release.yaml, release-push.sh and release-build-legion.sh besides, which the filter names for it
 (.github/ci-notes/release.md, "The Go legion's version arguments and the command that prints its
 envoy packages").
+It also gates the Dispatch lint and baseline steps, so it names their configuration, source and architecture notes.
 
 ## go_notices: The step loads each release target's packages and writes
 
@@ -2681,6 +2682,20 @@ finding prints it in gcc form, and its status 1 needs no other line. A container
 non-zero makes xargs exit 123, as does a `docker run` that cannot start its container (status
 125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
 the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
+
+## Dispatch reaches Envoy through public packages
+
+The blocking step runs `custom-gcl`, separate from the root `.golangci.yml` used by the quality report.
+The `dispatch-reaches-envoy-through-public-packages` rule and forbidigo reject internal Envoy imports and raw bus handles in Dispatch's server.
+The `dispatch-pgx-in-stores` rule checks pgx imports across `lint-packages.txt`; `sqlowner` checks SQL placement and ownership in the files claimed by Dispatch module notes.
+The step checks `.custom-gcl.yml` against `GolangciVersion` and builds the module plugin on a cache miss.
+The cache stores the compiler output for the exact inputs, not a lint result; the blocking step runs the binary on every selected tree.
+
+The next step, "Check the Dispatch SQL and pgx baselines only shrink", fetches the comparison commit with `.github/scripts/edited-migrations-base.sh`.
+It refuses new SQL baseline entries for existing rules, increased counts and additions to the pgx `platform` and `baseline` lists.
+It allows an entry in `shared` only for an individual Go file that no Dispatch module note claims.
+Both steps use the Go notices gate, including when a module note is the only file that changes.
+On a dispatch of CI on main, the router must pass `migration-base`, the commit main pointed to before the push.
 
 ## The quality report in the lint job
 

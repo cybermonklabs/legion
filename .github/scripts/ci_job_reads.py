@@ -717,6 +717,43 @@ def legion_release_paths_runs():
     return out
 
 
+BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
+BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
+BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
+BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
+BOUNDARY_PIN = "tools/quality/internal/tools/golangci.go"
+BOUNDARY_SCRIPT = r'''
+version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' tools/quality/internal/tools/golangci.go)
+[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::GolangciVersion must name the golangci-lint pin"; exit 1; }
+[ "$(sed -n 's/^version: //p' .custom-gcl.yml)" = "$version" ] || { echo "::error file=.custom-gcl.yml::version must match GolangciVersion ($version)"; exit 1; }
+if [ ! -x "$RUNNER_TEMP/custom-gcl" ]; then
+  GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+  "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" custom -v --destination "$RUNNER_TEMP"
+fi
+cd packages/envoy
+# shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
+"$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+'''.strip()
+
+BASELINE_STEP = "Check the Dispatch SQL and pgx baselines only shrink"
+BASELINE_SCRIPT = '''\
+base=$(.github/scripts/edited-migrations-base.sh)
+cd packages/envoy
+go run ./sqlcheck/cmd/sqlbaseline -check -base "$base"'''
+
+
+def boundary_steps():
+    return [
+        pinned_step("lint", BOUNDARY_STEP, ".", BOUNDARY_SCRIPT, [
+            (ENVOY, ["./sqlcheck"], "golangci-lint custom builds the sqlowner plugin", {"mode": "build"}),
+            (ENVOY, BOUNDARY_PACKAGES, "custom-gcl loads and checks the packages without tests", {"mode": "build"}),
+        ]),
+        pinned_step("lint", BASELINE_STEP, ".", BASELINE_SCRIPT, [
+            (ENVOY, ["./sqlcheck/cmd/sqlbaseline"], "go run compares the baselines", {"mode": "build"}),
+        ]),
+    ]
+
+
 # The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
 # pack step, envoy-smoke's schema step, and the tag steps below.
 PACK_STEP = "Pack envoy binaries"

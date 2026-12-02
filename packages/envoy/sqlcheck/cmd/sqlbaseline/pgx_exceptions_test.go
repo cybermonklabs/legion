@@ -1,0 +1,93 @@
+package main
+
+//ci:reads .dispatch/architecture/** TestThePGXExceptionGroupsMatchModuleClaims reads the notes to resolve ownership.
+//ci:reads packages/envoy/.golangci-boundaries.yml TestThePGXExceptionGroupsMatchModuleClaims reads the pgx rule's files.
+
+import (
+	"io/fs"
+	"os"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
+)
+
+func TestThePGXExceptionGroupsMatchModuleClaims(t *testing.T) {
+	repo := os.DirFS("../../../../..")
+	data, err := fs.ReadFile(repo, boundariesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := pgxExceptions(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if groups == nil {
+		t.Fatal("dispatch-pgx-in-stores is missing")
+	}
+	if err := groups.checkShared(repo); err != nil {
+		t.Error(err)
+	}
+	modules, err := tables.Load(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for glob := range groups[pgxPlatform] {
+		prefix, hasSuffix := strings.CutSuffix(glob, "/*.go")
+		dir, anchored := anchoredPGXPath(prefix)
+		if !hasSuffix || !anchored {
+			t.Errorf("platform exemption %q must name one directory relative to ${config-path}", glob)
+			continue
+		}
+		info, err := fs.Stat(repo, dir)
+		if err != nil || !info.IsDir() {
+			t.Errorf("platform exemption %q does not name a directory: %v", glob, err)
+			continue
+		}
+		if module, err := modules.ModuleOf(dir); err != nil || module != "platform" {
+			t.Errorf("platform exemption %q belongs to %q, want platform: %v", glob, module, err)
+		}
+	}
+}
+
+func TestSharedPGXExceptionsDoNotHideOwnedFiles(t *testing.T) {
+	const claimed = "'!${config-path}/claimed/old.go'"
+	const unclaimed = "'!${config-path}/shared/new.go'"
+	config := func(baseline, shared string) []byte {
+		return []byte(`linters:
+  settings:
+    depguard:
+      rules:
+        dispatch-pgx-in-stores:
+          files:
+            - $all
+            # baseline
+` + baseline + `            # shared
+` + shared)
+	}
+	line := func(glob string) string { return "            - " + glob + "\n" }
+	base := config(line(claimed), "")
+	for _, tc := range []struct {
+		name, baseline, shared, want string
+	}{
+		{name: "remove a baseline exception"},
+		{name: "new shared file is not held to the base", baseline: line(claimed), shared: line(unclaimed)},
+		{name: "move a claimed baseline exception to shared", shared: line(claimed), want: "claimed by module api"},
+		{name: "exempt a shared directory", shared: line("'!${config-path}/shared/*.go'"), want: "must name one Go file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fstest.MapFS{
+				boundariesPath:                             {Data: config(tc.baseline, tc.shared)},
+				".dispatch/architecture/dispatch-server.md": {Data: []byte("---\ntitle: Dispatch\n---\nThe server.\n")},
+				".dispatch/architecture/dispatch-api.md":    {Data: []byte("---\nparent: dispatch-server\npaths: [packages/envoy/claimed]\n---\nThe API.\n")},
+				"packages/envoy/claimed/old.go":              {Data: []byte("package claimed\n")},
+				"packages/envoy/shared/new.go":               {Data: []byte("package shared\n")},
+			}
+			err := checkPGXExceptions(repo, "base", base)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("checkPGXExceptions: got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

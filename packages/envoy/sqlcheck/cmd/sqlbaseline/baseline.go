@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/sqlcheck"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -212,21 +211,22 @@ func checkBaseline(ctx context.Context, root, dir, rev string) error {
 	if err := compareFiles(before, after, baseRules); err != nil {
 		return err
 	}
-	if !slices.Contains(baseFiles, boundariesPath) {
-		return nil
+	var oldConfig []byte
+	if slices.Contains(baseFiles, boundariesPath) {
+		oldConfig, err = git("show", base+":"+boundariesPath)
+		if err != nil {
+			return err
+		}
 	}
-	oldConfig, err := git("show", base+":"+boundariesPath)
-	if err != nil {
-		return err
-	}
+	return checkPGXExceptions(os.DirFS(root), rev, oldConfig)
+}
+
+func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte) error {
 	old, err := pgxExceptions(oldConfig)
 	if err != nil {
 		return fmt.Errorf("%s:%s: %w", rev, boundariesPath, err)
 	}
-	if old == nil {
-		return nil // This change installs the depguard rule.
-	}
-	newConfig, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(boundariesPath)))
+	newConfig, err := fs.ReadFile(repo, boundariesPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil // No exception was added.
 	}
@@ -237,9 +237,16 @@ func checkBaseline(ctx context.Context, root, dir, rev string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", boundariesPath, err)
 	}
-	for _, glob := range slices.Sorted(maps.Keys(new)) {
-		if new[glob] > old[glob] {
-			return fmt.Errorf("%s: new dispatch-pgx-in-stores exemption %q", boundariesPath, glob)
+	if err := new.checkShared(repo); err != nil {
+		return fmt.Errorf("%s: %w", boundariesPath, err)
+	}
+	if old != nil { // The change that installs the rule can record its first exemptions.
+		for _, section := range []string{pgxCommon, pgxPlatform, pgxBaseline} {
+			for _, glob := range slices.Sorted(maps.Keys(new[section])) {
+				if new[section][glob] > old[section][glob] {
+					return fmt.Errorf("%s: new dispatch-pgx-in-stores exemption %q in %s", boundariesPath, glob, section)
+				}
+			}
 		}
 	}
 	return nil
@@ -326,34 +333,4 @@ func compareFiles(before, after baselineFiles, baseRules map[string]bool) error 
 		return errors.New(strings.Join(findings, "\n"))
 	}
 	return nil
-}
-
-func pgxExceptions(data []byte) (map[string]int, error) {
-	var config struct {
-		Linters struct {
-			Settings struct {
-				Depguard struct {
-					Rules map[string]struct {
-						Files []string `yaml:"files"`
-					} `yaml:"rules"`
-				} `yaml:"depguard"`
-			} `yaml:"settings"`
-		} `yaml:"linters"`
-	}
-	if err := yaml.Unmarshal(data, &config); err != nil {
-		return nil, err
-	}
-	rule, ok := config.Linters.Settings.Depguard.Rules["dispatch-pgx-in-stores"]
-	if !ok {
-		return nil, nil
-	}
-	// Check every negation, including the platform and baseline groups. Moving
-	// an exemption above a comment does not make it stop being an exemption.
-	globs := make(map[string]int)
-	for _, glob := range rule.Files {
-		if strings.HasPrefix(glob, "!") {
-			globs[glob]++
-		}
-	}
-	return globs, nil
 }
