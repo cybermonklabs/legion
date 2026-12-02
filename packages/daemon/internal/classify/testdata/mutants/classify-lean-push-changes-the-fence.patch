@@ -1,0 +1,18 @@
+# classify-lean-push-changes-the-fence: the copy's applyPushDropping clears the fence's failing
+# checks when no head run is open, so a push decides part of the CI judgement and where it falls
+# changes it. Caught by lake build: applyPushDropping_kind, the step of
+# push_order_never_changes_the_ci_judgement that says a push leaves the CI part as it was or
+# replays it, no longer holds. Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -1016,7 +1016,8 @@
+   let (unspent, copied) := cappedCopies (unspentPushes recorded moves false) push
+   let (pushes, gone) := boundedPushes unspent pr.ci.head
+   let dropped : Dropped := { waiting := newestOfKeys unspent gone, repeatPush := rep, copy := copied }
+-  let pr := { pr with moves := moves, pushes := pushes }
++  -- MUTANT: a push clears the fence's failing checks.
++  let pr := { pr with moves := moves, pushes := pushes, ci := { pr.ci with fence := { pr.ci.fence with failing := some [] } } }
+   match pr.run with
+   | none => (pr, dropped)
+   | some run =>

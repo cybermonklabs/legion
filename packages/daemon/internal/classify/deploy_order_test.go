@@ -42,16 +42,21 @@ import (
 // and delivered again. On those histories the release before dropped, while a head run was open, a
 // settlement delivered again after a settlement of its head that a renumbered record sent, where
 // this release applies it as it does with no run open (redundantSettlement); on the histories the
-// run fuzz drew before, this release judges as that one did.
+// run fuzz drew before, this release judges as that one did. Every digest of both fuzzes moved
+// when the store's round trip between facts (stored) became the store's own
+// (record.StoredPullRequest): a fence with no failing check keeps its nil list through Postgres's
+// jsonb null, where the helper before read it back as an empty list, so the judgement's JSON spells
+// it null. With that nil read as an empty list every digest is the one before, so no judgement
+// moved.
 // What they fence is this release against itself: a daemon running ahead of its listener judges
 // as recorded here, so a later change that moves that judgement is seen rather than deployed.
 var noMoveNamedDigests = map[string]string{
-	"run-1":          "f9d99ed8be4da9cb94dae98c3986a78412c85a960bd70a22a744a0ba0e1d0609",
-	"run-7":          "88063befd6e7a4f5c78b3b0706415f36cf14124a5fa00c7d42069919abc17ada",
-	"move-1-random":  "4335ce7e08f659833a709cda0ceb068f8e7138fba459901fe5d098636c88d4c7",
-	"move-1-bounded": "c7b409783de5e9d58e651d0210051ccca0f39f281d6183a8418785fb432b46f4",
-	"move-7-random":  "20cab3e755524b93e8355dcad36a68492897b186d9262fed851ac207daa35454",
-	"move-7-bounded": "ea6c805dc3e6c01642afed7cc4dcad7dd5fddee3bca1f9f88c79c87740a5c83f",
+	"run-1":          "59563f71b951dd93660814c4d26bc8fa88c37c37ad13db918883311ccb642a11",
+	"run-7":          "cafb3e4bde47b1d475f6fe8d27d47218f58e2ca15a3132f812c69d353fade581",
+	"move-1-random":  "58f8103870a3fc658370cb9d3f493098cbcdc54be41064282dcc2d106ba7f459",
+	"move-1-bounded": "57a04761f10b74d76cc1d0e01b7a0704d7857030366fb3ce4d21489e94420617",
+	"move-7-random":  "c2db677f350903b93b39513250a66dcdfbe208fac497fbbcee8274ab26ef5c63",
+	"move-7-bounded": "ac7c6ef763d6ecea4897fbe6ba193cfa96205e3f5b36ffc9137826b0ff60e2fc",
 }
 
 // The same histories, every arrival naming its before but no sender, judge to these digests, made
@@ -59,12 +64,12 @@ var noMoveNamedDigests = map[string]string{
 // sender either way - and the move fuzz's are not: there the sender is what tells two pushes of
 // the same two heads apart.
 var noSenderNamedDigests = map[string]string{
-	"run-1":          "f9d99ed8be4da9cb94dae98c3986a78412c85a960bd70a22a744a0ba0e1d0609",
-	"run-7":          "88063befd6e7a4f5c78b3b0706415f36cf14124a5fa00c7d42069919abc17ada",
-	"move-1-random":  "89200283a3b20a127c13aae45628706f8daf13f666904aa81aeae61eaab52861",
-	"move-1-bounded": "de66fdbccfd11787ee1e1a0a1a2a6e6bf300eaaeaa507ed0ff34d698bee32570",
-	"move-7-random":  "881a012880d0f58147ab10e75a83ed01ae2e94e248011437f65510814fb354f0",
-	"move-7-bounded": "59205c380ed8d18029751ed247a843272057f04f983bebb5374089917e44d1c2",
+	"run-1":          "59563f71b951dd93660814c4d26bc8fa88c37c37ad13db918883311ccb642a11",
+	"run-7":          "cafb3e4bde47b1d475f6fe8d27d47218f58e2ca15a3132f812c69d353fade581",
+	"move-1-random":  "c18d64bc122f0483bf41dd0be874e4798ceb35005ca1f19e8b26bc9598803900",
+	"move-1-bounded": "a1726a544923be4449dedf342ef6f35bcf4ff6cd2a1b64c27d5f501b1144a40d",
+	"move-7-random":  "e5c995789650498d433c0d9c1383b3164dfc70beb6585a528cc0d5e4eae6a7cd",
+	"move-7-bounded": "6ffaf33a9f3c321dcc0b8dc1a0fa15fc07f32a11f8258b9412b07cd2dc95e777",
 }
 
 // A daemon of this release behind a listener that sends a synchronize's before but not its sender

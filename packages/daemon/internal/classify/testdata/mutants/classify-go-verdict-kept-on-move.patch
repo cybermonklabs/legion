@@ -1,0 +1,23 @@
+# classify-go-verdict-kept-on-move: advance keeps GitHub's verdict on merging when the head moves,
+# the fault #5398 fixed, with the Lean copy left as it is. A verdict about the code of the head the
+# record left is then read as the new head's. Caught by the comparison (FuzzClassifyCopy, seeds
+# read and verdict-replay). Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/decisions.go
++++ b/packages/daemon/internal/classify/decisions.go
+@@ -140,15 +140,6 @@
+ 		chain = chainOf(read.pushes, pr.HeadSHA, headSHA)
+ 		chained = chain != nil
+ 	}
+-	// GitHub's verdict is its answer about the head the record stands at, so a move to another
+-	// head leaves nothing to read: any push may change the code GitHub answered about. The time
+-	// it was read goes with it, since it is then the time of a read about the head the record has
+-	// left, and a stamp kept over a move would say this head had been read when it never was.
+-	if headSHA != pr.HeadSHA {
+-		pr.Mergeability, pr.MergeState, pr.StateReadAt = "", record.MergeStateUnread, time.Time{}
+-		pr.ReviewsRequested, pr.HeadChecks, pr.EvidenceReadAt = nil, record.HeadChecksUnread, time.Time{}
+-		pr.NullMergeableReads, pr.NullMergeableSince = 0, time.Time{}
+-	}
+ 	if !read.waits {
+ 		// An arrival that waits is judged for now by pushes that may not be its own (provisional),
+ 		// so it makes no move and spends no push: each stays for the arrival whose own it is.

@@ -187,7 +187,7 @@ func judgedAfterEveryReset(t *testing.T, first, second SettlementCandidate, olde
 			want = closed(reset)
 			wantRemembered = rememberedOf(want, "head")
 		}
-		if JudgementChanged(want, got) || !reflect.DeepEqual(rememberedOf(got, "head"), wantRemembered) {
+		if JudgementChanged(want, got) || !sameRemembered(rememberedOf(got, "head"), wantRemembered) {
 			wrong = append(wrong, fmt.Sprintf("after %s the %s settlement leaves the head judged %s, remembered %+v; want %s, remembered %+v",
 				r.name, classified, fenceOf(got), rememberedOf(got, "head"), fenceOf(want), wantRemembered))
 		}
@@ -219,6 +219,20 @@ func rememberedOf(pr record.PullRequest, head string) *record.Settlement {
 		}
 	}
 	return nil
+}
+
+// sameRemembered is whether a and b remember the same fence of a head as the fold reads one
+// (sameSettled): its failing and cancelled checks and statuses nil the same as empty, since every
+// reader of a remembered fence reads them by their items and withFence makes each a list again,
+// and its check runs nil apart from empty. The store keeps a nil list of failing checks nil
+// (record.StoredPullRequest), and a reset leaves the head's fence an empty list where the
+// settlement with no reset left nil, so the two orders remember fences that differ in that shape
+// alone.
+func sameRemembered(a, b *record.Settlement) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return sameSettled([]record.Settlement{*a}, []record.Settlement{*b})
 }
 
 // fenceOf is pr's fence in a line.

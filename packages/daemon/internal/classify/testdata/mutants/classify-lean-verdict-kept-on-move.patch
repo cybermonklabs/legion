@@ -1,0 +1,16 @@
+# classify-lean-verdict-kept-on-move: the copy's advance keeps GitHub's verdict on merging when the
+# head moves, the fault #5398 fixed. Caught by lake build: advance_clears_the_verdict, on which
+# a_move_clears_the_verdict rests, no longer holds. Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -870,7 +870,8 @@
+ def advance (pr : PR) (a : Arrival) (head : String) (names : Slice Named) : PR × Bool × Slice Named :=
+   let read := arrivalPushes pr a head names
+   let chain : Slice Push := if read.path then read.pushes else chainOf read.pushes pr.ci.head head
+-  let verdict := if head != pr.ci.head then unreadVerdict else pr.verdict
++  -- MUTANT: the verdict about the head the record leaves stays for the head it moves to.
++  let verdict := pr.verdict
+   let moves := if !read.waits then madeMoves pr.moves pr.ci.head head chain pr.pushes else pr.moves
+   let pushes := unspentPushes pr.pushes moves true
+   ({ pr with ci := { pr.ci with head := head }, verdict := verdict, moves := moves, pushes := pushes },

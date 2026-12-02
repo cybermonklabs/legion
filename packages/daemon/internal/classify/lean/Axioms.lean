@@ -1,0 +1,19 @@
+import Classify
+#print axioms Classify.ci_is_a_function_of_the_ci_inputs
+#print axioms Classify.push_order_never_changes_the_ci_judgement
+#print axioms Classify.fence_holds_only_its_heads_runs
+#print axioms Classify.headRuns_are_the_fence_iff_settled
+#print axioms Classify.stampedRuns_head
+#print axioms Classify.mergedStatuses_head
+#print axioms Classify.a_move_clears_the_verdict
+#print axioms Classify.advance_clears_the_verdict
+#print axioms Classify.a_skipped_run_no_list_names_stays_skipped
+#print axioms Classify.a_listed_run_concludes_as_its_list_says
+#print axioms Classify.no_approval_stands_while_code_is_on_its_way
+#print axioms Classify.a_push_from_the_head_is_code_on_its_way
+#print axioms Classify.a_deletion_is_no_code_on_its_way
+#print axioms Classify.advance_when_waiting
+#print axioms Classify.applyPushDropping_kind
+#print axioms Classify.replayRun_shape
+#print axioms Classify.PushOrderRegressions.redelivery_judged_alike
+#print axioms Classify.PushOrderRegressions.empty_reopen_judged_alike

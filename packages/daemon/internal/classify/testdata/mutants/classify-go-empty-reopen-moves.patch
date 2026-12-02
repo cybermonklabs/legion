@@ -1,0 +1,17 @@
+# classify-go-empty-reopen-moves: the rule before #6418 in Reopen, with the Lean copy left as it
+# is. A reopen that names no head moves the record to no head, which chains by a push that names
+# none when no head run is open and replays as nothing inside one, so where that push fell decides
+# the head. Caught by the comparison (FuzzClassifyCopy, seeds empty-reopen-push-first and reopen).
+# Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/run.go
++++ b/packages/daemon/internal/classify/run.go
+@@ -156,7 +156,7 @@
+ // arrival), so where that push fell would decide the head. While a head run is open the reopen is
+ // a step of it.
+ func Reopen(pr record.PullRequest, head string) record.PullRequest {
+-	if MovesBy(pr, head) {
++	if head != pr.HeadSHA {
+ 		pr = AdvancePullRequestHead(pr, Arrival{}, head)
+ 	}
+ 	return withStep(pr, record.RunStep{Reopened: true})
