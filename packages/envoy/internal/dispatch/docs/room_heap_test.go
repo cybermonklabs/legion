@@ -1,0 +1,661 @@
+//go:build !race
+
+package docs
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"weak"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	heapTestTrials    = 3
+	heapBrowserOld    = "Section 0"
+	heapBrowserNew    = "Chapter 0"
+	heapAgentOld      = "Paragraph 0 holds"
+	heapAgentNew      = "Paragraph 0 keeps"
+	heapTreeCommitEnv = "ROOM_HEAP_TREE"
+)
+
+func heapFixtureMarkdown(t *testing.T) string {
+	t.Helper()
+	return proseFixture1MiB(t)
+}
+
+func heapAskFixtureMarkdown(t *testing.T, prose string) string {
+	t.Helper()
+	askBytes, err := os.ReadFile(filepath.Join("..", "pmdoc", "testdata", "corpus", "ask.md"))
+	if err != nil {
+		t.Fatalf("read ask corpus fixture: %v", err)
+	}
+	askBlock := strings.TrimSpace(string(askBytes)) + "\n"
+	if !strings.HasSuffix(prose, "\n\n") {
+		return prose + "\n\n" + askBlock
+	}
+	return prose + askBlock
+}
+
+type preparedHeapFixture struct {
+	state     []byte
+	canonical string
+	sha256    string
+}
+
+func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
+	// Not parallel: measures heap statistics (runtime.GC, runtime.ReadMemStats).
+	treeCommit := os.Getenv(heapTreeCommitEnv)
+	if treeCommit == "" {
+		treeCommit = "unknown"
+	}
+
+	database := storetest.Open(t)
+	service := newTestServiceOn(t, database)
+	service.srv.RoomIdleTimeout = time.Hour
+	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, httpServer.Close)
+
+	proseMD := heapFixtureMarkdown(t)
+	askMD := heapAskFixtureMarkdown(t, proseMD)
+
+	proseFixture, proseTemplateID, lastDoc := prepareHeapFixture(t, service, 1, proseMD)
+	askFixture, askTemplateID, lastDoc := prepareHeapFixture(t, service, 1, askMD)
+	proseMD = ""
+	askMD = ""
+
+	allDocs := []string{proseTemplateID, askTemplateID}
+	// Warm the websocket, child-peer, and read paths once on a throwaway load and unload.
+	lastDoc = warmHeapService(t, service, httpServer.URL, "DOC-1", proseTemplateID, proseFixture.sha256, allDocs, lastDoc)
+
+	proseDeltas := map[int][]int64{
+		1: make([]int64, 0, heapTestTrials),
+		2: make([]int64, 0, heapTestTrials),
+		3: make([]int64, 0, heapTestTrials),
+		4: make([]int64, 0, heapTestTrials),
+	}
+	askDeltas := map[int][]int64{
+		2: make([]int64, 0, heapTestTrials),
+		3: make([]int64, 0, heapTestTrials),
+		4: make([]int64, 0, heapTestTrials),
+	}
+
+	for trial := 1; trial <= heapTestTrials; trial++ {
+		issueNum := trial + 1
+		issueKey := fmt.Sprintf("DOC-%d", issueNum)
+
+		proseDocID := seedHeapTrialDocument(t, service, issueNum, proseFixture.canonical, proseFixture.state)
+		allDocs = append(allDocs, proseDocID)
+
+		var d1, d2, d3, d4 int64
+		d1, lastDoc = measureDecodedDocumentArm(t, service, allDocs, lastDoc, proseFixture.state)
+		logHeapDelta(t, treeCommit, "prose", 1, trial, d1)
+		proseDeltas[1] = append(proseDeltas[1], d1)
+
+		d2, d3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, issueKey, proseDocID, proseFixture.sha256, false, allDocs, lastDoc)
+		logHeapDelta(t, treeCommit, "prose", 2, trial, d2)
+		logHeapDelta(t, treeCommit, "prose", 3, trial, d3)
+		proseDeltas[2] = append(proseDeltas[2], d2)
+		proseDeltas[3] = append(proseDeltas[3], d3)
+
+		d4, lastDoc = measureEditedArm(t, service, httpServer.URL, issueKey, proseDocID, proseFixture.sha256, false, allDocs, lastDoc)
+		logHeapDelta(t, treeCommit, "prose", 4, trial, d4)
+		proseDeltas[4] = append(proseDeltas[4], d4)
+
+		askIssueNum := trial + 100
+		askIssueKey := fmt.Sprintf("DOC-%d", askIssueNum)
+		askDocID := seedHeapTrialDocument(t, service, askIssueNum, askFixture.canonical, askFixture.state)
+		allDocs = append(allDocs, askDocID)
+
+		var a2, a3, a4 int64
+		a2, a3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, true, allDocs, lastDoc)
+		logHeapDelta(t, treeCommit, "ask", 2, trial, a2)
+		logHeapDelta(t, treeCommit, "ask", 3, trial, a3)
+		askDeltas[2] = append(askDeltas[2], a2)
+		askDeltas[3] = append(askDeltas[3], a3)
+
+		a4, lastDoc = measureEditedArm(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, true, allDocs, lastDoc)
+		logHeapDelta(t, treeCommit, "ask", 4, trial, a4)
+		askDeltas[4] = append(askDeltas[4], a4)
+	}
+
+	proseFigures := map[int]int64{
+		1: minInt64(proseDeltas[1]),
+		2: minInt64(proseDeltas[2]),
+		3: minInt64(proseDeltas[3]),
+		4: minInt64(proseDeltas[4]),
+	}
+	for _, arm := range []int{1, 2, 3, 4} {
+		t.Logf("room-heap: figure tree=%s fixture=prose arm=%d bytes=%d", treeCommit, arm, proseFigures[arm])
+	}
+
+	askFigures := map[int]int64{
+		2: minInt64(askDeltas[2]),
+		3: minInt64(askDeltas[3]),
+		4: minInt64(askDeltas[4]),
+	}
+	for _, arm := range []int{2, 3, 4} {
+		t.Logf("room-heap: figure tree=%s fixture=ask arm=%d bytes=%d", treeCommit, arm, askFigures[arm])
+	}
+
+	assertHeapRatio(t, treeCommit, "prose", 2, proseFigures[2], 1, proseFigures[1])
+	assertHeapRatio(t, treeCommit, "prose", 3, proseFigures[3], 2, proseFigures[2])
+	assertHeapRatio(t, treeCommit, "prose", 4, proseFigures[4], 2, proseFigures[2])
+	assertHeapRatio(t, treeCommit, "ask", 3, askFigures[3], 2, askFigures[2])
+	assertHeapRatio(t, treeCommit, "ask", 4, askFigures[4], 2, askFigures[2])
+}
+
+// TestABlocksReadInstallsAndReusesTheResidentEntry verifies on a room held by a read-only peer
+// (running in a child copy of the test binary, as in arm 2 of the heap test) that a first
+// service.Blocks read installs the resident entry (ResidentReadBuildsForTest rises by 1), a second
+// reuses it (count unchanged), and the room remains resident after both.
+func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service := newTestServiceOn(t, database)
+	service.srv.RoomIdleTimeout = time.Hour
+	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, httpServer.Close)
+
+	builds := residentReadBuildsMethod(t, service)
+
+	markdown := heapFixtureMarkdown(t)
+	fixture, docID, _ := prepareHeapFixture(t, service, 1, markdown)
+
+	writeIssueClosed(t, database, "DOC-1", true)
+	peer := startHeapPeer(t, httpServer.URL, docID, "alice")
+	peer.connect(t, "readonly", fixture.sha256)
+	if service.srv.GetDoc(docID) == nil {
+		t.Fatalf("document %s is not resident after readonly peer connected", docID)
+	}
+
+	ctx := context.Background()
+	before := builds()
+	blocks, err := service.Blocks(ctx, docID)
+	if err != nil {
+		t.Fatalf("first Blocks read on %s: %v", docID, err)
+	}
+	if len(blocks) == 0 {
+		t.Fatalf("first Blocks read on %s returned no blocks", docID)
+	}
+	afterFirst := builds()
+	if afterFirst != before+1 {
+		t.Errorf("ResidentReadBuildsForTest after first Blocks = %d (before %d), want %d", afterFirst, before, before+1)
+	}
+
+	blocks, err = service.Blocks(ctx, docID)
+	if err != nil {
+		t.Fatalf("second Blocks read on %s: %v", docID, err)
+	}
+	if len(blocks) == 0 {
+		t.Fatalf("second Blocks read on %s returned no blocks", docID)
+	}
+	afterSecond := builds()
+	if afterSecond != afterFirst {
+		t.Errorf("ResidentReadBuildsForTest after second Blocks = %d (after first %d), want no second build", afterSecond, afterFirst)
+	}
+
+	if service.srv.GetDoc(docID) == nil {
+		t.Errorf("document %s is no longer resident after both Blocks reads", docID)
+	}
+
+	peer.leave(t)
+	if err := service.Evict(ctx, docID); err != nil {
+		t.Fatalf("evict room %s: %v", docID, err)
+	}
+	waitForNoLiveDocument(t, service, docID)
+}
+
+func residentReadBuildsMethod(t *testing.T, service *Service) func() int64 {
+	t.Helper()
+	method := reflect.ValueOf(service).MethodByName("ResidentReadBuildsForTest")
+	if !method.IsValid() {
+		t.Fatalf("ResidentReadBuildsForTest: no such method on *Service")
+	}
+	read, ok := method.Interface().(func() int64)
+	if !ok {
+		t.Fatalf("ResidentReadBuildsForTest has type %v, want func() int64", method.Type())
+	}
+	return read
+}
+
+func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdown string) (preparedHeapFixture, string, weak.Pointer[crdt.Doc]) {
+	t.Helper()
+	ctx := context.Background()
+	docID := createIssueDocument(t, service.store, issueNumber, markdown)
+	seedServiceText(t, service, docID, markdown)
+	settleCurrentGeneration(t, service, docID)
+	canonical, err := service.Text(ctx, docID)
+	if err != nil {
+		t.Fatalf("read canonical text of fixture template %s: %v", docID, err)
+	}
+	loaded, err := service.persistence.Load(ctx, docID)
+	if err != nil {
+		t.Fatalf("load encoded state of fixture template %s: %v", docID, err)
+	}
+	if len(loaded.Update) == 0 {
+		t.Fatalf("fixture template %s loaded empty state", docID)
+	}
+	var weakDoc weak.Pointer[crdt.Doc]
+	if live := service.srv.GetDoc(docID); live != nil {
+		weakDoc = weak.Make(live)
+	}
+	if err := service.Evict(ctx, docID); err != nil {
+		t.Fatalf("evict fixture template %s: %v", docID, err)
+	}
+	waitForNoLiveDocument(t, service, docID)
+	return preparedHeapFixture{
+		state:     loaded.Update,
+		canonical: canonical,
+		sha256:    sha256Hex(canonical),
+	}, docID, weakDoc
+}
+
+func warmHeapService(t *testing.T, service *Service, serverURL, issueKey, docID, wantSHA256 string, allDocs []string, lastDoc weak.Pointer[crdt.Doc]) weak.Pointer[crdt.Doc] {
+	t.Helper()
+	_ = measureHeapBaseline(t, service, allDocs, lastDoc)
+	writeIssueClosed(t, service.store, issueKey, true)
+	peer := startHeapPeer(t, serverURL, docID, "alice")
+	peer.connect(t, "readonly", wantSHA256)
+	var weakDoc weak.Pointer[crdt.Doc]
+	if live := service.srv.GetDoc(docID); live == nil {
+		t.Fatalf("warmup document %s is not resident", docID)
+	} else {
+		weakDoc = weak.Make(live)
+	}
+	checkBlocksRead(t, service, docID)
+	peer.leave(t)
+	if err := service.Evict(context.Background(), docID); err != nil {
+		t.Fatalf("evict warmup room %s: %v", docID, err)
+	}
+	waitForNoLiveDocument(t, service, docID)
+	writeIssueClosed(t, service.store, issueKey, false)
+	return weakDoc
+}
+
+func seedHeapTrialDocument(t *testing.T, service *Service, issueNumber int, canonical string, state []byte) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin seed trial document: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')
+		on conflict (key) do nothing
+	`); err != nil {
+		t.Fatalf("ensure test project: %v", err)
+	}
+	issueKey := fmt.Sprintf("DOC-%d", issueNumber)
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, 'DOC', $2, 'Document', '{"kind":"user","id":"alice"}', 'U')
+		on conflict (key) do nothing
+	`, issueKey, issueNumber); err != nil {
+		t.Fatalf("ensure test issue %s: %v", issueKey, err)
+	}
+	var artifactID string
+	if err := tx.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, 'DOC', $2, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		returning id::text
+	`, issueKey, "heap-"+genRandomSuffix(t)).Scan(&artifactID); err != nil {
+		t.Fatalf("insert trial artifact: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
+	`, artifactID, canonical); err != nil {
+		t.Fatalf("insert initial trial version: %v", err)
+	}
+	if _, err := service.persistence.AppendUpdateTx(withUnowedAppend(ctx), tx, artifactID, state, true); err != nil {
+		t.Fatalf("store trial state update: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit seed trial document: %v", err)
+	}
+	return artifactID
+}
+
+func readHeapAlloc() uint64 {
+	runtime.GC()
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc
+}
+
+func measureHeapBaseline(t *testing.T, service *Service, allDocs []string, lastDoc weak.Pointer[crdt.Doc]) uint64 {
+	t.Helper()
+	for _, id := range allDocs {
+		if service.srv.GetDoc(id) != nil {
+			t.Fatalf("document %s is still resident at baseline", id)
+		}
+	}
+	testwait.Until(t, "the last arm's document to be collected", func() (string, bool) {
+		runtime.GC()
+		alive := lastDoc.Value() != nil
+		return fmt.Sprintf("last arm document alive = %t", alive), !alive
+	})
+	return readHeapAlloc()
+}
+
+func measureDecodedDocumentArm(t *testing.T, service *Service, allDocs []string, lastDoc weak.Pointer[crdt.Doc], state []byte) (int64, weak.Pointer[crdt.Doc]) {
+	t.Helper()
+	base := measureHeapBaseline(t, service, allDocs, lastDoc)
+	decoded := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(decoded, state, nil); err != nil {
+		t.Fatalf("decode fixture state into newDocumentCopy: %v", err)
+	}
+	nextWeak := weak.Make(decoded)
+	after := readHeapAlloc()
+	runtime.KeepAlive(decoded)
+	return int64(after) - int64(base), nextWeak
+}
+
+func measureReadAndBlocksArms(t *testing.T, service *Service, serverURL, issueKey, docID, wantSHA256 string, withAsk bool, allDocs []string, lastDoc weak.Pointer[crdt.Doc]) (deltaRead, deltaBlocks int64, nextWeak weak.Pointer[crdt.Doc]) {
+	t.Helper()
+	base := measureHeapBaseline(t, service, allDocs, lastDoc)
+	writeIssueClosed(t, service.store, issueKey, true)
+
+	peer := startHeapPeer(t, serverURL, docID, "alice")
+	peer.connect(t, "readonly", wantSHA256)
+	if live := service.srv.GetDoc(docID); live == nil {
+		t.Fatalf("document %s is not resident after readonly peer connected", docID)
+	} else {
+		nextWeak = weak.Make(live)
+	}
+	afterRead := readHeapAlloc()
+	deltaRead = int64(afterRead) - int64(base)
+
+	checkBlocksRead(t, service, docID)
+	if withAsk {
+		checkTextWithAsksRead(t, service, docID, false)
+	}
+	if service.srv.GetDoc(docID) == nil {
+		t.Fatalf("document %s is no longer resident after arm 3 reads", docID)
+	}
+	afterBlocks := readHeapAlloc()
+	deltaBlocks = int64(afterBlocks) - int64(base)
+
+	peer.leave(t)
+	if err := service.Evict(context.Background(), docID); err != nil {
+		t.Fatalf("evict room %s after arm 3: %v", docID, err)
+	}
+	waitForNoLiveDocument(t, service, docID)
+	return deltaRead, deltaBlocks, nextWeak
+}
+
+func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID, wantSHA256 string, withAsk bool, allDocs []string, lastDoc weak.Pointer[crdt.Doc]) (int64, weak.Pointer[crdt.Doc]) {
+	t.Helper()
+	base := measureHeapBaseline(t, service, allDocs, lastDoc)
+	writeIssueClosed(t, service.store, issueKey, false)
+
+	peer := startHeapPeer(t, serverURL, docID, "alice")
+	peer.connect(t, "read-write", wantSHA256)
+	var nextWeak weak.Pointer[crdt.Doc]
+	if live := service.srv.GetDoc(docID); live == nil {
+		t.Fatalf("document %s is not resident after read-write peer connected", docID)
+	} else {
+		nextWeak = weak.Make(live)
+	}
+
+	peer.typeOver(t, heapBrowserOld, heapBrowserNew)
+
+	outcome, err := joinedApplyOps(service, docID, []model.EditOp{
+		{Op: "replace", Find: heapAgentOld, With: heapAgentNew},
+	}, model.Actor{Kind: "session", ID: "heap-agent"}, nil)
+	if err != nil {
+		t.Fatalf("agent edit on %s: %v", docID, err)
+	}
+	if outcome.Applied != 1 || !outcome.Changed {
+		t.Fatalf("agent edit on %s applied=%d changed=%t, want 1 and true", docID, outcome.Applied, outcome.Changed)
+	}
+
+	waitForLandedAppends(t, service, docID)
+	ctx := context.Background()
+	testwait.Until(t, fmt.Sprintf("document %s to settle with no pending settlement or shadow", docID), func() (string, bool) {
+		owed, pendingErr := settlementPending(ctx, service.store.Pool, docID)
+		underway := settlementUnderway(service, docID)
+		shadow := residentShadow(service, docID) != nil
+		return fmt.Sprintf("owed=%t (%v), underway=%t, shadow=%t", owed, pendingErr, underway, shadow),
+			pendingErr == nil && !owed && !underway && !shadow
+	})
+
+	checkEditedTextRead(t, service, docID)
+	if withAsk {
+		checkBlocksRead(t, service, docID)
+		checkTextWithAsksRead(t, service, docID, true)
+	}
+	if service.srv.GetDoc(docID) == nil {
+		t.Fatalf("document %s is no longer resident after arm 4 edits and reads", docID)
+	}
+
+	afterEdited := readHeapAlloc()
+	delta := int64(afterEdited) - int64(base)
+
+	peer.leave(t)
+	if err := service.Evict(ctx, docID); err != nil {
+		t.Fatalf("evict room %s after arm 4: %v", docID, err)
+	}
+	waitForNoLiveDocument(t, service, docID)
+	return delta, nextWeak
+}
+
+func checkBlocksRead(t *testing.T, service *Service, docID string) {
+	t.Helper()
+	blocks, err := service.Blocks(context.Background(), docID)
+	if err != nil {
+		t.Fatalf("Blocks read on %s: %v", docID, err)
+	}
+	if len(blocks) == 0 {
+		t.Fatalf("Blocks read on %s returned no blocks", docID)
+	}
+}
+
+func checkEditedTextRead(t *testing.T, service *Service, docID string) {
+	t.Helper()
+	text, err := service.Text(context.Background(), docID)
+	if err != nil {
+		t.Fatalf("Text read on edited room %s: %v", docID, err)
+	}
+	if !strings.Contains(text, "## "+heapBrowserNew) {
+		t.Fatalf("edited room %s Text does not contain browser edit %q", docID, heapBrowserNew)
+	}
+	if !strings.Contains(text, heapAgentNew) {
+		t.Fatalf("edited room %s Text does not contain agent edit %q", docID, heapAgentNew)
+	}
+}
+
+func checkTextWithAsksRead(t *testing.T, service *Service, docID string, expectEdits bool) {
+	t.Helper()
+	asked, err := service.TextWithAsks(context.Background(), docID, false)
+	if err != nil {
+		t.Fatalf("TextWithAsks read on %s: %v", docID, err)
+	}
+	if len(asked.Asks) != 1 {
+		t.Fatalf("TextWithAsks read on %s returned %d asks, want 1", docID, len(asked.Asks))
+	}
+	if expectEdits {
+		if !strings.Contains(asked.Markdown, "## "+heapBrowserNew) || !strings.Contains(asked.Markdown, heapAgentNew) {
+			t.Fatalf("edited ask room %s TextWithAsks markdown does not hold both edits", docID)
+		}
+	}
+}
+
+func logHeapDelta(t *testing.T, treeCommit, fixture string, arm, trial int, delta int64) {
+	t.Helper()
+	t.Logf("room-heap: tree=%s fixture=%s arm=%d trial=%d delta=%d", treeCommit, fixture, arm, trial, delta)
+}
+
+func minInt64(values []int64) int64 {
+	best := values[0]
+	for _, v := range values[1:] {
+		if v < best {
+			best = v
+		}
+	}
+	return best
+}
+
+func assertHeapRatio(t *testing.T, treeCommit, fixture string, numArm int, num int64, denArm int, den int64) {
+	t.Helper()
+	if den <= 0 {
+		t.Errorf("room-heap: tree=%s fixture=%s arm=%d baseline denominator arm=%d is %d bytes, want > 0", treeCommit, fixture, numArm, denArm, den)
+		return
+	}
+	ratio := float64(num) / float64(den)
+	t.Logf("room-heap: ratio tree=%s fixture=%s arm=%d over=%d ratio=%.3f limit=1.250", treeCommit, fixture, numArm, denArm, ratio)
+	if num*4 > den*5 {
+		t.Errorf("room-heap: tree=%s fixture=%s arm %d (%d bytes) is %.3fx arm %d (%d bytes), past 1.25x bound",
+			treeCommit, fixture, numArm, num, ratio, denArm, den)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type heapPeerProcess struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	stderr *lockedBuffer
+	done   bool
+}
+
+func startHeapPeer(t *testing.T, serverURL, artifactID, login string) *heapPeerProcess {
+	t.Helper()
+	cmd := exec.Command(heapPeerCopy(t))
+	cmd.Env = append(
+		withoutEnvKeys(os.Environ(), heapPeerChildEnv, heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv),
+		heapPeerChildEnv+"=1",
+		heapPeerURLEnv+"="+serverURL,
+		heapPeerRoomEnv+"="+artifactID,
+		heapPeerUserEnv+"="+login,
+	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("open heap peer stdin: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("open heap peer stdout: %v", err)
+	}
+	stderr := &lockedBuffer{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start heap peer child: %v", err)
+	}
+	proc := &heapPeerProcess{
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: bufio.NewReader(stdout),
+		stderr: stderr,
+	}
+	testcleanup.Add(t, proc.cleanup)
+	return proc
+}
+
+func (p *heapPeerProcess) cleanup() {
+	if p.done || p.cmd == nil {
+		return
+	}
+	p.done = true
+	if p.stdin != nil {
+		_ = p.stdin.Close()
+	}
+	if p.cmd.Process != nil {
+		_ = p.cmd.Process.Kill()
+	}
+	_ = p.cmd.Wait()
+	p.cmd, p.stdin, p.stdout, p.stderr = nil, nil, nil, nil
+}
+
+func (p *heapPeerProcess) send(t *testing.T, cmd heapPeerCommand) {
+	t.Helper()
+	encoded, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatalf("encode heap peer command %q: %v", cmd.Op, err)
+	}
+	if _, err := p.stdin.Write(append(encoded, '\n')); err != nil {
+		t.Fatalf("write heap peer command %q: %v\nstderr: %s", cmd.Op, err, p.stderr.String())
+	}
+	type readResult struct {
+		line []byte
+		err  error
+	}
+	ch := make(chan readResult, 1)
+	go func() {
+		line, readErr := p.stdout.ReadBytes('\n')
+		ch <- readResult{line: line, err: readErr}
+	}()
+	res := testwait.Receive(t, fmt.Sprintf("heap peer reply to %q", cmd.Op), ch)
+	if res.err != nil {
+		t.Fatalf("read heap peer reply to %q: %v\nstderr: %s", cmd.Op, res.err, p.stderr.String())
+	}
+	var reply heapPeerReply
+	if err := json.Unmarshal(bytes.TrimSpace(res.line), &reply); err != nil {
+		t.Fatalf("decode heap peer reply %q: %v\nstderr: %s", string(res.line), err, p.stderr.String())
+	}
+	if !reply.OK {
+		t.Fatalf("heap peer command %q failed: %s\nstderr: %s", cmd.Op, reply.Error, p.stderr.String())
+	}
+}
+
+func (p *heapPeerProcess) connect(t *testing.T, scope, wantSHA256 string) {
+	t.Helper()
+	p.send(t, heapPeerCommand{Op: "connect", Scope: scope, WantSHA256: wantSHA256})
+}
+
+func (p *heapPeerProcess) typeOver(t *testing.T, old, replacement string) {
+	t.Helper()
+	p.send(t, heapPeerCommand{Op: "type_over", Old: old, Replacement: replacement})
+}
+
+func (p *heapPeerProcess) leave(t *testing.T) {
+	t.Helper()
+	p.send(t, heapPeerCommand{Op: "leave"})
+	_ = p.stdin.Close()
+	err := p.cmd.Wait()
+	stderrText := p.stderr.String()
+	p.done = true
+	p.cmd, p.stdin, p.stdout, p.stderr = nil, nil, nil, nil
+	if err != nil {
+		t.Fatalf("heap peer child exited with error after leave: %v\nstderr: %s", err, stderrText)
+	}
+}

@@ -13,13 +13,13 @@ func proseFixture1MiB(t *testing.T) string { return proseMarkdown(t, 1<<20) }
 func proseFixture100KiB(t *testing.T) string { return proseMarkdown(t, 100<<10) }
 
 // proseMarkdown takes whole sections from the browser memory test's fixture (9819785f), up to size bytes.
-func proseMarkdown(t *testing.T, size int) string {
+func proseMarkdown(t testing.TB, size int) string {
 	t.Helper()
 	markdown, _ := proseMarkdownMeasured(t, size)
 	return markdown
 }
 
-func proseMarkdownMeasured(t *testing.T, size int) (string, pmdoc.DocumentSize) {
+func proseMarkdownMeasured(t testing.TB, size int) (string, pmdoc.DocumentSize) {
 	t.Helper()
 	padding := " " + strings.Repeat("word ", 279) + "word"
 	var markdown, next strings.Builder
