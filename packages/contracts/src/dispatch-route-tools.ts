@@ -808,7 +808,7 @@ export const dispatchRouteToolSpecs = [
       past: "Set the Legion controller of {project} to {session|none}",
     },
     example: { project: "DSP", session: null },
-    description: `Clear a project's Legion controller with session null. Only the project's Legion daemon publishes a controller's session, on its own broker credential: any other credential's non-null session is 403 ROLE_HOLDER_FORBIDDEN, and a credential that may write the project clears the controller with null. The answer is the record as the write left it, as dispatch_read_project_controller reads it. ${NOT_UNDONE_SETTING}`,
+    description: `Clear a project's Legion controller with session null. Only the project's Legion daemon publishes a controller's session, on its own broker credential: any other credential's non-null session is 403 ROLE_HOLDER_FORBIDDEN, and a credential that may write the project clears the controller with null. The answer is the controller record as the write left it. ${NOT_UNDONE_SETTING}`,
     arguments: (z) => ({
       project: z.string().describe(PROJECT_KEY),
       session: z

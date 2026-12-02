@@ -3843,7 +3843,7 @@
   },
   {
     "name": "dispatch_set_project_controller",
-    "description": "Clear a project's Legion controller with session null. Only the project's Legion daemon publishes a controller's session, on its own broker credential: any other credential's non-null session is 403 ROLE_HOLDER_FORBIDDEN, and a credential that may write the project clears the controller with null. The answer is the record as the write left it, as dispatch_read_project_controller reads it. Undo does not change it back: change the setting again to put it back.",
+    "description": "Clear a project's Legion controller with session null. Only the project's Legion daemon publishes a controller's session, on its own broker credential: any other credential's non-null session is 403 ROLE_HOLDER_FORBIDDEN, and a credential that may write the project clears the controller with null. The answer is the controller record as the write left it. Undo does not change it back: change the setting again to put it back.",
     "arguments": {
       "properties": {
         "project": {

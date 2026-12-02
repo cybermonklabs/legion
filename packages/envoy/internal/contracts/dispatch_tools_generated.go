@@ -1101,7 +1101,7 @@ var DispatchTools = []DispatchTool{
 	},
 	{
 		Name:        "dispatch_set_project_controller",
-		Description: "Clear a project's Legion controller with session null. Only the project's Legion daemon publishes a controller's session, on its own broker credential: any other credential's non-null session is 403 ROLE_HOLDER_FORBIDDEN, and a credential that may write the project clears the controller with null. The answer is the record as the write left it, as dispatch_read_project_controller reads it. Undo does not change it back: change the setting again to put it back.",
+		Description: "Clear a project's Legion controller with session null. Only the project's Legion daemon publishes a controller's session, on its own broker credential: any other credential's non-null session is 403 ROLE_HOLDER_FORBIDDEN, and a credential that may write the project clears the controller with null. The answer is the controller record as the write left it. Undo does not change it back: change the setting again to put it back.",
 		Arguments: []ToolField{
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key, such as DSP."},
 			{Name: "session", Kind: ToolFieldString, Required: true, Nullable: true, Description: "The controller's session id, which only the project's Legion daemon may send, or null to clear the controller."},
