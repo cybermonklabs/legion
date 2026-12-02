@@ -81,9 +81,10 @@
 # then 200 at random). DATABASE_URL names a copy that already holds Dispatch's data, migrated by a
 # build at or before the base commit: the run neither empties its schema nor writes the fixture,
 # and refuses a missing, unreadable or empty FILE, a database whose `issues` table is missing or
-# empty, and the first key of FILE that names no issue of it, before anything starts. The base
-# build gets 10 minutes to start on the copy, this build, which migrates it forward, 30, and each
-# call 120 seconds. On the base build, before this build starts, the run signs the six readers in,
+# empty, and the first key of FILE that names no issue of it, before anything starts. Each build
+# gets 30 minutes to start on the copy, since each migrates it forward at its start (the base
+# build to the base commit's migrations, this build to its own), and each call 120 seconds. On
+# the base build, before this build starts, the run signs the six readers in,
 # makes the project of the copy that holds the most sampled issues private with the fixture's SQL
 # for PRIV (and names it in a note), writes as alice@example.com an issue on it holding a comment
 # and a document that cite nothing, which the planted links below are written in, and lists the
@@ -167,12 +168,12 @@ base_port=${REFERENCES_TWO_BUILDS_BASE_PORT:-19091}
 head_port=${REFERENCES_TWO_BUILDS_HEAD_PORT:-19092}
 envoy_port=${REFERENCES_TWO_BUILDS_ENVOY_PORT:-19093}
 # How long one call waits and how long each build may take to start. A large copy's reads are
-# slow, and this build's migration of a production-size copy at its start can take minutes.
+# slow, and each build's migration of a production-size copy at its start can take minutes.
 # private_project is the private project's key, which the readers' names carry; the sample mode
 # chooses it.
 if [ -n "$sample_file" ]; then
   call_seconds=120
-  base_start_seconds=600
+  base_start_seconds=1800
   head_start_seconds=1800
   private_project=''
 else
