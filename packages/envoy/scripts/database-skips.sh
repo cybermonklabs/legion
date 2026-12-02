@@ -112,7 +112,7 @@ DEFAULT_EXCEPT=''
 # of this script delete or rewrite whole.
 EXPECTED_SKIPS='
 github.com/sjawhar/envoy/internal/dispatch/api TestGrowsLinearlyRejectsQuadraticFinalRungHelper is a subprocess helper, which its parent test starts with GROWS_LINEARLY_SLOW_FIRST set
-'
+github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

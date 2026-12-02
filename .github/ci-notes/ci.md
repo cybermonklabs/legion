@@ -3878,7 +3878,11 @@ packages therefore cannot make, so envoy-go keeps a plain run of exactly them:
   instrumentation move.
 
 Those are out of the race build altogether (//go:build !race), and the two render-reuse storms run
-fewer seeds and fewer edits under it (raceEnabled), so this is their full-size run.
+fewer seeds and fewer edits under it (raceEnabled), so this is their full-size run. The API's two
+tests of the work of the walks of the list of terms read raceEnabled too: the race build walks
+each of their sizes and holds what each walk found, and the API's first line here counts each
+walk's statements in a build of the package's tests with coverage counters
+(spec_form_terms_counted_test.go), on the service's Postgres.
 
 The API's second line runs the four on the Postgres the step before it, "Start a Postgres that
 preloads pg_stat_statements", starts (DISPATCH_TEST_DATABASE_URL): the bound's test reads each
