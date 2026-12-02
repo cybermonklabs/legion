@@ -18,9 +18,14 @@
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
-// outlives the run. It sets one setting of each database it makes, which goes with the database:
-// JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
-// autovacuum off for one table, embeddings, which each clone copies (embeddingsStatistics).
+// outlives the run. It sets two settings of each database it makes, a template included, which go
+// with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
+// role starts each session there at store.RoleStatementTimeout
+// (testdb.WithRoleStatementTimeout), the default that migration
+// 20261202205755_role_statement_timeout gives the server's role in production's database, which a
+// copy of a database does not keep. So each test runs under production's statement bound, and a
+// statement path that outlasts it fails the test as it would fail its caller. Open's template also
+// turns autovacuum off for one table, embeddings, which each clone copies (embeddingsStatistics).
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
@@ -171,6 +176,9 @@ func clone(t testing.TB, template string) *store.Store {
 	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
 	}
+	if err := adminExec(t, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+		t.Fatalf("give the role its statement_timeout on the clone %s: %v", name, err)
+	}
 	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
@@ -254,6 +262,9 @@ func Empty(t testing.TB) string {
 	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off on %s: %v", name, err)
 	}
+	if err := adminExec(t, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+		t.Fatalf("give the role its statement_timeout on %s: %v", name, err)
+	}
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
@@ -310,6 +321,10 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 		entry.name = name
 		if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
 			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
+			return
+		}
+		if err := adminExec(t, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+			entry.err = fmt.Errorf("give the role its statement_timeout on the template database: %w", err)
 			return
 		}
 		if err := migrate(testdb.WithConnectDeadline(t, databaseURL(shared.server, entry.name))); err != nil {

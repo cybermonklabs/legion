@@ -1,9 +1,12 @@
 package pgmigrate
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // nonTransactionalHeader is deliberately an exact first-line marker, not a word found in a
@@ -33,6 +36,79 @@ func misplacedMarker(name, sql string) error {
 			"migration %s line %d: the %s marker is read on the first line alone, so this file would run in a transaction: put the marker on its first line, and any replaces line after it",
 			name, 1+strings.Count(sql[:token.start], "\n"), nonTransactionalMarker)
 	})
+}
+
+// statementTimeoutMarker opens a migration's declaration of its own statement bound
+// (statementTimeoutDeclaration). A -- comment whose text, after its two dashes and any space,
+// begins with it in any case reads as a declaration, so a misspelt one is refused and not read as
+// prose.
+const statementTimeoutMarker = "pgmigrate:statement-timeout"
+
+// statementTimeoutForm is the one form a declaration takes: the comment alone on its line, from the
+// line's first byte, naming one Go duration.
+var statementTimeoutForm = regexp.MustCompile(`^-- pgmigrate:statement-timeout (\S+)$`)
+
+// errFirstStatement ends statementTimeoutDeclaration's reading at the migration's first statement.
+var errFirstStatement = errors.New("the migration's first statement")
+
+// statementTimeoutDeclaration reads the statement bound that the migration name, of text sql,
+// declares (Migration.StatementTimeout): a -- comment of statementTimeoutForm before the
+// migration's first statement, after its header's other comments, a non-transactional marker and
+// replaces lines included, such as -- pgmigrate:statement-timeout 20m. It reads the text as
+// Postgres reads it (scanSQL) and stops at the first token that is neither space nor a comment,
+// so a comment of that form after the first statement, or inside a literal or a function's body,
+// declares nothing. It refuses, naming the file and the line, a comment that reads as a
+// declaration but is not of that form; a value that is not a positive Go duration Postgres takes
+// whole as a statement_timeout (pinnable: a whole number of milliseconds up to 2147483647 ms, so
+// no bound is rounded, and none to 0, which turns the bound off); and a second declaration. It
+// answers zero where the file declares none.
+func statementTimeoutDeclaration(name, sql string) (time.Duration, error) {
+	if !containsFold(sql, statementTimeoutMarker) {
+		return 0, nil
+	}
+	var declared time.Duration
+	declaredLine := 0
+	var problems []error
+	_ = scanSQL(sql, func(token sqlToken) error {
+		switch token.kind {
+		case sqlSpace:
+			return nil
+		case sqlComment:
+		default:
+			return errFirstStatement
+		}
+		text := strings.TrimSuffix(sql[token.start:token.end], "\r")
+		if !strings.HasPrefix(text, "--") || !hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), statementTimeoutMarker) {
+			return nil
+		}
+		line := 1 + strings.Count(sql[:token.start], "\n")
+		match := statementTimeoutForm.FindStringSubmatch(text)
+		if match == nil || token.start > 0 && sql[token.start-1] != '\n' {
+			problems = append(problems, fmt.Errorf(
+				"migration %s line %d: %q is not a statement timeout declaration: write it alone on its line, before the migration's first statement, as -- %s <Go duration>, such as 20m",
+				name, line, text, statementTimeoutMarker))
+			return nil
+		}
+		bound, err := time.ParseDuration(match[1])
+		if err != nil || bound <= 0 || !pinnable(bound) {
+			problems = append(problems, fmt.Errorf(
+				"migration %s line %d declares the statement timeout %q, which is not a positive Go duration that Postgres takes whole as a statement_timeout: write a whole number of milliseconds from 1ms to %dms, such as 90s or 20m",
+				name, line, match[1], maxLockTimeout.Milliseconds()))
+			return nil
+		}
+		if declaredLine != 0 {
+			problems = append(problems, fmt.Errorf(
+				"migration %s declares its statement timeout on line %d and again on line %d: declare it once",
+				name, declaredLine, line))
+			return nil
+		}
+		declared, declaredLine = bound, line
+		return nil
+	})
+	if len(problems) > 0 {
+		return 0, errors.Join(problems...)
+	}
+	return declared, nil
 }
 
 // The scanner here reads SQL text as Postgres 18 reads it. It does not reason about the grammar:

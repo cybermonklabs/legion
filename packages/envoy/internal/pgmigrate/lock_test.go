@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -449,6 +450,64 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 			var restored string
 			if err := conn.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&restored); err != nil || restored != "7s" {
 				t.Errorf("after ExecNonTransactional the session's lock_timeout is %q, %v; want 7s, as the session set it", restored, err)
+			}
+		})
+	}
+}
+
+// A migration that declares a statement bound (Migration.StatementTimeout, read by Load from its
+// -- pgmigrate:statement-timeout line) runs its own statements under it: Exec sets it
+// transaction-local after its first Pin and its first lock, and gives the transaction the
+// session's own statement_timeout back before its second Pin, so the runner's statements after
+// the migration's, its insert of the version among them, run under the session's value. A
+// migration that declares none runs under the session's own value, which in Dispatch's database
+// is the role's default there. The session sets a value of its own, 45s, so a statement that read
+// the server's default instead would read 0.
+func TestExecSetsADeclaredStatementTimeoutOnTheMigrationsStatementsAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const statements = "alter table seen add column note text; insert into seen select current_setting('statement_timeout')"
+	for _, row := range []struct {
+		name, sql string
+		// want is current_setting('statement_timeout') under the migration's statements, as
+		// Postgres shows it.
+		want string
+	}{
+		{"a migration that declares 2s", "-- pgmigrate:statement-timeout 2s\n" + statements, "2s"},
+		{"a migration that declares 20m", "-- 0001_seen.up.sql\n--\n-- pgmigrate:statement-timeout 20m\n" + statements, "20min"},
+		{"a migration that declares none", statements, "45s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			migrations, err := Load(fstest.MapFS{"migrations/0001_seen.up.sql": file(row.sql)}, "migrations")
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			conn := connect(t, ctx, testpg.URL(t))
+			if _, err := conn.Exec(ctx, "create table seen (statement_timeout text); set statement_timeout = '45s'"); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := Exec(ctx, tx, migrations[0], nil); err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			var after string
+			if err := tx.QueryRow(ctx, "select current_setting('statement_timeout')").Scan(&after); err != nil {
+				t.Fatalf("read the transaction's statement_timeout after Exec: %v", err)
+			}
+			if after != "45s" {
+				t.Errorf("after Exec the transaction runs under statement_timeout %q, want 45s, the session's own: the runner's statements after the migration's would run under the migration's bound", after)
+			}
+			var seen string
+			if err := tx.QueryRow(ctx, "select statement_timeout from seen").Scan(&seen); err != nil {
+				t.Fatalf("read the statement_timeout the migration ran under: %v", err)
+			}
+			if seen != row.want {
+				t.Errorf("the migration's statements ran under statement_timeout %q, want %q", seen, row.want)
 			}
 		})
 	}

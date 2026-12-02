@@ -95,6 +95,19 @@ func WithoutJIT(name string) string {
 	return "alter database " + name + " set jit = off"
 }
 
+// WithRoleStatementTimeout is the statement that gives the role of the login that runs it a
+// default statement_timeout of d, in whole milliseconds, for every session of that role on the
+// database name from then on: Dispatch's migration 20261202205755_role_statement_timeout gives the
+// server's role its default in its own database the same way (store.RoleStatementTimeout). It
+// names the role current_user, so the connection that runs it signs in as the login the test's own
+// sessions use, as an admin connection to the same server does. A copy of a database keeps none of
+// its role settings, so a harness that gives its databases the default runs it on each database it
+// makes, beside WithoutJIT. DatabaseOn does not: a database a test makes there starts with no
+// statement_timeout of its role's, so a test can read what a migration gives it.
+func WithRoleStatementTimeout(name string, d time.Duration) string {
+	return "alter role current_user in database " + name + " set statement_timeout = '" + strconv.FormatInt(d.Milliseconds(), 10) + "ms'"
+}
+
 // NewDatabaseName is prefix, an underscore and eight random bytes in hex: the name of a database a
 // test, or a harness, makes of its own on a server others share.
 func NewDatabaseName(prefix string) (string, error) {

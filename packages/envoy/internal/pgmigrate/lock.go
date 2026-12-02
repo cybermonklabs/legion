@@ -80,6 +80,17 @@ const FirstLockTimeout = 2 * time.Second
 // packages/envoy/infra/gcp/dispatch_kube.go), and the kubelet then restarts the pod.
 const IndexBuildLockTimeout = 5 * time.Minute
 
+// IndexBuildStatementTimeout is the statement_timeout ExecNonTransactional sets for the session of
+// a concurrent index build, and so for the drop of its leftover, where the migration declares no
+// bound of its own (Migration.StatementTimeout): twice IndexBuildLockTimeout, ten minutes, since
+// the build's first lock wait alone may take IndexBuildLockTimeout. In Dispatch's database the
+// session would otherwise start at the role's default (store.RoleStatementTimeout), which a build
+// waiting behind serving pods outlasts. Ten minutes is under Dispatch's startup probe of 30
+// minutes, so a build that runs too long fails with its error and its migration's name, rather
+// than the kubelet ending a pod whose backend still builds. A build that needs longer declares its
+// own bound (-- pgmigrate:statement-timeout).
+const IndexBuildStatementTimeout = 2 * IndexBuildLockTimeout
+
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
 // which run together on a context of their own once the diagnosis is done: the diagnosis's own
 // context may have run out, and the one left by taking its cancellation off (context.WithoutCancel
@@ -551,6 +562,16 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // lock is waiting for the first to finish, which queues no read or write behind it, since nothing
 // but a runner takes that lock.
 //
+// Exec gives the migration's statements no statement bound of its own: they run under the
+// statement_timeout tx's session starts with, which in Dispatch's database is the default its role
+// has there (store.RoleStatementTimeout). A migration that needs longer declares its bound
+// (Migration.StatementTimeout), and Exec sets it transaction-local after its first Pin and its
+// first lock, around the migration's statements alone: it reads tx's statement_timeout first, and
+// once the statements have run, gives tx that value back before its second Pin, so its first lock
+// and the runner's statements after the migration's run under the session's own bound. A
+// statement that outlasts the bound in force fails the migration with Postgres's SQLSTATE 57014,
+// prefixed with the migration's file name.
+//
 // signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
 // own connection signs in as the pool's new connections do. A pool that signs in with a token
 // minted per connection needs it, because tx's connection may have signed in long before (up to
@@ -576,8 +597,25 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.takeFirstLocks(ctx, tx, migration, signIn); err != nil {
 		return err
 	}
+	var own []setting
+	if migration.StatementTimeout > 0 {
+		var err error
+		if own, err = currentSettings(ctx, tx.Conn(), []string{"statement_timeout"}); err != nil {
+			return fmt.Errorf("migration %s: read the session's statement_timeout: %w", migration.Name, err)
+		}
+		declared, args := setConfig(true, []setting{{"statement_timeout", millisecondsSetting(migration.StatementTimeout)}})
+		if _, err := tx.Exec(ctx, declared, args...); err != nil {
+			return fmt.Errorf("migration %s: set its declared statement_timeout: %w", migration.Name, err)
+		}
+	}
 	if err := l.execWatched(ctx, tx.Conn(), migration, signIn); err != nil {
 		return err
+	}
+	if own != nil {
+		restore, args := setConfig(true, own)
+		if _, err := tx.Exec(ctx, restore, args...); err != nil {
+			return fmt.Errorf("migration %s: give the session's statement_timeout back after its statements: %w", migration.Name, err)
+		}
 	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
