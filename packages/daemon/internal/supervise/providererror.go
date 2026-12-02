@@ -291,8 +291,8 @@ type providerErrorClass struct {
 // rateLimitAdvice is the notice's advice for HTTP 429 (classifyProviderError). The controller
 // waits for the retry ladder because compaction sends another request without clearing the rate
 // limit. Another agent reads it, so it follows ASD-STE100: one instruction per sentence.
-// The controller follows the cause in the notice as skills/legion-controller/references/wakes.md
-// says.
+// The controller follows the cause in the notice as
+// skills/legion-controller/references/provider-errors.md says.
 const rateLimitAdvice = "A compaction does not clear a rate limit. Do not compact this agent."
 
 // classifyProviderError decides one provider error, once, from its HTTP status and Oh My Pi's

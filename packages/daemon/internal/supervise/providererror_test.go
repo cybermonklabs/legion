@@ -702,7 +702,7 @@ func TestARunOfRateLimitedTurnsTellsTheControllerThatACompactionDoesNotClearIt(t
 
 // A statusless provider error adds no advice to the notice.
 // Advice against compaction would contradict the rule for this class in
-// skills/legion-controller/references/wakes.md.
+// skills/legion-controller/references/provider-errors.md.
 func TestARunOfStatuslessRefusalsLeavesTheCompactAdviceStanding(t *testing.T) {
 	var reasons []string
 	h := workingClaim(t, func(d *Deps) {
@@ -725,7 +725,7 @@ func TestARunOfStatuslessRefusalsLeavesTheCompactAdviceStanding(t *testing.T) {
 		}
 	}
 	if strings.Contains(strings.ToLower(reasons[0]), "compact") {
-		t.Errorf("the reason is %q, want no advice: advice against compaction contradicts the rule for this class in skills/legion-controller/references/wakes.md", reasons[0])
+		t.Errorf("the reason is %q, want no advice: advice against compaction contradicts the rule for this class in skills/legion-controller/references/provider-errors.md", reasons[0])
 	}
 }
 

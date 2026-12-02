@@ -42,22 +42,7 @@ The daemon could not ask the session store for a role's start. Open one finding 
 
 ## `provider-errors`
 
-Six turns of `role` in a row ended in a provider error; the daemon keeps prompting.
-Name the run and model in the day's report; message no architect.
-Act on `reason`; compact only as below.
-
-- `a provider error (HTTP 408)`, 429, or 500 and above: wait.
-
-- `a provider error (HTTP 401)` or 403: a credential failure; open one finding ask for the operator.
-
-- `a provider error` with no HTTP status: `compact` it once.
-  If it did, a second such notice takes `fresh_session`.
-  If not, `fresh_session` only once `read_state` shows its `lastTurnEnd` after the answer with `providerErrorRun` over 0.
-  After your `fresh_session`, such a notice takes one finding ask for the operator (the provider key may be unreadable), and no more `compact` or `fresh_session`.
-
-- `the session's cost cap`: `dispatch ask` the operator to raise it.
-
-A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
+Six turns of an agent in a row ended in a provider error: act as `skill://legion-controller/references/provider-errors.md` says.
 
 ## A root architect's stuck tool call
 

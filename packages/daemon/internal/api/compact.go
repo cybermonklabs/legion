@@ -168,8 +168,8 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 //
 // A compaction that ran restarts the claim's run of provider errors (supervise's compactEnded).
 // A refused compaction leaves the run unchanged.
-// For the controller's response to a notice, see `provider-errors` in
-// skills/legion-controller/references/wakes.md.
+// For the controller's response to a notice, see
+// skills/legion-controller/references/provider-errors.md.
 //
 // It reaches a claim whose agent is ready or idle and no suspension is held over, which is the
 // pair of states the machine itself takes a compaction in (supervise's onCompact rows). The
