@@ -1959,6 +1959,60 @@ async function countWorkQuiet(step: string): Promise<number> {
   }
 }
 
+/** Whether each head run reads what its save's mark functions spent (`DISPATCH_E2E_MARK_STATS=1`,
+ *  on the head only, since `main` has no such functions): their calls and own time, which the
+ *  run's line prints beside its writes' `db_ms`. The Job turns `track_functions` on for the head's
+ *  database itself; without it, Postgres counts no function. */
+const AWAITED_MARK_STATS = process.env.DISPATCH_E2E_MARK_STATS === "1" && !AWAITED_ON_MAIN;
+
+/** How long a read of the function counts waits first: a backend keeps its function counts until
+ *  it flushes them into the shared statistics, at a transaction's end 1 s or more after its last
+ *  flush and otherwise after 10 s idle (PostgreSQL 15 and later, `PGSTAT_MIN_INTERVAL` and
+ *  `PGSTAT_IDLE_INTERVAL`), so a read is whole only once every backend has idled past 10 s. */
+const MARK_STATS_FLUSH_MS = 11_000;
+
+/** The calls and own time in ms (`self_time`) of each mark function the shared statistics count,
+ *  as one JSON object keyed by the function's signature, since two functions share the name
+ *  `backlink_mark_issues` and a key by name alone would keep one of them. */
+const MARK_STATS_SQL = `select coalesce(json_object_agg(funcid::regprocedure::text, json_build_array(calls, self_time)), '{}')
+  from pg_stat_user_functions where funcname like 'backlink\\_mark\\_%'`;
+
+/** One read of `MARK_STATS_SQL`: each mark function's calls and own time in ms so far. */
+type MarkStats = Readonly<Record<string, readonly [calls: number, selfMs: number]>>;
+
+/** Reads `MARK_STATS_SQL` once every backend has flushed the function counts it held. */
+async function flushedMarkStats(): Promise<MarkStats> {
+  // Nothing announces a backend's flush of its function counts, so the read waits out the 10 s
+  // idle flush of a backend that ran a mark function less than 1 s after its last flush.
+  await sleep(MARK_STATS_FLUSH_MS);
+  return JSON.parse(await sql(MARK_STATS_SQL)) as MarkStats;
+}
+
+/** What the mark functions spent from the read `before` to the read `after`: the calls and own
+ *  time in ms of them all, and of each function whose counts changed, each time rounded to
+ *  0.01 ms. */
+function marksSpent(
+  before: MarkStats,
+  after: MarkStats
+): {
+  by_function: Record<string, [calls: number, selfMs: number]>;
+  calls: number;
+  self_ms: number;
+} {
+  const byFunction: Record<string, [calls: number, selfMs: number]> = {};
+  let calls = 0;
+  let selfMs = 0;
+  for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const [callsBefore, msBefore] = before[name] ?? [0, 0];
+    const [callsAfter, msAfter] = after[name] ?? [0, 0];
+    if (callsAfter === callsBefore && msAfter === msBefore) continue;
+    byFunction[name] = [callsAfter - callsBefore, Math.round((msAfter - msBefore) * 100) / 100];
+    calls += callsAfter - callsBefore;
+    selfMs += msAfter - msBefore;
+  }
+  return { by_function: byFunction, calls, self_ms: Math.round(selfMs * 100) / 100 };
+}
+
 // SLOW(>=2s): ten runs (in turns, the runs the schedule gives the side), each making what its act
 // needs, loading the page over the corpus's large issues and reading the corpus by psql around the
 // act, with every corpus issue checked before each run after the first.
@@ -2010,6 +2064,8 @@ test.describe("awaited saves", () => {
           const quietBeforeMs = AWAITED_ON_MAIN
             ? null
             : await countWorkQuiet(`${name} before the click`);
+          // The mark functions' counts before the save, once the preparation's are flushed too.
+          const marksBefore = AWAITED_MARK_STATS ? await flushedMarkStats() : null;
           await prepared.pageClock?.install();
 
           // The API requests the page sends inside the timed window, each with when it was sent
@@ -2051,6 +2107,11 @@ test.describe("awaited saves", () => {
           }
           const { taken } = await awaitAccessLines(logOffset, writes);
           const saveMs = taken.reduce((sum, line) => sum + line.elapsedMs, 0);
+          // The mark functions' counts after the save, read before the Q(NULL) poll, the moves'
+          // record and `after()`, which write too, so what they spent is the save's and what the
+          // server did for it in the wait.
+          const marks =
+            marksBefore === null ? null : marksSpent(marksBefore, await flushedMarkStats());
 
           // A count Dispatch derives after the write's answer, as a document's settlement does, is
           // read until it lands.
@@ -2086,6 +2147,7 @@ test.describe("awaited saves", () => {
                         ms === null ? null : Math.round(ms * 100) / 100,
                       ])
                     ),
+              marks,
               page: pageKind,
               quiet_before_ms:
                 quietBeforeMs === null ? null : Math.round(quietBeforeMs * 100) / 100,
