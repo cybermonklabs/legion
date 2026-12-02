@@ -6,7 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-const promptListenerBuildFlags = "-X main.promptReconnectBuild=1 -X main.durableBindIntervalBuild=100ms"
+// promptListenerBuildFlags are the test-build variables every test build of the listener takes:
+// a prompt reconnect, a 100 ms startup bind interval, a discovery retry of a failed identity token
+// issuer within milliseconds (10 ms spacing, a 20 ms first wait in the background loop), and a
+// 10 ms CI summary tick. Each shortens a wait the child would otherwise spend on its own clock, and
+// changes nothing a test reads: the discovery timings act only where the test sets an issuer, and
+// the tick only where it mounts the GitHub route. They are one flag list, so each test binary
+// links this build once, whichever rows ask for it.
+const promptListenerBuildFlags = "-X main.promptReconnectBuild=1 -X main.durableBindIntervalBuild=100ms" +
+	" -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms -X main.ciSummaryTickBuild=10ms"
 
 func listenerTestBinary(t testing.TB, extraFlags string) string {
 	t.Helper()
@@ -16,23 +24,23 @@ func listenerTestBinary(t testing.TB, extraFlags string) string {
 	})
 }
 
-// promptListenerBinary builds the listener with promptReconnectBuild=1 and
-// durableBindIntervalBuild=100ms. Tests must not decide their verdict by either value.
+// promptListenerBinary builds the listener with promptListenerBuildFlags. Tests must not decide
+// their verdict by any of their values.
 func promptListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, "")
 }
 
-// silentCutListenerBinary builds the listener with promptReconnectBuild=1,
-// durableBindIntervalBuild=100ms and silentCutPingIntervalBuild=250ms. Tests must not decide
-// their verdict by these values.
+// silentCutListenerBinary builds the listener with promptListenerBuildFlags and
+// silentCutPingIntervalBuild=250ms. Tests must not decide their verdict by any of their values.
 func silentCutListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
 }
 
-// shortBudgetListenerBinary is only for rows whose request must run out of route budget.
-// Its reconnect is also prompt; no verdict depends on either shortened duration.
+// shortBudgetListenerBinary builds the listener with promptListenerBuildFlags and
+// sendRequestBudgetBuild=350ms, for rows whose request must run out of route budget. Tests must
+// not decide their verdict by any of their values.
 func shortBudgetListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.sendRequestBudgetBuild=350ms")
