@@ -578,20 +578,24 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 
 // endLiveHolds ends the hold of each pod of the project in which a role is live (decision 13): that
 // pod is already in the state a released pod's wake leaves it in. It also ends the hold of a pod
-// built without every role the pause still owes a launch in it (lackedRoles): no such launch can
-// run in the pod, so no role of it would come back to end the hold, and the start of such a role
-// would wait for a round or a release the hold holds back for as long as the pod stands. That
-// wait ends with the pause: the update round or the idle release then reads the pod's workspace
-// before it replaces the pod, as for any pod no hold keeps. Each hold is ended in a short
-// transaction of its own under its issue's lock, and the live role and the owed roles are read
-// under that lock, so a stop transaction of a role of the same pod commits first and the read sees
-// it (store.Store.EndLivePausePodHold). Any other hold stays until a role of its pod is ready again
-// or the pod is deleted, and where a start waits on such a pod the walk tells the controller
+// built without every role the hold's pauses still owe a launch in it (lackedRoles): no such
+// launch can run in the pod, so no role of it would come back to end the hold, and the start of
+// such a role would wait for a round or a release the hold holds back for as long as the pod
+// stands. That wait ends with the pause: the update round or the idle release then reads the
+// pod's workspace before it replaces the pod, as for any pod no hold keeps. Each hold is ended in
+// a short transaction of its own under its issue's lock, and the live role and the owed roles are
+// read under that lock, so a stop transaction of a role of the same pod commits first and the read
+// sees it (store.Store.EndLivePausePodHold). Any other hold stays, and so does the pod with its
+// disk. That hold ends when a role of the pod becomes ready, or when something takes the pod: an
+// update round that replaces it, or, once nothing needs the pod (store's unusedPausePod), the
+// release of an unused held pod (workflow.UnownedPodRelease), which, for a pod-owned disk, takes
+// the pod only after the launcher's all-heads read of its disk (workspace.ReadAllWork) finds
+// nothing that origin lacks. Where a start waits on such a pod, the walk tells the controller
 // (tellPauseHeldWait). A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {
-		p.log.Error("pause: the resume could not read the pods a pause holds; their holds stay until a role of each is ready",
+		p.log.Error("pause: the resume could not read the held pods; each hold stays until a role of its pod becomes ready or something takes the pod",
 			"pause", ended.ID, "error", err)
 		return
 	}
@@ -600,7 +604,7 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 		released, err := p.store.EndLivePausePodHold(ctx, p.token, hold.Issue, store.PausePodHoldResumed, p.now().UTC(), lacked)
 		switch {
 		case err != nil:
-			p.log.Error("pause: the resume could not end a pod's hold; it stays until a role of the pod is ready",
+			p.log.Error("pause: the resume could not end a pod's hold; it stays until a role of the pod becomes ready or something takes the pod",
 				"pause", ended.ID, "issue", hold.Issue, "held_by", hold.Pause, "error", err)
 		case released:
 			p.log.Info("pause: the resume ended a pod's hold; a role of the pod is live, or the pod was built without each role the pause owes a launch",
@@ -609,7 +613,7 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	}
 }
 
-// lackedRoles is each role of hold.Owed, the roles its pause still owes a launch in the issue's
+// lackedRoles is each role of hold.Owed, the roles its pauses still owe a launch in the issue's
 // pod, that the issue's live pod was built without (runtime.IssuePodRoles): a launch of it is
 // refused for the pod's update round. A runtime with no pods lacks none.
 func (p *projectPause) lackedRoles(hold store.PausePodHold) []claim.Role {
