@@ -94,7 +94,9 @@ function olderIssue(next: unknown, cached: unknown): boolean {
  */
 export const issueQuery = (key: string | undefined) =>
   queryOptions({
-    queryKey: ["issue", key],
+    // Typed as widely as the issue page's key (`issuePageQuery`), so a reader that takes one or
+    // the other (`useIssueRead`) sees one options type rather than two that differ by their key.
+    queryKey: ["issue", key] as unknown[],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
       return api.getIssue(key);
@@ -116,7 +118,8 @@ export const issueQuery = (key: string | undefined) =>
  */
 export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm) =>
   queryOptions({
-    queryKey: issuePageQueryKey(key, form),
+    // As wide as `issueQuery`'s key, for the same reader.
+    queryKey: [...issuePageQueryKey(key, form)] as unknown[],
     queryFn: ({ signal }): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
       return api.getIssue(key, { referencedByCount: form, signal });

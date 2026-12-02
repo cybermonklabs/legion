@@ -189,7 +189,7 @@ function mountSurface(surface: Surface, issueKey = ISSUE_KEY): MountedSurface {
     <MemoryRouter initialEntries={[`/issues/${issueKey}`]}>
       <QueryClientProvider client={client}>
         <MarginProvider>
-          <MarginSlotProvider drawer={surface === "margin" ? OPEN_DRAWER : undefined}>
+          <MarginSlotProvider {...(surface === "margin" ? { drawer: OPEN_DRAWER } : {})}>
             <IssuePageReadProvider form={form} issueKey={issueKey}>
               {surface === "today" ? (
                 <TodayHeaderHost issueKey={issueKey} />

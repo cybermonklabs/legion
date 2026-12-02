@@ -249,7 +249,7 @@ export function loadCorpusBaseline(path: string): Record<string, CorpusIssueArms
 
 export interface CorpusVerifyOptions {
   readonly countState: CorpusCountState;
-  readonly heldIssue?: string;
+  readonly heldIssue?: string | undefined;
   readonly issues: readonly string[];
 }
 
@@ -262,7 +262,7 @@ export class CorpusStateTracker {
 
   constructor(
     options: {
-      baseline?: Record<string, CorpusIssueArms>;
+      baseline?: Record<string, CorpusIssueArms> | undefined;
       runSql?: SqlRunner;
     } = {}
   ) {

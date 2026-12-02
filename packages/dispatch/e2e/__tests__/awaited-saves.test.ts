@@ -15,12 +15,12 @@ const PAGE_ROOTS: Readonly<Record<IssuePageKind, string>> = {
 };
 
 interface ApiWriteMethod {
-  readonly bodyParamIndex?: number;
+  readonly bodyParamIndex?: number | undefined;
   readonly routes: readonly string[];
 }
 
 interface RequestBuilderInfo {
-  readonly bodyParamIndex?: number;
+  readonly bodyParamIndex?: number | undefined;
   readonly route: string;
 }
 

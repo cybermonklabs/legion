@@ -106,11 +106,11 @@ export function parseProcessBEnv(raw: string | undefined): readonly string[] {
 }
 
 export interface DispatchListenersOptions {
-  readonly bEnv?: string;
-  readonly binaryB?: string;
+  readonly bEnv?: string | undefined;
+  readonly binaryB?: string | undefined;
   readonly processCount: 1 | 2;
   readonly signIn?: "dev" | "oidc";
-  readonly webDistB?: string;
+  readonly webDistB?: string | undefined;
 }
 
 export function dispatchListenersFor({

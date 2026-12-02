@@ -1,11 +1,4 @@
-import {
-  focusManager,
-  type QueryKey,
-  type QueryStatus,
-  type UseQueryOptions,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { focusManager, type QueryStatus, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   createElement,
@@ -18,7 +11,6 @@ import {
 import type { IssuePageCountForm } from "../../api/issue-cache";
 import { liveSocketFor } from "../../api/live-socket";
 import { issuePageQuery, issueQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 
 /** The issue page that currently owns the React subtree: its issue key and the
  *  `referenced_by_count` form it sends (`stored_or_live` on today's page, `stored` on the new
@@ -48,14 +40,7 @@ interface IssueReadOptions {
 export function useIssueRead(key: string | undefined, options?: IssueReadOptions) {
   const page = useContext(IssuePageReadContext);
   const usePage = page !== undefined && key !== undefined && page.key === key;
-  const base: UseQueryOptions<IssueDetails, Error, IssueDetails, QueryKey> = usePage
-    ? (issuePageQuery(key, page.form) as UseQueryOptions<
-        IssueDetails,
-        Error,
-        IssueDetails,
-        QueryKey
-      >)
-    : (issueQuery(key) as UseQueryOptions<IssueDetails, Error, IssueDetails, QueryKey>);
+  const base = usePage ? issuePageQuery(key, page.form) : issueQuery(key);
   return useQuery({ ...base, ...options });
 }
 
