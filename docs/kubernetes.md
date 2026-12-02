@@ -3064,10 +3064,10 @@ So a rollback runs the way back while no daemon of the database runs, then start
 4. Start the release before, for every project of the database.
 
 The check is the one `20261126164240_run_retros` wrote, so it admits every kind the release before writes.
-The way back deletes no row: the release before decodes every kind this release queues.
+Step 3's block deletes no row: the release before decodes every kind this release queues.
 On a store at this release, deleting the version row leaves `20261129140936_pull_request_conflict_notice` as the highest recorded version (`schemaVersion` in `internal/store/store.go`).
 At the roll-forward, the store finds no row of this version and runs the migration again, which deletes the rows the release before queued in the meantime and writes this release's list again.
-On roll-forward, `20261201022639` restores controller publications and their index, the two close-wait migrations restore their kinds, `20261202072600` restores `task_branch`, and `20261202074000` restores the 42-kind check with `agent_message`.
+On roll-forward, `20261201022639` restores the `project_controller_publish` kind and its index, the two close-wait migrations restore their kinds, `20261202072600` restores `task_branch`, and `20261202074000` restores the 42-kind check with `agent_message`.
 
 The rollback loses each telling the migration deleted: after it, no architect and no merger is told of a change of the merge holds document made before the rollback, and each reads the document again only at its next sign-off or merge.
 The release before's Dispatch consumer hears the document's events again only from the place it stands at its boot, so a change made while this release ran is told to nobody.
