@@ -14,7 +14,7 @@ import (
 type Mode string
 
 const (
-	// Off is the cap as it stands today: a start takes a slot while the holders below P0 are
+	// Off is the cap alone: a start takes a slot while the holders below P0 are
 	// fewer than the cap, at every kind of pass. It is the zero value.
 	Off Mode = ""
 	// Ceiling is admission by signals under the cap as a ceiling: a start takes a slot while no
@@ -104,9 +104,9 @@ func (v Verdict) Lets() bool { return v == Starts }
 // Decide is what the rule decides, in mode, for an entry below P0 that takes a slot of the cap at a
 // pass of kind, given the snapshot s the pass read, the holders below P0 that the cap counts
 // (capped) and the cap as a ceiling. A pass that starts no such entry (StartsBelowP0) holds it.
-// Under Off it is the cap as it stands today. Otherwise a pass at an event or a deadline holds the
-// entry where the holders fill the ceiling, and where a signal with a limit binds. It is a pure
-// function of its arguments, and it takes no slot from a holder.
+// Under Off it is the cap alone. Otherwise a pass at an event or a deadline holds the entry where
+// the holders fill the ceiling, and where a signal with a limit binds. It is a pure function of its
+// arguments, and it takes no slot from a holder.
 func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
 	if !StartsBelowP0(mode, kind) {
 		return HeldByTick

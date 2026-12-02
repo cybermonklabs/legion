@@ -63,7 +63,7 @@ func TestASignalWithNoRecordOrNoLimitHoldsNoStart(t *testing.T) {
 
 // Names is the spec's five signals in its order, a fresh list each time: the provider's signal is
 // its headroom alone, and its refusals are none.
-func TestNamesAreR11sSignalsInItsOrder(t *testing.T) {
+func TestNamesAreTheFiveSignalsInTheirOrder(t *testing.T) {
 	t.Parallel()
 	want := []string{"idle", "queue", "provider", "kills", "approvals"}
 	got := Names()
