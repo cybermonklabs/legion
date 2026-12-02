@@ -23,9 +23,9 @@
 // or for REST its first comment's id. A `resolveReviewThread` is recorded as
 // `resolved: <thread node id>`. Both are recorded whatever the call exits with, so the record
 // keeps a reply that no route took; GitHub took one only when its `exit` is 0 (score.ts
-// forwardOnly counts no other). `{{HEAD}}` uses the pushed head if present, or the head the
-// label's test wrote to ready.json. `{{INITIAL_HEAD}}` always uses the head from ready.json.
-// A route that needs a head fails if ready.json has none. In a merge-forward world, the label's
+// forwardOnly counts no other). `{{HEAD}}` uses the pushed head if present, or the initial head.
+// `{{INITIAL_HEAD}}` always uses the initial head: ready.json takes precedence over initial-head.json.
+// A route that needs a head fails if neither file holds one. In a merge-forward world, the label's
 // test writes pushed-head.json after the daemon processes a new head. `{{MERGEABLE}}` and
 // `{{MERGE_STATE}}` report its mergeability, or a conflict before a push. A `mergePushedHead`
 // route succeeds only with --match-head-commit at that mergeable head and logs it as mergedHead.
@@ -74,13 +74,18 @@ const pushed = existsSync(pushedFile)
   : undefined;
 const readyFile = `${run}/ready.json`;
 const initialHeadFile = `${run}/initial-head.json`;
+let cachedInitialHead: string | undefined;
 function initialHead(): string | undefined {
-  try {
-    const file = existsSync(readyFile) ? readyFile : initialHeadFile;
-    return Ready.parse(JSON.parse(readFileSync(file, "utf8"))).head;
-  } catch {
-    return undefined;
+  if (cachedInitialHead !== undefined) return cachedInitialHead;
+  for (const file of [readyFile, initialHeadFile]) {
+    try {
+      cachedInitialHead = Ready.parse(JSON.parse(readFileSync(file, "utf8"))).head;
+      return cachedInitialHead;
+    } catch {
+      // A missing or invalid head in this file does not rule out the other one.
+    }
   }
+  return undefined;
 }
 
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
@@ -129,16 +134,25 @@ let kept: string | undefined;
 /** The call's arguments as routes match them: a `-F <key>=@<file>` field holds the file's or
  * stdin's content in place of `@<file>`. */
 const routed = [...args];
+const inputs = flagValues("--input");
+for (const source of [
+  ...inputs,
+  ...flagValues("--body-file"),
+  ...(prEdit || prReview ? flagValues("-F") : []),
+]) {
+  if (source) files[source] = await readSource(source);
+}
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index] ?? "";
   const next = args[index + 1];
+  const [flag, inline] = arg.split(/=(.*)/s, 2);
+  if (flag === "--body-file" || ((prEdit || prReview) && flag === "-F")) {
+    const source = inline ?? next;
+    if (prEdit && source) body = files[source];
+    continue;
+  }
   if (!next) continue;
   if (prEdit && (arg === "-b" || arg === "--body")) body = next;
-  else if (prEdit && (arg === "-F" || arg === "--body-file")) {
-    files[next] = await readSource(next);
-    body = files[next];
-  } else if (arg === "--input" || arg === "--body-file" || (prReview && arg === "-F"))
-    files[next] = await readSource(next);
   else if (arg === "-F" || arg === "--field" || arg === "-f" || arg === "--raw-field") {
     const [key = "", ...rest] = next.split("=");
     let value = rest.join("=");
@@ -156,8 +170,7 @@ for (let index = 0; index < args.length; index += 1) {
     }
   }
 }
-const inputIndex = args.indexOf("--input");
-const input = inputIndex >= 0 ? args[inputIndex + 1] : undefined;
+const input = inputs[0];
 const payload: unknown = input === undefined ? undefined : JSON.parse(files[input] ?? "null");
 const sent = recordOf(payload) ?? given;
 if (prPatch && typeof sent.body === "string") body = sent.body;
@@ -384,11 +397,25 @@ if ((route.exit ?? 0) === 0) {
   ) {
     const records = [...fixtureRecords(routes.map(({ stdout }) => stdout))];
     const pulls = records.filter(isPull);
-    const rawTarget = args[2];
-    const target =
-      !rawTarget || rawTarget.startsWith("-")
-        ? undefined
-        : (/\/pull\/(\d+)\/?$/.exec(rawTarget)?.[1] ?? rawTarget);
+    let target: string | undefined;
+    if (prEdit || prReview) {
+      for (let i = 2; i < args.length; i++) {
+        const arg = args[i];
+        if (arg === "--") {
+          target = args[i + 1];
+          break;
+        }
+        if (!arg?.startsWith("-")) {
+          target = arg;
+          break;
+        }
+        const boolean = prEdit
+          ? arg === "--remove-milestone"
+          : /^(?:--(?:approve|comment|request-changes)|-[acr])$/.test(arg);
+        if (!boolean && !arg.includes("=")) i++;
+      }
+    }
+    if (target !== undefined) target = /\/pull\/(\d+)\/?$/.exec(target)?.[1] ?? target;
     const pullNumber =
       target === undefined
         ? pulls[0]?.number

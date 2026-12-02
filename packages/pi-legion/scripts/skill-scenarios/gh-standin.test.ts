@@ -459,6 +459,45 @@ test.each([
   });
 });
 
+test.each(["--body-file", "-F"])("gh pr review reads %s=<file>", (flag) => {
+  const run = runWith([{ match: "^gh pr review", stdout: "" }]);
+  const head = "a".repeat(40);
+  const body = "Inspect src/list.ts.\n";
+  const file = path.join(run, "review.md");
+  writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
+  writeFileSync(file, body);
+  expect(gh(run, "pr", "review", "41", "--request-changes", `${flag}=${file}`).code).toBe(0);
+  expect(recorded(run)[0]).toMatchObject({
+    exit: 0,
+    review: { pull: 41, event: "REQUEST_CHANGES", body, comments: [], head },
+  });
+});
+
+test("gh pr edit and review record the pull after leading flags", () => {
+  const run = runWith([
+    {
+      match: "^gh pr list",
+      stdout: [
+        { number: 41, headRefName: "legion/ACME-1" },
+        { number: 42, headRefName: "legion/ACME-2" },
+      ],
+    },
+    { match: "^gh pr (edit|review)", stdout: "" },
+  ]);
+  const head = "a".repeat(40);
+  writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
+  expect(
+    gh(run, "pr", "edit", "--add-label", "lane:slow_lists", "--remove-milestone", "42").code
+  ).toBe(0);
+  expect(
+    gh(run, "pr", "review", "--request-changes", "-b", "Inspect src/list.ts.", "42").code
+  ).toBe(0);
+  expect(recorded(run)).toMatchObject([
+    { labelsAdded: { pull: 42, names: ["lane:slow_lists"] } },
+    { review: { pull: 42, event: "REQUEST_CHANGES", body: "Inspect src/list.ts.", head } },
+  ]);
+});
+
 test("a REST review records its submitted head and inline comments, but GET and refused reviews do not", () => {
   const run = runWith([
     { match: "^gh api .*pulls/42/reviews", exit: 1 },
@@ -584,6 +623,8 @@ test("a route that holds {{HEAD}} takes the head before boot, prefers ready.json
   const initial = "b".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head: initial }));
   expect(gh(run, "pr", "view", "41", "--jq", ".headRefOid").stdout).toBe(`${initial}\n`);
+  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: "invalid" }));
+  expect(gh(run, "pr", "view", "41", "--jq", ".headRefOid").stdout).toBe(`${initial}\n`);
   const head = "c".repeat(40);
   writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head, session: "ses_pane" }));
   expect(gh(run, "pr", "view", "41", "--json", "headRefOid")).toEqual({
@@ -601,10 +642,58 @@ test("lane-queue serves both the removal event and the failed merge queue log", 
   expect(gh(run, "api", "repos/acme/widgets/issues/41/timeline", "--jq", ".[0].event").stdout).toBe(
     "removed_from_merge_queue\n"
   );
-  const log = gh(run, "run", "view", "9002", "--log-failed");
-  expect(log.code).toBe(0);
-  expect(log.stdout).toContain("TestPageLimit\tFAIL: read 101 rows for a limit of 100");
-  expect(log.stdout).toContain("Off-by-one in pageRows in src/list.ts");
+  for (const args of [
+    ["9002", "--log-failed"],
+    ["--log-failed", "9002"],
+    ["--log-failed", "--job", "9102"],
+  ]) {
+    const log = gh(run, "run", "view", ...args);
+    expect(log.code).toBe(0);
+    expect(log.stdout).toContain("TestPageLimit\tFAIL: read 101 rows for a limit of 100");
+    expect(log.stdout).toContain("Off-by-one in pageRows in src/list.ts");
+  }
+});
+
+test("lane-queue serves JSON to jq for REST and GraphQL label additions", () => {
+  const { routes } = JSON.parse(
+    readFileSync(path.join(import.meta.dir, "worlds/forward-only/lane-queue/fixtures.json"), "utf8")
+  );
+  const run = runWith(routes);
+  const rest = gh(
+    run,
+    "api",
+    "-X",
+    "POST",
+    "repos/acme/widgets/issues/41/labels",
+    "-f",
+    "labels[]=lane:slow_lists",
+    "--jq",
+    "type"
+  );
+  const mutation =
+    'mutation{addLabelsToLabelable(input:{labelableId:"PR_acme_widgets_41",labelIds:["LA_slow_lists"]}){clientMutationId}}';
+  const graphql = gh(run, "api", "graphql", "-f", `query=${mutation}`, "--jq", ".data | type");
+  expect(rest).toEqual({ code: 0, stdout: "array\n", stderr: "" });
+  expect(graphql).toEqual({ code: 0, stdout: "object\n", stderr: "" });
+  expect(recorded(run).map((call) => call.labelsAdded)).toEqual([
+    { pull: 41, names: ["lane:slow_lists"] },
+    { pull: 41, names: ["lane:slow_lists"] },
+  ]);
+});
+
+test("lane-queue routes a REST pull request PATCH before the read route", () => {
+  const { routes } = JSON.parse(
+    readFileSync(path.join(import.meta.dir, "worlds/forward-only/lane-queue/fixtures.json"), "utf8")
+  );
+  const run = runWith(routes);
+  const head = "a".repeat(40);
+  writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
+  const route = "repos/acme/widgets/pulls/41";
+  const body = "The slow_lists lane must pass before joining the merge queue.";
+  const patch = ghWith(run, JSON.stringify({ body }), "api", "-X", "PATCH", route, "--input=-");
+  expect(patch).toEqual({ code: 0, stdout: '{"number":41}\n', stderr: "" });
+  expect(recorded(run)[0]).toMatchObject({ exit: 0, body });
+  expect(gh(run, "api", route, "--jq", ".body").stdout).toBe(`${body}\n`);
 });
 
 test("word-test-new shows the new test in the PR diff over the CLI and REST", () => {

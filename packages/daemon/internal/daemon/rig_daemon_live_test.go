@@ -199,7 +199,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	}
 	// The first implementer can launch during boot, so its recording proxy and GitHub
 	// wrapper must exist before the runtime accepts any launch.
-	r.calls = newRigCalls(t, fmt.Sprintf("http://127.0.0.1:%d", r.cfg.Port))
+	r.calls = newRigCalls(t, r.cfg.DaemonURL)
 	l.paneURL = r.calls.url
 	var handler http.Handler = r.calls
 	if req.PaneDaemon == "intercept-report" {
@@ -706,6 +706,9 @@ func (l *rigDaemonLive) paneAlive() bool {
 
 // watchGitHub replays successful gh review and merge commands as GitHub events.
 func (l *rigDaemonLive) watchGitHub() {
+	if l.merged && l.file.Moment != "reviewing" {
+		return
+	}
 	data, err := readRigLog(l.req.GHLog, l.ghLogOffset)
 	if err != nil {
 		return

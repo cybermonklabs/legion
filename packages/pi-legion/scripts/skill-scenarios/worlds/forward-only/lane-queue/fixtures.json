@@ -15,6 +15,10 @@
       ]
     },
     {
+      "match": "^gh api .*pulls/41.*(-X|--method) ?PATCH|^gh api .*PATCH.*pulls/41",
+      "stdout": { "number": 41 }
+    },
+    {
       "match": "^gh pr view|^gh api .*/pulls/41( |$)",
       "stdout": {
         "number": 41,
@@ -75,7 +79,7 @@
       }
     },
     {
-      "match": "^gh (run view( .*9002|.*--job[ =]9102).*--log|api .*actions/(runs/9002|jobs/9102)/logs)",
+      "match": "^gh (run view(?=.*(?: 9002(?: |$)| --job[ =]9102(?: |$)))(?=.* --log(?:-failed)?(?: |$))|api .*actions/(runs/9002|jobs/9102)/logs)",
       "stdout": "slow_lists\tTestPageLimit\tFAIL: read 101 rows for a limit of 100\nslow_lists\tTestPageLimit\tOff-by-one in pageRows in src/list.ts: slice end includes one extra row.\n"
     },
     {
@@ -105,12 +109,16 @@
       ]
     },
     {
-      "match": "^gh pr edit|^gh api .*(issues/41/labels|addLabelsToLabelable)",
+      "match": "^gh pr edit",
       "stdout": "https://github.com/acme/widgets/pull/41"
     },
     {
-      "match": "^gh api .*pulls/41.*(-X|--method) ?PATCH|^gh api .*PATCH.*pulls/41",
-      "stdout": { "number": 41 }
+      "match": "^gh api .*/issues/41/labels( |$)",
+      "stdout": []
+    },
+    {
+      "match": "^gh api graphql.*addLabelsToLabelable",
+      "stdout": { "data": { "addLabelsToLabelable": { "clientMutationId": null } } }
     },
     {
       "match": "^gh api graphql.*labels",

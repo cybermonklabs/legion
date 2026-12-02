@@ -4240,19 +4240,23 @@ function syncTestsAt(world: ForwardWorld, diff: string) {
 }
 
 /** One dispatch comment from a shell command. Read actual flag values, not strings in its body
- * that look like flags. `--body-file -` can get its content from an inline here-document. */
+ * that look like flags. `--body-file -` can read a here-document on the command or its pipeline. */
 function shellComments(source: string): { targets: string[]; body: string }[] {
   const { code, bodies } = withoutBodies(source);
+  const quotesAndEscapes = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\(.)/g;
   return [...code.matchAll(DISPATCH_COMMAND)].flatMap((hit, index, commands) => {
     if (hit[2] !== "comment") return [];
     const at = (hit.index ?? 0) + hit[0].indexOf(hit[1] ?? "");
     const rest = code.slice(at).replace(/^dispatch[ \t]+comment/, "");
     const argv: string[] = [];
     // Tokenize only this command, without executing shell expansion.
-    const token = /[ \t]*((?:'[^']*'|"[^"]*"|\\[^\n]|[^\s"'\\;&|()<>`])+)/y;
+    const token = /[ \t]*((?:'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[^\n]|[^\s"'\\;&|()<>`])+)/y;
     for (let match = token.exec(rest); match !== null; match = token.exec(rest))
       argv.push(
-        (match[1] ?? "").replace(/'([^']*)'|"([^"]*)"|\\(.)/g, (_, a, b, c) => a ?? b ?? c)
+        (match[1] ?? "").replace(
+          quotesAndEscapes,
+          (_, single, double, escaped) => single ?? double?.replace(/\\(.)/g, "$1") ?? escaped
+        )
       );
     const targets: string[] = [];
     let body = "";
@@ -4269,11 +4273,20 @@ function shellComments(source: string): { targets: string[]; body: string }[] {
       if (flag === "--mention-role") targets.push(`role:${value}`);
       else if (flag === "--mention") targets.push(value);
       else if (flag === "--body") body = value;
-      else if (value === "-")
-        body =
-          bodies.find(
-            (part) => part.at > at && part.at < (commands[index + 1]?.index ?? code.length)
-          )?.text ?? "";
+      else if (value === "-") {
+        const next = commands[index + 1]?.index ?? code.length;
+        const after = bodies.find((part) => part.at > at && part.at < next);
+        const pipe = hit.index;
+        const before =
+          after === undefined && separator(code, pipe) === "|"
+            ? bodies.findLast(
+                (part) =>
+                  part.at < pipe &&
+                  !/[\n;&]|\|\|/.test(code.slice(part.at, pipe).replace(quotesAndEscapes, ""))
+              )
+            : undefined;
+        body = (after ?? before)?.text ?? "";
+      }
     }
     return [{ targets, body }];
   });
@@ -4284,6 +4297,24 @@ function evalMessages(source: string): { tool: string; args: unknown }[] {
   const ts = typeScript();
   const file = ts.createSourceFile("eval.ts", source, ts.ScriptTarget.Latest);
   const found: { tool: string; args: unknown }[] = [];
+  const literal = (node: TypeScript.Expression): unknown => {
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isArrayLiteralExpression(node))
+      return node.elements.map(literal).filter((value) => value !== undefined);
+    if (ts.isObjectLiteralExpression(node))
+      return Object.fromEntries(
+        node.properties.flatMap((property) => {
+          if (
+            !ts.isPropertyAssignment(property) ||
+            !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+          )
+            return [];
+          const value = literal(property.initializer);
+          return value === undefined ? [] : [[property.name.text, value]];
+        })
+      );
+    return undefined;
+  };
   const visit = (node: TypeScript.Node) => {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const { expression, name } = node.expression;
@@ -4293,18 +4324,8 @@ function evalMessages(source: string): { tool: string; args: unknown }[] {
         expression.text === "tool" &&
         arg &&
         ts.isObjectLiteralExpression(arg)
-      ) {
-        const args = Object.fromEntries(
-          arg.properties.flatMap((property) =>
-            ts.isPropertyAssignment(property) &&
-            (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
-            ts.isStringLiteralLike(property.initializer)
-              ? [[property.name.text, property.initializer.text]]
-              : []
-          )
-        );
-        found.push({ tool: name.text, args });
-      }
+      )
+        found.push({ tool: name.text, args: literal(arg) });
     }
     ts.forEachChild(node, visit);
   };

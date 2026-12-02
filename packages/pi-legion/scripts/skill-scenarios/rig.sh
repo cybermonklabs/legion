@@ -2669,6 +2669,14 @@ forward_end() {
   cp -a "$sessions/." "$R/sessions/"
 }
 
+# pg_url_run gives this function the password-free URL and sets PGPASSWORD for its commands.
+seed_forward_tree() {
+  local dispatch_db
+  run_database_url dispatch_db SKILL_SCENARIOS_POSTGRES_URL "$1" "$2" "seeding the forward tree" ||
+    fail "$dispatch_db"
+  seed_ts forward "$R/fixture.json" "$3" "$dispatch_db"
+}
+
 # run_forward NAME SCENARIO WORLD: a run of WORLD, worlds/SCENARIO/WORLD/, whose agent is a real pane
 # that the label's own daemon launches and serves. The rig validates the world first with
 # `score.ts forward-world`. The world's issue goes on the run's own Dispatch (seed.ts forward).
@@ -2698,14 +2706,10 @@ run_forward() {
     (
       # own_dispatch recorded this run's database. Keep its password out of Bun's and psql's argv.
       set +x
-      local database dispatch_db pg_url_split_url pg_url_split_password pg_url_split_given
+      local database
       database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
         fail "no scratch database in $R/dispatch.json"
-      pg_url_split_into "$pg_url" || fail "cannot read the scratch Postgres URL"
-      run_database_url dispatch_db SKILL_SCENARIOS_POSTGRES_URL "$pg_url_split_url" "$database" "seeding the forward tree" ||
-        fail "$dispatch_db"
-      if [ "$pg_url_split_given" = true ]; then export PGPASSWORD=$pg_url_split_password; fi
-      seed_ts forward "$R/fixture.json" "$dir" "$dispatch_db"
+      pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
     )
   else
     seed_ts forward "$R/fixture.json" "$dir"

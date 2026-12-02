@@ -20,6 +20,8 @@ The tree keeps all other changes, including the architect's text changes in `ctl
 | `ctl-thread` | Retro thread handling |
 | `ctl-owner` | The architect's defect response |
 | `ctl-stacked` | The merger's default-base rule |
+| `ctl-lane` | `docs(prompts): the implementer adds a lane label for each need CONTRIBUTING.md names` |
+| `ctl-word-tests` | `docs(prompts): no test reads the words of a prompt, a skill or an agent definition` |
 
 The label directory records the manifest, its checksum, the label commit and `diff.numstat`.
 If a named subject is missing or duplicated, or a revert fails, the job prints `UNKNOWN` and exits 3 before starting a run.
