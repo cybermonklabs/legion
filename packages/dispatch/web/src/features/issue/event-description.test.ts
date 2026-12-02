@@ -108,34 +108,68 @@ test("a recorded deploy names its program and build without claiming a check pas
   ]);
 });
 
+const closedPullRequest: Extract<DispatchEvent, { type: "issue.pull_request_closed" }> = {
+  actor: { id: "pull-request-close", kind: "system" },
+  created_at: "2026-09-19T00:00:00Z",
+  id: 91,
+  issue_key: "CORE-1",
+  notify: false,
+  payload: {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-09-10T12:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  },
+  seq: 4,
+  type: "issue.pull_request_closed",
+};
+
 test("both event views name the closed pull request and why Dispatch closed it", () => {
-  const since = "2026-09-10T12:00:00Z";
+  const { since } = closedPullRequest.payload;
+  const link = {
+    prose: "[acme/widgets#42](https://github.com/acme/widgets/pull/42)",
+    source: undefined,
+    tree: undefined,
+  };
   for (const [rule, status, reason] of [
     ["done", "done", `its issue had been done since ${since}`],
     ["backlog", "backlog", `its issue had been in backlog since ${since}`],
     ["idle", "in_progress", "nobody changed it for 7 days"],
   ] as const) {
-    const closed: DispatchEvent = {
-      actor: { id: "pull-request-close", kind: "system" },
-      created_at: "2026-09-19T00:00:00Z",
-      id: 91,
-      issue_key: "CORE-1",
-      notify: false,
-      payload: {
-        repo: "acme/widgets",
-        number: 42,
-        url: "https://github.com/acme/widgets/pull/42",
-        rule,
-        status,
-        since,
-        comment_id: 123,
-        comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
-      },
-      seq: 4,
-      type: "issue.pull_request_closed",
+    const closed = {
+      ...closedPullRequest,
+      payload: { ...closedPullRequest.payload, rule, status },
     };
-    expect(eventDescription(closed)).toEqual([`Closed pull request acme/widgets#42: ${reason}`]);
-    expect(activityDescription(closed)).toEqual([`closed pull request acme/widgets#42: ${reason}`]);
+    expect(eventDescription(closed)).toEqual(["Closed pull request ", link, `: ${reason}`]);
+    expect(activityDescription(closed)).toEqual(["closed pull request ", link, `: ${reason}`]);
+  }
+});
+
+test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
+  const closed = {
+    ...closedPullRequest,
+    payload: { ...closedPullRequest.payload, repo: "acme/[a](b)\\c" },
+  };
+  expect(activityDescription(closed)).toEqual([
+    "closed pull request ",
+    {
+      prose: "[acme/\\[a\\]\\(b\\)\\\\c#42](https://github.com/acme/widgets/pull/42)",
+      source: undefined,
+      tree: undefined,
+    },
+    ": its issue had been done since 2026-09-10T12:00:00Z",
+  ]);
+  for (const url of [
+    "https://github.com.example.com/acme/widgets/pull/42",
+    "https://github.com/acme/widgets/pull/42) [other](https://example.com",
+  ]) {
+    expect(activityDescription({ ...closed, payload: { ...closed.payload, url } })).toEqual([
+      "closed pull request acme/[a](b)\\c#42: its issue had been done since 2026-09-10T12:00:00Z",
+    ]);
   }
 });
 

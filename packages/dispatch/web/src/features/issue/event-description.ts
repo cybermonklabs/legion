@@ -72,14 +72,24 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
 
 /** Why Dispatch closed the pull request, in the pinned event and the Activity tab. */
 export function pullRequestCloseLine(
-  { repo, number, rule, since }: IssuePullRequestClosedEventPayload,
+  { repo, number, url, rule, since }: IssuePullRequestClosedEventPayload,
   verb: "Closed" | "closed"
-): string {
-  const pullRequest = `${verb} pull request ${repo}#${number}`;
-  if (rule === "idle") {
-    return `${pullRequest}: nobody changed it for 7 days`;
+): SentencePart[] {
+  const pullRequest = `${repo}#${number}`;
+  const reason =
+    rule === "idle"
+      ? "nobody changed it for 7 days"
+      : `its issue had been ${rule === "done" ? "done" : "in backlog"} since ${since}`;
+  // Only a GitHub pull request URL can become a Markdown link destination.
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/u.test(url)) {
+    return [`${verb} pull request ${pullRequest}: ${reason}`];
   }
-  return `${pullRequest}: its issue had been ${rule === "done" ? "done" : "in backlog"} since ${since}`;
+  const label = pullRequest.replace(/[()[\]\\*_`~&<>!]/gu, "\\$&");
+  return [
+    `${verb} pull request `,
+    { prose: `[${label}](${url})`, source: undefined, tree: undefined },
+    `: ${reason}`,
+  ];
 }
 
 /** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
