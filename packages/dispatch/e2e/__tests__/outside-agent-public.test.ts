@@ -14,7 +14,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type BoundName, rowLimit, runBounded } from "./bounded-subprocess";
+import { type BoundFrom, type BoundName, rowLimit, runBounded } from "./bounded-subprocess";
 import {
   copyLeg,
   type LegRun,
@@ -146,11 +146,13 @@ switch (command) {
 }
 `;
 
-/** One run of a copy of the public leg against the stand-ins, as `scenario` says; with
- *  `shimFirst`, `asked` is each name the leg asked the version manager for, one a line. */
+/** One run of a copy of the public leg against the stand-ins, as `scenario` says, held to
+ *  `bound`, counted from `boundFrom`'s text where it is given; with `shimFirst`, `asked` is each
+ *  name the leg asked the version manager for, one a line. */
 async function publicStandInRun(
   scenario: PublicScenario,
-  bound: BoundName = "publicRun"
+  bound: BoundName = "publicRun",
+  boundFrom?: BoundFrom
 ): Promise<LegRun & { readonly asked?: string }> {
   const leg = copyLeg(scratch, publicLeg);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
@@ -228,6 +230,7 @@ exit 0
   const { code, stdout, stderr } = await runBounded({
     argv: ["bash", leg],
     bound,
+    boundFrom,
     cwd: scratch("cwd"),
     env: {
       PATH: path,
@@ -405,13 +408,19 @@ describe.skipIf(skipWithout("bash", "bun"))(
       rowLimit("publicRun")
     );
 
-    // With no close time the real stand-in's hold sleeps for the T5 window (20 minutes). The
-    // 30-second publicT5Diagnostic bound covers the measured public-leg start to this hold under
-    // the row's parallel shape, so the forced hold names the T5 window and live processes.
+    // With no close time the stand-in's hold sleeps for the whole T5 window (20 minutes), so the
+    // leg never ends by itself and its bound must say where it stood: the T5 window and the
+    // processes still running. The publicT5Diagnostic bound counts from the leg's T5 line, the
+    // event this row asserts, and the leg's start to that line is held to the public leg's own
+    // bound: a bound counted from the start failed the row where a loaded runner had not reached
+    // the line in 30 s (CI run 46924808472).
     test(
       "a T5 relay hold that never closes leaves a named timeout diagnostic",
       async () => {
-        const failure = await publicStandInRun({ trades: [true] }, "publicT5Diagnostic").then(
+        const failure = await publicStandInRun({ trades: [true] }, "publicT5Diagnostic", {
+          text: "outside-agent-public: T5: window open for up to",
+          before: "publicRun",
+        }).then(
           () => "the public leg ended before its deliberate held relay bound",
           (error: unknown) => (error instanceof Error ? error.message : String(error))
         );
@@ -422,7 +431,8 @@ describe.skipIf(skipWithout("bash", "bun"))(
           /still running when its bound passed:\n {2}pid=\d+ ppid=\d+ name=/
         );
       },
-      rowLimit("publicT5Diagnostic")
+      // The leg's start to its T5 line, held to the public leg's bound, then the bound after it.
+      rowLimit("publicRun", "publicT5Diagnostic")
     );
   }
 );

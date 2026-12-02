@@ -250,6 +250,68 @@ test(
   rowLimit("stuckOnPurpose")
 );
 
+// A bound that counts from a line the child writes passes only after that line, however late the
+// line comes: this child writes `ready` 6 s after its start, past the stuckOnPurpose bound, and in
+// two writes a second apart, so the line is split across two chunks of its stderr. The failure names
+// the clock and carries the line. Its control is the bound counted from the child's start, which
+// kills the child at 5 s, before it writes the line, so its failure carries no `ready`.
+test(
+  "a bound that counts from a line the child writes passes only after that line, however late",
+  async () => {
+    const child = {
+      argv: ["bash", "-c", "sleep 6; printf rea >&2; sleep 1; printf 'dy\\n' >&2; exec sleep 120"],
+      env: { PATH: process.env.PATH ?? "" },
+      from: import.meta.url,
+    };
+    const failure = await runBounded({
+      ...child,
+      bound: "stuckOnPurpose",
+      boundFrom: { text: "ready", before: "short" },
+    }).then(
+      ({ code }) => `the child ended by itself, with exit ${code}`,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+
+    expect(failure, "the timeout did not name the clock that passed").toStartWith(
+      `the bounded child ${named(child)} did not end inside the stuckOnPurpose bound of ` +
+        `${bounds.stuckOnPurpose} ms counted from its writing "ready": `
+    );
+    expect(failure, "the bound passed before the child wrote its line").toContain(
+      "it wrote 1 line to its stderr:\n  ready"
+    );
+  },
+  // The wait for the line, held to the short bound, then the bound counted from it.
+  rowLimit("short", "stuckOnPurpose")
+);
+
+// A child that never writes the line its bound counts from fails at the bound it is held to before
+// that line, and says it never wrote the line. Its control is a wait for the line with no bound of
+// its own, which would leave this sleeping child to the row's limit.
+test(
+  "a child that never writes the line its bound counts from fails at the bound before that line",
+  async () => {
+    const child = {
+      argv: ["bash", "-c", "exec sleep 120"],
+      env: { PATH: process.env.PATH ?? "" },
+      from: import.meta.url,
+    };
+    const failure = await runBounded({
+      ...child,
+      bound: "short",
+      boundFrom: { text: "ready", before: "stuckOnPurpose" },
+    }).then(
+      ({ code }) => `the child ended by itself, with exit ${code}`,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+
+    expect(failure, "the timeout did not name the bound before the line").toStartWith(
+      `the bounded child ${named(child)} did not end inside the stuckOnPurpose bound of ` +
+        `${bounds.stuckOnPurpose} ms, and never wrote "ready", from which its short bound counts: `
+    );
+  },
+  rowLimit("stuckOnPurpose")
+);
+
 /** The pid, start and token of the child of every scripted kill below. A table lists its pid
  *  only in the rows about that pid, and lists this process only in the row about this process,
  *  which a kill never takes. */

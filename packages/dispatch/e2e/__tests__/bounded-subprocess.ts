@@ -123,14 +123,19 @@
  *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
  *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
  *   more than three times that reading and keeps the suite's deliberate stuck child short.
- * - `publicT5Diagnostic`, against 9.905 s: the largest of 150 starts from the public leg's child
- *   spawn to its T5 relay hold, in 30 runs on a three-CPU gVisor build pod beside eight busy loops
- *   on 2026-11-26. Each run used the file's parallel P6 row and its browser row; the starts read
- *   6.018 s minimum, 9.1415 s median and 9.905 s maximum. Three times the maximum is 29.715 s,
- *   rounded up to 30 s.
+ * - `publicT5Diagnostic`, 5 s, counted from the line `outside-agent-public: T5: window open for up
+ *   to` that the public leg writes as it opens its T5 window (`runBounded`'s `boundFrom`); until
+ *   that line the leg is held to `publicRun`. After the line the leg trades every 10 s and holds its
+ *   relay socket for the whole 1,200 s window, so it still runs at any short bound, and 5 s keeps
+ *   the row short, as `stuckOnPurpose` does. Before, the bound was 30 s counted from the child's
+ *   spawn: three times the largest of 150 starts from the spawn to the T5 relay hold (9.905 s, in
+ *   30 runs on a three-CPU gVisor build pod beside eight busy loops on 2026-11-26). In CI run
+ *   46924808472 (job 143618571653) the leg had not written its T5 line when 30,354 ms had passed,
+ *   so the row failed on the runner's load and not on the leg.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
- * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a stop
+ * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child 5 s after its T5 line
+ * (and after 4 minutes where it never writes that line), a stop
  * row's driver (`stoppedLeg`) after 90 s, a listing after 6 minutes, the generation after 6.5
  * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a run
  * of the edge check after 9 minutes, and
@@ -180,8 +185,9 @@ export const bounds = Object.freeze({
   stoppedLeg: 90_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */
   stuckOnPurpose: 5_000,
-  /** The public leg's start through its T5 hold, measured under the row's parallel shape. */
-  publicT5Diagnostic: 30_000,
+  /** The wait after the public leg writes its T5 line; until that line the leg is held to
+   *  `publicRun` (`boundFrom`). */
+  publicT5Diagnostic: 5_000,
   /** One run of `e2e/acceptance/outside-agent-public.sh` against the stand-ins of its tests. */
   publicRun: 240_000,
 });
@@ -1129,9 +1135,20 @@ interface BoundedRun {
   readonly stdout: string;
 }
 
+/** Where a child's bound counts from, where not from its start: the moment the child first
+ *  writes `text` to either pipe, in one chunk or across two. Until it does, the child is held to
+ *  `before`, counted from its start, as to a bound of its own. A row that asserts a line the child
+ *  writes before it stalls names that line here, so a slow start to that line ends no run
+ *  (`outside-agent-public.test.ts`'s T5 diagnostic row). */
+export interface BoundFrom {
+  readonly text: string;
+  readonly before: BoundName;
+}
+
 interface BoundedOptions extends Child {
-  /** The bound this child is stopped at. */
+  /** The bound this child is stopped at, counted from its start, or from `boundFrom`'s text. */
   readonly bound: BoundName;
+  readonly boundFrom?: BoundFrom;
   /** The working directory, or undefined for this process's. */
   readonly cwd?: string;
   /** Writes every cost line this child captured on to this process's stderr. One caller passes
@@ -1165,17 +1182,36 @@ function wroteTo(pipe: "stderr" | "stdout", text: string): string {
 }
 
 /** Reads one pipe to its end into `chunks`, decoding as it goes, so what arrived before a cancel
- *  is kept. A `cancel()` of the reader ends the loop the way the end of the stream does. */
+ *  is kept. A `cancel()` of the reader ends the loop the way the end of the stream does. `seen`,
+ *  where it is given, reads each decoded chunk as it arrives. */
 async function drain(
   reader: ReadableStreamDefaultReader<Uint8Array>,
-  chunks: string[]
+  chunks: string[],
+  seen?: (chunk: string) => void
 ): Promise<void> {
   const decoder = new TextDecoder();
   for (let read = await reader.read(); !read.done; read = await reader.read()) {
-    chunks.push(decoder.decode(read.value, { stream: true }));
+    const chunk = decoder.decode(read.value, { stream: true });
+    chunks.push(chunk);
+    seen?.(chunk);
   }
   chunks.push(decoder.decode());
 }
+
+/** A reader of one pipe's chunks that calls `found` once `text` has appeared in that pipe, in one
+ *  chunk or across two. It keeps only the last `text.length - 1` characters between chunks, the
+ *  most a text split across them can have in the earlier one. */
+function seeing(text: string, found: () => void): (chunk: string) => void {
+  let tail = "";
+  return (chunk) => {
+    const window = tail + chunk;
+    if (window.includes(text)) found();
+    tail = window.slice(Math.max(0, window.length - (text.length - 1)));
+  };
+}
+
+/** What the wait for the child answers when the child first writes `boundFrom`'s text. */
+const textWritten = Symbol("the child wrote the text its bound counts from");
 
 /** Starts one child, waits for it, and answers what it did.
  *
@@ -1201,9 +1237,11 @@ async function drain(
  *  `stopTreeYielding` kills the child and every process it started, the pipes get `pipeGrace` to
  *  end and are then cancelled, and this throws a message naming the file that started the child,
  *  the command with its arguments, the environment the caller gave it, the bound and the time
- *  waited. */
+ *  waited. With `boundFrom`, the bound counts from the moment the child first writes its text to
+ *  either pipe, and until then the child is held to `boundFrom.before`, counted from its start, as
+ *  to a bound of its own; the message says which of the two passed. */
 export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
-  const { argv, bound, cwd, env, from, relaysLines = false } = options;
+  const { argv, bound, boundFrom, cwd, env, from, relaysLines = false } = options;
   const started = performance.now();
   const token = crypto.randomUUID();
   const ancestors = process.env[tokensVariable];
@@ -1229,17 +1267,32 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   const stderrReader = child.stderr.getReader();
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
+  // The child's first writing of boundFrom's text, which never comes where none is given.
+  const written = Promise.withResolvers<typeof textWritten>();
+  const found = () => written.resolve(textWritten);
   const whole = Promise.all([
     child.exited,
-    drain(stdoutReader, stdoutChunks),
-    drain(stderrReader, stderrChunks),
+    drain(stdoutReader, stdoutChunks, boundFrom && seeing(boundFrom.text, found)),
+    drain(stderrReader, stderrChunks, boundFrom && seeing(boundFrom.text, found)),
   ]);
   let stuck = false;
   let stuckProcesses = "";
+  // The bound that passed, where one did: `bound`, or `boundFrom.before` before the text came.
+  let passed: BoundName = boundFrom?.before ?? bound;
+  // Whether `bound` counted from the text rather than from the child's start.
+  let fromText = false;
   // Read once the child and its pipes ended, before its kill; a stuck child throws instead.
   let endedAt = Number.NaN;
   try {
-    const settled = await beforeDeadline(whole, performance.now() + bounds[bound]);
+    let settled = await beforeDeadline(
+      Promise.race([whole, written.promise]),
+      performance.now() + bounds[passed]
+    );
+    if (settled === textWritten) {
+      fromText = true;
+      passed = bound;
+      settled = await beforeDeadline(whole, performance.now() + bounds[bound]);
+    }
     endedAt = Date.now();
     if (settled === pastDeadline) {
       stuck = true;
@@ -1286,8 +1339,14 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
           : ` | exit ${child.exitCode}`);
   process.stderr.write(`${marker} ${name} | ${ms} ms${ended}\n`);
   if (stuck) {
+    const clock =
+      boundFrom === undefined
+        ? ""
+        : fromText
+          ? ` counted from its writing ${JSON.stringify(boundFrom.text)}`
+          : `, and never wrote ${JSON.stringify(boundFrom.text)}, from which its ${bound} bound counts`;
     throw new Error(
-      `the bounded child ${name} did not end inside the ${bound} bound of ${bounds[bound]} ms: ` +
+      `the bounded child ${name} did not end inside the ${passed} bound of ${bounds[passed]} ms${clock}: ` +
         `it and every process it started were killed after ${ms} ms\n` +
         `${stuckProcesses || "the process table was not read before the child was killed"}\n` +
         `${wroteTo("stdout", stdout)}\n${wroteTo("stderr", stderr)}`
