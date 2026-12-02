@@ -2913,6 +2913,7 @@ async function openStoredText(
       const nextFive = dashboardWaiting(page).getByRole("button", {
         name: new RegExp(`^${DASHBOARD_WORDS.next_five}\\b`, "u"),
       });
+      // Each press is waited out for two frames, so each count reads what the last press drew.
       while ((await place.locate(page).count()) === 0 && (await nextFive.isVisible())) {
         await nextFive.click();
         await nextFrames(page);

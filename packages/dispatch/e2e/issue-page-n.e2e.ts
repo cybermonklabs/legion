@@ -4859,6 +4859,7 @@ test("Diff vs current in the Outline sheet opens the document at the top with th
       const opening = openedArtifact(page).locator('[data-testid="artifact-header"] h2');
       await expect(opening, "the opened spec draws no name in its head").toBeVisible();
       const landed = await settledValue(`where ${diff} left the page`, async () => {
+        // settledValue reads this until two readings agree, so the focus it names has settled.
         const onBody = await page.evaluate(
           () => document.activeElement === null || document.activeElement === document.body
         );
@@ -4926,6 +4927,7 @@ test("a layer opened while the Outline sheet is open draws above the sheet or cl
     ): Promise<
       { readonly dx: number; readonly dy: number; readonly x: number; readonly y: number } | string
     > => {
+      // The sheet was read settled before this press, and the header and view row do not move under it.
       const box = await control.boundingBox();
       if (box === null) return "the control is not drawn";
       const highest = Math.max(box.y, 0);
@@ -4938,6 +4940,7 @@ test("a layer opened while the Outline sheet is open draws above the sheet or cl
       }
       const x = box.x + box.width / 2;
       const y = (highest + lowest) / 2;
+      // The sheet was read settled before this, so one hit test at this point decides what stands over the control.
       const hit = await hitAtActCentre(control, x, y);
       if (!hit.reached) {
         return `${hit.description} stands over the control at (${Math.round(x)}, ${Math.round(y)}) px`;
@@ -4991,6 +4994,7 @@ test("a layer opened while the Outline sheet is open draws above the sheet or cl
               `${at}: the press opens no ${layer.opens}`
             ).toBeVisible();
             await nextFrames(page);
+            // The layer was waited visible and two frames drawn, so whether the sheet is still drawn is settled.
             if ((await outlineSheet(page).count()) === 0) {
               readings.push(`${at}: the press closed the sheet`);
               return;
@@ -5001,7 +5005,9 @@ test("a layer opened while the Outline sheet is open draws above the sheet or cl
               | { readonly control: Locator; readonly x: number; readonly y: number }
               | undefined;
             let under: typeof first;
+            // The layer was waited visible and two frames drawn, so its controls are all drawn at their places.
             for (const one of await layer.controls(page).all()) {
+              // Each control of the drawn layer holds its box once the layer has settled, two frames after it showed.
               const box = await one.boundingBox();
               if (box === null || box.width === 0 || box.height === 0) continue;
               const centre = { control: one, x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -5022,6 +5028,7 @@ test("a layer opened while the Outline sheet is open draws above the sheet or cl
                 .trim()
                 .slice(0, 40)
             );
+            // The layer and the sheet have both settled, so one hit test decides which of them stands above.
             const hit = await hitAtActCentre(read.control, read.x, read.y);
             const reading =
               `at the centre (${Math.round(read.x)}, ${Math.round(read.y)}) px of the ` +
@@ -5092,6 +5099,7 @@ test("Focus branch in the Outline sheet leaves the focus where the reader can se
     ).toBeAttached();
     const reading = await settledValue("where Focus branch left the focus", async () => {
       const sheetOpen = (await outlineSheet(page).count()) > 0;
+      // settledValue reads this until two readings agree, so the focused element and its box have settled.
       const centre = await page.evaluate(() => {
         const active = document.activeElement;
         if (active === null || active === document.body) return null;
