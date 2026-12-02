@@ -33,9 +33,10 @@ type followedWakeMemo struct {
 	keys     map[followedWakeKey]*followedWakeAttempt
 }
 
-// followedWakeKey names a session and the stored message's subject, which the durable also
-// reads, within the memo's own interval. The report and its ID (followedWakeID) use the
-// envelope's topic, which can differ from the subject on a stored copy.
+// followedWakeKey names a session and the stored message's subject in its public form
+// (contracts.PublicForm), which the durable also reads, within the memo's own interval. The report
+// and its ID (followedWakeID) use the envelope's topic, which can differ from the subject on a
+// stored copy.
 type followedWakeKey struct {
 	session string
 	subject string
@@ -93,17 +94,28 @@ func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAtte
 }
 
 // followedWakeOwed is the part of the wake decision that does not need the envelope.
-// The caller checks private overlap once per subject, not once per follower.
-func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
-	return cfg.edge == nil &&
-		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil)) &&
-		!cfg.followedWakes.stored(interval, key)
+// The caller checks private overlap once per subject, not once per follower. A message in a
+// closing or private project's form, private.<P>.<S>, whose project P is project ("" for a
+// message in the public form), is owed only to a follower whose stored record sees P (entrySees),
+// as the fan-out delivers it only to one; a follower with no record sees nothing.
+func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool, project string) bool {
+	if cfg.edge != nil || overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil) ||
+		cfg.followedWakes.stored(interval, key) {
+		return false
+	}
+	if project == "" {
+		return true
+	}
+	entry, err := cfg.sessions.Get(key.session)
+	return err == nil && entrySees(cfg.privateProjects, entry, project)
 }
 
 // reportFollowedWakes tries each gone local follower and each stopped follower before fan-out
 // settles the message. A failed store needs redelivery unless this is the last delivery or the
 // message has no delivery count. At that point each failed store is logged and fan-out settles
-// the message normally. Private subjects and a session's own publishes do not wake it this way.
+// the message normally. Private subjects and a session's own publishes do not wake it this way,
+// and a message in a closing or private project's form (deliveryMessage.project) wakes only a
+// follower whose stored record sees that project (followedWakeOwed).
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
 	if cfg.edge != nil {
 		return false
@@ -123,18 +135,19 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		// The reaper can stop a row between the two matches.
 		seen = make(map[string]struct{})
 	}
-	// Use the subject the durable saw for both the private check and the memo. If a stored copy
-	// carries a different envelope topic, check that topic for private reach as well.
+	// Use the subject the durable saw, in its public form as durableNeedsDelivery reads it
+	// (contracts.PublicForm), for both the private check and the memo. If a stored copy carries a
+	// different envelope topic, check that topic for private reach as well.
 	subject := item.Topic
 	if message.msg != nil {
-		subject = message.msg.Subject
+		subject = contracts.PublicForm(message.msg.Subject)
 	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	report := func(sessionID string) {
 		key := followedWakeKey{session: sessionID, subject: subject}
 		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
-			!followedWakeOwed(cfg, interval, key, overlapsPrivate) {
+			!followedWakeOwed(cfg, interval, key, overlapsPrivate, message.project) {
 			return
 		}
 		if seen != nil {
@@ -153,7 +166,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				return nil
 			}
 			if publish {
-				err := storeKeyedWake(context.Background(), cfg.client, cfg.logger,
+				err := storeKeyedWake(context.Background(), cfg.client, cfg.logger, bus.LegionWakeTopic,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 					followedWakeID(sessionID, item.Topic, interval))
 				cfg.followedWakes.finish(key, pending, err)

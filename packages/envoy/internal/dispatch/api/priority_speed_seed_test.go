@@ -220,6 +220,14 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 }
 
+// asReader is a bare context carrying the viewer alice resolves to, the reader every request of
+// the readings is sent as (speedRequest): what a read of the server's that a reading calls
+// directly (readPriorities, scanIssuePage) runs under, as the route runs it for her.
+func (c speedCorpusShape) asReader(t *testing.T) context.Context {
+	t.Helper()
+	return store.WithViewer(context.Background(), personViewer(t, c.database, "alice"))
+}
+
 // settleSpeedCorpus leaves the corpus as a deployment's database stands between writes: every
 // table vacuumed and analyzed, which autovacuum does for a deployment some time after its writes.
 // Left to autovacuum here, each read runs the plan Postgres makes from no statistics until

@@ -17,6 +17,7 @@ session
 person
 service
 machine
+developer_box
 project_scope
 projects
 project

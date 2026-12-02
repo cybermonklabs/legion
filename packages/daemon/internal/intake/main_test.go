@@ -14,12 +14,13 @@ import (
 
 // intakeTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel but those whose assertion holds only inside a
-// wall-clock margin that other tests' load can eat (each says which in a `Not parallel:` comment),
-// which run first, one at a time. Each parallel test clones a database and holds a NATS server of
-// testnats' pool, which starts one server for each test that holds one at the same moment, and go
-// test's default of GOMAXPROCS would run as many at once as the machine has cores: four on CI's
-// runner, hundreds on a dev box, where it would start as many NATS containers. Four is the
-// runner's own count, the one the race step's measurements were taken at.
+// wall-clock margin that other tests' load can eat, and the forced-order ones, which install the
+// server's process-wide hook (testnatsinprocess.Hook); each says which in a `Not parallel:`
+// comment, and they run first, one at a time. Each parallel test clones a database and holds a
+// NATS server of testnats' pool, which starts one server for each test that holds one at the same
+// moment, and go test's default of GOMAXPROCS would run as many at once as the machine has cores:
+// four on CI's runner, hundreds on a dev box, where it would start as many NATS containers. Four
+// is the runner's own count, the one the race step's measurements were taken at.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const intakeTestParallelism = 4

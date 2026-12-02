@@ -150,7 +150,13 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // issues.search and into document_search (migration 20261101182447, one row per document holding
 // its latest version's vector), so each term is one probe of a GIN index and no candidate's spec
 // vector is read more than once per term. project_key, the status and the ancestors are filters
-// on the rows those index scans produced, never the driving predicate.
+// on the rows those index scans produced, never the driving predicate. Each probe is the owner-run
+// candidate function search's keyword arms read (searchKeywordLegs), dispatch_issue_matches and
+// dispatch_document_matches: under row security no index serves `@@`, which is not leakproof, so
+// the function reads the GIN index as its owner, narrows by the project ($1), applies the viewer
+// rule of its table's policy and answers keys, by which the statement reads each issue and
+// document under row security. The rule is the policy's own, so the limit of five candidates
+// counts no issue the filer cannot read and loses none it can.
 //
 // Not the obvious shape - one tsquery to find the candidates, then relatedCoordinationRank's
 // per-candidate `sum(idf) from term_weights where search @@ tq` - because that tests each
@@ -179,13 +185,14 @@ picked as (select coalesce(sum(idf), 0) as weight from term_weights),
 hits as (
   select i.key, w.lexeme, w.idf
     from term_weights w
-    join issues i on i.search @@ w.tq
-   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+    cross join lateral dispatch_issue_matches(w.tq, $1) found
+    join issues i on i.key = found.key
+   where i.status <> 'done' and i.key <> all($4::text[])
   union
   select i.key, w.lexeme, w.idf
     from term_weights w
-    join document_search d on d.search @@ w.tq
-    join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.is_primary
+    cross join lateral dispatch_document_matches(w.tq, $1) found
+    join artifacts a on a.id = found.artifact_id and a.kind = 'doc' and a.is_primary
     join issues i on i.key = a.issue_key
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
 ),

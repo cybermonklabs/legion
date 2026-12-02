@@ -75,15 +75,41 @@ const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'r
 // destinationPredicate holds that arm to the events of query's S1: a person's events of the types
 // that carry a person's words to a session, created since the parameter since, whose
 // published_destinations hold the session's topic, the parameter topic. query and cutQuery name
-// them $2 and $3. cutPublicationQuery, which takes no session, names them $1 and $2.
-func destinationPredicate(since, topic string) string {
+// them $2 and $3. cutPublicationQuery, which takes no session, names them $1 and $2. cut is the
+// cut of a read at a past time (cutQuery's $4, cutPublicationQuery's $3), and empty in query.
+//
+// The events are dispatch_person_words_to's, the owner-run candidate function of migration
+// 20261129015910 (plan D6's form F3). Under row security no index serves the test of the topic
+// (@>, arraycontains) or proves the index's predicate (actor->>'kind'), none of them leakproof,
+// so the function reads events_person_words_destinations as its owner, with the tests this
+// predicate made - the types are model.PersonWordsEventTypesSQL, written out in the function
+// beside the index's predicate - applies events' policy itself and answers the events' ids, by
+// which the arm reads each event under row security. The function reads public.events, which no
+// shadow replaces, so at a cut the arm takes them from dispatch_person_words_to_at_cut, given the
+// cut: the bound the events shadow gives the arm's own read, which that function's index read
+// takes as its upper bound on created_at, so it reads none of the events the topic received
+// after the cut. The present read's function takes no upper bound at all, so its generic plan
+// costs the window as a window open at its end (the migration says why).
+func destinationPredicate(since, topic, cut string) string {
+	found := `dispatch_person_words_to(` + topic + `::text, ` + since + `::timestamptz)`
+	if cut != "" {
+		found = `dispatch_person_words_to_at_cut(` + topic + `::text, ` + since + `::timestamptz, ` + cut + `::timestamptz)`
+	}
 	return `
 		from events e
-		where e.actor->>'kind' = 'user'
-		  and e.type in ` + model.PersonWordsEventTypesSQL + `
-		  and e.created_at >= ` + since + `
-		  and e.published_destinations @> array[` + topic + `::text]`
+		where e.id in (select found.id from ` + found + ` found)`
 }
+
+// itemID is the uuid the id of the source row x names, as the column uuid of a lateral subquery
+// that `offset 0` keeps the planner from folding back into the join, which each item arm joins
+// its item's primary key on (plan D6's form F1). Under row security PostgreSQL uses no index for
+// a condition that calls a function that is not leakproof, and the cast of a uuid to text, ~ and
+// the cast to uuid are none of them, so an arm that joined its item on `a.id::text = x.id` read
+// its items' whole table as the request role. Joined on the column, the condition is uuid_eq over
+// a value already computed, which is leakproof. The guard (store.CanonicalUUID) names no row for
+// an id in any other shape than the canonical one, rather than failing the read, and that is the
+// one shape uuid_out spells, so the join matches the rows the text comparison matched.
+var itemID = `cross join lateral (select ` + store.CanonicalUUID("x.id") + ` as uuid offset 0) x_id`
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
 // $1 since $2, $3 being the session's own topic (contracts.LegacyAgentSubject). Its three sources:
@@ -136,8 +162,8 @@ func destinationPredicate(since, topic string) string {
 // current body, with its edit time and deletion mark. A decline is read from its ask.resolved
 // event, whose published_destinations hold the session's topic. The asks row supplies the
 // question, owner and whether the session owns the ask. The read excludes agent and system posts.
-// IDs are compared as text through the asks_id_text, comments_id_text and messages_id_text
-// indexes, so an event with a non-UUID payload ID cannot fail the read.
+// Each arm joins its item's primary key on the uuid its source's id names (itemID), so a payload
+// id that is not a uuid names no item and cannot fail the read.
 //
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
@@ -147,15 +173,18 @@ func destinationPredicate(since, topic string) string {
 //
 // replaced counts an ask's real answers as api's answerEventsQuery does: the ask.answered events
 // whose actor is the user the answer names, one per answer time (a settlement that restores an
-// answered block writes the same answer again under its editor). answer_events reads the listed
-// asks' ask.answered events by their payload id alone (events_ask_payload_id) and is materialized,
-// so the actor check runs on those few rows: with it inside the scan, the planner ANDs in
-// events_person_words_with_declines, whose predicate the check implies, and reads every entry of
-// that index for each ask. row_answer is the row's own answer beside it, whose act scan lays on the
-// node's answer; it is null on every other arm.
+// answered block writes the same answer again under its editor). answer_events takes the listed
+// asks' ask.answered events from dispatch_ask_answered_events, the owner lookup of migration
+// 20261129015910 (plan D6's form F2): under row security no index serves their payload id, a
+// ->> that is not leakproof, so the function reads them by that id alone through
+// events_ask_payload_id as its owner, given only the ids of answer_ids, which events the arm read
+// under row security name, and answer_events reads each event it answers by key under row
+// security. answer_events is materialized, so the actor check runs on those few rows. row_answer
+// is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
+// other arm.
 var query = `
 	with reached_by_destination as (
-		` + destinationColumns + destinationPredicate("$2", "$3") + `
+		` + destinationColumns + destinationPredicate("$2", "$3", "") + `
 	), ` + itemSources + itemRows + itemOrder
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
@@ -165,13 +194,14 @@ var query = `
 // ask.resolved that is no decline (declinedResolution) is no item of the arm, so it leaves
 // nothing unknown. destination_events holds only what those two tests read of each event: its
 // type, its resolution and its published_at. The events shadow supplies the upper created_at
-// bound. destination_events is materialized, so the planner plans it to read every row, and it
+// bound, and the candidate function takes the cut as its own (destinationPredicate).
+// destination_events is materialized, so the planner plans it to read every row, and it
 // reads the arm's events through the destination index. An exists over the events themselves is
 // planned to stop at its first row: it reads the window's events by time, and where none
 // matches, as in most reads, all of them.
 var cutPublicationQuery = `
 	with destination_events as materialized (
-		select e.type, e.payload->'resolution' as resolution, e.published_at` + destinationPredicate("$1", "$2") + `
+		select e.type, e.payload->'resolution' as resolution, e.published_at` + destinationPredicate("$1", "$2", "$3") + `
 	)
 	select exists (
 		select 1 from destination_events
@@ -180,7 +210,8 @@ var cutPublicationQuery = `
 	)`
 
 // cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
-// false. The events shadow supplies the upper created_at bound, and an event of the destination
+// false. The events shadow supplies the upper created_at bound, as the cut the candidate function
+// takes does to its read (destinationPredicate), and an event of the destination
 // arm counts only where its published_at is at or before the cut. The outbox can record a
 // destination between the two statements. The one write that records it (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
@@ -188,7 +219,7 @@ var cutPublicationQuery = `
 // cut counts it.
 var cutQuery = `
 	with reached_by_destination as (
-		` + destinationColumns + destinationPredicate("$2", "$3") + `
+		` + destinationColumns + destinationPredicate("$2", "$3", "$4") + `
 		  and e.published_at <= $4::timestamptz
 	), ` + itemSources + itemRows + itemOrder
 
@@ -201,7 +232,7 @@ const itemSources = `mentioned as (
 	), answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
 		from events e
-		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)
+		where e.id in (select found.id from dispatch_ask_answered_events(array(select id from answer_ids)) found)
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.
 		-- An ask holds at most one decline: a resolved ask is not resolved again (api's
@@ -246,7 +277,8 @@ var itemRows = `
 	       false as replies_to_session,
 	       ` + ownsAsk + ` as owns
 	from answer_ids x
-	join asks a on a.id::text = x.id
+	` + itemID + `
+	join asks a on a.id = x_id.uuid
 	cross join lateral (select ` + nodeAnswer + ` as answer) n
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
@@ -261,7 +293,8 @@ var itemRows = `
 	       false,
 	       ` + ownsAsk + `
 	from comment_ids x
-	join comments c on c.id::text = x.id
+	` + itemID + `
+	join comments c on c.id = x_id.uuid
 	left join asks a on a.id = c.ask_id
 	left join issues i on i.key = c.issue_key
 	left join artifacts ar on ar.id = c.artifact_id
@@ -275,7 +308,8 @@ var itemRows = `
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
 	       false
 	from message_ids x
-	join messages m on m.id::text = x.id
+	` + itemID + `
+	join messages m on m.id = x_id.uuid
 	left join issues i on i.key = m.issue_key
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	union all
@@ -291,7 +325,8 @@ var itemRows = `
 	       false,
 	       ` + ownsAsk + `
 	from decline_ids x
-	join asks a on a.id::text = x.id
+	` + itemID + `
+	join asks a on a.id = x_id.uuid
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
 	where (x.resolution->>'at')::timestamptz >= $2

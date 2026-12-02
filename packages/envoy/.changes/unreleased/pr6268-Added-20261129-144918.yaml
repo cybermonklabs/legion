@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A limited member's session is held, session by session, to the projects the person sees, as the
+  `limited-members` value Dispatch writes in `envoy_private_projects` names them, keeping a closing
+  or private one only where the session's token lists it: the topics it follows, what it publishes,
+  the roles it claims and reads, the sessions it sends to and reads, and the messages relayed to it,
+  as the edge listener holds its sessions to their projects. A GitHub topic passes, and a Slack
+  topic only for a channel that a project the person sees names. While `limited-members` names
+  anyone, the relay holds the messages of a session that has not registered or claimed a role
+  through its replica since that replica started, until it does, which a session's plugin does at
+  every heartbeat.
+time: 2026-11-29T14:49:18Z
+custom:
+    Issue: pr6268

@@ -3,19 +3,59 @@ title: Admission and workflow
 parent: daemon
 paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase]
 ---
-This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client:
-`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify` and `internal/phase`.
-Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
-The workflow advances phases from facts that the coordinator observes.
-The table of the issue's line, not an agent, gives the phase that a move on enters.
-Agents choose a phase in three ways.
-An architect's plan, where the run takes one, sets the steps of each task that names steps, and each step runs as the phase of its role (`register_plan`, `plan.StepsOf`).
-The role that runs the issue's phase can send the issue back to an earlier phase of its line (`request_backward_move`), and the workflow refuses a target that no backward row of that line serves.
-A step that reports a fail can name an earlier step of its task to return to (`returnTo`).
-A task that names no steps and no sub-owner walks the project's default steps (`plan.StepsOf`).
-The line of each task ends with Legion's own retro and merging phases, which no plan names (`plan.Line`).
-A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
-The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
+The workflow advances phases from facts that the daemon observes.
+The issue's line gives the phase for each transition.
+An architect's plan sets the steps of each task that names steps, and each step runs in the phase of its role (`register_plan`, `plan.StepsOf`).
+The role that runs the issue's phase can request an earlier phase with `request_backward_move`.
+The workflow refuses a target that does not match a backward row of the issue's line.
+A step that reports a failure can request an earlier step of its task with `returnTo`.
+A task that names no steps and no sub-owner uses the project's default steps (`plan.StepsOf`).
+The line of each task ends with Legion's retro and merging phases (`plan.Line`).
+A run that takes no plan uses the project's default steps (`defaultRows`).
+A run with no plan rows uses today's line (`todaysWalk`).
+
+The daemon opens five durable consumers per project on `ENVOY_NOTIFICATIONS`.
+The intake and held grant both use `natsgrant.DaemonConsumers`.
+Each name starts with `legion-go-<P>-`, where `P` is the project key.
+
+| Name suffix | Single filter | Counts toward admission |
+| --- | --- | --- |
+| `dispatch` | `notifications.dispatch.issue.>` | Yes |
+| `github` | `notifications.github.>` | No |
+| `wake` | `notifications.legion.wake` | No |
+| `private-dispatch` | `private.<P>.notifications.dispatch.issue.>` | Yes |
+| `private-wake` | `private.<P>.notifications.legion.wake` | No |
+
+The daemon applies private events the same way as their public forms.
+The GitHub decoder, not JetStream, filters by repository.
+The daemon updates an existing Dispatch consumer to the issue filter in place.
+JetStream keeps the next stream sequence when the filter changes.
+A private consumer with no stored position starts at the first retained message of its filter.
+A failed public open stops boot.
+The daemon logs failed private creates and retries them without stopping boot.
+
+To read the last stored sequence for a Dispatch filter, the daemon creates a short-lived direct push consumer.
+The probe has the same filter, starts at the last matching message and has no delivery subscriber.
+The stream leader answers the create with the probe's position and pending count.
+The daemon reads the last sequence from that answer, without calling the stream API.
+After listing Dispatch issues, reconcile uses the largest last stored sequence among the Dispatch filters it can read.
+If the reconcile context ends with a probe unconfirmed, the boot retries reconcile rather than using the reading.
+If the context is still active and the probe of an unopened private consumer does not confirm, reconcile omits the filter and logs a warning.
+The boot starts intake and applies public events while the admission hold waits.
+
+For an open consumer, the daemon reads its pending counts and acknowledgement floor (`CONSUMER.INFO`).
+It counts the consumer as idle if nothing is pending or awaiting an acknowledgement and the probe finds no message after the delivered sequence.
+If the probe is unconfirmed, the reconcile counts the consumer as busy.
+The hold poller uses the pending counts and logs a warning, except when an omitted filter still needs confirmation or catch-up.
+For a private consumer that is not open, a probe that finds a message counts it as busy at floor zero.
+A confirmed empty filter counts as idle.
+An unread filter blocks release even when the target is zero.
+The first confirmed probe of an omitted filter sets its own catch-up sequence.
+A later reconcile's target reading can raise that sequence but cannot clear the entry.
+If reconcile omits the filter again, the daemon waits for a new confirmation without lowering the sequence.
+Only a position reading that finds the consumer idle or its acknowledgement floor at or past that sequence clears the entry.
+The hold ends when no filter is unread or still catching up and the remaining filters are idle or have reached the target.
+The daemon uses the notification retention limit compiled into Envoy's stream configuration, rather than reading stream info.
 
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;

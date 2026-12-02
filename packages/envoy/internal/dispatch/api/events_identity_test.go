@@ -84,8 +84,9 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	logins := &countedLogins{Identity: person}
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		StreamHeartbeat: lookupHeartbeat, Clock: fake,
 		// Its horizon warns as every test server's does (newRegisteredTestServer).
 		HorizonStallAfter: horizontest.StallWarning, HorizonWarnEvery: horizontest.StallWarning,
@@ -124,8 +125,9 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	source.SetResponder(plannerSessionID, true)
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		AgentStream: source, StreamHeartbeat: lookupHeartbeat, Clock: fake,
 	})
 	if err != nil {
@@ -322,8 +324,9 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	rig.documents = docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
 	t.Cleanup(func() { _ = rig.documents.Shutdown(context.Background()) })
 	rig.logins = &countedLogins{Identity: person}
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
 		StreamHeartbeat: heartbeat, Clock: fake,
 	})
 	if err != nil {

@@ -165,9 +165,9 @@ func issueNumber(t *testing.T, key string) int {
 // that took.
 func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store, time.Duration) {
 	t.Helper()
-	ctx := context.Background()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	srv := directServer(deps)
+	ctx := asPerson(t, srv, "alice")
 	createSuggestionProject(t, handler, corpus.project)
 
 	keys := make([]string, 0, len(corpus.issues))
@@ -390,7 +390,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 		t.Fatal("the recall corpus holds no pair")
 	}
 	srv, database, _ := loadRecallCorpus(t, corpus)
-	ctx := context.Background()
+	ctx := asPerson(t, srv, "alice")
 
 	rankings := []string{"old 40-word OR query", "the check's keyword query"}
 	// listed[wording][ranking] counts the pairs whose target that ranking's search listed, over
@@ -504,7 +504,7 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 		t.Fatalf("the recall corpus holds no issue %s", timed)
 	}
 	srv, database, refreshed := loadRecallCorpus(t, corpus)
-	ctx := context.Background()
+	ctx := asPerson(t, srv, "alice")
 
 	refreshes := []time.Duration{refreshed}
 	for range 5 {

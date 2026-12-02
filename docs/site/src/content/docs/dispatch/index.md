@@ -38,11 +38,10 @@ Dispatch sits beside Legion and the Secrets Broker.
 | **Search** | `Ctrl+K` (`⌘K` on a Mac) searches everything and lists the actions for the page you are on. |
 | **Settings** | Projects with their default assignees and default repositories, architecture sources, and the tokens your agents use. |
 
-The sidebar links the Inbox, Agents, your pinned issues, every project, and Settings. The Inbox
-entry shows one count: the open asks that wait on you, plus the
-credential requests waiting on you and the threads you have not read. Widening the Inbox's
-filter lists more asks without changing that count. The Agents entry shows a count when an agent
-has replied to you and you have not read it.
+The sidebar links the Inbox, Agents, your pinned issues, [projects you can see](/legion/dispatch/issues-and-projects/#project-access), and Settings.
+The Inbox entry counts open asks that wait on you, credential requests waiting on you, and threads you have not read.
+Widening the Inbox's filter lists more asks without changing that count.
+The Agents entry shows a count when an agent has replied to you and you have not read it.
 
 ## Your first ten minutes
 

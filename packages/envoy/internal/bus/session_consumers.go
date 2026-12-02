@@ -1408,9 +1408,9 @@ type consumerStart struct {
 // session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
 // of this stream's own identity, at the stream's first sequence if the session's stored interest
 // row was stopped, otherwise at the first sequence the stream holds on the session's own agent
-// subject in either form (firstOwnMessage); and when it holds none of those either, at the sequence
-// after the stream's last, which delivers what the stream stores from then on, as DeliverNew does
-// (Ensure).
+// subject in any form, a private project's included (firstOwnMessage); and when it holds none of
+// those either, at the sequence after the stream's last, which delivers what the stream stores
+// from then on, as DeliverNew does (Ensure).
 //
 // A stopped session starts at the stream's first sequence so it gets messages stored on its kept
 // topics while it was away. A resume record and a message expire at the same age, so when the
@@ -1549,14 +1549,16 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 }
 
 // firstOwnMessage is the first sequence the stream holds on sessionID's own agent subject, in
-// either form (contracts.TopicForms of contracts.LegacyAgentSubject: the old form, and the new
-// one under any project), and none when it holds nothing there. It makes one stored-message read
-// per form, which creates nothing on the server: a read's nats.ErrMsgNotFound is the stream
-// holding nothing on that form, no failure, and a session nothing was ever sent to starts at none,
-// the stream's end. Any other error is returned.
+// any form (contracts.TopicForms of contracts.LegacyAgentSubject: the old form, and the new one
+// under any project; and each of those in a private project's form under any project,
+// InEitherForm, which a private project's message for the session is stored under), and none when
+// it holds nothing there. It makes one stored-message read per form, which creates nothing on the
+// server: a read's nats.ErrMsgNotFound is the stream holding nothing on that form, no failure, and
+// a session nothing was ever sent to starts at none, the stream's end. Any other error is
+// returned.
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
 	first := none
-	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
+	for _, subject := range InEitherForm(contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))...) {
 		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
 		case err == nil:
 			first = min(first, stored.Sequence)

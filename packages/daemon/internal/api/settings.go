@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -140,9 +141,13 @@ type Settings struct {
 	// its keeper ends the launch, and how old its session may grow before a relaunch the daemon
 	// makes of it starts a fresh one (dispatch://INFRA-2045 R2 and R3). No reader types either
 	// (answers.go's typedSettings), so neither takes a contract number.
-	ControllerTurnBoundMinutes   float64              `json:"controller_turn_bound_minutes"`
-	ControllerSessionMaxAgeHours float64              `json:"controller_session_max_age_hours"`
-	Capabilities                 CapabilitiesSettings `json:"capabilities"`
+	ControllerTurnBoundMinutes   float64 `json:"controller_turn_bound_minutes"`
+	ControllerSessionMaxAgeHours float64 `json:"controller_session_max_age_hours"`
+	// ConsumerNames is `consumer_names`, how the daemon names its durable consumers: `fixed`, the
+	// default, or `fresh` (config.Config.ConsumerNames). `legion state` prints it above the
+	// consumers' lag, since the names those lines carry are logical ones on `fresh`.
+	ConsumerNames consumernames.Mode   `json:"consumer_names"`
+	Capabilities  CapabilitiesSettings `json:"capabilities"`
 	// WorkerBackends is `worker_backends`, the roles that run on a backend other than Oh My Pi by
 	// role, `{}` while the file names none.
 	WorkerBackends map[string]string `json:"worker_backends"`
@@ -637,6 +642,7 @@ func SettingsOf(cfg config.Config) Settings {
 		Controller:                              cfg.ControllerLaunch,
 		ControllerTurnBoundMinutes:              cfg.ControllerTurnBound.Minutes(),
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
+		ConsumerNames:                           cfg.ConsumerNames,
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),

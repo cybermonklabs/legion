@@ -310,7 +310,7 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 // as the principal their session names belong to. An entry that fixes a session answers that
 // session and no pod uid, and its session is reserved for the account as any fixed one is. A
 // request naming a project is refused as under any entry naming none, and MappedProjects and
-// ProjectsForAccount answer neither a person nor a project.
+// MappedForAccount answer neither a person nor a project.
 func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	set, err := build([]kubernetes.AccountEntry{
 		{Account: workerAccount},
@@ -338,8 +338,8 @@ func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	if gotPerson, projects, ok := set.MappedProjects(workerPrincipal); gotPerson != "" || projects != nil || !ok {
 		t.Fatalf("MappedProjects = %q, %v, %v; want no person, no project, true", gotPerson, projects, ok)
 	}
-	if projects, ok := set.registry.ProjectsForAccount(workerAccount); projects != nil || !ok {
-		t.Fatalf("ProjectsForAccount = %v, %v; want no project, true", projects, ok)
+	if gotPerson, projects, ok := set.registry.MappedForAccount(workerAccount); gotPerson != "" || projects != nil || !ok {
+		t.Fatalf("Registry.MappedForAccount = %q, %v, %v; want no person, no project, true", gotPerson, projects, ok)
 	}
 }
 
@@ -492,7 +492,7 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 	if err != nil {
 		t.Fatalf("Machine: %v", err)
 	}
-	want := exchange.Claims{Session: "ada-devbox", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal}
+	want := exchange.Claims{Session: "ada-devbox", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, DeveloperBox: true}
 	if !reflect.DeepEqual(claims, want) {
 		t.Fatalf("Machine = %+v, want %+v: a machine credential that asked for no project names none and says which absence that is", claims, want)
 	}

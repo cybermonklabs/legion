@@ -228,8 +228,10 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	stores := testDeps(t, second)
 	deps, err := NewDeps(DepsInput{
-		Store:            second,
+		Store:            stores.Store,
+		System:           stores.System,
 		Identity:         headerIdentity(second),
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		ServerURL:        "https://dispatch.example",
@@ -244,7 +246,9 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	if _, err := served.testHooks.awaitOwnLock(testwait.Context(t)); err != nil {
+	// The wait a hook call makes for its own lock (testHookFanout.call), under the viewer of the
+	// call's caller, alice.
+	if _, err := served.testHooks.awaitOwnLock(store.WithViewer(testwait.Context(t), personViewer(t, second, "alice"))); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)

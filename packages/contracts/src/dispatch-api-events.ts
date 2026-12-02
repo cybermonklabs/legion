@@ -96,6 +96,14 @@ export const DispatchServerStartedPayloadSchema = z.strictObject({
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
+/** `access_group.changed` names the group and what changed, without its owner or members. */
+export const AccessGroupEventPayloadSchema = z.strictObject({
+  name: z.string(),
+  change: z.enum(["created", "updated", "deleted"]),
+});
+
+export type AccessGroupEventPayload = z.output<typeof AccessGroupEventPayloadSchema>;
+
 interface DispatchEventBase {
   readonly id: number;
   readonly issue_key: string | null;
@@ -169,6 +177,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "access_group.changed";
+      readonly payload: AccessGroupEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "project.controller_changed";

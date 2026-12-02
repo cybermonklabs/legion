@@ -9,7 +9,7 @@ package main
 // The projects are a token's own, and never a stored record's: the socket holds the token it was
 // opened with, which it asks the broker about again and closes on when the answer names other
 // projects (relaySocket.admitted, relaySocket.verdict), and the relay holds the token this replica
-// admitted the session's registration on, in memory (edgeAdmissions). So nothing the bus stores -
+// admitted the session's registration on, in memory (sessionAdmissions). So nothing the bus stores -
 // a session's entry, an interest row, a role claim, the filter of the session's consumer - can
 // put another project's frame in front of the session. Every frame the rule drops is acknowledged
 // undelivered and counted under its verdict's reason (frameVerdict.reason); frameAction names the
@@ -141,6 +141,28 @@ func frameAnswerUnknownVerdict() frameVerdict {
 //     subject writes, so a frame whose envelope names another project's event under a header of
 //     the token's project is withheld.
 func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+	return frameVerdictFor(repositories, nil, false, sessionID, projects, subject, data)
+}
+
+// limitedFrameVerdict is the per-session frame rule for a limited member's session held to
+// projects (E of D9 of dispatch://INFRA-6179): dispatchFrameWithheld with E, a GitHub frame passes
+// with no repository reader, a Slack frame passes only for a channel a project of E names in view,
+// a private-form frame unwraps its private.<P>. prefix only for P in E, and every other frame
+// follows edgeFrameVerdict.
+func limitedFrameVerdict(view *privateProjects, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+	return frameVerdictFor(nil, view, true, sessionID, projects, subject, data)
+}
+
+func frameVerdictFor(repositories *edgeRepositories, view *privateProjects, limited bool, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+	var privProject string
+	if limited {
+		if p, inner, isPrivate := contracts.SplitPrivate(subject); isPrivate {
+			if !slices.Contains(projects, p) {
+				return frameDrops(withheldProjectNotHeld)
+			}
+			privProject, subject = p, inner
+		}
+	}
 	topic, named, err := exactFrameTopic(data)
 	if err != nil {
 		return frameKeyWithheld(err)
@@ -159,10 +181,30 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
 		}
+		if limited {
+			return framePasses()
+		}
 		if repositories == nil {
 			return frameAnswerUnknownVerdict()
 		}
 		return repositories.relayVerdict(projects, subject, data)
+	}
+	if limited && strings.HasPrefix(subject, slackTopicPrefix) {
+		channel, ok := slackSubjectChannel(subject)
+		if !ok {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		slackProject, ok := view.slackChannelProject(channel)
+		if !ok || !slices.Contains(projects, slackProject) || (privProject != "" && slackProject != privProject) {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		if named {
+			topicChannel, ok := slackSubjectChannel(topic)
+			if !ok || topicChannel != channel {
+				return frameDrops(withheldProjectNotHeld)
+			}
+		}
+		return framePasses()
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
@@ -605,59 +647,86 @@ func ownFrameAgentSubject(sessionID string, projects []string, subject string) b
 	return ownAgentSubject(sessionID, projects, subject) && subject != contracts.AgentTopicPrefix+"*."+sessionID
 }
 
-// edgeAdmissions is the projects of the token each session's latest registration or role claim on
-// this replica was admitted on (subscribeHandler, and the claim's admitHeld in api.go), the list
-// the relay holds that session's frames to (sessionRelays.edgeWithholds). It is memory only and is
-// never read back from a record: a session this replica admitted no registration or role claim of
-// since it started has none here, and the relay holds its messages in its consumer until it
-// registers or claims a role through this replica (sessionRelays.relayNATS),
-// which the plugin does at every heartbeat. An entry is forgotten once its session's record has
-// left the session cache (prune): the map holds the sessions whose records the bucket holds and
-// those admitted within the last edgeAdmissionGrace, each one session id and its token's list, at
-// most oauthwire.MaxProjects keys.
-type edgeAdmissions struct {
+// sessionAdmissions is the verified caller of each session's latest registration or role claim on
+// this replica (subscribeHandler, and the claim's admit in api.go): the projects its broker token
+// lists (ciphertoken.Caller.Projects) and the person it acts for (ciphertoken.Caller.Person), none
+// of either for a request that presented no broker token. Every listener records it (D7 of
+// dispatch://INFRA-6179): each session's private consumer filters and the relay's private frames
+// are held to it (sessionDelivery.privateFilterProjects, sessionRelays.privateVerdict), and an edge
+// listener holds every frame of the session to its projects (sessionRelays.edgeWithholds). It is
+// memory only and is never read back from a record, which any writer of the bus could forge: a
+// session this replica admitted no registration or role claim of since it started has none here,
+// and the relay holds its frames in its consumer, at the edge every frame and elsewhere every frame
+// in a private form, until it registers or claims a role through this replica
+// (sessionRelays.relayNATS), which the plugin does at every heartbeat. An entry is forgotten once
+// its session's record has left the session cache (prune): the map holds the sessions whose records
+// the bucket holds and those admitted within the last admissionGrace, each one session id, its
+// token's list, at most oauthwire.MaxProjects keys, and its person.
+type sessionAdmissions struct {
 	mu       sync.Mutex
-	admitted map[string]edgeAdmission
+	admitted map[string]sessionAdmission
 }
 
-// edgeAdmission is the list of the token one session's latest registration on this replica was
-// admitted on, and when this replica admitted it.
-type edgeAdmission struct {
+// sessionAdmission is the verified caller of one session's latest registration or role claim on
+// this replica: its token's list, its person ("" for a token that names none), and when this
+// replica admitted it.
+type sessionAdmission struct {
 	projects []string
+	person   string
 	at       time.Time
 }
 
-// edgeAdmissionGrace is how long an admission is kept whatever the session cache holds
-// (edgeAdmissions.prune). A registration admits its session before it writes the session's entry
-// (subscribeHandler), within sendRequestBudget, and the entry reaches the cache by the watch after
-// that write; an admission younger than this may be one whose entry is still on its way, and is
-// kept.
-const edgeAdmissionGrace = relayPruneInterval
+// admissionGrace is how long an admission is kept whatever the session cache holds
+// (sessionAdmissions.prune). A registration admits its session before it writes the session's
+// entry (subscribeHandler), within sendRequestBudget, and the entry reaches the cache by the watch
+// after that write; an admission younger than this may be one whose entry is still on its way, and
+// is kept.
+const admissionGrace = relayPruneInterval
 
-// admit records projects as the list of the token sessionID's registration was admitted on.
-func (a *edgeAdmissions) admit(sessionID string, projects []string) {
+// admit records projects and person as the caller sessionID's registration was admitted on.
+func (a *sessionAdmissions) admit(sessionID string, projects []string, person string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.admitted == nil {
-		a.admitted = map[string]edgeAdmission{}
+		a.admitted = map[string]sessionAdmission{}
 	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+	a.admitted[sessionID] = sessionAdmission{projects: slices.Clone(projects), person: person, at: time.Now()}
 }
 
 // of is the list sessionID's latest admitted registration's token carried, and whether this
 // replica admitted one.
-func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
+func (a *sessionAdmissions) of(sessionID string) ([]string, bool) {
+	admission, admitted := a.admission(sessionID)
+	return admission.projects, admitted
+}
+
+// admission is sessionID's latest admission on this replica, and whether this replica admitted one.
+func (a *sessionAdmissions) admission(sessionID string) (sessionAdmission, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
-	return admission.projects, admitted
+	return admission, admitted
+}
+
+// listing is every session this replica admitted on a token listing project, and with project ""
+// every session admitted on a token listing any project.
+func (a *sessionAdmissions) listing(project string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var sessions []string
+	for sessionID, admission := range a.admitted {
+		if (project == "" && len(admission.projects) > 0) || slices.Contains(admission.projects, project) {
+			sessions = append(sessions, sessionID)
+		}
+	}
+	return sessions
 }
 
 // prune forgets each admission made before cutoff whose session gone reports has no record, so a
 // replica keeps no list for a session that deregistered or lapsed. gone runs under a.mu, so it may
 // not reach the admissions; the session cache's Get does not. A session that registers here again
 // is admitted again.
-func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {
+func (a *sessionAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for sessionID, admission := range a.admitted {

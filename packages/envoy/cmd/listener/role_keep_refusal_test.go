@@ -34,7 +34,7 @@ func TestAHandoverEndsAtAForwardTheGrantRefuses(t *testing.T) {
 		holder = "ses_kept_handover_denied"
 	)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
-	if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+	if _, err := keepRoleMessage(harness.config, role, "", item); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -97,7 +97,7 @@ func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.
 		bus.WithLogger(slog.New(slog.NewTextHandler(clientLog, nil))),
 	}, cursorSubject, marker))
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
-	if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+	if _, err := keepRoleMessage(harness.config, role, "", item); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	claimRoleBeyondTheSessionCache(t, harness, holder, role)

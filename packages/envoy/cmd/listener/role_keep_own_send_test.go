@@ -56,7 +56,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"own-send", "own-send-00")
 			ended := make(chan error, 1)
 			go func() {
-				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish)
+				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", "", item, publish)
 				ended <- err
 			}()
 			// The keep answers each send before it pauses, and no pause ends until the row moves the

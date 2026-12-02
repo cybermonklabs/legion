@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -322,4 +324,61 @@ func TestAMessageTheSessionPublishedItselfWakesNothing(t *testing.T) {
 	}
 	handFollowedMessage(t, harness.client, handler, ack.Sequence)
 	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic, other)
+}
+
+// TestAPrivateProjectsMessageWakesOnlyAFollowerThatSeesTheProject stores a message of PRIV, a
+// private project, in its private form, private.PRIV.<S>, on an issue two stopped sessions follow:
+// one whose stored record sees PRIV, and one whose record lists PRIV for a person PRIV's value does
+// not name. Only the first is woken, as the fan-out delivers the message to it alone (entrySees).
+// Once that wake is stored, the durable needs the message for neither follower: it reads the memo
+// under S, the subject the report keyed it on, and owes the second follower no wake.
+func TestAPrivateProjectsMessageWakesOnlyAFollowerThatSeesTheProject(t *testing.T) {
+	t.Parallel()
+	const (
+		project  = "PRIV"
+		member   = "member@example.com"
+		outsider = "outsider@example.com"
+		seeing   = "ses_stopped_sees_priv"
+		unseeing = "ses_stopped_outside_priv"
+		// followed is the issue's topic in the old form, as a session registers it; event is an
+		// event of that issue in the new form, as Dispatch names it.
+		followed = "notifications.dispatch.issue.PRIV-1.>"
+		event    = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	)
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	// One instant for the delivery and the durable's check after it, so both read one interval's
+	// memo.
+	at := time.Now()
+	cfg.now = func() time.Time { return at }
+	cfg.privateProjects = newPrivateProjects(cfg.logger)
+	value, err := privatebucket.Encode(privatebucket.NewProject(project, nil, []string{member}), 1<<20)
+	if err != nil {
+		t.Fatalf("encode %s's value: %v", project, err)
+	}
+	privateProjectsCopy{cfg.privateProjects}.Apply(kvwatch.Entry{Key: project, Revision: 1, Value: value, Op: kvwatch.OpPut}, kvwatch.Read{})
+	for sessionID, person := range map[string]string{seeing: member, unseeing: outsider} {
+		putWakeFollower(t, harness, sessionID, followed, true)
+		if err := harness.sessions.Put(sessionID, session.SessionEntry{MachineID: cfg.machineID, Projects: []string{project}, Person: person}); err != nil {
+			t.Fatalf("store %s's record: %v", sessionID, err)
+		}
+		testwait.Eventually(t, "the listener to hold "+sessionID+"'s record", func() bool {
+			entry, err := harness.sessions.Get(sessionID)
+			return err == nil && entry.Person == person
+		})
+	}
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
+	conn := harness.client.Conn
+	reports := subscribeWakes(t, conn)
+	subject := contracts.PrivateSubject(project, event)
+	ack, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(event, "a-comment-of-priv")))
+	if err != nil {
+		t.Fatalf("store a message of %s on %s: %v", project, subject, err)
+	}
+	handFollowedMessage(t, harness.client, handler, ack.Sequence)
+	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), event, seeing)
+	if needed, _ := durableNeedsDelivery(cfg, subject, ack.Sequence); needed {
+		t.Errorf("durableNeedsDelivery(%s) once %s's wake is stored = true, want false: the memo holds that wake under %s, and %s, which does not see %s, is owed none",
+			subject, seeing, event, unseeing, project)
+	}
 }

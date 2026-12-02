@@ -76,7 +76,7 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 // client in a test answers its 404s as it always did.
 func TestAWakeReportWithNoBusIsDropped(t *testing.T) {
 	t.Parallel()
-	publishWakeReport(context.Background(), nil, logging.New("test"), wakeReport{Kind: wakeKindReady})
+	publishWakeReport(context.Background(), nil, logging.New("test"), bus.LegionWakeTopic, wakeReport{Kind: wakeKindReady})
 	reportAgentWake(nil, logging.New("test"), "")
 	if !bus.StreamCaptures(bus.LegionWakeTopic) {
 		t.Fatalf("the stream does not capture the wake topic")
@@ -120,11 +120,11 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 			now := time.Now()
 			report.At = now.UnixMilli()
 			key = followedWakeID(report.Session, report.Topic, now)
-			if err := storeKeyedWake(t.Context(), client, logger, report, key); err != nil {
+			if err := storeKeyedWake(t.Context(), client, logger, bus.LegionWakeTopic, report, key); err != nil {
 				t.Fatalf("store the followed-topic wake: %v", err)
 			}
 		} else {
-			publishWakeReport(t.Context(), client, logger, report)
+			publishWakeReport(t.Context(), client, logger, bus.LegionWakeTopic, report)
 		}
 		message, err := subscription.NextMsg(10 * time.Second)
 		if err != nil {
@@ -197,7 +197,7 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		publishWakeReport(context.Background(), client, logging.New("test"),
+		publishWakeReport(context.Background(), client, logging.New("test"), bus.LegionWakeTopic,
 			wakeReport{Kind: wakeKindAgent, Session: "session-released"})
 	}()
 
@@ -248,7 +248,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	lifetime, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	started := time.Now()
-	publishWakeReport(lifetime, client, logging.NewWithWriter("test", logs), wakeReport{Kind: wakeKindAgent, Session: "session-denied"})
+	publishWakeReport(lifetime, client, logging.NewWithWriter("test", logs), bus.LegionWakeTopic, wakeReport{Kind: wakeKindAgent, Session: "session-denied"})
 	elapsed := time.Since(started)
 	output := logs.String()
 	if !strings.Contains(output, "legion wake report not published") || !strings.Contains(output, `bus: NATS denied the publish to \"`+bus.LegionWakeTopic) {

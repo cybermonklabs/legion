@@ -20,7 +20,8 @@ const (
 // TestEveryListedNATSServiceNeedsItsKindsAudience: every service the NATS auth service answers
 // needs its own kind's NATS audience, held for a service of
 // each kind, an edge listener of each kind, both audiences together, and a broker that lists no
-// service at all.
+// service at all. Startup still requires the matching NATS audience for edge listener entries;
+// connect-time refusal is a separate check.
 //
 // It drives boot.Open with the listed services, so the boot's own check (the loop over
 // Shared.NATSServices) is what answers: taking that loop out fails these rows, where a

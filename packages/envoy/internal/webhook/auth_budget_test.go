@@ -19,7 +19,7 @@ import (
 // sends a delivery of body signed with secret, or unsigned when secret is empty.
 type route struct {
 	name    string
-	handler func(secret string, publisher Publisher, bodies *BodyBudget, opts ...HandlerOption) http.Handler
+	handler func(secret string, publisher SlackPublisher, bodies *BodyBudget, opts ...HandlerOption) http.Handler
 	request func(secret string, body io.Reader, size int) *http.Request
 	// event is a body the route publishes once its signature checks.
 	event []byte
@@ -29,8 +29,8 @@ type route struct {
 var routes = []route{
 	{
 		name: "slack",
-		handler: func(secret string, publisher Publisher, bodies *BodyBudget, opts ...HandlerOption) http.Handler {
-			return SlackHandler(secret, publisher, bodies, opts...)
+		handler: func(secret string, publisher SlackPublisher, bodies *BodyBudget, opts ...HandlerOption) http.Handler {
+			return SlackHandler(secret, publisher, bodies, NoSlackChannelProject, opts...)
 		},
 		request: func(secret string, body io.Reader, size int) *http.Request {
 			data, signed := readSigned(body, secret != "")
@@ -49,7 +49,7 @@ var routes = []route{
 	},
 	{
 		name: "github",
-		handler: func(secret string, publisher Publisher, bodies *BodyBudget, _ ...HandlerOption) http.Handler {
+		handler: func(secret string, publisher SlackPublisher, bodies *BodyBudget, _ ...HandlerOption) http.Handler {
 			return GitHubHandler(secret, "@legion", "", "", publisher, &mockRecorder{}, bodies)
 		},
 		request: func(secret string, body io.Reader, size int) *http.Request {

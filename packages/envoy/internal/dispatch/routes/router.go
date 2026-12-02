@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -66,7 +67,11 @@ type AppContext struct {
 	Sessions   auth.SessionStore
 	People     auth.PeopleStore
 	Identity   identity.Identity
-	Store      *store.Store
+	// Store is the system store (AppContextOptions.System): the owner's pool, which the router's
+	// own routes read through People, Sessions, Identity and the event head - the /auth routes,
+	// which are no row of the API's table and run under no viewer (plan D3). The API's rows run
+	// on AppContextOptions.Store, the request store, through the API's dependencies.
+	Store *store.Store
 	// SignIn is the sign-in issuer's authorization code flow and SignInRule who it admits: the
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
 	// is a test/local header-identity or dev sign-in server, whose /auth/start and /auth/callback
@@ -122,6 +127,10 @@ type AppContextOptions struct {
 	SignInRule  identity.SignInRule
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
+	// Admins are the administrator emails from DISPATCH_ADMINS. See api.Deps.
+	Admins []string
+	// AccessAccounts are the service-account subjects from DISPATCH_ACCESS_ACCOUNTS. See api.Deps.
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -176,6 +185,9 @@ type AppContextOptions struct {
 	// of the listener's holds that session: cmd/dispatch's NATS client, its recorder under the
 	// test hooks with NATS disabled, and nil otherwise. See api.Deps.AgentPublisher.
 	AgentPublisher api.AgentPublisher
+	// PrivateBucket is the bucket envoy_private_projects every access write writes: cmd/dispatch's,
+	// from its NATS client, or access.NoBucket with NATS disabled. See api.Deps.PrivateBucket.
+	PrivateBucket *access.Bucket
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
@@ -229,6 +241,10 @@ type AppContextOptions struct {
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE as the boot read it; the zero value is off.
 	// See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
+	// System is the system store (api.DepsInput.System): the owner's pool, which the work before
+	// the viewer and the API's own work run on, beside Store, the request store (plan D1).
+	// BuildAppContext passes it to api.DepsInput.System.
+	System *store.Store
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
 	// DISPATCH_TRUSTED_PROXY_RANGES): the caller address every request is keyed and logged by is
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
@@ -271,8 +287,11 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                  opts.Store,
+		System:                 opts.System,
 		Identity:               opts.Identity,
 		AgentTokens:            opts.AgentTokens,
+		Admins:                 opts.Admins,
+		AccessAccounts:         opts.AccessAccounts,
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
 		SpecForm:               opts.SpecForm,
@@ -296,6 +315,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BrokerTokens:           opts.BrokerTokens,
 		AgentStream:            opts.AgentStream,
 		AgentPublisher:         opts.AgentPublisher,
+		PrivateBucket:          opts.PrivateBucket,
 		AgentSecretsURL:        opts.AgentSecretsURL,
 		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
 		LegionStatusScope:      opts.LegionStatusScope,
@@ -329,7 +349,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Sessions:        opts.Sessions,
 		People:          opts.People,
 		Identity:        opts.Identity,
-		Store:           opts.Store,
+		Store:           opts.System,
 		SignIn:          opts.SignIn,
 		SignInRule:      opts.SignInRule,
 		InsecureCookie:  opts.InsecureCookie,
@@ -416,7 +436,9 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 		assets:       newAssetCache(maxCachedAssetBytes),
 	}
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
+	// dashboard's own files, served by staticHandler, write none. The /auth routes are no row of
+	// the API's table: they resolve their caller here (login) and read only the system store's
+	// sign-in records and the event log's head, never a project's row (plan D3).
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))

@@ -17,6 +17,8 @@ An append a document ledger queues runs in the transaction's write phase, in the
 The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
 it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls.
+A send names the project of the event it delivers (`SendInput.Project`, sent as `listenerwire.SendRequest.Project`) when that project is closing or private (`access.ClosedToDeveloperBoxesSQL`), so the listener stores the message in that project's private form, `private.<P>.<S>`, and keeps a role message under the kept subject and id Dispatch's outbox keeps it under (dispatch://INFRA-6179);
+a send of a public project's event, or of an event of no project, leaves the field out of its body.
 
 `Stream[T]` is the in-process fan-out: `Subscribe(buffer)` gives each subscriber a channel of the size it chooses, and a subscriber whose channel is full is dropped and its channel closed rather than waited for.
 `Broker` fans this process's committed events out to the outbox through one, and the API's event stream relay publishes every committed event, with its encoded frame, through another.

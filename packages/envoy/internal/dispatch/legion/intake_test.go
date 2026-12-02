@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -32,7 +31,7 @@ import (
 )
 
 // intakeRig is one test's intake: its database, the NATS client that publishes as the daemon's
-// listener does, the lease pool reservation the intake takes its durable's hold on, the settings
+// listener does, the lease pool reservation the intake takes its durables' holds on, the settings
 // wake, the intake's clock and the log every intake of the test writes, through a logger of the
 // rig's own (Intake.log), so the test reads the lines of its own intakes alone. That is what lets
 // the read rule's seeds, the package's only parallel tests, hold a rig each and run at once; the
@@ -41,11 +40,15 @@ type intakeRig struct {
 	t         *testing.T
 	database  *store.Store
 	publisher *bus.Client
-	leases    delivery.DurableLeases
+	leases    Leases
 	wake      chan struct{}
 	clock     *intakeClock
 	logs      *logtest.Buffer
 	logger    *slog.Logger
+	// connect opens each NATS client an intake the rig starts takes, one per durable, under the
+	// name StartIntake gives it: a client of the test's own NATS account that owns the stream, as
+	// the publisher is, unless a test of another server names its own (launch).
+	connect func(name string) (*bus.Client, error)
 	// stateOptions are the options each intake the rig starts calls its daemons with
 	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
 	stateOptions []Option
@@ -58,11 +61,11 @@ type intakeRig struct {
 	// where firstRetry is set, and leaves NewIntake's otherwise.
 	firstRetry, lastRetry time.Duration
 
-	// intake is the intake running now, stop stops it, and subject is the deliver subject its
-	// take-over bound the durable to.
-	intake  *Intake
-	stop    func()
-	subject string
+	// intake is the intake running now, stop stops it, and subject and privateSubject are the
+	// deliver subjects its take-overs bound the public and the private durable to.
+	intake                  *Intake
+	stop                    func()
+	subject, privateSubject string
 }
 
 // intakeClock is the intake's clock (Intake.now): the wall clock, moved forward by what the test
@@ -170,14 +173,16 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	if err != nil {
 		t.Fatalf("reserve the intake's callers of the lease pool: %v", err)
 	}
-	return &intakeRig{
+	rig := &intakeRig{
 		t: t, database: database, publisher: publisher, leases: leases, wake: make(chan struct{}, 1),
 		clock: &intakeClock{done: t.Context().Done()}, logs: logs, logger: logger, run: rigRun,
 	}
+	rig.connect = func(string) (*bus.Client, error) { return bus.ConnectOwningStream([]string{testnats.URL(t)}) }
+	return rig
 }
 
-// start runs an intake on a NATS client of its own until the test ends or stop is called, and
-// waits for its take-over to have bound the durable on a deliver subject of its own.
+// start runs an intake on NATS clients of its own until the test ends or stop is called, and
+// waits for its take-overs to have bound both durables on deliver subjects of their own.
 func (r *intakeRig) start() {
 	r.t.Helper()
 	r.startOn(r.clock.now)
@@ -188,12 +193,28 @@ func (r *intakeRig) start() {
 // after the rig's waits where a test set them (firstRetry, lastRetry), and NewIntake's otherwise.
 func (r *intakeRig) startOn(now func() time.Time) {
 	r.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(r.t)})
-	if err != nil {
-		r.t.Fatalf("connect the intake: %v", err)
+	previous, previousPrivate := r.subject, r.privateSubject
+	intake, stop := r.launch(now)
+	subject := r.awaitBound(bus.DispatchLegionStateDurable, previous)
+	privateSubject := r.awaitBound(bus.DispatchLegionStatePrivateDurable, previousPrivate)
+	r.intake, r.stop, r.subject, r.privateSubject = intake, stop, subject, privateSubject
+}
+
+// launch runs an intake on two clients the rig's connect opens, with now as its clock, until the
+// test ends or the stop it returns is called, and waits for nothing: startOn waits for both
+// durables, and a test of a grant that refuses one waits for what it reads.
+func (r *intakeRig) launch(now func() time.Time) (*Intake, func()) {
+	r.t.Helper()
+	clients := make([]*bus.Client, 2)
+	for index, name := range []string{intakeConnectionName, privateIntakeConnectionName} {
+		client, err := r.connect(name)
+		if err != nil {
+			r.t.Fatalf("connect the intake's %s client: %v", name, err)
+		}
+		r.t.Cleanup(client.Close)
+		clients[index] = client
 	}
-	r.t.Cleanup(client.Close)
-	intake := NewIntake(client, r.database.Pool, r.leases, r.wake)
+	intake := NewIntake(clients[0], clients[1], r.database.Pool, r.leases, r.wake)
 	intake.now, intake.after = now, r.clock.after
 	intake.log, intake.stateOptions = r.logger, r.stateOptions
 	if r.firstRetry != 0 {
@@ -213,13 +234,20 @@ func (r *intakeRig) startOn(now func() time.Time) {
 		})
 	}
 	r.t.Cleanup(stop)
-	previous := r.subject
+	return intake, stop
+}
+
+// awaitBound waits for a take-over to have bound durable on a deliver subject other than
+// previous, and answers that subject.
+func (r *intakeRig) awaitBound(durable, previous string) string {
+	r.t.Helper()
 	var info *natsgo.ConsumerInfo
+	var err error
 	r.waitFor(20*time.Second, func() bool {
-		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, durable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != previous
-	}, func() string { return fmt.Sprintf("the intake never bound its durable: %+v, %v", info, err) })
-	r.intake, r.stop, r.subject = intake, stop, info.Config.DeliverSubject
+	}, func() string { return fmt.Sprintf("the intake never bound %s: %+v, %v", durable, info, err) })
+	return info.Config.DeliverSubject
 }
 
 // waitFor polls done until it holds, and fails the test with failure's message when within passes.
@@ -355,6 +383,12 @@ func (r *intakeRig) publishOf(project, run string, at time.Time, events ...map[s
 // daemon split, with more of it to come.
 func (r *intakeRig) publishIn(project, run, stateID string, at time.Time, more bool, events ...map[string]any) {
 	r.t.Helper()
+	r.publishMessage(project, statePayload(project, run, stateID, at, more, events...))
+}
+
+// statePayload is the state message the daemon's outbox publishes for events, under run and the
+// store stateID, with `more: true` where more is set.
+func statePayload(project, run, stateID string, at time.Time, more bool, events ...map[string]any) map[string]any {
 	message := map[string]any{
 		"project": project, "run": run, "stateId": stateID, "firstSeq": events[0]["seq"], "seq": events[len(events)-1]["seq"],
 		"at": at.Format("2006-01-02T15:04:05.000000Z"), "events": events,
@@ -362,12 +396,19 @@ func (r *intakeRig) publishIn(project, run, stateID string, at time.Time, more b
 	if more {
 		message["more"] = true
 	}
-	r.publishMessage(project, message)
+	return message
 }
 
 // publishMessage publishes message, a state message's payload as given, on project's state lane
 // through the listener's publish route, each with an id and a dedupe key of its own.
 func (r *intakeRig) publishMessage(project string, message map[string]any) {
+	r.t.Helper()
+	r.publishOn(contracts.LegionStateSubject(strings.ToLower(project)), project, message)
+}
+
+// publishOn publishes message, project's state message, on topic, with an id and a dedupe key of
+// its own: project's state lane (publishMessage), or that lane in a private project's form.
+func (r *intakeRig) publishOn(topic, project string, message map[string]any) {
 	r.t.Helper()
 	payload, err := json.Marshal(message)
 	if err != nil {
@@ -377,14 +418,14 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 	id := fmt.Sprintf("%s-%d-%d", r.t.Name(), r.published, time.Now().UnixNano())
 	if err := r.publisher.Publish(contracts.Envelope{
 		EventID: id, Source: "agent", SourceEventID: id,
-		Topic:          contracts.LegionStateSubject(strings.ToLower(project)),
+		Topic:          topic,
 		DedupeKey:      "legion-outbox:" + id,
 		IssuedAt:       time.Now().UnixMilli(),
 		PayloadSummary: fmt.Sprintf("%s state %v-%v", project, message["firstSeq"], message["seq"]),
 		Payload:        string(payload),
 		TraceID:        id,
 	}); err != nil {
-		r.t.Fatalf("publish the state message: %v", err)
+		r.t.Fatalf("publish the state message on %s: %v", topic, err)
 	}
 }
 

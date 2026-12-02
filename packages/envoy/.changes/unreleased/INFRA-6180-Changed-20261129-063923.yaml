@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The NATS auth service accepts `daemon/-/-` entries and limits them to the account's exchange projects.
+  It refuses admission if the exchange entry is missing, has no projects or names no person.
+  It also refuses admission if Dispatch rejects the broker token, has not confirmed membership or project access, or says the person cannot see a project.
+  While Dispatch cannot be asked, it uses a held answer until the answer is one hour old, the bound the token exchange serves kept answers for, and then refuses as if Dispatch had not answered.
+  Limited members cannot use the held daemon grant because its public filters can deliver other projects' events.
+  The grant allows only the named consumers and probes, not stream calls.
+  For each exchange project `<P>`, `daemon/-/-` can delete `legion-go-<P>-dispatch-server` and no other consumer.
+  Both `daemon/-/-` and `daemon/-/*` now restrict replies to the daemon account's inbox prefix.
+  Upgrade the daemon before switching it to a service token.
+
+  Dispatch can publish private events and write or delete `envoy_private_projects` keys.
+  The listener and webhook listener can publish and read their private notification lanes and read and watch the bucket.
+  The auth service denies other clients access to the bucket and refuses `edge-listener` connections.
+  The broker's edge HTTP route and rendered static permissions stay unchanged.
+time: 2026-11-29T06:39:23Z
+custom:
+    Issue: INFRA-6180

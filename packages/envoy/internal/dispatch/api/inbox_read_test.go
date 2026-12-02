@@ -544,7 +544,8 @@ const inboxReadRaceThreads = 24
 // No verdict of these tests is that bound's.
 func markAllOnPlan(t *testing.T, deps Deps, plan storetest.Plan) http.Handler {
 	t.Helper()
-	deps.Store = &store.Store{Pool: storetest.Planned(t, deps.Store.Pool, plan)}
+	planned := &store.Store{Pool: storetest.Planned(t, deps.System.Pool, plan)}
+	deps.Store, deps.System = testDeps(t, planned).Store, planned
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun

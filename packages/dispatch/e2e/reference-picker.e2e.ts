@@ -761,7 +761,7 @@ test("the keyboard keeps each option inside the scrollable picker", async ({ bro
   }
 });
 
-// SLOW(>=2s): a project, an issue and a priority, then the three pages that hold the five boxes
+// SLOW(>=2s): a project, an issue and a priority, then the four pages that hold the seven boxes
 // the writing list leaves without a picker, each written into at every door.
 test("each box the writing list leaves without a picker opens none at any door", async ({
   browser,
@@ -807,6 +807,25 @@ test("each box the writing list leaves without a picker opens none at any door",
     await expectNone("delivery-production-jobs", page.getByLabel("Production jobs"));
     await expectNone("delivery-population-authors", page.getByLabel("Population authors"));
     await expectNone("delivery-excluded-repos", page.getByLabel("Excluded repositories"));
+
+    // A new group's members, and then that group's members as its owner edits them.
+    await page.goto("/settings#groups-heading");
+    const groups = page.getByRole("region", { name: "Groups", exact: true });
+    const newMembers = groups.getByRole("textbox", {
+      name: "Member emails (separate with commas or lines)",
+    });
+    await expectNone("access-group-create-members", newMembers);
+    await groups.getByRole("textbox", { name: "Group name" }).fill("picker-free");
+    await newMembers.fill("riley@example.test");
+    await groups.getByRole("button", { name: "New group" }).click();
+    const group = groups.getByRole("row").filter({
+      has: page.getByRole("rowheader", { name: "picker-free", exact: true }),
+    });
+    await group.getByRole("button", { name: "Edit members" }).click();
+    await expectNone(
+      "access-group-edit-members",
+      group.getByRole("textbox", { name: "Member emails for picker-free" })
+    );
 
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/conversation`);

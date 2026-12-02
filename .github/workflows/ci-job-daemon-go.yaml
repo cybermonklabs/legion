@@ -125,7 +125,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1100 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -341,10 +341,10 @@ jobs:
       # the wall time there.
       - name: Forced-order tests of the daemon on the hooked nats-server the module links
         if: matrix.leg == 2
-        run: packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
+        run: packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/ ./internal/intake/
       - name: Forced-order tests of the daemon on the hooked nats-server v2.15.3
         if: matrix.leg == 2
-        run: packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
+        run: packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/ ./internal/intake/
 
       # The proof builds the daemon's ./cmd/legion and boots it against the Postgres above, so it
       # belongs with the Go steps rather than with the script harnesses: it is the daemon's own
@@ -449,7 +449,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1100 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"

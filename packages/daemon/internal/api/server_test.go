@@ -172,11 +172,10 @@ func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
 	}
 }
 
-// The consumers' lag is read from NATS once the state's snapshot has committed, so no NATS read
-// holds it open, and served beside the state, each consumer's oldest waiting message and its age
-// null when nothing waits or it could not be read, and its last handled null before the first; a
-// read NATS did not answer is the consumer's `unavailable`, and the state is still served. A daemon
-// with no consumers serves an empty list.
+// TestStateRouteServesTheConsumersLagReadAfterTheCommit checks that the state transaction
+// commits before the lag read starts. The response includes the last acknowledgement time and
+// its age. Unknown times are null. An unavailable consumer does not stop the state response.
+// A daemon with no consumers serves an empty list.
 func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 	tx := &fakeTx{}
 	handled := time.Date(2026, 10, 28, 9, 14, 2, 0, time.UTC)
@@ -189,9 +188,10 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 			committedAtRead = tx.committed
 			return []intake.ConsumerLag{
 				{Name: "legion-go-LEGION-dispatch", LastHandledAt: handled},
-				{Name: "legion-go-LEGION-wake", Unavailable: "read the consumer's info: context deadline exceeded"},
 				{Name: "legion-go-LEGION-github", Waiting: 412, OldestAt: oldest, OldestAge: 754*time.Second + 600*time.Millisecond, Stalled: true, LastHandledAt: handled},
-				{Name: "legion-go-LEGION-other", Waiting: 3, Unavailable: "read the oldest waiting message: nats: permissions violation"},
+				{Name: "legion-go-LEGION-wake", Unavailable: "read the consumer's info: context deadline exceeded"},
+				{Name: "legion-go-LEGION-private-dispatch", Unavailable: "the consumer is not open: context deadline exceeded"},
+				{Name: "legion-go-LEGION-private-wake"},
 			}
 		},
 	})
@@ -211,9 +211,10 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 		t.Fatalf("decode body %s: %v", recorder.Body, err)
 	}
 	want := `[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:14:02Z","stalled":false},` +
-		`{"name":"legion-go-LEGION-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"read the consumer's info: context deadline exceeded"},` +
 		`{"name":"legion-go-LEGION-github","waiting":412,"oldestAt":"2026-10-28T09:02:26Z","oldestAgeSeconds":754,"lastHandledAt":"2026-10-28T09:14:02Z","stalled":true},` +
-		`{"name":"legion-go-LEGION-other","waiting":3,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"read the oldest waiting message: nats: permissions violation"}]`
+		`{"name":"legion-go-LEGION-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"read the consumer's info: context deadline exceeded"},` +
+		`{"name":"legion-go-LEGION-private-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"the consumer is not open: context deadline exceeded"},` +
+		`{"name":"legion-go-LEGION-private-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false}]`
 	if string(body.Consumers) != want {
 		t.Fatalf("consumers = %s\nwant %s", body.Consumers, want)
 	}

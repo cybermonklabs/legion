@@ -378,7 +378,7 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	}
 
 	const leg = "the answered questions of other projects (relatedOtherProjects)"
-	suggestions := crossProjectCheck(directServer(deps), "XASKN")
+	suggestions := crossProjectCheck(t, directServer(deps), "XASKN")
 	var item *model.WriteSuggestion
 	for index := range suggestions.OtherProjects {
 		if suggestions.OtherProjects[index].ID == offered {

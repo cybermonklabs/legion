@@ -92,7 +92,7 @@ var mergeOfIssueQuery = `
 	where issue_key = $1 and state = 'merged'
 	order by ` + newestMergeFirst
 
-var mergeOfIssueRead = newHeadsStatement("", mergeOfIssueQuery, 1, "")
+var mergeOfIssueRead = newHeadsStatement(headsText{statement: mergeOfIssueQuery, args: 1})
 
 // MergeIn is MergeOfIssue for repoFull, a repository issueKey does not resolve to: every merged
 // pull request the issue's external links name there (linkedPullRequestTerms), newest merge
@@ -109,7 +109,10 @@ func (a *Attributor) MergeIn(ctx context.Context, q refs.Queryer, issueKey, repo
 // the newest one whose final head holds the merge it follows (api/results_merge.go). repo is
 // compared without case, as HeadStoredAt compares it, since a row an envelope wrote carries
 // GitHub's spelling; the branch is compared as it is, since a git branch name is case-sensitive.
-// The read is one lookup on pull_request_heads_merged_head_ref (migration 20261125125702).
+// The read is one lookup on pull_request_heads_merged_head_ref (migration 20261125125702), which
+// under row security serves no lower(repo): the stored rows are read by the keys
+// dispatch_pull_request_heads_merged_from finds through it as the owner, applying the table's
+// policy (plan D6, group G), and the condition is read again over them.
 func LandingOf(ctx context.Context, q refs.Queryer, repo, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch), landingRead, repo, branch)
 }
@@ -119,14 +122,16 @@ var landingQuery = `
 	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
 	order by ` + newestMergeFirst
 
-var landingRead = newHeadsStatement("", landingQuery, 2, "")
+var landingRead = newHeadsStatement(headsText{statement: landingQuery, args: 2,
+	keys: `select found.repo, found.number from public.dispatch_pull_request_heads_merged_from($1, $2) found`})
 
 // MergedPullRequestOf is pull request number of repo as pull_request_heads stores it where it
 // merged, and false where no merged row of it is stored: the read a results read makes of a row
 // it has just refreshed (Attributor.RefreshPullRequestHead, which answers only whether the
 // refresh failed, and nothing where GitHub answered 404 and the row was stamped), to learn the
 // merge commit and the time of merge the refresh stored (api/results_merge.go). repo is compared
-// without case, as LandingOf compares it.
+// without case, as LandingOf compares it, its stored row read by the key
+// dispatch_pull_request_head_of finds, as LandingOf's are.
 func MergedPullRequestOf(ctx context.Context, q refs.Queryer, repo string, number int, answers HeadAnswers) (MergedPullRequest, bool, error) {
 	merged, err := readMerged(ctx, q, answers, fmt.Sprintf("the merged pull request %s#%d", repo, number), mergedPullRequestRead, repo, number)
 	if err != nil || len(merged) == 0 {
@@ -139,7 +144,8 @@ var mergedPullRequestOfQuery = `
 	select ` + mergedColumns + ` from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and state = 'merged'`
 
-var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")
+var mergedPullRequestRead = newHeadsStatement(headsText{statement: mergedPullRequestOfQuery, args: 2,
+	keys: `select found.repo, found.number from public.dispatch_pull_request_head_of($1, $2) found`})
 
 // headForRefresh is the current request's row that a writer's unreadable refresh would stamp.
 // It uses the same head relation as every comparison, including earlier local learning.
@@ -162,7 +168,7 @@ var headForRefreshQuery = `
 		merge_commit_sha, merged_at
 	from pull_request_heads where repo = $1 and number = $2`
 
-var headForRefreshRead = newHeadsStatement("", headForRefreshQuery, 2, "")
+var headForRefreshRead = newHeadsStatement(headsText{statement: headForRefreshQuery, args: 2})
 
 // HoldAnswer is what Dispatch can say about one commit's history holding one merge commit.
 // HoldUnknown is that it cannot say now: the read failed, or the App cannot read the repository.

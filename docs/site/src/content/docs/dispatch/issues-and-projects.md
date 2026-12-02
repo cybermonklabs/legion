@@ -10,8 +10,9 @@ as `CORE`, and its issues are numbered under it: `CORE-1`, `CORE-2`.
 
 ## Projects
 
-The sidebar lists every project with its count of open asks. You create a project in
-**Settings → Projects** with a key and a name, and an agent creates one with `dispatch project`.
+The sidebar lists the projects you can see with their counts of open asks.
+You create a project in **Settings → Projects** with a key and a name.
+An agent creates one with `dispatch project`.
 Every project also names a default assignee, the person its unowned work lands on: a project you
 create takes you, and an agent's `dispatch project --default-assignee <email>` names the person
 it is for.
@@ -46,6 +47,18 @@ it shows, when it was last checked, and its own **Refresh**. When a source's imp
 shows the error and the commit it is still showing; its components keep their last good version
 and wear a hatched outline, as a stale source's do, and every other source is untouched. A
 component's details name the repository it comes from.
+
+### Project access
+
+A full member can see public projects.
+A limited member sees only projects they own or whose access lists name their email or one of their groups.
+For a private project, a personal or broker token must also list that project's key.
+
+The project owner can add and remove people and groups and give ownership to a full member who has signed in.
+The project access API can set a project to `public` but does not yet let an owner make it `private`.
+An access group is a named list of email addresses that project owners can reuse on their access lists.
+Its owner can change its members or delete it from every project that lists it.
+See the [HTTP API reference](/legion/dispatch/reference/api/) for the project access and group routes.
 
 ## Statuses
 

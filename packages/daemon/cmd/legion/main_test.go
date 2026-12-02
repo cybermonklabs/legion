@@ -3688,6 +3688,44 @@ func plainStateOf(t *testing.T, served string) string {
 	return out.String()
 }
 
+// An operator reading plain `legion state` is told how the daemon names its durable consumers
+// (`settings.consumer_names`), on the line before the consumers' lag: on `fresh` the names those
+// lines carry are logical ones, each a fresh consumer on the stream. A daemon from before the
+// setting serves none, and names its consumers as `fixed` does, so the line says `fixed`.
+func TestPlainStateNamesTheConsumerNamingMode(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it changes the whole process's working directory (t.Chdir).
+	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
+		`"admission":{"cap":2,"active":[],"waiting":[]},"issues":{},"pendingStatusWrites":[],` +
+		`"consumers":[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false}]`
+	for _, tc := range []struct {
+		name, settings, want string
+	}{
+		{name: "fresh", settings: `,"settings":{"consumer_names":"fresh"}`, want: "durable consumer names: fresh\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
+		{name: "fixed", settings: `,"settings":{"consumer_names":"fixed"}`, want: "durable consumer names: fixed\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
+		{name: "a daemon from before the setting", want: "durable consumer names: fixed\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			served := "{" + daemon + tc.settings + "}"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(served))
+			}))
+			defer server.Close()
+			t.Chdir(t.TempDir())
+			t.Setenv("LEGION_DAEMON_URL", server.URL)
+			t.Setenv("LEGION_ISSUE", "")
+
+			var out, errb bytes.Buffer
+			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
+				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("legion state printed %q, want the lines %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
 // recordsOn is the issues block of a state whose live records name repos, one record at
 // implementing on each, keyed from LEGION-208 up in the order given. The daemon lists a repository
 // in its repositories block only where a live record of the same read names it (internal/daemon's
@@ -3704,11 +3742,10 @@ func recordsOn(repos ...string) string {
 	return `{` + strings.Join(records, ",") + `}`
 }
 
-// An operator reading plain `legion state` is told, one line per durable consumer, how many
-// messages wait for it and how old the oldest is; when it is stalled, how long it has handled none
-// and since when — its last handled message, or the daemon's start before the first; and what NATS
-// did not answer, alone on the line when the consumer's info could not be read. With no consumers
-// the one line says so.
+// Plain legion state shows the waiting count and JetStream's last acknowledgement for each
+// durable consumer in table order. It reports a stall separately, using the last handled message
+// or the daemon's start. It names consumers that are not open or whose info could not be read.
+// With no consumers it prints one line saying so.
 func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	t.Parallel()
 	startedAt := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
@@ -3719,25 +3756,27 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	}{
 		{name: "none", consumers: `[]`, want: []string{"durable consumers: none"}},
 		{
-			name: "caught up, waiting, stalled since the last, stalled since the start",
+			name: "caught up, waiting, stalled since the last, stalled since the start, not open",
 			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:20:01Z","stalled":false},` +
-				`{"name":"legion-go-LEGION-wake","waiting":2,"oldestAt":"2026-10-28T09:20:25Z","oldestAgeSeconds":5,"lastHandledAt":"2026-10-28T09:20:01Z","stalled":false},` +
 				`{"name":"legion-go-LEGION-github","waiting":412,"oldestAt":"2026-10-28T09:08:00Z","oldestAgeSeconds":750,"lastHandledAt":"2026-10-28T09:10:00Z","stalled":true},` +
-				`{"name":"legion-go-LEGION-other","waiting":3,"oldestAt":"2026-10-28T09:01:00Z","oldestAgeSeconds":1170,"lastHandledAt":null,"stalled":true}]`,
+				`{"name":"legion-go-LEGION-wake","waiting":3,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":true},` +
+				`{"name":"legion-go-LEGION-private-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"the consumer is not open: context deadline exceeded"},` +
+				`{"name":"legion-go-LEGION-private-wake","waiting":1,"oldestAt":"2026-10-28T09:01:00Z","oldestAgeSeconds":1170,"lastHandledAt":"2026-10-28T09:01:00Z","stalled":false}]`,
 			want: []string{
 				"consumer legion-go-LEGION-dispatch: 0 waiting",
-				"consumer legion-go-LEGION-wake: 2 waiting, oldest 5s",
-				"consumer legion-go-LEGION-github: 412 waiting, oldest 12m30s; STALLED: none handled for 10m30s, the last at 2026-10-28T09:10:00Z",
-				"consumer legion-go-LEGION-other: 3 waiting, oldest 19m30s; STALLED: none handled for 20m30s, none since the daemon started at 2026-10-28T09:00:00Z",
+				"consumer legion-go-LEGION-github: 412 waiting, last acknowledgement 12m30s ago; STALLED: none handled for 10m30s, the last at 2026-10-28T09:10:00Z",
+				"consumer legion-go-LEGION-wake: 3 waiting, last acknowledgement unknown; STALLED: none handled for 20m30s, none since the daemon started at 2026-10-28T09:00:00Z",
+				"consumer legion-go-LEGION-private-dispatch: unavailable: the consumer is not open: context deadline exceeded",
+				"consumer legion-go-LEGION-private-wake: 1 waiting, last acknowledgement 19m30s ago",
 			},
 		},
 		{
 			name: "NATS did not answer",
 			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"read the consumer's info: context deadline exceeded"},` +
-				`{"name":"legion-go-LEGION-github","waiting":7,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:19:00Z","stalled":true,"unavailable":"read the oldest waiting message: nats: permissions violation"}]`,
+				`{"name":"legion-go-LEGION-github","waiting":7,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:19:00Z","stalled":true}]`,
 			want: []string{
 				"consumer legion-go-LEGION-dispatch: unavailable: read the consumer's info: context deadline exceeded",
-				"consumer legion-go-LEGION-github: 7 waiting, oldest unknown; STALLED: none handled for 1m30s, the last at 2026-10-28T09:19:00Z; unavailable: read the oldest waiting message: nats: permissions violation",
+				"consumer legion-go-LEGION-github: 7 waiting, last acknowledgement unknown; STALLED: none handled for 1m30s, the last at 2026-10-28T09:19:00Z",
 			},
 		},
 	} {

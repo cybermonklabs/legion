@@ -347,9 +347,14 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 // dismissals alone (dismissedAfterWritten).
 func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
 	var reached bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(),
-		`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
-		after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached); err != nil {
+	// The record's rule reads every project, private ones included, which the viewer policy on
+	// projects would hide from the reader, so it reads as the owner and its clauses over the bound
+	// viewer decide (searchRecordSeenSQL).
+	if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(),
+			`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
+			after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached)
+	}); err != nil {
 		return fmt.Errorf("read the newest search record: %w", err)
 	}
 	if !reached {
@@ -423,32 +428,41 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 	if before != nil {
 		beforeAt, beforeID = &before.at, &before.id
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement,
-		query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
-		query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
-		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, 0, fmt.Errorf("read the search records: %w", err)
-	}
-	defer rows.Close()
 	records := []searchRecordRead{}
 	var total int
-	for rows.Next() {
-		var row searchRecordRow
-		if err := rows.Scan(append([]any{&total}, row.targets()...)...); err != nil {
-			return nil, 0, fmt.Errorf("scan a search record: %w", err)
-		}
-		if row.id == nil {
-			continue
-		}
-		record, err := row.read()
+	// The record's rule reads every project, private ones included, which the viewer policy on
+	// projects would hide from the reader, so the page reads as the owner and the rule's clauses
+	// over the bound viewer decide (searchRecordSeenSQL).
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, statement,
+			query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
+			query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
+			afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
 		if err != nil {
-			return nil, 0, err
+			return fmt.Errorf("read the search records: %w", err)
 		}
-		records = append(records, record)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("read the search records: %w", err)
+		defer rows.Close()
+		for rows.Next() {
+			var row searchRecordRow
+			if err := rows.Scan(append([]any{&total}, row.targets()...)...); err != nil {
+				return fmt.Errorf("scan a search record: %w", err)
+			}
+			if row.id == nil {
+				continue
+			}
+			record, err := row.read()
+			if err != nil {
+				return err
+			}
+			records = append(records, record)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the search records: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
 	return records, total, nil
 }

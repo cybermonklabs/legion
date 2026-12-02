@@ -92,7 +92,7 @@ func coverageDatabase(t *testing.T) *store.Store {
 
 // coverageHold is a lock the test takes on its own connection: table in access exclusive mode.
 // components, which the not-indexed group's statement reads, is one a fill or a recount waits on
-// where it runs and the route's read does not take; search_coverage_counts, which the route's read
+// where it runs and the route's read does not take; search_coverage_project_counts, which the route's read
 // sums, is one that read waits on. It answers the holding transaction; committing it ends the
 // hold.
 func coverageHold(t *testing.T, database *store.Store, table string) pgx.Tx {
@@ -300,12 +300,12 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 	}
 }
 
-// filled reports whether search_coverage_filled holds its row: a fill has ended.
+// filled reports whether search_coverage_project_filled holds its row: a fill has ended.
 func filled(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	var done bool
-	if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from search_coverage_filled)`).Scan(&done); err != nil {
-		t.Fatalf("read search_coverage_filled: %v", err)
+	if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from search_coverage_project_filled)`).Scan(&done); err != nil {
+		t.Fatalf("read search_coverage_project_filled: %v", err)
 	}
 	return done
 }
@@ -468,13 +468,13 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 		t.Fatalf("acquire the connection that holds the counts lock: %v", err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext('search-coverage-counts'))`); err != nil {
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext('search-coverage-project-counts'))`); err != nil {
 		t.Fatalf("hold the counts lock: %v", err)
 	}
 	defer func() { _, _ = conn.Exec(context.Background(), `select pg_advisory_unlock_all()`) }()
 	if _, err := conn.Exec(ctx, `
-		insert into search_coverage_deltas (kind, model, matched, dead, items)
-		select 'component', '', false, false, case when g = 100001 then 0 when g % 2 = 0 then 1 else -1 end
+		insert into search_coverage_project_deltas (kind, model, matched, dead, project_key, items)
+		select 'component', '', false, false, '', case when g = 100001 then 0 when g % 2 = 0 then 1 else -1 end
 		from generate_series(1, 100001) g`); err != nil {
 		t.Fatalf("leave 100,001 delta rows unfolded: %v", err)
 	}
@@ -483,7 +483,7 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 
 // TestTheCoverageRouteAnswersItsTimeoutAt503 holds R7p's server row: a server whose route's
 // statement is bound to 200 ms (DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT), with
-// search_coverage_counts held in access exclusive mode by the test once its counts are filled,
+// search_coverage_project_counts held in access exclusive mode by the test once its counts are filled,
 // answers the route 503 SEARCH_COVERAGE_TIMEOUT naming 200ms.
 func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 	database := coverageDatabase(t)
@@ -492,6 +492,6 @@ func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 	}})
 	process.waitHealthy(t)
 	process.waitForLog(t, 30*time.Second, coverageFilledLine)
-	coverageHold(t, database, "search_coverage_counts")
+	coverageHold(t, database, "search_coverage_project_counts")
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_TIMEOUT", "200ms")
 }

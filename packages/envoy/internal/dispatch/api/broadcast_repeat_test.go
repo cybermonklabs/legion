@@ -220,7 +220,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	served.messageClaimLapse = lapse
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := store.WithTransactionTracking(store.WithViewer(context.Background(), personViewer(t, database, "alice")))
 
 	// The send as the stopped process left it: writeBroadcast commits the broadcast and one
 	// pending, unclaimed attempt per recipient, the key holds the broadcast as its recovery point

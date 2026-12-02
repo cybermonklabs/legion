@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A personal token, including a read-only one, can list up to 16 projects its maker can see.
+  The list limits which private projects the token can reach. A project owner can inspect or revoke
+  a live personal token that lists their project without seeing its plaintext.
+time: 2026-11-28T21:40:03Z
+custom:
+    Issue: INFRA-6170

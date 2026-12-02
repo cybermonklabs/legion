@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -258,6 +259,7 @@ func defaultsFor(port int) Config {
 		WorkerBackground:     4 * time.Hour,
 		ReviewRoundCap:       3,
 		ControllerLaunch:     ControllerLaunchOperator,
+		ConsumerNames:        consumernames.ModeFixed,
 		// The controller replacement bounds a file that names neither key runs on
 		// (dispatch://INFRA-2045 R2 and R3).
 		ControllerTurnBound:     90 * time.Minute,

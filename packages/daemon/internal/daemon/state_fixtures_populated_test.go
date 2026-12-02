@@ -691,6 +691,8 @@ func populatedDeployment(s *seeding) composition {
 			{Name: "legion-go-LEGION-github", Waiting: 412, OldestAt: at(22, 9, 5, 34), OldestAge: 754 * time.Second,
 				LastHandledAt: at(22, 9, 16, 41), Stalled: true},
 			{Name: "legion-go-LEGION-wake", Unavailable: "read the consumer's info: context deadline exceeded"},
+			{Name: "legion-go-LEGION-private-dispatch", Unavailable: "the consumer is not open: context deadline exceeded"},
+			{Name: "legion-go-LEGION-private-wake"},
 		},
 	}
 }

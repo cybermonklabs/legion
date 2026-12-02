@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // work recomputes g's dirty views and the expired ones, one at a time, and keeps the freshness
@@ -258,6 +259,12 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 // each issue event decides is recorded (p0Heard) and applied over what the read finds, since the
 // read may have passed an issue's row before its event committed. A view that shows no such list
 // reads none: the set decides the marks of those views alone (showsIssue).
+//
+// The change position and the open P0 issues are the server's own reads, under the mark g's
+// context carries: positions in the whole change log, and a set every view's marks share, which no
+// one viewer's sight may narrow. The view's own read runs under the viewer the view holds
+// (deliveryLiveSpec.viewer), so the policies of the rows it reads decide what it holds; a view that
+// holds none reads as the server's own work.
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()
@@ -294,10 +301,14 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		}
 	}
 	now := h.clock.Now()
+	viewed := ctx
+	if spec.viewer != nil {
+		viewed = store.WithViewer(ctx, *spec.viewer)
+	}
 	// The kind's read times its own compute (deliveryLiveClasses.read), and the rest of its call
 	// is its reads; the hub's lock and note between the position and the call time as neither.
 	started = time.Now()
-	body, err := classes.read(h, ctx, spec, now, &read)
+	body, err := classes.read(h, viewed, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
 		return read, err

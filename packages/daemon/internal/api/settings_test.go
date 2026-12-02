@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/consumernames"
+
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -99,6 +101,7 @@ var settingsEmitted = map[string]string{
 	"Config.ControllerLaunch":                        "controller",
 	"Config.ControllerTurnBound":                     "controller_turn_bound_minutes",
 	"Config.ControllerSessionMaxAge":                 "controller_session_max_age_hours",
+	"Config.ConsumerNames":                           "consumer_names",
 	"Config.Capabilities":                            "capabilities",
 	"Config.WorkerBackends":                          "worker_backends",
 	"Config.RoleConfigFiles":                         "role_config_files",
@@ -404,7 +407,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"pod_update_grace_minutes", "stalled_tree_notice_hours", "worker_silence_minutes",
 		"worker_background_hours",
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute", "review_round_cap",
-		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
+		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours", "consumer_names",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
 		"hooks", "roles", "role_types",
 	}
@@ -545,6 +548,9 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 	if settings.LingerHours != 1.5 || settings.WorkerStopTimeoutSeconds != 30 || settings.Controller != config.ControllerLaunchDaemon {
 		t.Errorf("linger_hours %v, worker_stop_timeout_seconds %d, controller %q; want 1.5, 30, daemon", settings.LingerHours, settings.WorkerStopTimeoutSeconds, settings.Controller)
+	}
+	if settings.ConsumerNames != consumernames.ModeFresh {
+		t.Errorf("consumer_names = %q, want the file's fresh", settings.ConsumerNames)
 	}
 	controller := settings.Runtime.Kubernetes.Resources.Controller
 	if controller.CPU != "2" || controller.CPURequest != "1" || controller.MemoryRequest != "4Gi" || controller.EphemeralStorage != "10Gi" {

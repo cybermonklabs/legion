@@ -42,6 +42,14 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+// PublishStoredAs records e as stored on subject, as PublishEachWithin records it on its topic.
+func (p *slowBodyPublisher) PublishStoredAs(_ context.Context, _ string, e contracts.Envelope, _ string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.published = append(p.published, e)
+	return nil
+}
+
 type noCI struct{}
 
 func (noCI) Record(context.Context, contracts.CIObservation) error      { return nil }
@@ -159,7 +167,7 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
 		"/webhook/github": webhook.GitHubHandler(secret, "@legion", "", "", pub, noCI{}, bodies),
-		"/webhook/slack":  webhook.SlackHandler(secret, &slowBodyPublisher{}, bodies, webhook.WithSlackClock(slackClock)),
+		"/webhook/slack":  webhook.SlackHandler(secret, &slowBodyPublisher{}, bodies, webhook.NoSlackChannelProject, webhook.WithSlackClock(slackClock)),
 	})
 	split := len(body) / 20
 	conn, reader := startWebhookPOST(t, addr, "/webhook/github", headers, len(body), body[:split])
@@ -225,7 +233,7 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	pub := &slowBodyPublisher{}
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
-		"/webhook/slack": webhook.SlackHandler(secret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithSlackClock(slackClock)),
+		"/webhook/slack": webhook.SlackHandler(secret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject, webhook.WithSlackClock(slackClock)),
 	})
 	waitForSlackReadTimeout(t, addr, secret, slackClock.Now())
 	pub.mu.Lock()

@@ -372,8 +372,11 @@ const attributionCandidateBound = 25
 // and the URL under the other name of each rename pair that names it (refs.URLSpellingsSQL). So
 // a link stored under a repository's old name still credits a pull request on the new name, and
 // a link stored under the new name credits one Dispatch stored under the old name. The
-// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower still serves. The
-// citations' term compares the same spellings, each as a row of its own (attributionCitedHeld).
+// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower serves; under row
+// security no index serves lower(l.url), so dispatch_issue_links_at_url makes it, as the owner,
+// through that index, and applies issue_external_links' policy, and each source reads the links it
+// answers by their URL, through issue_external_links_url, under row security (plan D6, group G).
+// The citations' term looks the same spellings up through the same function (attributionCitedHeld).
 //
 // The citations' arm reads only the issues the term cited_held holds to the pull request's
 // repository (attributionCitedHeld, which the enclosing statement defines before this), as the
@@ -383,7 +386,8 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 	return `select s.key, s.source, s.n from (
 	select u.key, u.source, u.n, u.rank = min(u.rank) over () as first_source from (
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
-			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
+			from issue_external_links l
+			where l.url in (select found.url from public.dispatch_issue_links_at_url(` + refs.URLSpellingsSQL(renames, c.URL) + `) found)
 		union all
 		select k.key, '` + string(sourceGitHubIssueLink) + `', 1, k.n
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
@@ -421,17 +425,17 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 // arm reads only its own two arrays: the statements over stored rows join the term to the batch
 // by the pull request (attributionRowTerms), and the statement of one pull request reads the
 // term's one row. An arm that joined the term itself read every row of it for each pull request,
-// a cost that grew with the batch times the issues the term held. Each spelling of a cited URL
-// is a row of its own (s), so the lookup of the links is an equality, which the planner can hash
-// or serve from issue_external_links_url_lower; over a small table it compared every link with
-// every citation for `lower(l.url) = any(…)`.
+// a cost that grew with the batch times the issues the term held. The links of each cited URL are
+// found as attributionCandidates finds them: dispatch_issue_links_at_url looks its spellings up
+// through issue_external_links_url_lower, as the owner, applying issue_external_links' policy, and
+// the term reads the links it answers by their URL under row security.
 func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
 			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, u.n, l.issue_key as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
-				cross join lateral unnest(` + refs.URLSpellingsSQL(renames, "u.url") + `) s(spelling)
-				join issue_external_links l on lower(l.url) = s.spelling
+				cross join lateral public.dispatch_issue_links_at_url(` + refs.URLSpellingsSQL(renames, "u.url") + `) found
+				join issue_external_links l on l.url = found.url
 		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
 		select c.pr_repo, c.pr_number,
 			pg_catalog.array_agg(c.key order by c.n, c.key collate "C") as keys,

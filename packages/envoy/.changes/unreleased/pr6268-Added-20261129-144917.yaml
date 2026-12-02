@@ -1,0 +1,33 @@
+kind: Added
+body: |-
+  Every listener reads which Dispatch projects are closing or private, and who sees each, from the
+  NATS key-value bucket `envoy_private_projects`, which Dispatch writes; no setting turns it on or
+  off. A message in a project's private form reaches only a session whose broker token lists the
+  project and, where the token acts for a person, whose person the project's value names, as the
+  replica that relays the session admitted it at its last registration or role claim. A session's
+  consumer filters on the private forms of the topics it follows for each such project, and the
+  relay checks each frame again, so a change of the bucket gives a project's messages or takes them
+  away at once. A send to a session whose record does not see the send's closing or private
+  project is refused `403` with reason `session_not_in_project`, and a claim of such a project's
+  role by a session that does not see the project `403` with reason `role_not_in_project`. A role
+  holder that no longer sees its role's project has the role's messages kept for the next holder,
+  and the publish route's recipients count leaves out a follower that does not see the topic's
+  project.
+  The listener confirms its copy of the bucket every 2 seconds. With no confirmation for 30 seconds
+  it fails closed until the next one: a publish of a topic that names a project, a send that names
+  a project or comes from a token held to one, a claim of a closing or private project's role and
+  every Slack event are answered `503` with `Retry-After: 2` and code
+  `private_projects_unconfirmed`, and the relay holds a closing or private project's messages
+  unacknowledged until then. A listener whose copy held a key of the bucket when the hub lost the
+  bucket fails closed the same way, logged at WARN, until it has read the bucket Dispatch creates
+  again. Dispatch creates it empty and then puts each key, so for 15 seconds after the listener
+  finds the new bucket — or after its watch reads a bucket lost and created again before a probe
+  finds it gone — it keeps each key it held, and a project whose key either bucket holds stays
+  private, one the tables no longer hold among them until those 15 seconds end. A listener whose
+  copy held no key reads a missing bucket as no project being closing or private, and a recreated
+  one as it holds. A start answers `/v1` and the webhooks `503 service starting` until the
+  bucket's first answer. A listener whose NATS grant refuses the bucket, an edge listener's among
+  them, logs the refusal at WARN and reads it as no project being closing or private.
+time: 2026-11-29T14:49:17Z
+custom:
+    Issue: pr6268

@@ -221,11 +221,11 @@ func (s *server) commitAskSnooze(ctx context.Context, tx pgx.Tx, event *model.Ev
 	return nil
 }
 
-// askProjectRead is the project of the ask $1 names, its issue's or its document's, which owns the
-// event a snooze or an un-snooze of the ask appends (askSnoozeEvent). Each reads it as a scalar
-// subquery, null where no ask has that id.
+// askProjectRead is the project of the ask $1 names, its issue's or its document's
+// (ownerProjectKey), which owns the event a snooze or an un-snooze of the ask appends
+// (askSnoozeEvent). Each reads it as a scalar subquery, null where no ask has that id.
 const askProjectRead = `
-	select coalesce(i.project_key, ar.project_key)
+	select ` + ownerProjectKey + `
 	from asks a
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id

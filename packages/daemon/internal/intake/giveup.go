@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natsgrant"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -121,12 +124,12 @@ func didNotEndError(delivery uint64, recorded string) string {
 	return sentence + "; the last recorded error: " + recorded
 }
 
-// remadeFailures is, for each durable consumer createConsumer made again at a stored position in
-// this boot, the stream sequences of the open failures it had then. Such a consumer delivers
-// those messages again with a delivery count of 1, and this is what says one may have an open
-// failure for its success to delete (consumerRun.mayHaveFailed). It is read once, as the consumer
-// is made again, so the ordinary delivery costs no statement. SetRepositories can make the GitHub
-// consumer again while Run reads, so it is kept under mu.
+// remadeFailures tracks open failures read when createConsumer recreates a durable at its stored
+// position, keyed by consumer and stream sequence. The consumer can deliver those messages again with
+// a delivery count of 1, and this is what says one may have an open failure for its success to
+// delete (consumerRun.mayHaveFailed). It is read once, as the consumer is made, so the ordinary
+// delivery costs no statement. Run's opener can make a private consumer again while the other
+// consumers read and forget it, so it is kept under mu.
 type remadeFailures struct {
 	mu   sync.Mutex
 	seqs map[remadeFailure]struct{}
@@ -180,13 +183,15 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 	return nil
 }
 
-// consumerRun is what consumeMessage reads beside the message: the consumers' spec, the
-// repositories GitHub intake hears now, the pool, how long the stream keeps a message (its
-// MaxAge, 0 for ever), the issue names the consumer read (issueNames), the open failures of the
-// consumers made again in this boot (remadeFailures), and the checks settlements whose drop the
-// consumer logged (droppedSettlements).
+// consumerRun is what consumeMessage reads beside the message: the consumers' spec, the table's row
+// of the consumer that delivered it, the repositories GitHub intake hears now, the pool, how long
+// the stream keeps a message (natsgrant.NotificationStreamMaxAge, 0 for ever), the issue names the
+// consumer read (issueNames), the open failures of the consumers made again in this boot
+// (remadeFailures), and the checks settlements whose drop the consumer logged
+// (droppedSettlements).
 type consumerRun struct {
 	spec         ConsumerSpec
+	consumer     natsgrant.DaemonConsumer
 	repositories []ghrepo.Repository
 	pool         store.TxPool
 	maxAge       time.Duration
@@ -195,10 +200,20 @@ type consumerRun struct {
 	dropped      *droppedSettlements
 }
 
+// logicalConsumer is the logical name of the durable that delivered a message, its physical name
+// cut at its last '~' (consumernames.LogicalOf): the name its position, its open failures, its
+// give-ups and the memory of the durables made again (remadeFailures) are kept under. On fresh
+// names each creation of a durable is a name of its own, and a message one creation failed is the
+// next creation's to clear; a fixed name is its own logical name, so the rows written on fixed
+// names are the same.
+func logicalConsumer(metadata *jetstream.MsgMetadata) string {
+	return consumernames.LogicalOf(metadata.Consumer)
+}
+
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
 // the fact's source and event id where it decoded.
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
-	return record.IntakeMessage{Project: r.spec.Project, Consumer: metadata.Consumer, Subject: message.Subject(),
+	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
 		StreamSeq: metadata.Sequence.Stream, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
 		Payload: message.Data(), EventSource: source, EventID: eventID}
 }
@@ -206,7 +221,7 @@ func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.Ms
 // mayHaveFailed says whether a delivery's message may have an open failure: JetStream has
 // delivered it before, or a consumer made again in this boot delivers a message that had one.
 func (r consumerRun) mayHaveFailed(metadata *jetstream.MsgMetadata) bool {
-	return metadata != nil && (metadata.NumDelivered >= 2 || r.remade.has(metadata.Consumer, metadata.Sequence.Stream))
+	return metadata != nil && (metadata.NumDelivered >= 2 || r.remade.has(logicalConsumer(metadata), metadata.Sequence.Stream))
 }
 
 // position is the stream position of a delivery, which ApplyFact and a give-up record, carrying
@@ -215,7 +230,7 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 	if metadata == nil {
 		return nil
 	}
-	return &streamPosition{project: r.spec.Project, consumer: metadata.Consumer, seq: metadata.Sequence.Stream,
+	return &streamPosition{project: r.spec.Project, consumer: logicalConsumer(metadata), seq: metadata.Sequence.Stream,
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 
@@ -224,15 +239,16 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 // give it up later, and a replay of it answers no fact, which closes it.
 func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadata) {
 	ctx = store.ForConcurrentWorker(ctx)
+	consumer := logicalConsumer(metadata)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, metadata.Consumer, metadata.Sequence.Stream, metadata.Timestamp)
+		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, consumer, metadata.Sequence.Stream, metadata.Timestamp)
 		return err
 	}); err != nil {
 		r.spec.Logger.Warn("intake: the open failure of a message acknowledged with no transaction was not deleted; the sweep may give it up",
-			"consumer", metadata.Consumer, "stream_seq", metadata.Sequence.Stream, "error", err)
+			"consumer", consumer, "stream_seq", metadata.Sequence.Stream, "error", err)
 		return
 	}
-	r.remade.forget(metadata.Consumer, metadata.Sequence.Stream)
+	r.remade.forget(consumer, metadata.Sequence.Stream)
 }
 
 // undecodable records message, which did not decode with decodeErr, as given up at its delivery
@@ -540,28 +556,33 @@ func (c *Consumers) sweepFailures(ctx context.Context) error {
 	}
 }
 
-// pass is one pass of the sweep over the three durable consumers.
+// pass is one pass of the sweep over every open consumer of the project's table: a private one
+// whose create has not gone through yet has no ack floor to read.
 func (s *failureSweep) pass(ctx context.Context) {
 	if s.previous == nil {
 		s.previous = map[string]sweptPass{}
 	}
-	project := s.consumers.spec.Project
-	for _, name := range []string{dispatchConsumerName(project), githubConsumerName(project), wakeConsumerName(project)} {
-		if pass, ok := s.sweepConsumer(ctx, name); ok {
-			s.previous[name] = pass
+	for _, consumer := range s.consumers.table {
+		if consumer.open() == nil {
+			continue
+		}
+		if pass, ok := s.sweepConsumer(ctx, consumer.Name); ok {
+			s.previous[consumer.Name] = pass
 		}
 	}
 }
 
-// sweepConsumer sweeps one consumer, answering the pass it made, and false where it could not
-// read the floor, list the open failures or give up those it found: the pass before it then
-// stands, and the next pass compares against it.
+// sweepConsumer sweeps one consumer, named by its logical name, answering the pass it made, and
+// false where it could not read the floor, list the open failures or give up those it found: the
+// pass before it then stands, and the next pass compares against it. The floor is read through the
+// naming (Consumers.consumerInfo), as every reader of a durable reads it: the fixed name itself on
+// fixed names, and the consumer the selection record selects on fresh ones.
 func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPass, bool) {
 	c := s.consumers
 	spec := c.spec
 	at := spec.Now()
 	read, cancel := context.WithTimeout(ctx, consumerLagBound)
-	consumer, err := c.stream.Consumer(read, name)
+	info, err := c.consumerInfo(read, name)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -569,7 +590,7 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 		}
 		return sweptPass{}, false
 	}
-	floor := consumer.CachedInfo().AckFloor.Stream
+	floor := info.AckFloor.Stream
 	pass := sweptPass{at: at, listed: map[int64]bool{}}
 	if floor == 0 {
 		return pass, true

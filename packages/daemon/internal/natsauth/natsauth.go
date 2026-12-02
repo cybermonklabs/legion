@@ -17,7 +17,10 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
@@ -162,16 +165,23 @@ func (s seedSource) seed() (string, error) {
 // ConnectService opens does, because the daemon dials NATS through these two alone and both dial
 // the one way (dial): the pings are this package's, not a caller's to pass.
 //
+// Every connection it opens also keeps no reconnect buffer (nats.ReconnectBufSize(-1)): a publish
+// made while the connection is cut fails at once, where nats.go's default would hold it and send
+// it on the new connection. Each daemon connection creates or updates consumers of the daemon's
+// family, and a create that a guard passed before a cut must not reach the server after a hold's
+// release on its own, unchecked. An acknowledgement made while cut fails too and is logged; its
+// message is delivered again, which the daemon applies once.
+//
 // name is what the connection calls itself to the server, and it is a parameter rather than an
 // option because an option can be forgotten and an unnamed connection is one nobody can place:
 // an operator reading /connz on the Envoy NATS sees which process holds each connection, and a
 // test fixture reporting a connection a test left open can say which client it was. The daemon
 // names its build after its name (ConnectionName). It is appended after the caller's own options,
-// beside detectSilentCuts, so a caller's own nats.Name does not win here. A server URL whose
-// userinfo cannot be read as userinfo is refused naming it by its position in urls alone
-// (unreadableURL), before any dial. A connect that fails prints as its class alone
-// (natsconn.ConnectionError), never nats.go's text, which names the server it failed at by its host
-// and port; errors.Is and errors.As still read the error beneath it.
+// beside detectSilentCuts and the empty reconnect buffer, so a caller's own nats.Name or buffer
+// does not win here. A server URL whose userinfo cannot be read as userinfo is refused naming it
+// by its position in urls alone (unreadableURL), before any dial. A connect that fails prints as
+// its class alone (natsconn.ConnectionError), never nats.go's text, which names the server it
+// failed at by its host and port; errors.Is and errors.As still read the error beneath it.
 //
 // It leaves nats.go's IgnoreAuthErrorAbort at its default, so a connection with a seed, or with no
 // credential, that the server refuses the same way twice while reconnecting closes: that refusal
@@ -197,11 +207,12 @@ func Connect(urls []string, seed string, name string, options ...nats.Option) (*
 
 // dial is the dial Connect and ConnectService share, once each has refused what it refuses and
 // added its credential to options: urls joined with commas, the server list nats.go reads, with
-// options and then detectSilentCuts and nats.Name(name), last, so these pings and this name hold
-// whatever the options before them set. A connect that fails prints as its class alone
-// (natsconn.ConnectionError).
+// options and then the options every daemon connection carries, so neither function can drop one:
+// detectSilentCuts, no reconnect buffer (nats.ReconnectBufSize(-1), Connect) and nats.Name(name),
+// last, so these pings, this buffer and this name hold whatever the options before them set. A
+// connect that fails prints as its class alone (natsconn.ConnectionError).
 func dial(urls []string, name string, options []nats.Option) (*nats.Conn, error) {
-	options = append(options, detectSilentCuts, nats.Name(name))
+	options = append(options, detectSilentCuts, nats.ReconnectBufSize(-1), nats.Name(name))
 	conn, err := nats.Connect(strings.Join(urls, ","), options...)
 	if err != nil {
 		return nil, natsconn.ConnectionError(err)
@@ -234,18 +245,14 @@ func unreadableURL(urls []string) error {
 	return nil
 }
 
-// fullCommit is a whole commit id, the only form of a build a connection name carries.
-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // ConnectionName is name with the build of the binary built from commit revision after it,
-// legion@<revision>, or name alone when revision is no whole commit id (a build nothing stamped).
-// legacy-subjects-gate.sh reads each connection's build from the end of its name in the hub's census
-// of connections, and a connection that names none keeps the gate from opening.
+// legion@<revision>, or name alone when revision is no whole commit id (a build nothing stamped):
+// natsgrant.DaemonConnectionName, the one rule the daemon names a connection by and the NATS auth
+// service's held grant reads past. legacy-subjects-gate.sh reads each connection's build from the
+// end of its name in the hub's census of connections, and a connection that names none keeps the
+// gate from opening.
 func ConnectionName(name, revision string) string {
-	if !fullCommit.MatchString(revision) {
-		return name
-	}
-	return name + " legion@" + revision
+	return natsgrant.DaemonConnectionName(name, revision)
 }
 
 // ReconnectForever is the connection option that never gives up reconnecting. nats.go's own
@@ -293,8 +300,15 @@ var permissionRefusal = regexp.MustCompile(`(?i)(publish|subscription) to "([^"]
 // names, and every disconnect, with its cause; at info, every reconnect, with the server, named by
 // its position in the servers the connection was configured with (natsconn.ServerPosition), never by
 // its URL: nats.go presents a URL's user name as the connection's token, ConnectedUrlRedacted masks
-// only a password, and the rest of a URL is a person's to write. Every error and cause prints as
-// its class (natsconn.ConnectionClass): a dial's error names the server by its host and port, and an
+// only a password, and the rest of a URL is a person's to write. One refusal is logged at warn, in
+// words of its own, in place of the error every other refusal gets: the subscribe of a private
+// role-exception lane (SubscribeRoleExceptions), which the grant of an auth service earlier than
+// the private subjects does not carry. That grant costs the daemon only the reports of a private
+// project's listener, and nats.go sends the subscribe again at each reconnect, so the server
+// refuses it, and this logs it, once for each connect. It is read by the refused subject alone:
+// the private form of a project (subjectforms.SplitPrivate) whose public name is under the
+// role-exception lanes' prefix. Every error and cause prints as its class
+// (natsconn.ConnectionClass): a dial's error names the server by its host and port, and an
 // error nats.go formats from what the server sent quotes those bytes; nats.go's own fixed words and
 // a server's refusal, a permission's subject among them, print as they are. nats.go's
 // default handler writes a refusal to stderr unlabelled and nothing for the rest. It owns the
@@ -317,6 +331,11 @@ func LogEvents(log *slog.Logger) nats.Option {
 			operation, subject := "", ""
 			if m := permissionRefusal.FindStringSubmatch(err.Error()); m != nil {
 				operation, subject = strings.ToLower(m[1]), m[2]
+			}
+			if project, private := privateRoleExceptionLane(operation, subject); private {
+				log.Warn("NATS refused the daemon the private role-exception lane: the grant of this auth service does not carry it, and the daemon subscribes it again at each reconnect",
+					"project", project, "subject", subject, "error", natsconn.ConnectionClass(err))
+				return
 			}
 			log.Error("NATS refused the daemon a permission: its NATS user lacks that grant", "operation", operation, "subject", subject, "error", natsconn.ConnectionClass(err))
 		}
@@ -342,6 +361,59 @@ func LogEvents(log *slog.Logger) nats.Option {
 	}
 }
 
+// roleExceptionPrefix begins every name the Envoy listener reports a role-lane forward it could
+// not complete on: notifications.envoy.exceptions.<the original role topic>
+// (packages/envoy/cmd/listener/delivery.go, publishDeliveryException). noticeExceptionSubjects,
+// every name under it, is the public role-exception lane. A role topic is outside the notification
+// stream, so the report goes over core NATS and reaches only a subscriber connected when it is
+// sent. The role topic has two forms while every reader takes both, the role alone and its
+// project first, so the lane takes every name under the role lanes' prefix, which the daemon's
+// grant names whole (natsgrant.Daemon), and the daemon's reader of a report (internal/daemon's
+// exceptionNotice) reads either form.
+const (
+	roleExceptionPrefix     = "notifications.envoy.exceptions." + subjectforms.RoleTopicPrefix
+	noticeExceptionSubjects = roleExceptionPrefix + ">"
+)
+
+// SubscribeRoleExceptions subscribes handle to every role-lane exception on conn, handing it each
+// report's data: the public lane (noticeExceptionSubjects) always, and, when serviceToken says
+// conn presents the daemon's service token (ConnectService), also its private form for project,
+// subjectforms.PrivateSubject(project, noticeExceptionSubjects), where the listener of a private
+// project reports. The auth service's answers to that token carry the private lane: the held grant
+// for each project of its exchange entry (natsgrant.WithinProjects) and a daemon/-/* entry's for
+// every project (natsgrant.DaemonAnswer). A seed's connection (Connect) subscribes the public lane
+// alone: a hub's static users carry no private project, and their grant (natsgrant.Daemon) holds no
+// private lane. Under the answer of an auth service earlier than the private subjects,
+// natsgrant.Daemon whole, the server refuses the private subscribe after it is made, and LogEvents
+// logs that refusal at warn once for each connect, while the public lane is heard all the same.
+// The subscriptions come back public first. A subscribe that fails here, on a connection that is
+// closed or draining, ends the ones made before it and fails naming its lane.
+func SubscribeRoleExceptions(conn *nats.Conn, project string, serviceToken bool, handle func(data []byte)) ([]*nats.Subscription, error) {
+	lanes := []string{noticeExceptionSubjects}
+	if serviceToken {
+		lanes = append(lanes, subjectforms.PrivateSubject(project, noticeExceptionSubjects))
+	}
+	subscriptions := make([]*nats.Subscription, 0, len(lanes))
+	for _, lane := range lanes {
+		sub, err := conn.Subscribe(lane, func(msg *nats.Msg) { handle(msg.Data) })
+		if err != nil {
+			for _, made := range subscriptions {
+				_ = made.Unsubscribe()
+			}
+			return nil, fmt.Errorf("subscribe to role-lane exceptions on %s: %w", lane, err)
+		}
+		subscriptions = append(subscriptions, sub)
+	}
+	return subscriptions, nil
+}
+
+// privateRoleExceptionLane reports whether a refused operation on subject is the subscribe of a
+// private role-exception lane (SubscribeRoleExceptions), and the project whose lane it is.
+func privateRoleExceptionLane(operation, subject string) (project string, private bool) {
+	project, public, ok := subjectforms.SplitPrivate(subject)
+	return project, ok && operation == "subscription" && strings.HasPrefix(public, roleExceptionPrefix)
+}
+
 // WithLastError is err naming the last error of conn, when conn is closed: the cause of a terminal
 // close (a fatal server -ERR, or — for a caller that has not also set ReconnectForever —
 // reconnects exhausted) that nats.go hands no handler. It is err itself while conn is up, whose
@@ -361,7 +433,11 @@ func WithLastError(err error, conn *nats.Conn) error {
 	return err
 }
 
-// Unreachable reports whether err means NATS is not reachable yet, as against a misconfiguration
+// Unreachable reports whether err means NATS is not reachable yet, or not reachable for now: a
+// request made while the connection is cut fails at once with nats.ErrReconnectBufExceeded, since
+// every daemon connection keeps no reconnect buffer (Connect), and a read of the server's version
+// made while it is cut answers natsversion.ErrNotConnected at its deadline; the boot waits each cut
+// out as it waits out a server not up yet. It answers false for a misconfiguration
 // — a permission or an authorization violation the server itself refuses, a TLS alert, on the
 // handshake or on a later record (tlsalert.In: a server that demands a client certificate, say, or
 // speaks no TLS version this client does), or a malformed seed (userKey, before any dial is
@@ -388,7 +464,7 @@ func Unreachable(err error) bool {
 	if errors.Is(err, nats.ErrPermissionViolation) || errors.Is(err, nats.ErrAuthorization) || tlsalert.In(err) {
 		return false
 	}
-	if errors.Is(err, nats.ErrNoServers) {
+	if errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, natsversion.ErrNotConnected) {
 		return true
 	}
 	var opErr *net.OpError

@@ -164,15 +164,14 @@ func TestRepositoryCorrectionFollowsAnEventOntoARepositoryBothAppsAreInstalledOn
 	const first, second = "LEGION-1001", "LEGION-1002"
 	recordCorrectionRoot(t, w.pool, w.records, first, first, 0)
 	recordCorrectionRoot(t, w.pool, w.records, second, second, 1)
-	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".>"
 
 	deliver(t, w, client, issue(first, strangerRepo, "in_progress", true, "", 2))
 	onStranger(t, w, first, "trunk")
 	if notes := repositoryNotes(t, w, first); len(notes) != 0 {
 		t.Fatalf("notes on %s = %q, want none: its record followed Dispatch onto a repository both Apps are installed on", first, notes)
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, heard) {
-		t.Fatalf("GitHub filters = %v, want %s heard from the correction that names it", filters, heard)
+	if heard := heardRepositories(t, stream, w); !slices.Contains(heard, strangerNamed) {
+		t.Fatalf("GitHub intake hears %v, want %s heard from the correction that names it", heard, strangerNamed)
 	}
 
 	deliver(t, w, client, issue(second, strangerRepo, "in_progress", true, "", 2))

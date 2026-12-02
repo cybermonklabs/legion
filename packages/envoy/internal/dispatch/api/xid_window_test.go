@@ -177,8 +177,10 @@ func (f *xidFixture) uploadVerification(t *testing.T) {
 
 // TestXidWindowsOnTheLargeSpec measures, as steps on one fixture, every route whose request needs
 // nothing a step before it could have changed: the anchored writes and the writes beside the spec
-// first, then the versions of the spec, then the approval request and its hand-back, and the
-// claim last.
+// first, then the versions of the spec, then the approval request and its hand-back, then the
+// claim, and last the create with a spec again, made while the deployment holds a private project
+// (xidWindowIssueCreateWithSpecAs), which takes every request after it off the policies' fast
+// path.
 func TestXidWindowsOnTheLargeSpec(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process
 	// (XidTracer.Measure fails in a parallel test).
@@ -210,6 +212,8 @@ func TestXidWindowsOnTheLargeSpec(t *testing.T) {
 		{"approval request opened", xidWindowApprovalRequestOpened},
 		{"approval request handed back", xidWindowApprovalRequestHandedBack},
 		{"claim", xidWindowClaim},
+		{"issue create with spec, one private project, an open viewer", xidWindowIssueCreateWithSpecAs(xidPrivateOpenViewer, false)},
+		{"issue create with spec, one private project, a limited member", xidWindowIssueCreateWithSpecAs(xidPrivateLimitedViewer, true)},
 	})
 }
 
@@ -577,16 +581,82 @@ func xidWindowPlanReview(t *testing.T, f *xidFixture) {
 	})
 }
 
+// xidIssueCreateWithSpecWindow is the window of a create with a spec, by a session as
+// xidWindowIssueCreateWithSpec makes it and by a person while a project is private
+// (xidWindowIssueCreateWithSpecAs).
+var xidIssueCreateWithSpecWindow = storetest.XidWindowOf(10,
+	"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, its blocked_by links and its artifact row - "+
+		"the two reads that load the issue it answers with, the queued batch and its COMMIT")
+
 func xidWindowIssueCreateWithSpec(t *testing.T, f *xidFixture) {
 	spec, _ := xidSpec(2)
-	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(10,
-		"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, its blocked_by links and its artifact row - "+
-			"the two reads that load the issue it answers with, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, xidIssueCreateWithSpecWindow, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": xidProject, "title": "Second large spec for the reviewers", "spec": spec, "force": true,
 			"actor": sessionActor(),
 		})
 	})
+}
+
+// xidPrivateProject is the private project the window rows measured while a project is private
+// seed (seedPrivateReach). While the deployment holds it, no statement of the request role takes
+// the policies' fast path, and each rule AsOwner runs switches to the owner and back (plan D5).
+const xidPrivateProject = "PRIV"
+
+// The two viewers a write is measured as while xidPrivateProject is private: an open full member
+// its access list names, and a limited member its access list and the write's own project's name
+// (a limited member sees no project its list does not name).
+const (
+	xidPrivateOpenViewer    = rlsMember
+	xidPrivateLimitedViewer = rlsListed
+)
+
+// seedPrivateReach makes the deployment of handler hold xidPrivateProject, private and owned by
+// rlsOwner, the first time it is asked, and names login on its access list. A limited login is
+// recorded as a limited member and named on project's list too, so it sees project, the one its
+// write names, as well.
+func seedPrivateReach(t *testing.T, handler http.Handler, database *store.Store, deps Deps, project, login string, limited bool) {
+	t.Helper()
+	ctx := context.Background()
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, xidPrivateProject).Scan(&held); err != nil {
+		t.Fatalf("read whether %s exists: %v", xidPrivateProject, err)
+	}
+	if !held {
+		if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": xidPrivateProject, "name": "The private project",
+		}, rlsOwner); created.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", xidPrivateProject, created.Code, created.Body.String())
+		}
+		makeRLSPrivate(t, database, deps.Events, xidPrivateProject)
+	}
+	if limited {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into people (email, member_kind) values ($1, 'restricted')
+			on conflict (email) do update set member_kind = excluded.member_kind`, login); err != nil {
+			t.Fatalf("record %s as a limited member: %v", login, err)
+		}
+		listOnProject(t, database, project, "person", login)
+	}
+	listOnProject(t, database, xidPrivateProject, "person", login)
+}
+
+// xidWindowIssueCreateWithSpecAs is xidWindowIssueCreateWithSpec's create made by login at a
+// browser once the deployment holds a private project login reaches (seedPrivateReach): an open
+// full member, or a limited member whose list names that project and the fixture's. The private
+// project takes the create's statements off the policies' fast path and runs its rules read as
+// the owner through AsOwner's switch, and its window is the all-public create's.
+func xidWindowIssueCreateWithSpecAs(login string, limited bool) func(t *testing.T, f *xidFixture) {
+	return func(t *testing.T, f *xidFixture) {
+		seedPrivateReach(t, f.handler, f.database, f.deps, xidProject, login, limited)
+		awaitQuietDatabase(t, f.database, false)
+		spec, _ := xidSpec(2)
+		f.measureAdvised(t, http.StatusCreated, xidIssueCreateWithSpecWindow, func(h http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": xidProject, "title": "Second large spec for the reviewers, filed by " + login, "spec": spec, "force": true,
+			}, login)
+		})
+	}
 }
 
 // A create naming a GitHub issue Dispatch already tracks answers that issue

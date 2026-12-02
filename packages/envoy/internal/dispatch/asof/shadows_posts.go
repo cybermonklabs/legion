@@ -5,8 +5,10 @@ import "slices"
 // commentStateTypes are the events whose payload is the whole comment (model.CommentEventPayload):
 // the comment.* events but the delivery receipt, and the suggestion's accept and reject. The
 // predicate of the partial index events_comment_state names exactly these types, in this order,
-// so that the planner can prove that the index serves the comments shadow's reads of a comment's
-// events, each of which names these types or some of them: a change here needs a new index.
+// and so do the owner lookups that read a comment's state through it (dispatch_comment_state_at,
+// dispatch_comment_state_after, migration 20261129182417), so that the planner can prove that the
+// index serves the comments shadow's reads of a comment's events, each of which names these types
+// or some of them: a change here needs a new index and new lookups.
 var commentStateTypes = []string{
 	"comment.created", "comment.answered", "comment.edited", "comment.deleted",
 	"comment.resolved", "comment.reopened", "comment.anchor_refreshed",
@@ -19,29 +21,21 @@ func CommentStateTypes() []string { return slices.Clone(commentStateTypes) }
 
 // messageStateTypes are the events whose payload is the whole message (model.MessageEventPayload):
 // message.answered creates a reply, as message.created creates every other message. The predicate
-// of the partial index events_message_state names exactly these types, in this order, for the
-// messages shadow's reads, as commentStateTypes do for the comments shadow's.
+// of the partial index events_message_state names exactly these types, in this order, and so
+// does dispatch_message_state_at, for the messages shadow's reads, as commentStateTypes do for
+// the comments shadow's.
 var messageStateTypes = []string{"message.created", "message.answered", "message.edited", "message.deleted"}
 
 // MessageStateTypes are the event types the messages shadow reads a message from, in the order of
 // the predicate of events_message_state.
 func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 
-// commentRewriteTypes and messageRewriteTypes are the events of a post's edit and of its delete.
-// From the time post_body_history began (postHistoryBegan), the transaction of each one writes one
-// post_body_history row, which keeps the body that the edit or the delete replaced.
-var (
-	commentRewriteTypes = []string{"comment.edited", "comment.deleted"}
-	messageRewriteTypes = []string{"message.edited", "message.deleted"}
-)
-
-// The type lists of the posts' shadows as SQL lists (sqlList), each quoted once.
-var (
-	commentStateList   = sqlList(commentStateTypes)
-	messageStateList   = sqlList(messageStateTypes)
-	commentRewriteList = sqlList(commentRewriteTypes)
-	messageRewriteList = sqlList(messageRewriteTypes)
-)
+// The events of a post's edit and of its delete are comment.edited and comment.deleted, and
+// message.edited and message.deleted. From the time post_body_history began (postHistoryBegan),
+// the transaction of each one writes one post_body_history row, which keeps the body that the
+// edit or the delete replaced. The owner lookups of a post's rewrites read them by the post's id
+// (dispatch_comment_rewrite_after, dispatch_comment_rewrites_at, dispatch_message_rewrite_after,
+// dispatch_message_rewrites_at).
 
 // CommentBodiesNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id of each
 // comment that its author did not delete and whose body at the cut $2 (timestamptz) no record
@@ -50,24 +44,21 @@ var (
 // event of the comment at the cut holds only the first part of the body (body_truncated). The
 // comments shadow gives such a body as the empty text (postBodyAtCut), so a past-time answer
 // leaves the body out. A deleted comment is not such a comment: its body is empty at all times
-// (decision 14). The statement names each table by its schema, so the store's binding at a cut
-// does not read a shadow in its place (Bind). It reads the events as they are now, under its own
-// bound $2.
+// (decision 14). The statement reads each comment's row under the viewer's row security and its
+// events, as they are now under its own bound $2, through owner-run functions given the row's id
+// alone (plan D6, form F2). It names comments by its schema, so the store's binding at a cut does
+// not read a shadow in its place (Bind).
 //
 // No message is such a post. post_body_history began with the edit and the delete of a message
 // (migration 20261110224508), so each edit of a message after the cut has its history row.
 var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 	where c.id = any($1::uuid[]) and c.deleted_at is null
 		and coalesce((
-			select (e.payload->>'body_truncated')::boolean from public.events e
-			where e.payload->>'id' = c.id::text and e.type in ` + commentStateList + `
-				and e.created_at <= $2::timestamptz
-			order by e.id desc limit 1), false)
+			select (s.payload->>'body_truncated')::boolean
+			from public.dispatch_comment_state_at(c.id::text, $2::timestamptz) s), false)
 		and (
-			select f.created_at from public.events f
-			where f.payload->>'id' = c.id::text and f.type in ` + commentRewriteList + `
-				and f.created_at > $2::timestamptz
-			order by f.id limit 1) < ` + postHistoryBegan
+			select f.created_at
+			from public.dispatch_comment_rewrite_after(c.id::text, $2::timestamptz) f) < ` + postHistoryBegan
 
 // CommentAnchorsOrphanedNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the
 // id of each comment whose anchor at the cut $2 (timestamptz) the comments shadow gives as not
@@ -98,10 +89,11 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 // move of the quote alone, so the flag at a cut between an orphaning with no event and such a
 // refresh reads false.
 //
-// The statement names each table by its schema, so the store's binding at a cut does not read a
-// shadow in its place (Bind). It reads each comment's events through events_comment_state.
+// The statement reads each comment's row under the viewer's row security and its events through
+// owner-run functions given the row's id alone (anchorsAroundTheCut), and names each table by its
+// schema, so the store's binding at a cut does not read a shadow in its place (Bind).
 var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.comments c
-	` + anchorsAroundTheCut("c", commentStateList) + `
+	` + anchorsAroundTheCut("c", "dispatch_comment_state_at", "dispatch_comment_state_after") + `
 	where c.id = any($1::uuid[])
 		and jsonb_typeof(s.anchor) = 'object' and not coalesce((s.anchor->>'orphaned')::boolean, false)
 		and case
@@ -129,52 +121,63 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // A block id that s names is given as s holds it, and no id is read from the row as the anchor's
 // at the cut. A delivery receipt and a follow are no state event, and carry no anchor. The
 // statement and AskAnchorBlocksNotGivenStatement read the events of the boundary that
-// CommentAnchorsOrphanedNotGivenStatement reads (anchorsAroundTheCut), each through the partial
-// index of its item's state types, and name each table by its schema (Bind).
-var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateList)
+// CommentAnchorsOrphanedNotGivenStatement reads (anchorsAroundTheCut), each through the owner
+// lookups of its item's state types, and name each table by its schema (Bind).
+var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", "dispatch_comment_state_at", "dispatch_comment_state_after")
 
 // anchorsAroundTheCut is the two lateral reads of an item's anchor that the statements of an
 // anchor at a cut compare, of the item whose row the alias item names (a comment or an ask, whose
-// events name it by its id in their payload), through the partial index of its state types
-// (types, an sqlList):
+// events name it by its id in their payload), each through an owner-run function given the row's
+// id alone (plan D6, form F2), which reads the partial index of the item's state types as the
+// owner: stateAt, the item's newest state event at a cut, and stateAfter, its first state event
+// after a cut (dispatch_comment_state_at and dispatch_comment_state_after, or
+// dispatch_ask_state_at and dispatch_ask_state_after).
 //   - s, the anchor of its newest state event at the cut $2 (timestamptz), which the shadow gives;
 //   - n, the type and the anchor of its first state event after the cut, null where none is.
-func anchorsAroundTheCut(item, types string) string {
+func anchorsAroundTheCut(item, stateAt, stateAfter string) string {
 	return `cross join lateral (
-		select e.payload->'anchor' as anchor from public.events e
-		where e.payload->>'id' = ` + item + `.id::text and e.type in ` + types + `
-			and e.created_at <= $2::timestamptz
-		order by e.id desc limit 1
+		select e.payload->'anchor' as anchor from public.` + stateAt + `(` + item + `.id::text, $2::timestamptz) e
 	) s
 	left join lateral (
-		select e.type, e.payload->'anchor' as anchor from public.events e
-		where e.payload->>'id' = ` + item + `.id::text and e.type in ` + types + `
-			and e.created_at > $2::timestamptz
-		order by e.id limit 1
+		select e.type, e.payload->'anchor' as anchor from public.` + stateAfter + `(` + item + `.id::text, $2::timestamptz) e
 	) n on true`
 }
 
 // anchorBlocksNotGiven is the statement of CommentAnchorBlocksNotGivenStatement over the items of
-// table (comments or asks), whose state events are the types of the list types.
-func anchorBlocksNotGiven(table, types string) string {
+// table (comments or asks), whose state events stateAt and stateAfter read (anchorsAroundTheCut).
+func anchorBlocksNotGiven(table, stateAt, stateAfter string) string {
 	return `select x.id::text from public.` + table + ` x
-	` + anchorsAroundTheCut("x", types) + `
+	` + anchorsAroundTheCut("x", stateAt, stateAfter) + `
 	where x.id = any($1::uuid[])
 		and jsonb_typeof(s.anchor) = 'object' and nullif(s.anchor->>'block_id', '') is null
 		and nullif((case when n.type is null then x.anchor else n.anchor end)->>'block_id', '') is not null`
 }
 
 // CommentHistoryRowsAtCut and MessageHistoryRowsAtCut are SQL expressions for the history read of
-// one post at a cut (decision 17). Each is the number of post_body_history rows that the post had
+// one post at cut (decision 17). Each is the number of post_body_history rows that the post had
 // at the cut, for the post whose row the alias p names: one row for each edit or delete event of
-// the post that began at or after the time post_body_history began (historyEventsCount). So the
-// history at the cut is the first rows, as many as this number. An edit made before the history
-// began wrote no row, and it does not count. The expression reads the events by their bare name,
-// so the binding at the cut reads the events at the cut (the events shadow).
-var (
-	CommentHistoryRowsAtCut = historyEventsCount("events", "p", commentRewriteList, "")
-	MessageHistoryRowsAtCut = historyEventsCount("events", "p", messageRewriteList, "")
-)
+// the post that began at or after the time post_body_history began and at or before the cut. So
+// the history at the cut is the first rows, as many as this number. An edit made before the
+// history began wrote no row, and it does not count. The post's row is read under the viewer's
+// row security, and its events through an owner-run function given the row's id alone
+// (dispatch_comment_rewrites_at, dispatch_message_rewrites_at; plan D6, form F2), which reads
+// events_comment_state or events_message_state as the owner.
+func CommentHistoryRowsAtCut(cut Cut) string {
+	return postRewritesAt("dispatch_comment_rewrites_at", "p", cut.Literal())
+}
+
+func MessageHistoryRowsAtCut(cut Cut) string {
+	return postRewritesAt("dispatch_message_rewrites_at", "p", cut.Literal())
+}
+
+// postRewritesAt is the number of the edit and delete events of the post whose row the alias post
+// names that began at or after post_body_history began and at or before cut, read by rewritesAt
+// (dispatch_comment_rewrites_at or dispatch_message_rewrites_at). The statement reads the time
+// post_body_history began (postHistoryBegan) and passes it, so the lookup's migration names no
+// schema_migrations, which a store migrated into another schema does not hold.
+func postRewritesAt(rewritesAt, post, cut string) string {
+	return `(select r.rewrites from public.` + rewritesAt + `(` + post + `.id::text, ` + cut + `, ` + postHistoryBegan + `) r)`
+}
 
 // commentsShadow is decision 2's comments: each comment whose creating event (comment.created, or
 // the comment.answered of a delivery callback's reply) began at or before the cut. Its
@@ -194,11 +197,13 @@ var (
 //     present read gives it.
 //   - search: what the comments_search trigger computes, from the body at the cut.
 //
-// Each read of the comment's events is a lateral join of one row, by the comment's id in their
-// payload, so it reads events_comment_state for that comment. PostgreSQL keeps no statistics of
-// payload->>'id' (a partial index's expression gives the table none), so it takes a comment to
-// have hundreds of events; an EXISTS of the creating event, which it plans as a semi-join, it
-// then read as a hash of every comment.created.
+// Each read of the comment's events is a lateral join of one row through an owner-run function
+// given the comment's id alone (plan D6, form F2: dispatch_comment_created_at,
+// dispatch_comment_state_at, dispatch_comment_rewrite_after), which reads events_comment_state for
+// that comment as the owner; the comment's row is read under the viewer's row security.
+// PostgreSQL keeps no statistics of payload->>'id' (a partial index's expression gives the table
+// none), so it took a comment to have hundreds of events; an EXISTS of the creating event, which
+// it planned as a semi-join, it then read as a hash of every comment.created.
 func commentsShadow(cut string) string {
 	return `select c.id as id,
 		c.issue_key as issue_key,
@@ -226,25 +231,10 @@ func commentsShadow(cut string) string {
 		c.replies_to_quote as replies_to_quote,
 		c.replies_to_occurrence as replies_to_occurrence
 	from public.comments c
-	cross join lateral (
-		select from public.events e
-		where e.payload->>'id' = c.id::text and e.type in ` + commentCreatedList + `
-			and e.created_at <= ` + cut + `
-		limit 1
-	) created
-	cross join lateral (
-		select e.id, e.payload from public.events e
-		where e.payload->>'id' = c.id::text and e.type in ` + commentStateList + `
-			and e.created_at <= ` + cut + `
-		order by e.id desc limit 1
-	) p
-	left join lateral (
-		select e.id, e.created_at from public.events e
-		where e.payload->>'id' = c.id::text and e.type in ` + commentRewriteList + `
-			and e.created_at > ` + cut + `
-		order by e.id limit 1
-	) f on true
-	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentRewriteList, cut) + ` as body) b`
+	cross join lateral (select from ` + commentCreatedEvent("c.id", cut) + ` e) created
+	cross join lateral public.dispatch_comment_state_at(c.id::text, ` + cut + `) p
+	left join lateral public.dispatch_comment_rewrite_after(c.id::text, ` + cut + `) f on true
+	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", "dispatch_comment_rewrites_at", cut) + ` as body) b`
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
@@ -254,7 +244,9 @@ func commentsShadow(cut string) string {
 // the row's created_at is that event's.
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
 //     edited or deleted (lockedMessageForCorrection). Its events are read by the message's id in
-//     their payload, through events_message_state, as a comment's are through events_comment_state.
+//     their payload, through events_message_state, as a comment's are through events_comment_state:
+//     each by an owner-run function given the message's id alone (dispatch_message_state_at,
+//     dispatch_message_rewrite_after), the message's row read under the viewer's row security.
 //   - edited_at: the newest payload at the cut; a payload written before the field existed
 //     carries none, as no message was edited then.
 //   - deleted_at and deleted_by: the present values (decision 14).
@@ -280,19 +272,9 @@ func messagesShadow(cut string) string {
 		m.replies_to_quote as replies_to_quote,
 		m.replies_to_occurrence as replies_to_occurrence
 	from public.messages m
-	left join lateral (
-		select e.id, e.payload from public.events e
-		where e.payload->>'id' = m.id::text
-			and e.type in ` + messageStateList + ` and e.created_at <= ` + cut + `
-		order by e.id desc limit 1
-	) p on true
-	left join lateral (
-		select e.id, e.created_at from public.events e
-		where e.payload->>'id' = m.id::text
-			and e.type in ` + messageRewriteList + ` and e.created_at > ` + cut + `
-		order by e.id limit 1
-	) f on true
-	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageRewriteList, cut) + ` as body) b
+	left join lateral public.dispatch_message_state_at(m.id::text, ` + cut + `) p on true
+	left join lateral public.dispatch_message_rewrite_after(m.id::text, ` + cut + `) f on true
+	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", "dispatch_message_rewrites_at", cut) + ` as body) b
 	where m.created_at <= ` + cut
 }
 
@@ -307,6 +289,11 @@ func messagesShadow(cut string) string {
 // its state is the empty string and every column a send writes is its default (delivery the
 // empty string; session_id, envelope_id, error, resolve_error and reply_id null; duplicate
 // false). claimed_at is a sender's lease, which no record dates; it is null.
+//
+// It reads the attempt's row and its comment's row under the viewer's row security, and the
+// receipt and the reply's creating event through owner-run functions given values of those rows
+// alone (plan D6, form F2: dispatch_comment_delivery_at, which reads the receipts by the comment's
+// owner as the receipt names it, and dispatch_comment_created_at).
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -327,19 +314,10 @@ func commentDeliveriesShadow(cut string) string {
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
+	left join lateral public.dispatch_comment_delivery_at(d.comment_id::text, d.target, d.attempt::text, c.issue_key, c.artifact_id, ` + cut + `) r on true
 	left join lateral (
-		select e.id, e.payload from public.events e
-		where e.type = 'comment.delivery' and e.payload->>'comment_id' = d.comment_id::text
-			and e.payload->>'target' = d.target and e.payload->>'attempt' = d.attempt::text
-			and e.created_at <= ` + cut + ` and ` + ownedBy("e", "c") + `
-		order by e.id desc limit 1
-	) r on true
-	left join lateral (
-		select e.id from public.events e
-		where d.reply_id is not null and e.payload->>'id' = d.reply_id::text
-			and e.type in ` + commentCreatedList + `
-			and e.created_at <= ` + cut + `
-		limit 1
+		select e.id from ` + commentCreatedEvent("d.reply_id", cut) + ` e
+		where d.reply_id is not null
 	) y on true
 	where d.created_at <= ` + cut + ` or r.id is not null or y.id is not null`
 }
@@ -359,6 +337,10 @@ func commentDeliveriesShadow(cut string) string {
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
 //     duplicate false.
 //   - claimed_at: a sender's lease, null.
+//
+// It reads the attempt's row, its message's row and its reply's row under the viewer's row
+// security, and the receipt through an owner-run function given values of those rows alone
+// (plan D6, form F2: dispatch_message_delivery_at).
 func messageDeliveriesShadow(cut string) string {
 	return `select d.message_id as message_id,
 		d.attempt as attempt,
@@ -381,15 +363,7 @@ func messageDeliveriesShadow(cut string) string {
 		d.connected_only as connected_only
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
-	left join lateral (
-		select e.id, e.payload from public.events e
-		where e.type = 'message.delivery' and e.payload->>'message_id' = d.message_id::text
-			and e.payload->>'attempt' = d.attempt::text and e.created_at <= ` + cut + `
-			and (e.issue_key = m.issue_key
-				or (m.issue_key is null and e.issue_key is null and e.seq = 0
-					and e.artifact_id is null and e.project_key is null))
-		order by e.id desc limit 1
-	) r on true
+	left join lateral public.dispatch_message_delivery_at(d.message_id::text, d.attempt::text, m.issue_key, ` + cut + `) r on true
 	cross join lateral (
 		select exists (
 			select from public.messages reply where reply.id = d.reply_id and reply.created_at <= ` + cut + `

@@ -27,7 +27,7 @@ func TestARestrictedMembersMachineLoginIsNamedToItsOneProject(t *testing.T) {
 		t.Fatalf("Machine(a restricted member, [%s]): %v", project, err)
 	}
 	want := exchange.Claims{Session: "ada-devbox", Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project},
-		Principal: personPrincipal, Lifetime: exchange.RestrictedLifetime}
+		Principal: personPrincipal, Lifetime: exchange.RestrictedLifetime, DeveloperBox: true}
 	if !reflect.DeepEqual(claims, want) {
 		t.Fatalf("Machine(a restricted member, [%s]) = %+v, want %+v", project, claims, want)
 	}

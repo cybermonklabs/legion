@@ -727,20 +727,36 @@ type headsStatement struct {
 	writer, answered string
 }
 
-// newHeadsStatement makes both forms of the read whose text after the WITH list is statement:
-// `with recursive`, then terms, which is linkedPullRequestTerms over an Attributor's rename pairs
-// for a statement that reads linked_pulls and "" for one that does not, then the relation
-// pull_request_heads (storedHeadsRelation, or answeredHeadsRelation), then statement. args is how
-// many parameters statement takes, and the answers' parameters are numbered after them. keeps is
-// answeredHeadsRelation's: "" for a read that lays every answer of its request.
-func newHeadsStatement(terms, statement string, args int, keeps string) headsStatement {
+// headsText is the text of one of those reads, which newHeadsStatement makes both forms of. A read
+// sets only the fields it uses.
+type headsText struct {
+	// terms is linkedPullRequestTerms over an Attributor's rename pairs for a statement that reads
+	// linked_pulls, and "" for one that does not.
+	terms string
+	// statement is the text after the WITH list.
+	statement string
+	// args is how many parameters statement takes; the answers' parameters are numbered after
+	// them.
+	args int
+	// keeps is answeredHeadsRelation's: "" for a read that lays every answer of its request.
+	keeps string
+	// keys is the relation's stored arm's (storedHeadsRelation): "" for a read whose own condition
+	// reads the table by a column it compares as it is, and else the key of every stored row the
+	// statement's condition can read, which the stored arm reads by its primary key.
+	keys string
+}
+
+// newHeadsStatement makes both forms of the read text describes: `with recursive`, then its terms,
+// then the relation pull_request_heads (storedHeadsRelation, or answeredHeadsRelation), then its
+// statement.
+func newHeadsStatement(text headsText) headsStatement {
 	with := "with recursive "
-	if terms != "" {
-		with += terms + ",\n\t"
+	if text.terms != "" {
+		with += text.terms + ",\n\t"
 	}
 	return headsStatement{
-		writer:   with + storedHeadsRelation + "\n" + statement,
-		answered: with + answeredHeadsRelation(args+1, keeps) + "\n" + statement,
+		writer:   with + storedHeadsRelation(text.keys) + "\n" + text.statement,
+		answered: with + answeredHeadsRelation(text.args+1, text.keeps, text.keys) + "\n" + text.statement,
 	}
 }
 
@@ -758,8 +774,31 @@ func (s headsStatement) query(answers HeadAnswers, args ...any) (string, []any) 
 // the table alone, named with its schema since the relation takes its name. `not materialized`
 // inlines it at each reference, so the statement's own predicates reach the table's indexes as
 // they would were the table read by name.
-const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + ` from public.pull_request_heads)`
+//
+// keys, where given, is a select of (repo, number), the key of every stored row the statement's
+// condition can read, and the relation holds those rows alone, each read by the primary key. A
+// statement whose condition compares the repository without case (lower(repo), which is not
+// leakproof) reads no index by it under row security, so the request role would read the table
+// whole (plan D6, group G); its keys come from an owner lookup that reads the index by the same
+// comparison and applies the table's policy (dispatch_pull_request_heads_at_commit,
+// dispatch_pull_request_head_of, dispatch_pull_request_heads_merged_from), given values of a row
+// the caller read, and the statement's own condition, read again over the rows the keys name,
+// keeps its answer.
+func storedHeadsRelation(keys string) string {
+	return `pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
+		` + storedHeads("", keys) + `)`
+}
+
+// storedHeads is the select of the stored rows a heads relation reads, with laid, where given,
+// after the columns: the table's rows, or where keys is given the rows it names
+// (storedHeadsRelation).
+func storedHeads(laid, keys string) string {
+	read := `select repo, number, ` + headLaidColumns + laid + ` from public.pull_request_heads`
+	if keys == "" {
+		return read
+	}
+	return read + ` where (repo, number) in (` + keys + `)`
+}
 
 // answeredHeadsRelation is the relation a read-only caller's read of the results path reads its
 // heads from: the stored rows with each answer of its request laid on (HeadAnswers), the arrays of
@@ -814,13 +853,16 @@ const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColum
 //     laid row, its text columns read at their places, less the stored rows an answer lands on or
 //     drops. An answer of a read asked under a name its repository was renamed away from drops the
 //     row kept under that name, as the store does (upsertHeadUnderCanonicalName). The arms carry no
-//     predicate of their own, since PostgreSQL keeps a `union all` arm that has one as a subquery
-//     that a join cannot drive by an index (a linked read then scanned the whole table, 95 ms on
-//     60,000 rows): with none, the stored arm takes the statement's predicates, its joins' among
-//     them, to the table's indexes. The rows an answer replaces are left out by a filter over both
+//     predicate of the statement's, since PostgreSQL keeps a `union all` arm that has one as a
+//     subquery that a join cannot drive by an index (a linked read then scanned the whole table, 95
+//     ms on 60,000 rows): with none, the stored arm takes the statement's predicates, its joins'
+//     among them, to the table's indexes. Where keys is given (storedHeadsRelation), the stored arm
+//     reads the rows it names alone, by the primary key, and the laid arm keeps every laid row, so
+//     a head the request learned from GitHub alone, which no stored row and so no key names, stays
+//     in the relation as it is. The rows an answer replaces are left out by a filter over both
 //     arms, which the laid arm passes, `not in` the keys of the kept pull requests, each once, and
 //     the names their reads were asked under: a list PostgreSQL hashes once and which holds no null.
-func answeredHeadsRelation(first int, keeps string) string {
+func answeredHeadsRelation(first int, keeps, keys string) string {
 	parameters := make([]string, len(answerArrays))
 	arrayOf := make(map[string]answerArray, len(answerArrays))
 	for index, array := range answerArrays {
@@ -926,7 +968,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 	),
 	pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
 		select repo, number, ` + headLaidColumns + ` from (
-			select repo, number, ` + headLaidColumns + `, false as laid from public.pull_request_heads
+			` + storedHeads(", false as laid", keys) + `
 			union all
 			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, true from laid_heads laid
 			where laid.next_place = 0
@@ -1224,9 +1266,11 @@ var headsAttributedQuery = `
 	order by greatest(checked_at, event_at) desc nulls last, number desc`
 
 // headsAttributedRead is headsAttributedQuery whole, for both callers, its linked pull requests
-// read over renames (linkedPullRequestTerms). NewAttributor builds it once from its rename pairs.
+// read over renames (linkedPullRequestTerms) and its stored rows those attributed to the issue and
+// those its linked pull requests name (attributedOrLinkedHeads). NewAttributor builds it once from
+// its rename pairs.
 func headsAttributedRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), headsAttributedQuery, 1, "")
+	return newHeadsStatement(headsText{terms: linkedPullRequestTerms(renames), statement: headsAttributedQuery, args: 1, keys: attributedOrLinkedHeads})
 }
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,
@@ -1312,7 +1356,7 @@ var newestPullRequestHeadQuery = `
 	limit 1`
 
 // newestPullRequestHeadRead is newestPullRequestHeadQuery whole, for both callers.
-var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery, 1, "")
+var newestPullRequestHeadRead = newHeadsStatement(headsText{statement: newestPullRequestHeadQuery, args: 1})
 
 // HeadStoredAt reports whether sha is the head of an open or merged pull request stored for
 // repoFull, whatever issue it is attributed to: whether Dispatch holds a pull request at that
@@ -1337,7 +1381,9 @@ var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery
 // pull_request_heads_repo_head (migration 20261105112616), which is built on
 // `(lower(repo), head_sha)` for that reason: pull_request_heads_issue_head is partial on
 // `issue_key is not null` and keyed on the issue, so it serves no lookup by repository and head
-// commit.
+// commit. Under row security no index serves lower(repo), so the stored rows are read by the keys
+// dispatch_pull_request_heads_at_commit finds through that index (headsStoredAtCommit, plan D6,
+// group G), and the condition is read again over them.
 //
 // answers is the caller's request's, as HeadsAttributedTo takes them: a head an earlier
 // read-through of a read-only caller's request learned holds that read off GitHub, as the row a
@@ -1363,8 +1409,9 @@ var headStoredAtQuery = `
 		where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')
 	)`
 
-// headStoredAtRead is headStoredAtQuery whole, for both callers.
-var headStoredAtRead = newHeadsStatement("", headStoredAtQuery, 2, headStoredAtAnswers)
+// headStoredAtRead is headStoredAtQuery whole, for both callers, its stored rows those
+// headsStoredAtCommit names.
+var headStoredAtRead = newHeadsStatement(headsText{statement: headStoredAtQuery, args: 2, keeps: headStoredAtAnswers, keys: headsStoredAtCommit})
 
 // headStoredAtAnswers is the answers HeadStoredAt lays (answeredHeadsRelation's keeps), over one
 // answer named `answer`, $1 the repository and $2 the commit: those of each pull request of the
@@ -1379,8 +1426,9 @@ const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha 
 	or (answer.renamed_from, answer.number) in (` + headsStoredAtCommit + `)`
 
 // headsStoredAtCommit is the key of each row stored for repository $1, compared without case, whose
-// head is commit $2.
-const headsStoredAtCommit = `select repo, number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
+// head is commit $2, that the caller's row security passes: dispatch_pull_request_heads_at_commit
+// reads pull_request_heads_repo_head by the comparison as the owner and applies the table's policy.
+const headsStoredAtCommit = `select found.repo, found.number from public.dispatch_pull_request_heads_at_commit($1, $2) found`
 
 // PullRequestHeadBatch is how many rows the reconcile reads in one pass.
 const PullRequestHeadBatch = 200

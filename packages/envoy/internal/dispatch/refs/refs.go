@@ -825,22 +825,35 @@ func ReferencedBy(ctx context.Context, q Queryer, who model.Actor, refKey string
 // block nor the document it carries (VisibleKind, VisibleEnd). The document is read by its uuid
 // through artifacts' primary key, since the store keys it by ref_key and the registry's own
 // rewrite compares the uuid as text, which no index serves.
+//
+// A mention is an arm whose kind is a column, so the mentions are read from graph_edge_links, the
+// arms of graph_edges that are (migration 20261129152640), whose from end is keyed by text through
+// refs' primary key. The ref_key of the document each target is or belongs to is worked out in a
+// sub-select run with offset 0, so the join to artifacts compares artifacts_ref_key_key's column
+// with a plain column: under row security a join condition that calls split_part on another
+// table's column is held to be leaky, and the request role read artifacts whole (form F1, plan
+// D6).
 func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
 	rows, err := q.Query(ctx, `
 		select e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+model.VersionSize+`, v.mime, v.sha256
-		from graph_edges e
-		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
-		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
+		from (
+			select e.to_kind, e.to_id,
+			       case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end as document_ref
+			from graph_edge_links e
+			left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
+			where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
+			  and e.to_kind not in `+itemBlockKinds+`
+			  and (e.to_kind <> 'block' or d.node_id is not null)
+			  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
+			  and `+VisibleEnd("e.to_kind", "e.to_id", true, "$3")+`
+			offset 0
+		) e
+		left join artifacts a on a.ref_key = e.document_ref
 		left join artifact_versions v on v.artifact_id = a.id
-		where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
-		  and e.to_kind not in `+itemBlockKinds+`
-		  and (e.to_kind <> 'block' or d.node_id is not null)
-		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
-		  and `+VisibleEnd("e.to_kind", "e.to_id", true, "$3")+`
-		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
+		where e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`
 		order by e.to_kind, e.to_id, v.number
 	`, artifactID, nodeKinds, VisibilityArg(who))
 	if err != nil {

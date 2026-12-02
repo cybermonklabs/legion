@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -417,35 +418,33 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
 	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
-		t.Fatalf("name carol on SEEN's access list: %v", err)
-	}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
-		t.Fatalf("give HIDDEN to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make HIDDEN private: %v", err)
-	}
-	// No route reserves a node for its author yet, so the store's own writer does, as a route that
-	// asked for it would (graphstoretest.VisibilityFor, as the node visibility test writes one).
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(by))
-	if err != nil {
-		t.Fatalf("reserve the comment for its author: %v", err)
-	}
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
-		Visibility: visibility, State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
-		t.Fatalf("keep alice's comment to herself: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if _, _, err := access.AddPrincipal(ctx, tx, bucket, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
+			return fmt.Errorf("name carol on SEEN's access list: %w", err)
+		}
+		if _, _, err := access.SetOwner(ctx, tx, bucket, deps.Events, "HIDDEN", "alice", by); err != nil {
+			return fmt.Errorf("give HIDDEN to alice: %w", err)
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
+			return fmt.Errorf("make HIDDEN private: %w", err)
+		}
+		// No route reserves a node for its author yet, so the store's own writer does, as a route
+		// that asked for it would (graphstoretest.VisibilityFor, as the node visibility test writes
+		// one).
+		visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(by))
+		if err != nil {
+			return fmt.Errorf("reserve the comment for its author: %w", err)
+		}
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{{
+			Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
+			Visibility: visibility, State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
+		}}, nil); err != nil {
+			return fmt.Errorf("keep alice's comment to herself: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the access writes: %v", err)
 	}
 
 	const client = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -557,23 +556,20 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	createInteractionIssue(t, handler, "HIDDEN", "Lanternwick ledger", "Notes on the ledger.")
 	seedExec(t, database, "carol and dave, restricted members",
 		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
-		t.Fatalf("name carol on SEEN's access list: %v", err)
-	}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
-		t.Fatalf("give HIDDEN to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make HIDDEN private: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if _, _, err := access.AddPrincipal(ctx, tx, bucket, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
+			return fmt.Errorf("name carol on SEEN's access list: %w", err)
+		}
+		if _, _, err := access.SetOwner(ctx, tx, bucket, deps.Events, "HIDDEN", "alice", by); err != nil {
+			return fmt.Errorf("give HIDDEN to alice: %w", err)
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
+			return fmt.Errorf("make HIDDEN private: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the access writes: %v", err)
 	}
 	seedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	seedExec(t, database, "a session that acted in HIDDEN",
@@ -649,25 +645,22 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	seedExec(t, database, "alice and erin, full members, and frank, a restricted member",
 		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full'), ($2, 'restricted')
 		on conflict (email) do update set member_kind = excluded.member_kind`, erin, frank)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-		t.Fatalf("give VAULT to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make VAULT private: %v", err)
-	}
-	for _, key := range rosters {
-		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, key, access.PrincipalPerson, frank, by); err != nil {
-			t.Fatalf("name frank on %s's access list: %v", key, err)
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if _, _, err := access.SetOwner(ctx, tx, bucket, deps.Events, "VAULT", "alice", by); err != nil {
+			return fmt.Errorf("give VAULT to alice: %w", err)
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
+		if _, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+			return fmt.Errorf("make VAULT private: %w", err)
+		}
+		for _, key := range rosters {
+			if _, _, err := access.AddPrincipal(ctx, tx, bucket, deps.Events, key, access.PrincipalPerson, frank, by); err != nil {
+				return fmt.Errorf("name frank on %s's access list: %w", key, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the access writes: %v", err)
 	}
 
 	named := url.Values{"q": {"vaultkeeper"}, "project": append(slices.Clone(rosters), "VAULT")}
@@ -713,16 +706,11 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	createInteractionIssue(t, handler, "ROSTER", "Fennelgate roster", "Notes on the roster.")
 	seedExec(t, database, "carol and dave, restricted members",
 		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.AddPrincipal(ctx, tx, bucket, deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}); err != nil {
 		t.Fatalf("name carol on ROSTER's access list: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
 	}
 	token := mintPersonalToken(t, handler, dave, "dave's agent", nil)
 
@@ -762,16 +750,11 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 	createInteractionIssue(t, rig.handler, "ROSTER", "Fennelgate roster", "Notes on the roster.")
 	seedExec(t, rig.database, "carol and dave, restricted members",
 		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, _, err := access.AddPrincipal(ctx, tx, rig.deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := access.WriteWithBucket(ctx, rig.database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.AddPrincipal(ctx, tx, bucket, rig.deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}); err != nil {
 		t.Fatalf("name carol on ROSTER's access list: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
 	}
 	davesMachine, fleet := newBrokerCaller(t), newBrokerCaller(t)
 	actsForDave := personScopedTokenAnswer(davesMachine.jkt)

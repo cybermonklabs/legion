@@ -405,7 +405,9 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 	// it the auth service could not verify that service's token, so a broker that would refuse
 	// every one of its connections refuses to start instead. It is checked here, where the
 	// verifiers are built, rather than where the settings are read, because a broker that runs
-	// no auth service lists no service here and holds none of them to an audience.
+	// no auth service lists no service here and holds none of them to an audience. The check
+	// includes edge listener entries even though the auth service refuses their connections
+	// (natscallout's scopeGrant).
 	for _, service := range s.shared.NATSServices {
 		if !slices.ContainsFunc(callers[identity.UseNATS], func(v identity.CallerVerifier) bool { return v.Kind() == service.Kind }) {
 			if err := s.Serves(service.Kind, identity.UseNATS, identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: service.Name}); err != nil {

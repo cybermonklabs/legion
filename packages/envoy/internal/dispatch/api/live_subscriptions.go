@@ -190,11 +190,21 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		return
 	}
 
+	// Every subscription reads under the viewer the upgrade resolved, which the socket's context
+	// carries (withViewer): an events or agent subscription on a context taken from the socket's,
+	// and a delivery view's recompute under the viewer the hub is handed. A socket that holds none
+	// is a bug, refused rather than read as the owner (plan D3, D11).
+	if err := store.RequireViewer(socket.ctx); err != nil {
+		slog.Error("dispatch: live socket holds no viewer to start a subscription under", "error", err)
+		socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not start"))
+		return
+	}
 	if delivery {
 		if held != nil && held.streamed != nil {
 			s.endLive(socket, sub, held)
 		}
-		if s.deliveryHub.Subscribe(socket, deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume}) {
+		viewer, _ := store.ViewerFrom(socket.ctx)
+		if s.deliveryHub.Subscribe(socket, deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Viewer: &viewer}) {
 			socket.subs[sub] = &liveSub{}
 		}
 		return

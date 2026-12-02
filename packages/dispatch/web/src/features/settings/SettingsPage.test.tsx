@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { WhoamiUser } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,6 +11,7 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
+import { GROUPS_HEADING_ID } from "./GroupsSection";
 import { SettingsPage } from "./SettingsPage";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -41,6 +43,7 @@ function stubUnrelatedQueries() {
     getDeliverySettings: spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     getLegionDaemon: spyOn(api, "getLegionDaemon").mockResolvedValue(null),
     getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
+    listAccessGroups: spyOn(api, "listAccessGroups").mockResolvedValue([]),
     listAgentTokens: spyOn(api, "listAgentTokens").mockResolvedValue([]),
     listArchitectureSources: spyOn(api, "listArchitectureSources").mockResolvedValue([]),
     listProjectDefaultAssignees: spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
@@ -49,6 +52,13 @@ function stubUnrelatedQueries() {
       event_head: "0",
       kind: "user",
       login: "alice",
+    }),
+    whoAmIDetails: spyOn(api, "whoAmIDetails").mockResolvedValue({
+      admin: false,
+      kind: "user",
+      login: "alice",
+      member_kind: "full",
+      scopes: ["person", "approve", "p0"],
     }),
   };
 }
@@ -80,8 +90,12 @@ const SECTION_TOP_UNDER_GRANTS = 1300;
  *  rectangle the placement measures and the page's scroll are stated here: Settings brings the
  *  section into view through `placeInView` (`features/doc/readers-place.ts`), which measures
  *  what the browser's own `scrollIntoView()` would do and writes it through the page's
- *  `scrollBy`. `placements` is where each of those writes left the page. */
-function installPageLayout(): { placements: number[]; restore: () => void } {
+ *  `scrollBy`. `placements` is where each of those writes left the page. The section the
+ *  address names is `section`, Architecture sources unless a row names another. */
+function installPageLayout(section: string = ARCHITECTURE_SOURCES_HEADING_ID): {
+  placements: number[];
+  restore: () => void;
+} {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const scrollBy = window.scrollBy;
   let scrolled = 0;
@@ -98,9 +112,7 @@ function installPageLayout(): { placements: number[]; restore: () => void } {
       (heading) => heading.textContent === "Live grants"
     );
     const top =
-      this.id === ARCHITECTURE_SOURCES_HEADING_ID
-        ? (grantsDrawn ? SECTION_TOP_UNDER_GRANTS : SECTION_TOP) - scrolled
-        : 0;
+      this.id === section ? (grantsDrawn ? SECTION_TOP_UNDER_GRANTS : SECTION_TOP) - scrolled : 0;
     return { bottom: top, height: 0, top } as DOMRect;
   });
   return {
@@ -147,6 +159,42 @@ test("an address naming a section opens Settings at that section", async () => {
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
     }
+  }
+});
+
+test("Settings scrolls to Groups after the full member identity arrives", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const pending = Promise.withResolvers<WhoamiUser>();
+  unrelated.whoAmIDetails.mockReturnValue(pending.promise);
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const layout = installPageLayout(GROUPS_HEADING_ID);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <MemoryRouter initialEntries={[`/settings#${GROUPS_HEADING_ID}`]}>
+        <QueryClientProvider client={queryClient}>
+          <SettingsPage />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(unrelated.whoAmIDetails).toHaveBeenCalledTimes(1));
+    expect(layout.placements).toEqual([]);
+    pending.resolve({
+      admin: false,
+      kind: "user",
+      login: "alice",
+      member_kind: "full",
+      scopes: ["person", "approve"],
+    });
+    await waitFor(() => expect(window.scrollY).toBe(SECTION_TOP));
+    expect(screen.getByRole("heading", { name: "Groups" }).id).toBe(GROUPS_HEADING_ID);
+    expect(screen.queryByRole("heading", { name: "Members" })).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    queryClient.clear();
+    layout.restore();
+    getCredentialPending.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
   }
 });
 

@@ -68,7 +68,8 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 		sender.mu.Unlock()
 		return refreshed, err
 	}
-	sender.refreshHeldClaims(context.Background())
+	// Each refresh is the one the sender's own loop runs (keepClaims), on its system-work mark.
+	sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 	sender.refresh = realRefresh
 
 	row := attemptClaimedAt(t, database, queued, "session:s1")
@@ -84,7 +85,7 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 		t.Fatalf("the sender holds claim %v for the queued attempt, the row carries %v: the refresh recorded its "+
 			"own result over the repeat's claim", held, row)
 	}
-	sender.refreshHeldClaims(context.Background())
+	sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 	if again := attemptClaimedAt(t, database, queued, "session:s1"); !again.After(row) {
 		t.Fatalf("the claim on the queued attempt is still %v after the next refresh, want it written again: "+
 			"left alone it lapses a lease later and the sweep may send it out of order", again)
@@ -153,7 +154,8 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 				gated.Store(true)
 				refreshed := make(chan struct{})
 				go func() {
-					sender.refreshHeldClaims(context.Background())
+					// The sender's own loop's refresh (keepClaims), on its system-work mark.
+					sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 					close(refreshed)
 				}()
 				<-refreshEntered // the refresh holds its snapshot, the parked send in it
@@ -164,7 +166,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 				gated.Store(false)
 				close(tryGo) // the try reads the rule alone and parks again
 			} else {
-				sender.refreshHeldClaims(context.Background())
+				sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 				go unpark()
 			}
 			<-timers
@@ -180,7 +182,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 				t.Fatalf("the sender records the parked send's claim as %v (held %t) while its row carries %v: the refresh writes only a row that carries the claim the sender records, so this one is never written again and lapses with the send still parked",
 					recorded, holds, row)
 			}
-			sender.refreshHeldClaims(context.Background())
+			sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 			if again := attemptClaimedAt(t, database, comment, "session:s1"); !again.After(row) {
 				t.Fatalf("the parked send's claim is still %v after the next refresh, want it written again", again)
 			}
@@ -295,7 +297,9 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 		{name: "a refresh whose answer is lost lands during the try, another as park waits for the lock, then one after the park", between: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			// The refreshes and the sweep's read are the server's own work, which the sender's
+			// loop and the maintenance sweep run under the system-work mark.
+			ctx := store.WithSystemWork(context.Background())
 			listener, state := newMentionListener(t)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
@@ -418,7 +422,9 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 		{name: "the delivery sweep hands the send over while its try is in flight", handOff: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			// The sweep's read and send are the server's own work, which the maintenance sweep
+			// runs under the system-work mark.
+			ctx := store.WithSystemWork(context.Background())
 			listener, state := newMentionListener(t)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,

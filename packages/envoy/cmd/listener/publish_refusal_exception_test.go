@@ -102,7 +102,7 @@ func TestARefusalExceptionThatCannotBePublishedIsOnlyLogged(t *testing.T) {
 	logger := logging.NewWithWriter("test", logs)
 	client.Close()
 
-	publishRefusalException(client, logger, nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
+	publishRefusalException(client, logger, nil, nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
 
 	testwait.Until(t, "the failed refusal exception to be logged", func() (string, bool) {
 		lines := logs.String()
@@ -130,7 +130,7 @@ func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
 		client := &bus.Client{Conn: conn}
 		returned := make(chan struct{})
 		go func() {
-			publishRefusalException(client, logging.NewWithWriter("test", logs), nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
+			publishRefusalException(client, logging.NewWithWriter("test", logs), nil, nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
 			close(returned)
 		}()
 		synctest.Wait()
@@ -202,12 +202,12 @@ func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 
 		// The closed client does no network I/O. Any detached publish attempt fails and logs
 		// before the bubble settles. A shared reason exercises the same path as a control.
-		publishRefusalException(client, logger, nil, item, roles.Resolution{State: roles.State("not_live")})
+		publishRefusalException(client, logger, nil, nil, item, roles.Resolution{State: roles.State("not_live")})
 		synctest.Wait()
 		if lines := logs.String(); lines != "" {
 			t.Fatalf("an unlisted refusal state attempted to publish an exception: %s", lines)
 		}
-		publishRefusalException(client, logger, nil, item, roles.Resolution{State: roles.Unclaimed})
+		publishRefusalException(client, logger, nil, nil, item, roles.Resolution{State: roles.Unclaimed})
 		synctest.Wait()
 		if lines := logs.String(); !strings.Contains(lines, exceptionPublishFailedLine) {
 			t.Fatalf("the shared refusal reason did not attempt a publish: %q", lines)
@@ -225,7 +225,7 @@ func TestARefusalExceptionLeavesAnOversizedPayloadOutOnTheBus(t *testing.T) {
 	item.Topic = contracts.RoleTopicPrefix + "oversized-refusal"
 	_, frames := subscribeRefusalFrames(t, client.Conn, bus.ExceptionTopicPrefix+item.Topic)
 
-	publishRefusalException(client, logging.NewWithWriter("test", io.Discard), nil, item, roles.Resolution{State: roles.Unclaimed})
+	publishRefusalException(client, logging.NewWithWriter("test", io.Discard), nil, nil, item, roles.Resolution{State: roles.Unclaimed})
 
 	message := testwait.Receive(t, "the oversized refusal's exception", frames)
 	var exception contracts.Envelope

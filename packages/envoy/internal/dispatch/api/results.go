@@ -373,11 +373,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// whole seventeen seconds the lock was held (store/pool.go). Nothing the lock protects is
 	// settled here — the check's words and its `when` are the document's, not the issue's — and
 	// what it does protect, the block's indexed version and digest, is read again under it
-	// below. A credential scoped to one project does not see a check of a private project that it
-	// does not name, which resolveCheck leaves out before it counts the matches: a private check
-	// alone is 400 UNKNOWN_CHECK there, the answer of a check that does not exist.
+	// below. The request's viewer does not see a check of an issue whose project it does not see,
+	// which resolveCheck leaves out before it counts the matches: such a check alone is 400
+	// UNKNOWN_CHECK there, the answer of a check that does not exist.
 	callerProject, _ := s.callerProject(r)
-	check, err := s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
+	check, err := s.resolveCheck(r.Context(), pool, issueKey, input.Check)
 	if err != nil {
 		return refused(err)
 	}

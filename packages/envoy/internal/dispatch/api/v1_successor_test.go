@@ -195,7 +195,9 @@ func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	ctx := context.Background()
+	// The run is recorded, appended to and ended as the going route does it, under its asker's
+	// viewer.
+	ctx := rig.asker
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who flushes this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)

@@ -401,7 +401,7 @@ func BaseProjectScope(word string) string {
 // AccountSubjectPrefix opens a Kubernetes service account's subject,
 // system:serviceaccount:<namespace>:<name>. It tells a Kubernetes subject from a Google account
 // address where a reader holds one string that may be either
-// (identity.Registry.ProjectsForAccount); whether a string is a whole subject is AccountSubject's
+// (identity.Registry.MappedForAccount); whether a string is a whole subject is AccountSubject's
 // to answer.
 const AccountSubjectPrefix = "system:serviceaccount:"
 
@@ -460,6 +460,17 @@ type CIRun struct {
 // under: the JSON object CIRun declares. It is written beside the results scope alone and is absent
 // from every other token, which no run minted.
 const ClaimCI = "ci"
+
+// ClaimDeveloperBox is the stored session claim that marks a developer-box token. The exchange's
+// decide function writes it as true when exchange.Claims.DeveloperBox is true: a machine login's
+// trade, a Dispatch sign-in's trade, or a person's sign-in on a machine. The mark does not depend
+// on project scope or read narrowing. Every agent on the box can read such a token. The claim is
+// absent from every other token, including an operator entry's named token. The exchange checks
+// Dispatch's closed_to_developer_boxes answer for projects the token lists
+// (oauth.Provider.projectAccess). The broker counts live marked tokens that list a project for
+// Dispatch's switch to private (store.Store.LiveDeveloperBoxTokens).
+// Introspection answers nothing of it.
+const ClaimDeveloperBox = "developer_box"
 
 // CIRunOf is the run a stored row carries under ClaimCI, read back through the one declaration it
 // was written with (CIRun), and nil for a row that carries none. The store hands a row's claims

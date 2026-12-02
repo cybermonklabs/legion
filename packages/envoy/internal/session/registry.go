@@ -115,6 +115,17 @@ type SessionEntry struct {
 	// hold a send and a read to the target's projects (cmd/listener's project_scope.go). It is
 	// the registry's own record: no answer of the listener's API carries it.
 	Projects []string `json:"projects"`
+	// Person is the person the token that wrote this registration acts for, in the form
+	// ciphertoken.Caller.Person takes, and "" for a registration whose token names no person (a
+	// service's) or that presented no broker token. Every listener writes it with Projects at each
+	// registration and claim refresh (cmd/listener's sessionEntryFromSubscribe, claimRefreshProjects),
+	// and an entry an earlier build wrote decodes it as "", which passes the person check of a closing
+	// or private project there. The send route and the fan-out read it with Projects to judge whether
+	// the session sees such a project (cmd/listener's entrySees, D7 of dispatch://INFRA-6179); the
+	// relay never does, since any writer of the bucket can write it, and holds a session's frames to
+	// what its own replica admitted instead. It is the registry's own record: no answer of the
+	// listener's API carries it.
+	Person string `json:"person,omitempty"`
 	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
 	// GitHub event of the session while no fresh repository answer stood, and no frame carrying
 	// the mark has been sent since (cmd/listener's sessionRelays). It lives on the entry so the
@@ -963,26 +974,26 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 	return fmt.Errorf("write session %s to the bucket: %w", sessionID, errEntryWritesLost)
 }
 
-// PutClearingGap writes machineID, selfSubscribed and projects over a session's record as a role
-// claim's refresh, clearing a forged record (cmd/listener's roleSetHandler). It reads the stream
-// leader on every pass (readForClear), never the cache, since the cache cannot tell a RePublish from a
-// registration, and decides from the record each pass read:
+// PutClearingGap writes machineID, selfSubscribed, projects and person over a session's record as a
+// role claim's refresh, clearing a forged record (cmd/listener's roleSetHandler). It reads the
+// stream leader on every pass (readForClear), never the cache, since the cache cannot tell a
+// RePublish from a registration, and decides from the record each pass read:
 //   - the session's own writer's record (DecodeEntry binds it and its SessionID is the key): the forged
 //     premise the clear rested on is gone, so this writes that record back with only machineID,
-//     selfSubscribed and projects changed, UpdatedAt stamped and Port written out, and every other
-//     field kept - the gap mark, the delivery set (Delivery, Epoch, ConsumerStart, read together so the
-//     record never reads as an earlier release's), the client instance, capabilities and display
-//     fields - so a live session's own registration that landed since the claim read it as forged is
-//     not cleared by this write.
+//     selfSubscribed, projects and person changed, UpdatedAt stamped and Port written out, and every
+//     other field kept - the gap mark, the delivery set (Delivery, Epoch, ConsumerStart, read together
+//     so the record never reads as an earlier release's), the client instance, capabilities and
+//     display fields - so a live session's own registration that landed since the claim read it as
+//     forged is not cleared by this write.
 //   - any other record - a RePublish, a marker, a copy of another key's record, or one naming no key:
-//     the three values and nothing else, no gap mark, so the forged record is cleared at its true
+//     the four values and nothing else, no gap mark, so the forged record is cleared at its true
 //     sequence.
 //
 // The entry is rebuilt on every pass, so a pass that reads a forged record after one that read the
 // writer's record clears, and never writes the earlier pass's record's fields. It ends, as every
 // write of an entry does, once it has lost entryWriteLosses writes (writeEntryAt's stop rule). An
 // empty machineID is refused with ErrEntryUnbound.
-func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string) error {
+func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string, person string) error {
 	if machineID == "" {
 		return fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
@@ -992,10 +1003,10 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		if err != nil {
 			return fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
-		entry := SessionEntry{SessionID: sessionID, MachineID: machineID, SelfSubscribed: selfSubscribed, Projects: projects}
+		entry := SessionEntry{SessionID: sessionID, MachineID: machineID, SelfSubscribed: selfSubscribed, Projects: projects, Person: person}
 		if found && stored.SessionID == sessionID {
 			entry = stored
-			entry.MachineID, entry.SelfSubscribed, entry.Projects, entry.Port = machineID, selfSubscribed, projects, 0
+			entry.MachineID, entry.SelfSubscribed, entry.Projects, entry.Person, entry.Port = machineID, selfSubscribed, projects, person, 0
 		}
 		entry.UpdatedAt = r.now().UnixMilli()
 		lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)

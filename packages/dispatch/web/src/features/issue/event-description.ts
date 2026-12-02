@@ -144,6 +144,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Priority ${event.payload.change}: ${event.payload.id}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
+    case "access_group.changed":
+      return `Access group ${event.payload.change}: ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "Controller cleared" : "Controller registered";
     case "ask.resolved":

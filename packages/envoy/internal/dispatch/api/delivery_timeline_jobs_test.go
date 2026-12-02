@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // timelineJobsRun is one deploy run the timeline-jobs test adds to the deliverytest history: how
@@ -42,7 +43,7 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	pool := database.Pool
 	fixture := deliverytest.Seed(t, pool, deliveryseed.Spec{})
-	ctx := t.Context()
+	ctx := store.WithViewer(t.Context(), personViewer(t, deps.System, "alice"))
 	repo := fixture.DeployRepo
 	productionJob := fixture.Settings.ProductionJobNames[0]
 	base := fixture.To.Add(-72 * time.Hour)

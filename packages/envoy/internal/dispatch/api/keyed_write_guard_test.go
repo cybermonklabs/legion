@@ -33,12 +33,16 @@ const sharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 
 // poolStatementReceivers are the types whose statement methods run SQL outside any transaction of
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
-// pool or connection handed out beside it, whose transactions the step never joins either.
+// pool or connection handed out beside it, whose transactions the step never joins either. The
+// handle store.AsOwnerIn hands the rule it runs (store.Queryer) is one of them: on a pool, each
+// statement sent through it runs as the owner in a transaction of its own (store.ownerStatements),
+// which the commit step never joins, so its statements are judged as the pool's own bare ones are.
 var poolStatementReceivers = map[string]bool{
-	sharedPool:                             true,
-	"github.com/jackc/pgx/v5/pgxpool.Pool": true,
-	"github.com/jackc/pgx/v5/pgxpool.Conn": true,
-	"github.com/jackc/pgx/v5.Conn":         true,
+	sharedPool:                                                 true,
+	"github.com/jackc/pgx/v5/pgxpool.Pool":                     true,
+	"github.com/jackc/pgx/v5/pgxpool.Conn":                     true,
+	"github.com/jackc/pgx/v5.Conn":                             true,
+	"github.com/sjawhar/envoy/internal/dispatch/store.Queryer": true,
 }
 
 // keyedWriteGuardStops are the functions the guard does not follow, each with the reason what it
@@ -65,6 +69,9 @@ var keyedWriteGuardStops = map[string]string{
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
+	// store.AsOwnerIn's handle on a pool: as the pool's, its statement methods are judged where a
+	// rule calls them (store.Queryer, above), by the SQL it names there.
+	"store.ownerStatements.Query": "", "store.ownerStatements.QueryRow": "",
 }
 
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the
@@ -559,8 +566,8 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 					continue
 				}
 				g.poolStatements[fn.name]++
-				if index, carried := g.parameter(fn, call.Args[1]); carried {
-					g.carriers[g.objects[fn]] = index
+				if carrier, index, carried := g.parameter(fn, call.Args[1]); carried {
+					g.carriers[carrier] = index
 					continue
 				}
 				judge(fn, call, call.Args[1], what)
@@ -580,16 +587,36 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 	return offences
 }
 
-// parameter reports whether sql is one of fn's own parameters, and which.
-func (g *keyedWriteGuard) parameter(fn *lockFunction, sql ast.Expr) (int, bool) {
+// parameter reports whether sql is a parameter of a declared function, which one and which of its
+// parameters: one of fn's own, or, where fn is a function literal, one of the function that
+// declares the parameter the literal captures (store.AsOwnerIn's rule is such a literal, sending the
+// statement its declaring function was given). The SQL is then judged where that function's
+// callers name it.
+func (g *keyedWriteGuard) parameter(fn *lockFunction, sql ast.Expr) (*types.Func, int, bool) {
 	ident, ok := ast.Unparen(sql).(*ast.Ident)
-	object := g.objects[fn]
-	if !ok || object == nil {
-		return 0, false
+	if !ok {
+		return nil, 0, false
 	}
+	used := g.graph.info.Uses[ident]
+	if object := g.objects[fn]; object != nil {
+		if index, found := parameterIndex(object, used); found {
+			return object, index, true
+		}
+		return nil, 0, false
+	}
+	for object := range g.graph.declared {
+		if index, found := parameterIndex(object, used); found {
+			return object, index, true
+		}
+	}
+	return nil, 0, false
+}
+
+// parameterIndex is which of object's parameters used is.
+func parameterIndex(object *types.Func, used types.Object) (int, bool) {
 	parameters := object.Signature().Params()
 	for index := range parameters.Len() {
-		if g.graph.info.Uses[ident] == parameters.At(index) {
+		if used == parameters.At(index) {
 			return index, true
 		}
 	}

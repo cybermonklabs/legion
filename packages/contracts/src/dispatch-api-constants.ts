@@ -906,6 +906,7 @@ export async function retryNoRoute<T>(
  *  head of this module gives: the dashboard's event feed reads `isEventType` on every frame, and
  *  from beside the union it would bring the union's payload schemas, and zod, with it. */
 const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
+  "access_group.changed": true,
   "architecture.sync_failed": true,
   "architecture.synced": true,
   "artifact.approved": true,

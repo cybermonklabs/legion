@@ -24,6 +24,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
@@ -770,6 +771,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range webhookAppLines(state.Repositories.WithoutWebhookApp) {
 		fmt.Fprintln(stdout, line)
 	}
+	fmt.Fprintln(stdout, consumerNamesLine(state.Settings))
 	for _, line := range consumerLines(state.Consumers, state.Daemon.StartedAt, time.Now()) {
 		fmt.Fprintln(stdout, line)
 	}
@@ -1600,13 +1602,26 @@ func webhookAppLines(gaps []api.WebhookAppGapView) []string {
 	return lines
 }
 
+// consumerNamesLine is the line an operator reads for how the daemon names its durable consumers
+// (settings.consumer_names): on `fresh` the consumer lines after it carry each durable's logical
+// name, and the stream holds a fresh name of it. A daemon from before the setting serves none and
+// names them as `fixed` does.
+func consumerNamesLine(settings api.Settings) string {
+	mode := settings.ConsumerNames
+	if mode == "" {
+		mode = consumernames.ModeFixed
+	}
+	return "durable consumer names: " + string(mode)
+}
+
 // consumerLines are the lines an operator reads for the daemon's durable consumers
 // (api.ConsumerLagView), one per consumer in the state's order: how many messages wait for it and
-// how old the oldest is (unknown when NATS did not give it), and, when it is stalled, how long it
-// has handled none as of now, since its last handled message or, before the first, since the daemon
-// started at startedAt; then what NATS did not answer, alone on the line when the consumer's info
-// itself could not be read, since nothing else is known then. With no consumers (a daemon with no
-// workflow) the one line says so.
+// how long ago JetStream last processed an acknowledgement for any of its messages, if known.
+// A stalled line also shows how long the daemon has handled no messages for the consumer:
+// since its last handled message or, if it has handled none, since startedAt. The line then says
+// what is not known and why, alone on the line when nothing else is known: a consumer that is not
+// open, or whose info NATS did not answer. With no consumers (a daemon with no workflow) the one
+// line says so.
 func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []string {
 	if len(consumers) == 0 {
 		return []string{"durable consumers: none"}
@@ -1622,9 +1637,9 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 		case consumer.Waiting == 0:
 			line += "0 waiting"
 		case consumer.OldestAgeSeconds != nil:
-			line += fmt.Sprintf("%d waiting, oldest %s", consumer.Waiting, time.Duration(*consumer.OldestAgeSeconds)*time.Second)
+			line += fmt.Sprintf("%d waiting, last acknowledgement %s ago", consumer.Waiting, time.Duration(*consumer.OldestAgeSeconds)*time.Second)
 		default:
-			line += fmt.Sprintf("%d waiting, oldest unknown", consumer.Waiting)
+			line += fmt.Sprintf("%d waiting, last acknowledgement unknown", consumer.Waiting)
 		}
 		if consumer.Stalled {
 			if consumer.LastHandledAt != nil {

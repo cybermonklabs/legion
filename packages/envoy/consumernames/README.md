@@ -139,7 +139,7 @@ revision:
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only
   `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
   daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
-  `github`, `wake` and `ready`, and the session store a key `CheckKey` passes or the `DurableKey` of
+  `github`, `wake`, `private-dispatch`, `private-wake` and `ready`, and the session store a key `CheckKey` passes or the `DurableKey` of
   a listener's durable (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any
   other key is `ErrInvalidKey`, naming it, and the `Naming` it gives carries the family's rule
   (`Naming.CheckKey`), so a `Names` built from it refuses another family's key before it reads the

@@ -657,7 +657,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(condition)
 	}
 	if len(query.Project) > 0 {
-		read.where("coalesce(i.project_key, ar.project_key) = any(" + read.argument(query.Project) + "::text[])")
+		read.where(ownerProjectKey + " = any(" + read.argument(query.Project) + "::text[])")
 	}
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the
@@ -681,7 +681,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(askedOfPersonExpression + " = " + read.argument(login))
 	}
 	if query.AuthorSession != "" {
-		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
+		read.where(askAuthorSessionCondition(read.argument(query.AuthorSession)))
 	}
 	if query.From != nil {
 		read.where("a.created_at >= " + read.argument(*query.From))
@@ -704,11 +704,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		// An open ask is counted by the state its row shows, its node's (askNodeStateOf), as the
 		// rows of a question map count it below.
-		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
-			`+askReadFrom+`
-			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
+		if err := tx.QueryRow(r.Context(), askListCountStatement(read), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
 		var err error
@@ -755,6 +751,25 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer.Count = answer.Total
 	answer.Document = &questions.Document
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// askAuthorSessionCondition is the condition of GET /api/v2/asks' author_session, the session
+// bound as session: its asks are the ones dispatch_session_asks answers (plan D6, form F2,
+// migration 20261129182417), which reads asks_session_author_created_at_id_idx as the owner, since
+// under row security no index serves the author's expression; each is read by its id under row
+// security.
+func askAuthorSessionCondition(session string) string {
+	return "a.id in (select found.id from public.dispatch_session_asks(array[" + session + "::text]) found)"
+}
+
+// askListCountStatement is GET /api/v2/asks' count of the asks read keeps, and of the open ones
+// whose turn is a person's and an agent's.
+func askListCountStatement(read askV2Read) string {
+	return `select count(*),
+				count(*) filter (where ` + askNodeStateOf("a") + ` = 'open' and ` + waitingOnExpression + ` = 'human'),
+				count(*) filter (where ` + askNodeStateOf("a") + ` = 'open' and ` + waitingOnExpression + ` = 'agent')
+			` + askReadFrom + `
+			where ` + read.clause()
 }
 
 // getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
