@@ -39,8 +39,13 @@
 # noted), and a failure names the stage, the reader, the route and the form (which names the issue
 # or node read) and prints the first differing lines. An issue's references read that reaches its
 # 2s bound answers 503 REFERENCES_TIMEOUT, which asks the caller to come back later and is no
-# answer: the build that answered it is asked again, up to four more times, before the answers are
-# compared, and the stage's note counts those asks.
+# answer: in the concurrent pass, a read that answers it is not asked again under the same load;
+# each item where either build answered REFERENCES_TIMEOUT is kept aside and asked again after the
+# concurrent pass, one item at a time and one build at a time, up to four more times a second
+# longer apart each time, before the answers are compared. A build that still answers
+# REFERENCES_TIMEOUT at idle fails the comparison naming that it timed out at idle, and the stage's
+# note counts both the concurrent pass's asks and the items asked again at idle with how many
+# answered.
 #
 # The fixture mode (no --sample). The run empties the database's `public` schema and keeps the
 # extensions it holds, so the base build migrates it from empty and this build migrates it forward,
@@ -751,10 +756,12 @@ compare_all() {
     // A read of an issue references that reaches its time bound (referencesClosureBound in
     // api/references.go, 2s) answers 503 REFERENCES_TIMEOUT, which tells the caller to ask again
     // later: the load of the moment decides it, not the rule a build reads by, so it is no answer
-    // to compare. The build that answered it is asked again, up to four more times, a second
-    // longer apart each time, before both answers are compared; a build that keeps timing out
-    // still fails the comparison.
-    let reasked = 0;
+    // to compare. In the concurrent pass (16 reads in flight), asking again under the same load
+    // times out again, so each build is asked once; any item where base or head answered
+    // REFERENCES_TIMEOUT is kept aside and asked again once the concurrent pass finishes, one item
+    // at a time and one build at a time, up to four more times a second longer apart each time,
+    // before the answers are compared. A build that still answers REFERENCES_TIMEOUT at idle fails
+    // the comparison and its failure says it timed out at idle.
     function timedOut(res) {
       if (res.status !== 503) return false;
       try {
@@ -764,10 +771,8 @@ compare_all() {
       }
     }
 
-    async function fetchAnswer(url, headers) {
-      let res = await fetchOne(url, headers);
+    async function retryAtIdle(url, headers, res) {
       for (let attempt = 1; attempt <= 4 && timedOut(res); attempt++) {
-        reasked++;
         await Bun.sleep(attempt * 1000);
         res = await fetchOne(url, headers);
       }
@@ -790,6 +795,8 @@ compare_all() {
     const concurrency = 8;
     const results = new Array(work.length);
     let cursor = 0;
+    let concurrentAsks = 0;
+    let concurrentTimeouts = 0;
 
     async function worker() {
       while (true) {
@@ -797,14 +804,36 @@ compare_all() {
         if (idx >= work.length) return;
         const { reader, req } = work[idx];
         const [baseRes, headRes] = await Promise.all([
-          fetchAnswer(cfg.baseUrl + req.path, reader.headers),
-          fetchAnswer(cfg.headUrl + req.path, reader.headers),
+          fetchOne(cfg.baseUrl + req.path, reader.headers),
+          fetchOne(cfg.headUrl + req.path, reader.headers),
         ]);
+        concurrentAsks += 2;
+        if (timedOut(baseRes)) concurrentTimeouts++;
+        if (timedOut(headRes)) concurrentTimeouts++;
         results[idx] = { baseRes, headRes };
       }
     }
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    // Ask every item whose base or head answered REFERENCES_TIMEOUT again at idle, one item at a
+    // time and one build at a time, in deterministic work order, before any comparison.
+    let idleItems = 0;
+    let idleAnswered = 0;
+    for (let i = 0; i < work.length; i++) {
+      let { baseRes, headRes } = results[i];
+      if (!timedOut(baseRes) && !timedOut(headRes)) continue;
+      idleItems++;
+      const { reader, req } = work[i];
+      if (timedOut(baseRes)) {
+        baseRes = await retryAtIdle(cfg.baseUrl + req.path, reader.headers, baseRes);
+      }
+      if (timedOut(headRes)) {
+        headRes = await retryAtIdle(cfg.headUrl + req.path, reader.headers, headRes);
+      }
+      results[i] = { baseRes, headRes };
+      if (!timedOut(baseRes) && !timedOut(headRes)) idleAnswered++;
+    }
 
     const nonVacuous = {
       pub2Links: 0,
@@ -830,9 +859,17 @@ compare_all() {
       const key = `${reader.name}\t${req.route}\t${req.form}`;
 
       if (baseRes.status >= 500 || headRes.status >= 500) {
+        const baseTimedOut = timedOut(baseRes);
+        const headTimedOut = timedOut(headRes);
+        const who = baseTimedOut && headTimedOut
+          ? "base and head"
+          : baseTimedOut ? "base" : headTimedOut ? "head" : "";
+        const reason = who
+          ? `REFERENCES_TIMEOUT at idle (${who} still timed out after 4 idle asks; base=${baseRes.status} head=${headRes.status}; ${idleItems} item(s) asked again at idle, ${idleAnswered} answered)`
+          : `5xx answer (base=${baseRes.status} head=${headRes.status})`;
         console.error(
           `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": ` +
-          `5xx answer (base=${baseRes.status} head=${headRes.status})\n` +
+          `${reason}\n` +
           `base: ${baseRes.body.slice(0, 300)}\nhead: ${headRes.body.slice(0, 300)}`
         );
         process.exit(1);
@@ -934,12 +971,15 @@ compare_all() {
       writeFileSync(cfg.snapshot, JSON.stringify(saved));
     }
 
+    const retryNote = idleItems > 0
+      ? `; ${concurrentAsks} concurrent asks (${concurrentTimeouts} REFERENCES_TIMEOUT), ${idleItems} item(s) asked again at idle (${idleAnswered} answered)`
+      : `; ${concurrentAsks} concurrent asks (0 REFERENCES_TIMEOUT), 0 items asked again at idle`;
     console.log(
       `${cfg.stage}: ${work.length} comparisons matched byte for byte ` +
       (sample
         ? `(${readers.length} readers x ${requests.length} forms over ${cfg.issues.length} sampled issues${sampleNote})`
         : `(${readers.length} readers x ${requests.length} forms, since/after=${cfg.sinceSeq})`) +
-      (reasked > 0 ? `; ${reasked} answers of REFERENCES_TIMEOUT asked again` : "")
+      retryNote
     );
   ' 2>&1) || rc=$?
   rm -f "$manifest"
