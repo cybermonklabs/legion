@@ -211,6 +211,13 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	targets := resolveBroadcastTargets(requested, delivery, sessions)
+	// A session the writer does not see is no recipient, as a session id that does not exist is
+	// none: left out with a missing session's reason and no title, and sent nothing, so neither the
+	// answer, its refusal nor the broadcast's later reads show that it exists (treatHiddenAsMissing).
+	if err := treatHiddenAsMissing(r.Context(), s.deps.Store.Pool, targets); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	recipients := make([]broadcastTarget, 0, len(targets))
 	excluded := make([]broadcastExclusion, 0)
 	for _, target := range targets {
@@ -221,12 +228,6 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 			continue
 		}
 		recipients = append(recipients, target)
-	}
-	// A session the writer does not see is left out as a session id that does not exist is
-	// (maskBroadcastExclusions), so neither the answer nor its refusal names its title or mode.
-	if err := maskBroadcastExclusions(r.Context(), s.deps.Store.Pool, excluded); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	if len(recipients) == 0 {
 		writeError(w, r, apicode.BroadcastEmpty,

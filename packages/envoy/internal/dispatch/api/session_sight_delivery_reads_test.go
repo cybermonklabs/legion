@@ -192,7 +192,10 @@ func noHiddenTitle(t *testing.T, what, body string) {
 // btw mention on a public issue on the comment and in its receipt (M1), a steer mention it does not
 // advertise, which names neither its title nor what it takes (M2), a message and every route that
 // answers a delivery's state (M3). The send and a reader who sees the session are unchanged (M4),
-// and with no private project every reader reads the true state (M5).
+// and with no private project every reader reads the true state (M5). A broadcast's answer to its
+// writer lists the session as left out, as it lists an id no store holds, sends it nothing as it
+// sends such an id nothing, and stays readable to its writer (M6), and the answers route answers its id as it answers an id that does not
+// exist (M7).
 func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	t.Run("M1_a_btw_mention_reads_as_a_missing_session", func(t *testing.T) {
@@ -346,6 +349,78 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		}
 		if receipts := w.receiptsRead(t, rlsOwner, rlsOpen, "message.delivery", message); len(receipts) != 1 || receipts[0]["title"] != hiddenTitle {
 			t.Errorf("with no private project rlsOwner reads the message.delivery receipts %v, want one titled %q", receipts, hiddenTitle)
+		}
+	})
+	t.Run("M6_a_broadcast_treats_the_session_as_missing", func(t *testing.T) {
+		t.Parallel()
+		w := newHiddenReadsWorld(t)
+		if !w.agentsListed(t, rlsOwner, sendsOutside) {
+			t.Fatalf("rlsOwner does not see %s, the broadcasts' other recipient: the row proves nothing", sendsOutside)
+		}
+		broadcast := func(session string) broadcastCreated {
+			answer := decodeBody[broadcastCreated](t, w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+				"body": "A note for everyone.", "delivery": "btw", "session_ids": []string{sendsOutside, session},
+			}, http.StatusCreated))
+			w.awaitWork(t)
+			return answer
+		}
+		hidden, missing := broadcast(sendsHidden), broadcast(sendsUnknown)
+		recipients := func(answer broadcastCreated) []string {
+			ids := []string{}
+			for _, recipient := range answer.Recipients {
+				ids = append(ids, recipient.SessionID)
+			}
+			return ids
+		}
+		if got, want := recipients(hidden), recipients(missing); !slices.Equal(got, want) || !slices.Equal(want, []string{sendsOutside}) {
+			t.Errorf("the broadcast naming %s answers the recipients %v, and the one naming %s %v; want %s alone in both", sendsHidden, got, sendsUnknown, want, sendsOutside)
+		}
+		exclusion := func(exclusion broadcastExclusion, session string) string {
+			return asIDOf(exclusion.SessionID, session) + " title=" + exclusion.Title + " reason=" + asIDOf(exclusion.Reason, session)
+		}
+		sameReads(t, "the broadcast's Excluded", hidden.Excluded, missing.Excluded, exclusion)
+		if sent := w.listener.sentTo(sendsHidden); sent != 0 {
+			t.Errorf("the listener was asked for %d sends to %s, want none: a session id that does not exist is sent nothing", sent, sendsHidden)
+		}
+		if sent := w.listener.sentTo(sendsOutside); sent != 2 {
+			t.Errorf("the listener was asked for %d sends to %s, want one for each broadcast", sent, sendsOutside)
+		}
+		read := decodeBody[broadcastRead](t, w.asOK(t, rlsOwner, http.MethodGet, "/api/v1/broadcasts/"+hidden.ID, nil, http.StatusOK))
+		if !slices.Equal(func() []string {
+			ids := []string{}
+			for _, recipient := range read.Recipients {
+				ids = append(ids, recipient.SessionID)
+			}
+			return ids
+		}(), []string{sendsOutside}) {
+			t.Errorf("rlsOwner reads her broadcast naming %s with the recipients %+v, want %s alone", sendsHidden, read.Recipients, sendsOutside)
+		}
+	})
+	t.Run("M7_the_answers_route_reads_the_session_as_missing", func(t *testing.T) {
+		t.Parallel()
+		// sendsHidden acts in rlsHush, so rlsOwner sees it and rlsMember does not (M4's world).
+		w := newSendsWorld(t, hiddenReadsSessions, nil)
+		placeSessions(t, w.database, rlsHush, sendsHidden)
+		if w.agentsListed(t, rlsMember, sendsHidden) || !w.agentsListed(t, rlsOwner, sendsHidden) {
+			t.Fatalf("%s is listed to rlsMember %t and to rlsOwner %t, want only rlsOwner: the row proves nothing",
+				sendsHidden, w.agentsListed(t, rlsMember, sendsHidden), w.agentsListed(t, rlsOwner, sendsHidden))
+		}
+		w.mentionOn(t, rlsMember, rlsOpen, sendsHidden, "btw")
+		answers := func(login, route, session string) map[string]any {
+			return decodeBody[map[string]any](t, w.asOK(t, login, http.MethodGet, route+session+"/answers", nil, http.StatusOK))
+		}
+		for _, route := range []string{"/api/v1/agents/", "/api/v2/agents/"} {
+			if seen := answers(rlsOwner, route, sendsHidden); seen["total"] == float64(0) || seen["total"] == nil {
+				t.Fatalf("rlsOwner, who sees %s, reads %s%s/answers total %v, want the mention it was sent: the row proves nothing", sendsHidden, route, sendsHidden, seen["total"])
+			}
+			shape := func(answer map[string]any, session string) string {
+				delete(answer, "since")
+				delete(answer, "from")
+				encoded, _ := json.Marshal(answer)
+				return asIDOf(string(encoded), session)
+			}
+			sameReads(t, "GET "+route+"{session_id}/answers", []map[string]any{answers(rlsMember, route, sendsHidden)},
+				[]map[string]any{answers(rlsMember, route, sendsUnknown)}, shape)
 		}
 	})
 }

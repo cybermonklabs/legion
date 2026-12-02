@@ -656,21 +656,24 @@ func sameMessageAttempt(a, b model.MessageDelivery) bool {
 		deref(a.ReplyID) == deref(b.ReplyID) && (a.AcceptedAt == nil) == (b.AcceptedAt == nil)
 }
 
-// maskBroadcastExclusions rewrites each of excluded whose session the request's viewer does not see
-// as a session id that does not exist is left out of a broadcast (resolveBroadcastTargets): "no
-// live session", with no title.
-func maskBroadcastExclusions(ctx context.Context, q queryer, excluded []broadcastExclusion) error {
-	ids := make([]string, len(excluded))
-	for index, exclusion := range excluded {
-		ids[index] = exclusion.SessionID
+// treatHiddenAsMissing makes each of targets, a broadcast's selected sessions as
+// resolveBroadcastTargets judged them, whose session the request's viewer does not see the target
+// a session id that does not exist is: left out with "no live session" and no title. Such a
+// session is sent nothing: a copy to it would be a direct message to a session its writer cannot
+// see, which row security refuses its writer, and BroadcastClause hides every broadcast with such a
+// copy from her.
+func treatHiddenAsMissing(ctx context.Context, q queryer, targets []broadcastTarget) error {
+	ids := make([]string, len(targets))
+	for index, target := range targets {
+		ids[index] = target.sessionID
 	}
 	hidden, err := hiddenDeliverySessions(ctx, q, ids)
 	if err != nil || hidden == nil {
 		return err
 	}
-	for index, exclusion := range excluded {
-		if hidden[exclusion.SessionID] {
-			excluded[index].Title, excluded[index].Reason = "", noLiveSessionPrefix
+	for index, target := range targets {
+		if hidden[target.sessionID] {
+			targets[index].title, targets[index].reason = "", noLiveSessionPrefix
 		}
 	}
 	return nil

@@ -133,10 +133,19 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from)
+	// A session the caller does not see is answered as a session id that does not exist is
+	// (listSessionAnswers).
+	hidden, err := hiddenDeliverySessions(r.Context(), s.deps.Store.Pool, []string{session})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	items := []model.SessionAnswer{}
+	if !hidden[session] {
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
