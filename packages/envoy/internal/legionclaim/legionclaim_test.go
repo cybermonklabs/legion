@@ -24,6 +24,35 @@ func TestIsRoleTakesTheGrammarButTheController(t *testing.T) {
 	}
 }
 
+// Roles are ordered Legion's six in the order of Roles, then every role a deployment defines by
+// name: a defined role comes after the merger, the last of the six, though its name sorts before.
+func TestCompareRolesListsTheSixThenEveryOtherRoleByName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		first, second string
+	}{
+		{"architect", "planner"},
+		{"planner", "implementer"},
+		{"implementer", "tester"},
+		{"tester", "reviewer"},
+		{"reviewer", "merger"},
+		{"merger", "checker"},
+		{"checker", "code-checker"},
+	} {
+		if got := legionclaim.CompareRoles(tc.first, tc.second); got >= 0 {
+			t.Errorf("CompareRoles(%q, %q) = %d, want %q first", tc.first, tc.second, got, tc.first)
+		}
+		if got := legionclaim.CompareRoles(tc.second, tc.first); got <= 0 {
+			t.Errorf("CompareRoles(%q, %q) = %d, want %q first", tc.second, tc.first, got, tc.first)
+		}
+	}
+	for _, role := range []string{"architect", "checker"} {
+		if got := legionclaim.CompareRoles(role, role); got != 0 {
+			t.Errorf("CompareRoles(%q, %q) = %d, want 0", role, role, got)
+		}
+	}
+}
+
 // A claim token of an issue is split as the daemon's claim.Token.Cut splits it: its project, the
 // issue it names and its agent's name, which may hold a "-", is up to MaxRoleBytes long and is the
 // role of the agent's first step, whatever role the agent's step is on now. The controller's

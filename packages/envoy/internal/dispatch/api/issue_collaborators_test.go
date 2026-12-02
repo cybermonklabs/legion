@@ -143,18 +143,6 @@ func (l *collaboratorsListener) requestCount() int {
 	return l.requests
 }
 
-// publishIssueRoleHolders publishes the whole set of key's role holders through the real route, as
-// the Legion daemon of key's project does, and answers what the route stored. publishRoleHolders
-// publishes as project ACME's daemon, and these tests file their issues in project TEST.
-func publishIssueRoleHolders(t *testing.T, handler http.Handler, key string, holders []issueRoleHolder) issueRoleHolders {
-	t.Helper()
-	response := putRoleHoldersAs(t, handler, key, map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(key))})
-	if response.Code != http.StatusOK {
-		t.Fatalf("publish %v on %s: status=%d body=%s", holders, key, response.Code, response.Body.String())
-	}
-	return decodeBody[issueRoleHolders](t, response)
-}
-
 // roleRecordedAt is the time the stored set records for role, failing the test when it holds no
 // such role.
 func roleRecordedAt(t *testing.T, stored issueRoleHolders, role string) time.Time {
@@ -191,16 +179,25 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 	return answer
 }
 
-// insertIssueEvent appends one event row to key's log as an older server stored it, taking the
-// issue's next sequence so a later write through the broker still takes the one after.
+// insertIssueEvent appends one event row to key's log as an older server stored it, with an empty
+// payload (insertEventRow).
 func insertIssueEvent(t *testing.T, database *store.Store, key, eventType, actor string, at time.Time) {
+	t.Helper()
+	insertEventRow(t, database, key, eventType, actor, "{}", at)
+}
+
+// insertEventRow appends one event of eventType to key's log by SQL, as the actor actorJSON spells
+// and with the payload payloadJSON spells, at the time at. It takes the issue's next sequence, so a
+// later write through the broker still takes the one after, and notifies nobody, as an event the
+// broker appends quietly.
+func insertEventRow(t *testing.T, database *store.Store, key, eventType, actorJSON, payloadJSON string, at time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		select $1, last_seq, $2, $3::jsonb, '{}', false, $4 from next
-	`, key, eventType, actor, at); err != nil {
-		t.Fatalf("insert %s event: %v", eventType, err)
+		select $1, last_seq, $2, $3::jsonb, $4::jsonb, false, $5 from next
+	`, key, eventType, actorJSON, payloadJSON, at); err != nil {
+		t.Fatalf("insert a %s event on %s: %v", eventType, key, err)
 	}
 }
 
@@ -227,13 +224,13 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	key := issue.Key
 	// Each publication waits for the database's clock to pass the last one's, so each pair it adds
 	// starts after every pair before it.
-	testerAt := roleRecordedAt(t, publishIssueRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
+	testerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
 	awaitDatabasePast(t, database, testerAt)
-	oldReviewerAt := roleRecordedAt(t, publishIssueRoleHolders(t, handler, key, []issueRoleHolder{
+	oldReviewerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{
 		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-old-reviewer"},
 	}), "reviewer")
 	awaitDatabasePast(t, database, oldReviewerAt)
-	newReviewerAt := roleRecordedAt(t, publishIssueRoleHolders(t, handler, key, []issueRoleHolder{
+	newReviewerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{
 		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
 	}), "reviewer")
 
@@ -442,7 +439,7 @@ func TestIssueCollaboratorsAskNoListener(t *testing.T) {
 			}
 			handler, _, _ := newTestServer(t, options)
 			key := createInteractionIssue(t, handler, "TEST", "No listener", "spec").Key
-			testerAt := roleRecordedAt(t, publishIssueRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
+			testerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
 			wantStatus(t, "bob's comment", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
 				"body": "Still here",
 			}, "bob"), http.StatusCreated)

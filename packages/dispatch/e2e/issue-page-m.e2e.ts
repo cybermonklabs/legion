@@ -26,6 +26,11 @@ import {
   agentRow,
   getUnsubscribeCalls,
   issueRoleToken,
+  liveTester,
+  newReviewer,
+  oldImplementer,
+  oldReviewer,
+  publishRoleHolderHistory,
   setInterests,
   setListsState,
   setLiveSessions,
@@ -2742,25 +2747,6 @@ test("a history turn carries the marks of a post its author corrected", async ({
 // each role token from the issue's key, so the live tester's token is the one the listener lists
 // it under (`issueRoleToken`).
 
-const liveTester = "e2e-live-tester";
-const oldReviewer = "e2e-old-reviewer";
-const newReviewer = "e2e-new-reviewer";
-const oldImplementer = "e2e-old-implementer";
-
-/** The bearer options a Legion session of the issue writes with, under the title the daemon
- *  names it by. Dispatch names a session by the newest title it stamped on a write
- *  (`delivery.ResolveSessionTitles`), which is how a session the listener has lost keeps its name. */
-function asLegionAgent(sessionId: string, role: LegionRole, issueKey: string) {
-  return {
-    actor: {
-      id: sessionId,
-      kind: "session" as const,
-      origin: { session_title: `Legion ${role} · ${issueKey}` },
-    },
-    as: "agent" as const,
-  };
-}
-
 async function seedCollaborators(): Promise<string> {
   await createProject({ key: "E2E", name: "Collaborators" });
   const issue = await createIssue({
@@ -2773,37 +2759,10 @@ async function seedCollaborators(): Promise<string> {
   await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
   await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
 
-  // The daemon's publications as its claims changed, each the issue's whole set: the implementer;
-  // the tester once the implementer's claim ended; the old reviewer beside the tester; the new
-  // reviewer in the old one's place. The view lists every pair a publication named, in the stored
-  // set or in a change's (`issue.role_holders_changed`), each started when Dispatch first recorded
-  // it. Each session that stops writes once while it holds its role, which stamps the title it is
-  // named by once the listener has lost it.
-  await putIssueRoleHolders(issueKey, [{ role: "implementer", session: oldImplementer }]);
-  await createComment(
-    issueKey,
-    { body: "The fix is in." },
-    asLegionAgent(oldImplementer, "implementer", issueKey)
-  );
-  await putIssueRoleHolders(issueKey, [{ role: "tester", session: liveTester }]);
-  await putIssueRoleHolders(issueKey, [
-    { role: "tester", session: liveTester },
-    { role: "reviewer", session: oldReviewer },
-  ]);
-  await createComment(
-    issueKey,
-    { body: "A first review." },
-    asLegionAgent(oldReviewer, "reviewer", issueKey)
-  );
-  await putIssueRoleHolders(issueKey, [
-    { role: "tester", session: liveTester },
-    { role: "reviewer", session: newReviewer },
-  ]);
-  await createComment(
-    issueKey,
-    { body: "A second review." },
-    asLegionAgent(newReviewer, "reviewer", issueKey)
-  );
+  // The daemon's publications as its claims changed (`publishRoleHolderHistory`). The view lists
+  // every pair a publication named, in the stored set or in a change's
+  // (`issue.role_holders_changed`), each started when Dispatch first recorded it.
+  await publishRoleHolderHistory(issueKey);
   await patchIssue(issueKey, { status: "done" }, { login: "bob" });
 
   await setLiveSessions([

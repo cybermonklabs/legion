@@ -21,16 +21,18 @@
 # Each rule names its own files here, not through the step's package patterns alone:
 # dispatch://INFRA-7373 widens those patterns to more of Dispatch's packages and adds rules of its
 # own, and a rule must keep to its files whatever packages the step loads. That holds for the
-# _test.go files too: the file does not set run.tests to false, so golangci-lint loads them and a
-# later rule set may read them, and the two rules here leave them out by their own file lists,
-# depguard's files and forbidigo's two scope exclusions below.
+# _test.go files too: the two rules here leave them out by their own file lists, depguard's files
+# and forbidigo's two scope exclusions below, so a later rule set that turns run.tests on keeps
+# them out of these two.
 version: "2"
 
 run:
   # The exclusion paths below are relative to this file's directory, packages/envoy.
   relative-path-mode: cfg
-  # tests stays at its default, true: golangci-lint loads the _test.go files, and each rule below
-  # leaves them out by its own file list.
+  # false keeps the step from loading and type-checking the _test.go files while no rule reads
+  # them. A rule set that reads test files turns it on; each rule below leaves them out by its own
+  # file list either way.
+  tests: false
 
 linters:
   default: none
@@ -109,7 +111,8 @@ linters:
       # findings, named by its message, outside internal/dispatch/ and cmd/dispatch/ (which does
       # not reach cmd/dispatch-seed), and in a _test.go file. A forbidigo rule added later, with a
       # message of its own, keeps its own files. While the step reads only Dispatch's server, the
-      # first matches no finding, and golangci-lint's warning that it is unused says nothing stale.
+      # first matches no finding, and while run.tests is false the second matches none either:
+      # golangci-lint's warning that each is unused says nothing stale.
       - linters: [forbidigo]
         text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
         path-except: ^(internal/dispatch|cmd/dispatch)/

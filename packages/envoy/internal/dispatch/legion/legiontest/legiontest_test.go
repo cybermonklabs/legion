@@ -147,7 +147,7 @@ func TestTheSeededHistoryAnswersFactsForEveryIssueLegionWorked(t *testing.T) {
 // history a batch of one writes the rows and the Fixture of no batch at all, and the Fixture read
 // off its observations says what its trees wrote: each root holds its slot from hour 1 to hour
 // 50 of its tree, and the oldest tree, which opens an hour after From, is first observed an hour
-// into it. It opens no database: build, coalesce and readObservations write nothing.
+// into it. It opens no database: build and keepObservations write nothing.
 func TestCoalescingKeepsTheLastValueOfEachFieldInEachBatch(t *testing.T) {
 	at := func(hour int) time.Time { return time.Date(2026, 11, 11, hour, 0, 0, 0, time.UTC) }
 	type observation struct {
@@ -183,9 +183,7 @@ func TestCoalescingKeepsTheLastValueOfEachFieldInEachBatch(t *testing.T) {
 		for _, each := range recorded {
 			run.observe(each.issue, each.field, each.value, each.at)
 		}
-		run.fixture.Sampled = len(run.rows.observeAt)
-		run.coalesce()
-		run.readObservations()
+		run.keepObservations()
 		var got, want []observation
 		for row, observed := range run.rows.observeAt {
 			got = append(got, observation{run.rows.observeIssues[row], run.rows.observeFields[row], run.rows.observeValues[row], observed})

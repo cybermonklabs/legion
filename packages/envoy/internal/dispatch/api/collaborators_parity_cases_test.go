@@ -1,14 +1,11 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,9 +16,10 @@ import (
 
 // collaboratorsParityGoldenPath is the golden of the collaborators view: for each case of
 // collaboratorsParityCases, the exact bodies both versions of GET collaborators answered at the
-// base commit, which read an issue's Legion agents from the listener's registry. The base's
-// recorder wrote it, and TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView compares the
-// view that reads them from role holders with it.
+// base commit, which read an issue's Legion agents from the listener's registry. Its recorder
+// wrote it at goldenRecorderCommit (goldenRecordCommand), and
+// TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView compares the view that reads them
+// from role holders with it.
 const collaboratorsParityGoldenPath = "testdata/collaborators_parity.json"
 
 // The two routes of the view, as the golden names each body. Both read issueCollaboratorsOf: v1
@@ -45,71 +43,6 @@ type collaboratorsParityGolden struct {
 	Cases      map[string]map[string]string `json:"cases"`
 }
 
-// collaboratorsParityListener is the listener a case's server runs beside when the view that reads
-// role holders answers it. Each kind is one the view must answer the same body beside, because it
-// asks the listener nothing.
-type collaboratorsParityListener int
-
-const (
-	// collaboratorsParityQuietListener answers a session lookup "no live session", as a listener
-	// does for a session that is not running, and fails the test on any other request: the view
-	// asks it nothing.
-	collaboratorsParityQuietListener collaboratorsParityListener = iota
-	// collaboratorsParityFailingListener answers every other request 503, as a listener with no
-	// NATS responder does.
-	collaboratorsParityFailingListener
-	// collaboratorsParitySilentListener never answers, and the server's client gives it 100 ms.
-	collaboratorsParitySilentListener
-	// collaboratorsParityNoListener is the deployment that configured no listener.
-	collaboratorsParityNoListener
-)
-
-// options are the server options of the listener l, serving for the length of t.
-func (l collaboratorsParityListener) options(t *testing.T) testServerOptions {
-	t.Helper()
-	switch l {
-	case collaboratorsParityQuietListener:
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/"); lookup {
-				w.WriteHeader(http.StatusNotFound)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + session})
-				return
-			}
-			t.Errorf("the listener was asked %s %s, and the collaborators view asks it nothing", r.Method, r.URL.String())
-			http.NotFound(w, r)
-		}))
-		t.Cleanup(server.Close)
-		return testServerOptions{envoyURL: server.URL}
-	case collaboratorsParityFailingListener:
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/"); lookup {
-				w.WriteHeader(http.StatusNotFound)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + session})
-				return
-			}
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "nats: no responders available for request"})
-		}))
-		t.Cleanup(server.Close)
-		return testServerOptions{envoyURL: server.URL}
-	case collaboratorsParitySilentListener:
-		release := make(chan struct{})
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-release:
-			case <-r.Context().Done():
-			}
-		}))
-		t.Cleanup(server.Close)
-		t.Cleanup(func() { close(release) })
-		return testServerOptions{envoyURL: server.URL, envoyTimeout: 100 * time.Millisecond}
-	case collaboratorsParityNoListener:
-		return testServerOptions{}
-	}
-	t.Fatalf("collaboratorsParityListener %d is no listener a case runs beside", l)
-	return testServerOptions{}
-}
-
 // collaboratorsParityPublication is one publication of the issue's daemon: the whole set of the
 // issue's role holders at a time, as PUT /api/v1/issues/{key}/role-holders takes it.
 type collaboratorsParityPublication struct {
@@ -126,12 +59,13 @@ type collaboratorsParityEvent struct {
 
 // collaboratorsParityCase is one row of the parity table: the daemon's publications of the issue's
 // role holders, the events people and sessions wrote on it, and the listener the server runs beside
-// when the view reads role holders. Every time is a whole second of UTC (collaboratorsParityAt), so
-// a time the base's registry spelled in RFC 3339 and one the server formats (timestampValue) are
-// one string.
+// when the view reads role holders, nil for a deployment that configured none. Each listener is one
+// the view must answer the same body beside, because it asks the listener nothing. Every time is a
+// whole second of UTC (collaboratorsParityAt), so a time the base's registry spelled in RFC 3339
+// and one the server formats (timestampValue) are one string.
 type collaboratorsParityCase struct {
 	name         string
-	listener     collaboratorsParityListener
+	listener     *collaboratorsListener
 	publications []collaboratorsParityPublication
 	events       []collaboratorsParityEvent
 }
@@ -161,7 +95,7 @@ func collaboratorsParitySession(id, title string) model.Actor {
 // TestIssueCollaboratorsAnswersWithoutTheRegistry (TestIssueCollaboratorsAskNoListener now): the
 // tester role held by ses-tester, a person's comment and the tester's comment under its stamped
 // title. Its three cases differ by the listener alone, so they hold the same data.
-func collaboratorsParityTesterCase(name string, listener collaboratorsParityListener) collaboratorsParityCase {
+func collaboratorsParityTesterCase(name string, listener *collaboratorsListener) collaboratorsParityCase {
 	return collaboratorsParityCase{
 		name:     name,
 		listener: listener,
@@ -188,7 +122,7 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 		// 02:30 names the set already stored, as each boot of the daemon does, and so appends no
 		// event.
 		name:     "every source",
-		listener: collaboratorsParityQuietListener,
+		listener: &collaboratorsListener{},
 		publications: []collaboratorsParityPublication{
 			{collaboratorsParityAt(0, 30), []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}},
 			{collaboratorsParityAt(1, 0), []issueRoleHolder{{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-old-reviewer"}}},
@@ -206,15 +140,15 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 			{collaboratorsParityAt(4, 10), "artifact.version", collaboratorsParitySession("ses-editor", "")},
 		},
 	},
-	collaboratorsParityTesterCase("listener errors", collaboratorsParityFailingListener),
-	collaboratorsParityTesterCase("listener times out", collaboratorsParitySilentListener),
-	collaboratorsParityTesterCase("no listener configured", collaboratorsParityNoListener),
+	collaboratorsParityTesterCase("listener errors", &collaboratorsListener{kind: listenerFailing}),
+	collaboratorsParityTesterCase("listener times out", &collaboratorsListener{kind: listenerHolding}),
+	collaboratorsParityTesterCase("no listener configured", nil),
 	{
 		// The planner comes before the implementer in the order of legionclaim.Roles, though its
 		// name sorts after the implementer's and the implementer started later, so neither an order
 		// by name nor one newest first puts the planner there.
 		name:     "planner and implementer",
-		listener: collaboratorsParityQuietListener,
+		listener: &collaboratorsListener{},
 		publications: []collaboratorsParityPublication{
 			{collaboratorsParityAt(0, 30), []issueRoleHolder{{Role: "planner", Session: "ses-planner"}}},
 			{collaboratorsParityAt(1, 0), []issueRoleHolder{{Role: "planner", Session: "ses-planner"}, {Role: "implementer", Session: "ses-implementer"}}},
@@ -229,7 +163,7 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 		// Two roles the deployment defines come after Legion's six, by name, whatever order they
 		// started in; a session that holds no role comes after every one that does.
 		name:     "a role the deployment defines",
-		listener: collaboratorsParityQuietListener,
+		listener: &collaboratorsListener{},
 		publications: []collaboratorsParityPublication{
 			{collaboratorsParityAt(0, 30), []issueRoleHolder{{Role: "code-checker", Session: "ses-code-checker"}}},
 			{collaboratorsParityAt(1, 0), []issueRoleHolder{{Role: "code-checker", Session: "ses-code-checker"}, {Role: "architect", Session: "ses-architect"}}},
@@ -248,7 +182,7 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 		// gives it to another session: the first session was replaced by the second at the
 		// second's start, not at the publication that left the role out.
 		name:     "a role held, released, then held by another",
-		listener: collaboratorsParityQuietListener,
+		listener: &collaboratorsListener{},
 		publications: []collaboratorsParityPublication{
 			{collaboratorsParityAt(0, 30), []issueRoleHolder{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-first-reviewer"}}},
 			{collaboratorsParityAt(1, 0), []issueRoleHolder{{Role: "architect", Session: "ses-architect"}}},
@@ -269,8 +203,8 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 // The role holders are written as putIssueRoleHoldersFrom writes them, on the shared token where a
 // daemon names its session in the body: each publication replaces the whole set, a pair it names
 // again keeps the time it was first stored, and the set is held in the order the routes answer it
-// (Legion's six in the order of legionclaim.Roles, then every other role by name). A publication
-// that changes the set appends one issue.role_holders_changed event as the issue's daemon
+// (legionclaim.CompareRoles, as issueRoleHoldersStatement orders it). A publication that changes
+// the set appends one issue.role_holders_changed event as the issue's daemon
 // (legionDaemonSessionOf), at the publication's time, whose payload is issueRoleHoldersChange; one
 // that names the set already stored appends none (sameRoleHolders). The last set is left in
 // issue_role_holders, each pair with its time and daemon_proven false, and the project carries the
@@ -304,7 +238,7 @@ func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, option
 			next = append(next, issueRoleHolderRecord{Role: holder.Role, Session: holder.Session, RecordedAt: recordedAt})
 		}
 		slices.SortFunc(next, func(left, right issueRoleHolderRecord) int {
-			return cmp.Or(cmp.Compare(collaboratorsParityRoleRank(left.Role), collaboratorsParityRoleRank(right.Role)), strings.Compare(left.Role, right.Role))
+			return legionclaim.CompareRoles(left.Role, right.Role)
 		})
 		if !sameRoleHolders(stored, next) {
 			writes = append(writes, write{publication.at, "issue.role_holders_changed", daemon,
@@ -338,18 +272,8 @@ func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, option
 	return handler, key
 }
 
-// collaboratorsParityRoleRank is role's place in legionclaim.Roles, every other role after the
-// six, as the stored set is ordered (issueRoleHoldersStatement).
-func collaboratorsParityRoleRank(role string) int {
-	if rank := slices.Index(legionclaim.Roles, role); rank >= 0 {
-		return rank
-	}
-	return len(legionclaim.Roles)
-}
-
 // insertEventAt appends one event of eventType to key's log by SQL, as actor and at the time at,
-// with payload as its payload, taking the issue's next sequence as insertIssueEvent does. It
-// notifies nobody, as an event the broker appends quietly.
+// with payload as its payload (insertEventRow).
 func insertEventAt(t *testing.T, database *store.Store, key, eventType string, actor model.Actor, payload any, at time.Time) {
 	t.Helper()
 	actorJSON, err := json.Marshal(actor)
@@ -360,32 +284,19 @@ func insertEventAt(t *testing.T, database *store.Store, key, eventType string, a
 	if err != nil {
 		t.Fatalf("encode the payload of a %s event: %v", eventType, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		select $1, last_seq, $2, $3::jsonb, $4::jsonb, false, $5 from next
-	`, key, eventType, string(actorJSON), string(payloadJSON), at); err != nil {
-		t.Fatalf("insert a %s event on %s: %v", eventType, key, err)
-	}
+	insertEventRow(t, database, key, eventType, string(actorJSON), string(payloadJSON), at)
 }
 
 // readCollaboratorsParityBodies reads the collaborators of key through both routes as alice, and
-// answers each body byte for byte by its route. The v2 read asks for the largest page a list
-// answers (maxListLimit), and fails unless that page holds the whole list, so it is the whole
-// answer, as v1's is.
+// answers each body byte for byte by its route (readGoldenBodies). The v2 read asks for the largest
+// page a list answers (maxListLimit), and fails unless that page holds the whole list, so it is
+// the whole answer, as v1's is.
 func readCollaboratorsParityBodies(t *testing.T, handler http.Handler, key string) map[string]string {
 	t.Helper()
-	bodies := map[string]string{}
-	for route, target := range map[string]string{
+	bodies := readGoldenBodies(t, handler, map[string]string{
 		collaboratorsParityV1Route: "/api/v1/issues/" + key + "/collaborators",
 		collaboratorsParityV2Route: "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(maxListLimit),
-	} {
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: status=%d body=%s", target, response.Code, response.Body.String())
-		}
-		bodies[route] = response.Body.String()
-	}
+	})
 	var page struct {
 		Items []json.RawMessage `json:"items"`
 		Total int               `json:"total"`

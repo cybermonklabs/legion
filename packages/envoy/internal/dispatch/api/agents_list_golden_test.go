@@ -24,8 +24,8 @@ import (
 )
 
 // The settings of a run that records goldens rather than comparing with them: recordGoldensEnv=1
-// records, and recordBaseEnv names the commit the run is at, which each golden records it was
-// recorded at.
+// records, and recordBaseEnv names the commit whose server the run records, which each golden
+// records it was recorded at.
 const (
 	recordGoldensEnv = "DISPATCH_RECORD_GOLDENS"
 	recordBaseEnv    = "DISPATCH_RECORD_BASE"
@@ -51,16 +51,22 @@ func goldenRecordBase(t *testing.T) string {
 	return base
 }
 
-// goldenRecordCommand is the command that records, at the commit base, both goldens recorded at the
-// base of dispatch://INFRA-7342, run from the repository's root: the collaborators parity golden,
-// whose recorder (TestRecordTheCollaboratorsParityGoldens, in commit 6d15ed3e7f87 of the issue's
-// branch, on the base 5da5c22c) is deleted once its golden is
-// committed, and the agents list golden, which TestTheAgentsListAnswersTheSameBytes records. The
-// run needs a test database (DISPATCH_TEST_DATABASE_URL), as every test of this package does.
+// goldenRecordCommand is the command that records both goldens of dispatch://INFRA-7342, run from
+// the repository's root, each naming base as the commit whose server answered it: the
+// collaborators parity golden, which TestRecordTheCollaboratorsParityGoldens records, and the
+// agents list golden, which TestTheAgentsListAnswersTheSameBytes records. Neither recorder is at
+// the base 5da5c22c, and the parity recorder is deleted once its golden is committed, so the
+// goldens are recorded with this command, base 5da5c22c, at goldenRecorderCommit. The run needs a
+// test database (DISPATCH_TEST_DATABASE_URL), as every test of this package does.
 func goldenRecordCommand(base string) string {
 	return "cd packages/envoy && " + recordGoldensEnv + "=1 " + recordBaseEnv + "=" + base +
 		" go test -count=1 -v -run '^(TestRecordTheCollaboratorsParityGoldens|TestTheAgentsListAnswersTheSameBytes)$' ./internal/dispatch/api/"
 }
+
+// goldenRecorderCommit is the commit the goldens are recorded at (goldenRecordCommand): the base
+// of dispatch://INFRA-7342, 5da5c22c, plus the two recorders. It is an ancestor of the pull
+// request's head, so after the squash merge `git fetch origin pull/6804/head` reaches it.
+const goldenRecorderCommit = "6d15ed3e7f87"
 
 // writeGolden writes golden to path as JSON: two spaces of indent, each map's keys in order, no
 // character escaped that JSON does not need escaped, and a newline at the end, so two recordings
@@ -81,13 +87,14 @@ func writeGolden(t *testing.T, path string, golden any) {
 }
 
 // readGolden decodes the golden at path into golden, failing t when there is none: a golden is
-// recorded at the base commit (goldenRecordCommand) and committed, so a missing one is a test that
-// cannot compare anything.
+// recorded at goldenRecorderCommit (goldenRecordCommand) and committed, so a missing one is a test
+// that cannot compare anything.
 func readGolden(t *testing.T, path string, golden any) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("%s is missing: it is recorded at the base commit, with %s, and committed", path, goldenRecordCommand("<the base commit>"))
+		t.Fatalf("%s is missing: it is recorded at commit %s, the base plus the recorders (`git fetch origin pull/6804/head` reaches it), with %s, and committed",
+			path, goldenRecorderCommit, goldenRecordCommand("5da5c22c384523dc03c95239debba563dee69f17"))
 	}
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
@@ -95,6 +102,21 @@ func readGolden(t *testing.T, path string, golden any) {
 	if err := json.Unmarshal(raw, golden); err != nil {
 		t.Fatalf("decode %s: %v", path, err)
 	}
+}
+
+// readGoldenBodies reads each target of targets through handler as alice, failing t unless it
+// answers 200, and answers each body byte for byte under its key, the route a golden names it by.
+func readGoldenBodies(t *testing.T, handler http.Handler, targets map[string]string) map[string]string {
+	t.Helper()
+	bodies := make(map[string]string, len(targets))
+	for route, target := range targets {
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		bodies[route] = response.Body.String()
+	}
+	return bodies
 }
 
 // bodyDifference says how the body got differs from the body want, both JSON: the first line
@@ -205,32 +227,19 @@ var agentsListSessions = []listenerwire.SessionInfo{
 	},
 }
 
-// jsonKeyPaths is every key a value of typ marshals under, each as its path from the top: an
-// exported field's json name, its Go name where the tag names none, and no field tagged "-"; an
-// embedded struct's fields as typ's own; and for a field that holds a struct or a pointer to one,
-// that struct's keys under the field's name and a dot.
+// jsonKeyPaths is every key a value of typ marshals under, each as its path from the top: typ's
+// JSON fields (liveJSONFields), and for a field that holds a struct or a pointer to one, that
+// struct's keys under the field's name and a dot.
 func jsonKeyPaths(typ reflect.Type, prefix string) []string {
 	var paths []string
-	for index := range typ.NumField() {
-		field := typ.Field(index)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" || (!field.IsExported() && !field.Anonymous) {
-			continue
-		}
-		held := field.Type
+	for _, field := range liveJSONFields(typ) {
+		paths = append(paths, prefix+field.name)
+		held := field.typ
 		if held.Kind() == reflect.Pointer {
 			held = held.Elem()
 		}
-		if field.Anonymous && name == "" && held.Kind() == reflect.Struct {
-			paths = append(paths, jsonKeyPaths(held, prefix)...)
-			continue
-		}
-		if name == "" {
-			name = field.Name
-		}
-		paths = append(paths, prefix+name)
 		if held.Kind() == reflect.Struct && held != reflect.TypeFor[time.Time]() {
-			paths = append(paths, jsonKeyPaths(held, prefix+name+".")...)
+			paths = append(paths, jsonKeyPaths(held, prefix+field.name+".")...)
 		}
 	}
 	return paths
@@ -312,17 +321,10 @@ func TestTheAgentsListAnswersTheSameBytes(t *testing.T) {
 	activity := time.Date(2026, time.October, 26, 11, 0, 0, 0, time.UTC)
 	insertEventAt(t, database, "TEST-1", "message.created", model.Actor{Kind: "session", ID: "ses-stalled"}, struct{}{}, activity)
 
-	bodies := map[string]string{}
-	for route, target := range map[string]string{
+	bodies := readGoldenBodies(t, handler, map[string]string{
 		"GET /api/v1/agents": "/api/v1/agents",
 		"GET /api/v2/agents": "/api/v2/agents?limit=" + strconv.Itoa(maxListLimit),
-	} {
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: status=%d body=%s", target, response.Code, response.Body.String())
-		}
-		bodies[route] = response.Body.String()
-	}
+	})
 
 	if recordingGoldens() {
 		var rows []struct {

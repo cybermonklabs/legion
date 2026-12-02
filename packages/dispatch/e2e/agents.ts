@@ -4,12 +4,14 @@ import { type BrowserContext, expect, type Locator, type Page } from "@playwrigh
 import type { BroadcastCreated, CreateBroadcastInput, TmuxPlace } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
+import { issueProject } from "../web/src/lib/issue-key";
 import {
   createAgentMessage,
   createAsk,
   createComment,
   createIssue,
   createProject,
+  putIssueRoleHolders,
   replyToMessageDelivery,
 } from "./api";
 import { control, controlRow, openFilterPanel } from "./filters";
@@ -236,7 +238,62 @@ export async function pollAgentListEvery(context: BrowserContext, pollMs: number
  *  gives a live session one of the issue's roles builds its token here, so the token the listener
  *  lists the session under is the one the view records the role by. */
 export function issueRoleToken(issue: string, role: LegionRole): string {
-  return roleToken(issue.slice(0, issue.indexOf("-")).toLowerCase(), issue, role);
+  return roleToken(issueProject(issue).toLowerCase(), issue, role);
+}
+
+// The four Legion sessions of a closed issue's role-holder history (`publishRoleHolderHistory`),
+// which the Collaborators tab and Details' people rows both list: a stopped implementer, one live
+// tester, and two reviewer sessions of one role token, the new one replacing the old.
+export const liveTester = "e2e-live-tester";
+export const oldReviewer = "e2e-old-reviewer";
+export const newReviewer = "e2e-new-reviewer";
+export const oldImplementer = "e2e-old-implementer";
+
+/** The bearer options a Legion session of the issue writes with, under the title the daemon
+ *  names it by. Dispatch names a session by the newest title it stamped on a write
+ *  (`delivery.ResolveSessionTitles`), which is how a session the listener has lost keeps its name. */
+export function asLegionSession(sessionId: string, role: LegionRole, issueKey: string) {
+  return {
+    actor: {
+      id: sessionId,
+      kind: "session" as const,
+      origin: { session_title: `Legion ${role} · ${issueKey}` },
+    },
+    as: "agent" as const,
+  };
+}
+
+/** The Legion daemon's publications of `issueKey`'s role holders as its claims changed, each the
+ *  issue's whole set: the implementer; the tester once the implementer's claim ended; the old
+ *  reviewer beside the tester; the new reviewer in the old one's place. Each session that stops
+ *  writes once while it holds its role (`asLegionSession`), which stamps the title it is named by
+ *  once the listener has lost it. */
+export async function publishRoleHolderHistory(issueKey: string): Promise<void> {
+  await putIssueRoleHolders(issueKey, [{ role: "implementer", session: oldImplementer }]);
+  await createComment(
+    issueKey,
+    { body: "The fix is in." },
+    asLegionSession(oldImplementer, "implementer", issueKey)
+  );
+  await putIssueRoleHolders(issueKey, [{ role: "tester", session: liveTester }]);
+  await putIssueRoleHolders(issueKey, [
+    { role: "tester", session: liveTester },
+    { role: "reviewer", session: oldReviewer },
+  ]);
+  await createComment(
+    issueKey,
+    { body: "A first review." },
+    asLegionSession(oldReviewer, "reviewer", issueKey)
+  );
+  await putIssueRoleHolders(issueKey, [
+    { role: "tester", session: liveTester },
+    { role: "reviewer", session: newReviewer },
+  ]);
+  await createComment(
+    issueKey,
+    { body: "A second review." },
+    asLegionSession(newReviewer, "reviewer", issueKey)
+  );
 }
 
 export async function getSentMessages(): Promise<Record<string, unknown>[]> {

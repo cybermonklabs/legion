@@ -292,25 +292,16 @@ func (held collaboratorRoleHolders) add(pairs ...issueRoleHolderRecord) {
 
 // roleHolderAgentsOf is the Legion entries of the issue key, one for each pair of held, whose
 // StartedAt is the pair's first recorded time. The entries are ordered by role, Legion's six in the
-// order of legionclaim.Roles and then every other role by name, then by role token, which is one
-// for each role of one issue (legionRoleTokenOf), then newest first. Within a role token the
-// sessions succeed each other by StartedAt, ties by session id: each entry is replaced by the next
-// session, at that session's StartedAt, and the newest by none.
+// order of legionclaim.Roles and then every other role by name (legionclaim.CompareRoles), then by
+// role token, which is one for each role of one issue (legionRoleTokenOf), then newest first.
+// Within a role token the sessions succeed each other by StartedAt, ties by session id: each entry
+// is replaced by the next session, at that session's StartedAt, and the newest by none.
 func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {
 	byRole := map[string][]issueRoleHolderRecord{}
 	for pair, startedAt := range held {
 		byRole[pair.Role] = append(byRole[pair.Role], issueRoleHolderRecord{Role: pair.Role, Session: pair.Session, RecordedAt: startedAt})
 	}
-	// rank is a role's place in legionclaim.Roles, and every other role comes after the six.
-	rank := func(role string) int {
-		if index := slices.Index(legionclaim.Roles, role); index >= 0 {
-			return index
-		}
-		return len(legionclaim.Roles)
-	}
-	roles := slices.SortedFunc(maps.Keys(byRole), func(left, right string) int {
-		return cmp.Or(cmp.Compare(rank(left), rank(right)), strings.Compare(left, right))
-	})
+	roles := slices.SortedFunc(maps.Keys(byRole), legionclaim.CompareRoles)
 	agents := make([]collaboratorLegionAgent, 0, len(held))
 	for _, role := range roles {
 		holders := byRole[role]

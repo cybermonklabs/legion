@@ -11,10 +11,11 @@ import (
 // each case of collaboratorsParityCases, GET /api/v1/issues/{key}/collaborators and GET
 // /api/v2/issues/{key}/collaborators, read whole, answer the bytes of collaboratorsParityGoldenPath.
 //
-// The golden was recorded at the base commit it names, by the recorder its recorded_by names
-// (TestRecordTheCollaboratorsParityGoldens, in commit 6d15ed3e7f87 of the issue's branch, directly
-// on that base, and deleted once the golden was committed): over each case's
-// same seed (seedCollaboratorsParityCase), the base's server read the issue's agents from a
+// The golden names the base commit whose server answered it, and was recorded at
+// goldenRecorderCommit, that base plus its recorder TestRecordTheCollaboratorsParityGoldens
+// (deleted once the golden was committed), by the command its recorded_by names
+// (goldenRecordCommand): over each case's same seed (seedCollaboratorsParityCase), the base's
+// server read the issue's agents from a
 // stand-in listener whose registry served, for that case, the entries the registry would hold,
 // written out by hand by the registry's rules (each role's sessions in succession by their start,
 // by role in the order of legionclaim.Roles and then by name, newest first). Each registry entry
@@ -43,12 +44,16 @@ func TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView(t *testing.T) 
 		tabled[c.name] = true
 		want, recorded := golden.Cases[c.name]
 		if !recorded {
-			t.Errorf("%s holds no bodies of case %q: record the golden again at its base commit", collaboratorsParityGoldenPath, c.name)
+			t.Errorf("%s holds no bodies of case %q: record the golden again at commit %s (goldenRecordCommand)", collaboratorsParityGoldenPath, c.name, goldenRecorderCommit)
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			handler, key := seedCollaboratorsParityCase(t, c, c.listener.options(t))
+			options := testServerOptions{}
+			if c.listener != nil {
+				options = c.listener.serve(t)
+			}
+			handler, key := seedCollaboratorsParityCase(t, c, options)
 			got := readCollaboratorsParityBodies(t, handler, key)
 			for _, route := range []string{collaboratorsParityV1Route, collaboratorsParityV2Route} {
 				body, recorded := want[route]

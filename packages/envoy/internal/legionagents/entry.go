@@ -249,8 +249,8 @@ func succession(entries []Entry) []Agent {
 }
 
 // issueOrder lists an issue's agents by role, the six in the order of the default steps and then every other role
-// by name, then by role token, then newest first, each role token's replacements derived among its
-// own sessions.
+// by name (legionclaim.CompareRoles), then by role token, then newest first, each role token's
+// replacements derived among its own sessions.
 func issueOrder(entries []Entry) []Agent {
 	byToken := map[string][]Entry{}
 	for _, entry := range entries {
@@ -260,17 +260,9 @@ func issueOrder(entries []Entry) []Agent {
 	for _, sessions := range byToken {
 		agents = append(agents, succession(sessions)...)
 	}
-	// rank is a role's place in legionclaim.Roles, and every role outside the six comes after them.
-	rank := func(role string) int {
-		if i := slices.Index(legionclaim.Roles, role); i >= 0 {
-			return i
-		}
-		return len(legionclaim.Roles)
-	}
 	slices.SortStableFunc(agents, func(a, b Agent) int {
 		return cmp.Or(
-			cmp.Compare(rank(a.Role), rank(b.Role)),
-			cmp.Compare(a.Role, b.Role),
+			legionclaim.CompareRoles(a.Role, b.Role),
 			cmp.Compare(a.RoleToken, b.RoleToken),
 			-oldestFirst(a.LegionAgentEntry, b.LegionAgentEntry),
 		)

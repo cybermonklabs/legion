@@ -8,18 +8,17 @@
 #
 # The lint job's boundary step BOUNDARY_STEP runs under the notices step's condition, so its gate is
 # this filter too, and its go commands are claimed here: an exact entry, since its version read,
-# install and run are outside the simple form. Its Run stands for what golangci-lint loads, a vet of
-# Dispatch's server: its packages with their tests, which golangci-lint loads, nothing run. The gate
-# reads the configuration and the pin file the step reads, so a change to either selects it
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
+# install and run are outside the simple form. Its Run stands for what golangci-lint loads, a build
+# of Dispatch's server: its packages without their tests, which run.tests false leaves out, nothing
+# run. The gate reads the configuration and the pin file the step reads, so a change to either
+# selects it (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
 ], exact=[
     pinned_step("lint", BOUNDARY_STEP, ENVOY, BOUNDARY_SCRIPT, [
         (ENVOY, BOUNDARY_PACKAGES,
-         f"golangci-lint run over {' '.join(BOUNDARY_PACKAGES)}, which loads and type-checks those packages, "
-         f"their tests included, and everything they import ({BOUNDARY_CONFIG} leaves run.tests at its default, "
-         f"true)", {"mode": "vet"}),
+         f"golangci-lint run over {' '.join(BOUNDARY_PACKAGES)}, which loads and type-checks those packages "
+         f"and everything they import, their tests aside ({BOUNDARY_CONFIG} sets run.tests to false)", {"mode": "build"}),
     ]),
 ], reads=reads(
     (NOTICES_LOOPS, f"{at('lint', NOTICES_STEP)} runs it; it holds the loops"),

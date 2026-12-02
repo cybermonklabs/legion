@@ -264,9 +264,7 @@ func build(spec Spec) *seeding {
 	for index := range spec.Trees {
 		run.tree(index)
 	}
-	run.fixture.Sampled = len(run.rows.observeAt)
-	run.coalesce()
-	run.readObservations()
+	run.keepObservations()
 	for index, key := range run.rows.issueKeys {
 		closed := run.rows.issueClosed[index]
 		if closed != nil && run.phaseWork[key] && (run.fixture.FirstFinished.IsZero() || closed.Before(run.fixture.FirstFinished)) {
@@ -761,6 +759,15 @@ func (s *seeding) observe(issue, field, value string, at time.Time) {
 	s.rows.observeFields = append(s.rows.observeFields, field)
 	s.rows.observeValues = append(s.rows.observeValues, value)
 	s.rows.observeAt = append(s.rows.observeAt, at)
+}
+
+// keepObservations counts the observations the sampler recorded (Fixture.Sampled), keeps those a
+// publisher of Spec.Coalesce would publish (coalesce), and reads the Fixture's observation fields
+// off what it kept (readObservations).
+func (s *seeding) keepObservations() {
+	s.fixture.Sampled = len(s.rows.observeAt)
+	s.coalesce()
+	s.readObservations()
 }
 
 // coalesce keeps of the observations the ones a daemon publisher that publishes only the last

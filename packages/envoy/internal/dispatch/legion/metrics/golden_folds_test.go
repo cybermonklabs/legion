@@ -137,12 +137,7 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	fixture, built := seedGoldenHistory(t, windows, 0)
 
 	check := compareGoldenWindows(built, windows, nil)
-	for _, differ := range check.differ {
-		t.Error(differ)
-	}
-	if len(check.finished) < 200 {
-		t.Errorf("the windows compared %d distinct finished issues, want the at least 200 the check is stated over", len(check.finished))
-	}
+	failGoldenDifferences(t, check)
 	t.Logf("history %s, %d trees, as of %s (recorded at %s): %d issues closed with facts, %d filings",
 		fixture.Project, spec.Trees, spec.Now.Format(time.RFC3339), windows[0].Head, len(built.facts), len(built.filed))
 	t.Logf("%d windows x %d cuts: %d numbers of the folds and %d of the issue tables compared, %d distinct finished issues, %d differ",
@@ -186,14 +181,9 @@ func TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports(t
 				}
 				return
 			}
-			for _, differ := range check.differ {
-				t.Error(differ)
-			}
+			failGoldenDifferences(t, check)
 			if fixture.Observations != fixture.Sampled {
 				t.Errorf("a batch of one kept %d of the %d observations the sampler recorded, want every one", fixture.Observations, fixture.Sampled)
-			}
-			if len(check.finished) < 200 {
-				t.Errorf("the windows compared %d distinct finished issues, want the at least 200 the check is stated over", len(check.finished))
 			}
 			goldenControl(t, built, windows)
 		})
@@ -227,6 +217,18 @@ func goldenControl(t *testing.T, built window, windows []goldenReports) {
 	}
 	t.Logf("negative control: the parts of %s removed, %d of %d numbers differ, the first: %s", control.Format(time.DateOnly),
 		len(moved.differ), moved.folded+moved.listed, goldenFirstOf(moved.differ))
+}
+
+// failGoldenDifferences fails t on each number the comparison check found to differ, and on a
+// comparison of fewer than the 200 distinct finished issues the check is stated over.
+func failGoldenDifferences(t *testing.T, check *goldenCheck) {
+	t.Helper()
+	for _, differ := range check.differ {
+		t.Error(differ)
+	}
+	if len(check.finished) < 200 {
+		t.Errorf("the windows compared %d distinct finished issues, want the at least 200 the check is stated over", len(check.finished))
+	}
 }
 
 // readGoldenReports reads every golden file, which must all be of one history.
