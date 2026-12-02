@@ -1223,6 +1223,70 @@ func TestTheResultRetentionKeepsAResultAtAMergedHeadOnlyGitHubNames(t *testing.T
 	})
 }
 
+// The name a merged pull request's head row is stored under does not change what the pass
+// deletes: clause 3 of the rule matches a head by its commit alone, in any repository
+// (retentionReadOrder's and storedRetentionHeads' reads of pull_request_heads), so a superseded
+// result at a merged head is kept whether the head's row stands under the old name of the rename
+// pair oldco/widgets -> acme/widgets or under its new name, and the same result at a commit no head
+// row holds is deleted, the control that makes the other two mean something. It answers the
+// condition of dispatch://INFRA-7337/comment/55a9c681-c699-420c-a226-9e7fdf13ff94.
+func TestTheResultRetentionKeepsAResultAtAMergedHeadWhateverNameItIsStoredUnder(t *testing.T) {
+	t.Parallel()
+	c := func(n int) string { return retentionCommit(1500 + n) }
+	for _, row := range []struct {
+		name, project string
+		// headRepo is the name the merged head row at the older result's commit is stored
+		// under, "" for no row.
+		headRepo string
+		kept     bool
+	}{
+		// The stand-in GitHub answers what deletes the older result with no setting of this
+		// test's: the captured empty list for the commit's pull requests, whole on one page, and
+		// a default branch whose tip does not carry the commit (retentionGitHub).
+		{"no head row", "RETG", "", false},
+		{"the merged head row under the pair's old name", "RETP", "oldco/widgets", true},
+		{"the merged head row under the pair's new name", "RETV", retentionRepo, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRetentionRig(t, row.project)
+			ctx := context.Background()
+			issue := rig.issue("A superseded result: "+row.name, "")
+			// The results are recorded before the head row is written, so neither links its commit
+			// to the head row's repository: each is of the issue's own repository, which the
+			// stand-in GitHub answers for, and only the stored head row can keep the older one.
+			older, newer := rig.supersede(issue, c(1), c(2))
+			if row.headRepo != "" {
+				writeHead(t, rig.database, row.headRepo, 1501, c(1), "merged", issue)
+			}
+			// No route writes a rename pair, so the pair is written by SQL, as the rule test's case
+			// of an issue stored under a rename pair's old name writes it.
+			if _, err := rig.database.Pool.Exec(ctx, `
+				insert into repo_projects (repo, project, created_by, renamed_to)
+				values ('oldco/widgets', $1, '{"kind":"user","id":"alice"}', $2)`, rig.project, retentionRepo); err != nil {
+				t.Fatalf("%s: seed the pair oldco/widgets -> %s: %v", row.name, retentionRepo, err)
+			}
+			rig.close(issue, "8 days")
+
+			rig.runToItsEnd(5)
+			var heads string
+			if err := rig.database.Pool.QueryRow(ctx,
+				`select coalesce(string_agg(repo, ' ' order by repo), '') from pull_request_heads where head_sha = $1`, c(1)).Scan(&heads); err != nil {
+				t.Fatalf("%s: read the head rows at the older result's commit: %v", row.name, err)
+			}
+			if heads != row.headRepo {
+				t.Fatalf("%s: the head rows at the older result's commit stand under %q after the run; want %q", row.name, heads, row.headRepo)
+			}
+			if stored := rig.isStored(older); stored != row.kept {
+				t.Errorf("%s: the superseded result at the merged head's commit is stored %t after the run; want %t", row.name, stored, row.kept)
+			}
+			if !rig.isStored(newer) {
+				t.Errorf("%s: the newest result of the check and role is gone after the run; want it kept", row.name)
+			}
+		})
+	}
+}
+
 // The default branch: GitHub's list of a commit's pull requests names, for a commit on it, the
 // pull request that brought it there and not every pull request whose head it is, so a result at
 // a commit the default branch carries is kept and not held, whatever a stored or cached answer
