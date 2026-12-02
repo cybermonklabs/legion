@@ -3,22 +3,24 @@ package approval_test
 import (
 	"context"
 	"crypto/ecdsa"
-	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // privProject is the private project of the page's project tests: ada owns it and its access
@@ -460,16 +462,15 @@ func TestAnApprovalWhosePersonDispatchCannotReadIsUnavailable(t *testing.T) {
 }
 
 // stalledKinds is a projectaccess.Access whose member-kind reads, once stall is set, Dispatch never
-// answers: each waits until its caller's context ends, and records how long that context had left.
-// A read whose context has no deadline would wait as long as its caller, so it is answered at once
-// with an error and counted as unbounded, which the row reads as the fault. Until stall is set,
-// and for every other question, it answers as answers does.
+// answers: each says it arrived on asked, whose buffer holds one, and then waits until its
+// caller's context ends. It reads no deadline of that context, since a context of a
+// clocktest.Fake reports its parent's deadline and never its own: the row reads the read's bound
+// from what is armed on the page's clock instead. Until stall is set, and for every other
+// question, it answers as answers does.
 type stalledKinds struct {
-	answers   projectaccess.Access
-	stall     atomic.Bool
-	mu        sync.Mutex
-	unbounded int
-	bounds    []time.Duration
+	answers projectaccess.Access
+	stall   atomic.Bool
+	asked   chan struct{}
 }
 
 func (s *stalledKinds) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
@@ -484,15 +485,10 @@ func (s *stalledKinds) MemberKind(ctx context.Context, person string) (string, e
 	if !s.stall.Load() {
 		return s.answers.MemberKind(ctx, person)
 	}
-	deadline, bounded := ctx.Deadline()
-	s.mu.Lock()
-	if !bounded {
-		s.unbounded++
-		s.mu.Unlock()
-		return "", errors.New("stalledKinds: a member-kind read with no deadline")
+	select {
+	case s.asked <- struct{}{}:
+	default:
 	}
-	s.bounds = append(s.bounds, time.Until(deadline))
-	s.mu.Unlock()
 	<-ctx.Done()
 	return "", ctx.Err()
 }
@@ -500,13 +496,16 @@ func (s *stalledKinds) MemberKind(ctx context.Context, person string) (string, e
 // TestTheApprovalPageReadsTheMemberKindWithinItsBound: the page reads the signed-in person's
 // member kind before it reads any record, and one call to Dispatch may take longer than a person
 // waits on a page (projectaccess's requestTimeout), so that read has a bound of its own,
-// projectaccess.RelayedReadBound. ben's page prints his request while Dispatch answers; once
-// Dispatch stops answering his member-kind read, the page answers 503 saying it could not ask,
-// and every member-kind read it made had no more than that bound to run.
+// projectaccess.RelayedReadBound, on the page's clock. ben's page prints his request while
+// Dispatch answers; once Dispatch stops answering his member-kind read, that read's bound is
+// armed exactly RelayedReadBound past the page clock's present, and once the row moves the clock
+// there the page answers 503 saying it could not ask.
 func TestTheApprovalPageReadsTheMemberKindWithinItsBound(t *testing.T) {
+	start := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+	reads := clocktest.New(start)
 	stand := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
-	stalled := &stalledKinds{answers: projectaccess.New(stand.URL, stand.Account, nil)}
-	r := newRig(t, func(s *rigSetup) { s.projects = stalled })
+	stalled := &stalledKinds{answers: projectaccess.New(stand.URL, stand.Account, nil), asked: make(chan struct{}, 1)}
+	r := newRig(t, withPageClock(reads), func(s *rigSetup) { s.projects = stalled })
 	session, key := r.benSession(t, "ben-stalled-box")
 	req := r.request(t, session, key, "rotate the wiki key", nil, "", "SHARED_SECRET")
 	b := r.browser(t)
@@ -514,19 +513,43 @@ func TestTheApprovalPageReadsTheMemberKindWithinItsBound(t *testing.T) {
 	b.Page(t, req.recordID)
 	stalled.stall.Store(true)
 
-	got := b.Get(t, "/approve/"+req.recordID)
-	if text := pageText(t, got.Body); got.Status != http.StatusServiceUnavailable || !strings.Contains(text, kindUnreadNote) {
-		t.Fatalf("ben's page while Dispatch does not answer = %d; want 503 saying %q:\n%s", got.Status, kindUnreadNote, text)
+	// The page is opened off the test goroutine, which moves the page's clock once the read's
+	// bound is armed on it. It goes over the rig's own client with the browser's session cookie,
+	// so the whole route (the mux, the answer recorder, the session) is in the row, and under
+	// t.Context(), so a wait below that fails ends the request, and with it the stalled read,
+	// before t's cleanups close the server and the database.
+	get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, r.url+"/approve/"+req.recordID, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	stalled.mu.Lock()
-	defer stalled.mu.Unlock()
-	if stalled.unbounded != 0 || len(stalled.bounds) == 0 {
-		t.Fatalf("the page asked %d member-kind reads with no deadline and %d with one; want at least one, each bounded", stalled.unbounded, len(stalled.bounds))
+	get.AddCookie(&http.Cookie{Name: "__Host-broker-session", Value: b.Cookie(t, "__Host-broker-session")})
+	type opened struct {
+		res ciphertest.Response
+		err error
 	}
-	for _, bound := range stalled.bounds {
-		if bound > projectaccess.RelayedReadBound {
-			t.Fatalf("the page read a member kind with %s to run; want no more than %s", bound, projectaccess.RelayedReadBound)
+	answered := make(chan opened, 1)
+	go func() {
+		res, err := r.srv.Client().Do(get)
+		if err != nil {
+			answered <- opened{err: err}
+			return
 		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		answered <- opened{ciphertest.Response{Status: res.StatusCode, Header: res.Header, Body: string(body)}, err}
+	}()
+	testwait.Receive(t, "ben's member-kind read to reach the Dispatch that does not answer", stalled.asked)
+	// A read with no bound of its own arms nothing on the page's clock, and one with another bound
+	// arms another moment: either fails this wait, naming what was armed.
+	reads.AwaitArmedAt(t, "the page's member-kind read's bound, projectaccess.RelayedReadBound on the page's clock", start.Add(projectaccess.RelayedReadBound))
+	reads.Advance(projectaccess.RelayedReadBound)
+	got := testwait.Receive(t, "ben's page, once the page's clock reached his member-kind read's bound", answered)
+	if got.err != nil {
+		t.Fatalf("GET /approve/%s: %v", req.recordID, got.err)
+	}
+	checkPageHeaders(t, get, got.res)
+	if text := pageText(t, got.res.Body); got.res.Status != http.StatusServiceUnavailable || !strings.Contains(text, kindUnreadNote) {
+		t.Fatalf("ben's page while Dispatch does not answer = %d; want 503 saying %q:\n%s", got.res.Status, kindUnreadNote, text)
 	}
 }
 

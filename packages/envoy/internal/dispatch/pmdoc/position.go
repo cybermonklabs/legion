@@ -34,10 +34,6 @@ func units16(runes []rune) int {
 	return units
 }
 
-// byteAt16 is where UTF-16 position at falls in value, as a byte offset, and whether it falls
-// inside a character: between the two units of one above U+FFFF, which is the surrogate pair a cut
-// there would split. It counts units as len16 counts them, each byte that is not UTF-8 one unit,
-// and a position at or past value's last unit is value's length.
 func byteAt16(value string, at int) (int, bool) {
 	units := 0
 	for index, char := range value {
@@ -93,8 +89,6 @@ func slice16(value string, from, to int) (string, error) {
 // not UTF-8 reads back with one U+FFFD for each such byte, as its UTF-16 encoding did, so only
 // such a text is copied.
 func context16(value string, from, to int) string {
-	// Where from falls inside a character, byteAt16 answers that character's own start, which is
-	// where from-- leaves the window, and the window is one unit longer for it.
 	start, startSplits := byteAt16(value, from)
 	length := to - from
 	if startSplits {
