@@ -140,3 +140,17 @@ GATE = gate("envoy_go", "envoy-go", runs=[
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_go held packages/envoy/** by hand before the filters were computed: it selected 728 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])
+# envoy-go-natslive's tag step passes -run, and this job's own unit legs run the package's untagged
+# tests, so the entry pairs envoy_go with itself (ci_job_reads.py's docstring says why such an entry
+# is kept).
+TAG_RUNS = [
+    TagRun("envoy_go", ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./internal/testnats's untagged tests in a unit leg",
+           ENVOY_GO_FILE),
+    TagRun("envoy_go", ENVOY_SKIPS_JOB, MOTO_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./cmd/cipher's untagged tests in a unit leg",
+           ENVOY_GO_FILE),
+    TagRun("envoy_go", ENVOY_SKIPS_JOB, BASEBUILD_COMPILE_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests in a unit leg",
+           ENVOY_GO_FILE),
+]

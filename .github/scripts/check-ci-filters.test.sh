@@ -12,10 +12,9 @@
 # directories, and on a -run or -skip list each test one side names and the other lacks, a step
 # an exact entry pins under an env, shell, container or job that could move it is refused naming
 # what does, a why that cites a step must name a workflow file that still holds it,
-# CI_OK_SELECTED_BY must map every job changes gates, it and CI_OK_PULL_REQUEST_ONLY must say what
-# each job's if: tests, every job of ci.yaml must be in exactly one of ci-ok's three classes
-# (CI_OK_SELECTED_BY, CI_OK_ALWAYS_RUN, CI_OK_EXEMPT) and a CI_OK_ALWAYS_RUN job must be gated by
-# no changes output, every job but changes and those CI_OK_EXEMPT names must end with the ci-ok
+# ci-ok-classes.jq's reading of each job's class must be the if:'s own and no job's if: may test
+# two outputs of changes, ci.yaml's env may bind no list of the classes, every job but changes and
+# those CI_OK_EXEMPT names must end with the ci-ok
 # report step, the ci-ok job must need every job but itself and the exempt ones, each check
 # main's ruleset requires must be the ci.yaml job of that name, carrying the one name that sets a
 # dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
@@ -217,13 +216,13 @@ ask() {
 # .github/ci-gates/app.py. The image job runs only on a pull request, and both end with the ci-ok
 # report step; its filter is kept by hand (.github/ci-gates/image.py). The lint job is the
 # fixture's always-run one:
-# no output of changes gates it, CI_OK_ALWAYS_RUN names it beside `changes`, and ci-ok holds it
-# to success. pr-title and ci-ok are two of the jobs named for a check main's ruleset requires:
-# CI_OK_EXEMPT holds both outside ci-ok's accounting, so neither carries the report step and
-# neither may carry the term that skips a job on a re-run attempt of a merge-group run. The third,
-# private-names, is posted on a merge group alone, and under a name of its own on a scheduled run:
-# exempt too, with the name and `if:` of a merge-group check, the attempt term among them. Every
-# job of the fixture is thus in exactly one of ci-ok's three classes.
+# no output of changes gates it, so ci-ok-classes.jq reads it, beside `changes`, as a job that runs
+# on every change, and ci-ok holds it to success. pr-title and ci-ok are two of the jobs named for
+# a check main's ruleset requires: CI_OK_EXEMPT holds both outside ci-ok's accounting, so neither
+# carries the report step and neither may carry the term that skips a job on a re-run attempt of
+# a merge-group run. The third, private-names, is posted on a merge group alone, and under a name
+# of its own on a scheduled run: exempt too, with the name and `if:` of a merge-group check, the
+# attempt term among them. Every job of the fixture is thus in exactly one of ci-ok's three classes.
 # The site filter gates no job and is kept by hand too (.github/ci-gates/site.py): site.yaml,
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds
@@ -239,7 +238,8 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/ci-gates" "$root/mod/cmd/app" \
     "$root/mod/lib" "$root/mod/other" "$root/fixtures" "$root/docs" "$root/packages/widget"
   for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py ci_report_rule.py \
-    workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py; do
+    workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py \
+    ci_ok_classes.py ci-ok-classes.jq; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
@@ -281,9 +281,8 @@ BINARIES_FILLS = []
 RACE_FILLS = [(DAEMON_RACE_FILL_JOB, "DAEMON_RACE_FILL_JOB", [f"./{p}/" for p in DAEMON_RACE_PACKAGES],
                "DAEMON_RACE_PACKAGES", ".github/workflows/ci.yaml's race step", ".github/workflows/ci.yaml",
                ".github/workflows/ci.yaml's two race steps follow it already")]
-TAG_RUNS = []
 READ_SETS = {}
-GATES, EXCLUDED = load_gate_files(globals())
+GATES, EXCLUDED, TAG_RUNS = load_gate_files(globals())
 RULES, DIRECTIVES = load_directives(repo_files(), READ_SETS)
 PY
   cat > "$root/.github/ci-gates/app.py" <<'PY'
@@ -302,9 +301,6 @@ PY
 name: CI
 on: [pull_request]
 env:
-  CI_OK_SELECTED_BY: '{"app": "app", "image": "image"}'
-  CI_OK_PULL_REQUEST_ONLY: '["image"]'
-  CI_OK_ALWAYS_RUN: '["changes", "lint"]'
   CI_OK_EXEMPT: '["ci-ok", "pr-title", "private-names"]'
 jobs:
   changes:
@@ -1452,7 +1448,7 @@ check "  and a plain commit is refused" "$(is "$committed" 128)"
 echo "case: the converter stops when the write of the push paths is refused"
 root=$(fixture convert-write-refused)
 commit_all "$root" branch >/dev/null
-replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" "CI_OK_ALWAYS_RUN: '[\"changes\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
 out=$(convert "$root" "
 report = []
 cv.settle_merge(report, [])
@@ -1467,7 +1463,7 @@ old_filters "$root" $'app:\n  - mod/**\n' $'# the branch\napp:\n  - mod/**\n'
 set +e
 (cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters) >/dev/null 2>&1
 passed=$?
-replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" "CI_OK_ALWAYS_RUN: '[\"changes\"]'"
+replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
 out=$(cd "$root" && python3 "$script_dir/ci-reads-convert" --base "$base" --from "$branch" --filters 2>&1)
 refused=$?
 set -e
@@ -1680,7 +1676,7 @@ for stop in stopped refused; do
   git -C "$root" show :3:.github/workflows/site.yaml | sed -e 's/^name: Site$/name: Site build/' -e "s|'main/\*\*'|'hand/**'|" \
     > "$root/.github/workflows/site.yaml"
   cp "$root/.github/workflows/site.yaml" "$root.hand"
-  [ "$stop" = refused ] && replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" "CI_OK_ALWAYS_RUN: '[\"changes\"]'"
+  [ "$stop" = refused ] && replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"
   out=$(convert "$root" "
 report = []
 merged = cv.merge_push_workflows(report)
@@ -1857,7 +1853,6 @@ second_job=$(cat <<'YAML'
 YAML
 )
 replace "$root/.github/workflows/ci.yaml" $'\n  lint:\n' $'\n'"$second_job"$'\n'
-replace "$root/.github/workflows/ci.yaml" "'{\"app\": \"app\", \"image\": \"image\"}'" "'{\"app\": \"app\", \"app2\": \"app\", \"image\": \"image\"}'"
 replace "$root/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, app2, image, lint]"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
@@ -2060,6 +2055,252 @@ replace "$root/mod/lib/list_test.go" '//ci:reads docs/readme.md TestList reads t
 run_check "$root"
 check "and passes once a ! glob of the line leaves the directory out" "$(is "$status" 0)"
 
+# Rule 29 reads a path a function of another package builds for the test: what it returns, its
+# parameters standing for the arguments the test passes (fixture.Path("data.json")), and what it
+# joins onto those parameters (fixture.Read's filepath.Join(root, name)). A relative path it builds
+# names one under the test's directory, where go test runs it.
+echo "case: a test that reads a file a function of another package builds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-other-package)
+mkdir -p "$root/mod/fixture"
+cat > "$root/mod/fixture/fixture.go" <<'GO'
+package fixture
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// Path is the path of a fixture, from the directory of a package directly under the module.
+func Path(name string) string {
+	return filepath.Join("..", "..", "fixtures", name)
+}
+
+// Read reads the file at name under root.
+func Read(root, name string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(root, name))
+}
+GO
+cat > "$root/mod/lib/helper_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestHelper reads it through fixture.Path
+
+import (
+	"os"
+	"testing"
+
+	"example.com/m/fixture"
+)
+
+func TestHelper(t *testing.T) {
+	if _, err := os.ReadFile(fixture.Path("data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "a read through the other package's function that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/helper_test.go" $'//ci:reads fixtures/data.json TestHelper reads it through fixture.Path\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the call that returns it" \
+  "$(contains "$out" '::error file=mod/lib/helper_test.go::mod/lib/helper_test.go reads fixtures/data.json through fixture.Path("data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/helper_test.go" $'package lib\n\n\nimport (' \
+  $'package lib\n\n//ci:reads fixtures/data.json TestHelper reads it through fixture.Path\n\nimport ('
+replace "$root/mod/lib/helper_test.go" $'\t"os"\n\t"testing"\n' $'\t"os"\n\t"path/filepath"\n\t"testing"\n'
+replace "$root/mod/lib/helper_test.go" $'\t\tt.Fatal(err)\n\t}\n}' \
+  $'\t\tt.Fatal(err)\n\t}\n\tif _, err := fixture.Read(filepath.Join("..", ".."), "docs/readme.md"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}'
+run_check "$root"
+check "a path the other package's function joins onto a root the test passes fails without its line" \
+  "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/helper_test.go::mod/lib/helper_test.go reads docs/readme.md through fixture.Read'"'"'s filepath.Join(root, name), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/helper_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads docs/readme.md TestHelper reads it through fixture.Read under ../..\n'
+run_check "$root"
+check "and passes with it" "$(is "$status" 0)"
+
+# A function of the test's own package that takes the root as a parameter and joins more onto it
+# reads what it joins, its parameters standing for the arguments the test passes.
+echo "case: a test that passes a root to a function of its package that joins a path onto it, and no //ci: line of its file names the path"
+root=$(fixture declared-read-root-parameter)
+cat > "$root/mod/lib/under_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestUnder reads it through readUnder under ../..
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestUnder(t *testing.T) {
+	for _, name := range []string{"fixtures/data.json"} {
+		if _, err := readUnder(filepath.Join("..", ".."), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// readUnder reads the file at name under root.
+func readUnder(root, name string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(root, name))
+}
+GO
+run_check "$root"
+check "a path the function joins onto the root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/under_test.go" $'//ci:reads fixtures/data.json TestUnder reads it through readUnder under ../..\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/under_test.go::mod/lib/under_test.go reads fixtures/data.json through readUnder'"'"'s filepath.Join(root, name), outside its module mod, and no //ci:reads')"
+
+# A root can be the test file's own directory, which runtime.Caller(0) names, or the first directory
+# above the test's that holds a marker, which a loop finds: `.git` at the repository's root, a
+# go.mod at its module's directory.
+echo "case: a test that reads a file under the directory of its own source or under the directory a climb to .git finds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-caller)
+cat > "$root/mod/lib/caller_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestCaller reads it two directories above its own source
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestCaller(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("no path for this file")
+	}
+	if _, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "fixtures", "data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "a read under the file's own directory that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/caller_test.go" $'//ci:reads fixtures/data.json TestCaller reads it two directories above its own source\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/caller_test.go::mod/lib/caller_test.go reads fixtures/data.json through filepath.Join(filepath.Dir(file), "..", "..", "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/caller_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads fixtures/data.json TestCaller reads it two directories above its own source\n'
+cat > "$root/mod/lib/climb_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestClimb(t *testing.T) {
+	if _, err := os.ReadFile(filepath.Join(repositoryRoot(t), "docs", "readme.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(above(t, "go.mod"), "..", "fixtures", "data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// repositoryRoot is the first directory above the package's that holds .git.
+func repositoryRoot(t *testing.T) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no .git above the package")
+		}
+		dir = parent
+	}
+}
+
+// above is the first of the package's directory and the directories above it that holds marker.
+func above(t *testing.T, marker string) string {
+	dir, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+GO
+run_check "$root"
+check "a read under the directory a climb to .git finds fails without its line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/climb_test.go::mod/lib/climb_test.go reads docs/readme.md through filepath.Join(repositoryRoot(t), "docs", "readme.md"), outside its module mod, and no //ci:reads')"
+check "and one beside the module's directory, which a climb to go.mod finds" \
+  "$(contains "$out" '::error file=mod/lib/climb_test.go::mod/lib/climb_test.go reads fixtures/data.json through filepath.Join(above(t, "go.mod"), "..", "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/climb_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads docs/readme.md TestClimb reads it under the repository\'s root, the first directory above that holds .git\n//ci:reads fixtures/data.json TestClimb reads it beside the module\'s directory, the first directory above that holds go.mod\n\n'
+run_check "$root"
+check "and passes with it" "$(is "$status" 0)"
+
+# A path runtime.Caller(0)'s directory reaches past the repository's root, and a climb that finds no
+# `.git` in the repository - one that starts above its root, or one for a marker no directory holds
+# -, name no path of the repository, though the rest of the path names one (fixtures/data.json,
+# docs/readme.md).
+echo "case: a path that climbs past the repository's root, and a climb that finds no .git, are no reads"
+root=$(fixture declared-read-past-root)
+cat > "$root/mod/lib/outside_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestOutside(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	if _, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "..", "..", "fixtures", "data.json")); err == nil {
+		t.Log("read a file above the checkout")
+	}
+	if _, err := os.ReadFile(filepath.Join(climb(t, filepath.Join(filepath.Dir(file), "..", "..", ".."), ".git"), "docs", "readme.md")); err == nil {
+		t.Log("read a file above the checkout")
+	}
+	here, _ := os.Getwd()
+	if _, err := os.ReadFile(filepath.Join(climb(t, here, ".hg"), "docs", "readme.md")); err == nil {
+		t.Log("read a file of a checkout no .git holds")
+	}
+}
+
+// climb is the first of dir and the directories above it that holds marker.
+func climb(t *testing.T, dir, marker string) string {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Skip("no directory above holds " + marker)
+		}
+		dir = parent
+	}
+}
+GO
+run_check "$root"
+check "passes with no line for either" "$(is "$status" 0)"
+check "and says nothing of the file" "$(is "$(contains "$out" 'outside_test.go')" false)"
+
 # A test that reads a file of its own module outside its package names it in a //ci: line too, when
 # no package the job builds holds the file: go list sees no such read, so a line taken out drops the
 # file from the filter, and a change to it starts no job that runs the test. At cab8a563 the check
@@ -2233,8 +2474,6 @@ jobs:
 YAML
 replace "$root/.github/workflows/ci.yaml" "  lint:" \
   $'  called:\n    needs: changes\n    if: needs.changes.outputs.app == \'true\' && (github.event_name != \'merge_group\' || github.run_attempt == \'1\')\n    uses: ./.github/workflows/called.yaml\n    with:\n      ci-ok-changes: ${{ toJSON(needs.changes) }}\n  lint:'
-replace "$root/.github/workflows/ci.yaml" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
-  "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\", \"called\": \"app\"}'"
 replace "$root/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called]"
 # Rule 28: the called job's gate file, which names it and reads its definition.
 cat > "$root/.github/ci-gates/called.py" <<'PY'
@@ -2330,8 +2569,6 @@ GATE = gate("app", "called", runs=[
         text="go test ./lib"),
 ], step="Test the library", workflow=CALLED)
 PY
-  replace "$1/.github/workflows/ci.yaml" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
-    "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\", \"called\": \"app\"}'"
   replace "$1/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called]"
 }
 
@@ -2893,81 +3130,69 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says the closure is unknown" "$(contains "$out" 'so the closure of .* is unknown')"
 
-echo "case: CI_OK_SELECTED_BY misses a job changes gates"
-root=$(fixture ci-ok-missing)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
-  "CI_OK_SELECTED_BY: '{\"image\": \"image\"}'"
+echo "case: a job joins ci-ok's classes by its if: alone"
+# The fixture writes no list of the classes: ci-ok-classes.jq reads app and image off their if:s,
+# image on a pull request only, and lint and changes as the jobs that run on every change.
+root=$(fixture ci-ok-classes-read)
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and the output to map it to" \
-  "$(contains "$out" "CI_OK_SELECTED_BY does not map app, whose if: tests needs.changes.outputs.app, so ci-ok.sh does not know what selects it and fails its result; add \"app\": \"app\"")"
+check "passes with CI_OK_EXEMPT the only list in the env" "$(is "$status" 0)"
 
-echo "case: CI_OK_SELECTED_BY maps a job to an output its if: does not test"
-root=$(fixture ci-ok-wrong)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
-  "CI_OK_SELECTED_BY: '{\"app\": \"image\", \"image\": \"image\"}'"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job, the wrong output and the right one" \
-  "$(contains "$out" "CI_OK_SELECTED_BY maps app to image, but its if: tests needs.changes.outputs.app")"
+echo "case: the env still binds a list of a class"
+# A branch made before the lists went keeps its copy when it merges main, and a list nothing reads
+# would stand beside the jobs, the line two branches that each add a job both edit.
+for list in CI_OK_SELECTED_BY CI_OK_PULL_REQUEST_ONLY CI_OK_ALWAYS_RUN; do
+  root=$(fixture "ci-ok-stale-$list")
+  replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT:" "  $list: '[]'
+  CI_OK_EXEMPT:"
+  run_check "$root"
+  check "$list: fails" "$(is "$status" 1)"
+  check "$list: names it, what replaces it and the carry" \
+    "$(contains "$out" "the env binds $list, a list of ci-ok's classes, which ci-ok reads off each job's if: (.github/scripts/ci-ok-classes.jq): delete it; .github/scripts/ci-router-carry takes it out of a branch made before")"
+done
 
-echo "case: CI_OK_SELECTED_BY maps a job changes does not gate"
-root=$(fixture ci-ok-extra)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
-  "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\", \"gone\": \"gone\"}'"
+echo "case: a job whose if: tests two outputs of changes"
+# ci-ok.sh judges a job by the one output that selects it, so a second one leaves it in no class.
+root=$(fixture ci-ok-two-outputs)
+replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
+  "    if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.site == 'true') && "
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names it" "$(contains "$out" "CI_OK_SELECTED_BY maps gone, which is no job whose if: tests an output of changes; drop it")"
+check "names the job and both outputs" \
+  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, site), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
 
-echo "case: CI_OK_PULL_REQUEST_ONLY misses a job whose if: admits only pull_request"
-root=$(fixture ci-ok-pull-request-only)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_PULL_REQUEST_ONLY: '[\"image\"]'" "CI_OK_PULL_REQUEST_ONLY: '[]'"
+echo "case: a job whose if: tests one output for 'true' and another for not 'true'"
+# The second output skips the job on a run that selects both, where ci-ok, which reads the job as
+# selected by the first, fails its skip: the job must be outside CI_OK_EXEMPT's accounting for such
+# a term, as dispatch-references is.
+root=$(fixture ci-ok-not-true-beside)
+replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
+  "    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.image != 'true' && "
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job" "$(contains "$out" "CI_OK_PULL_REQUEST_ONLY lacks image, whose if: admits only pull_request")"
+check "names the job and both outputs" \
+  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, image), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
 
-echo "case: a job in none of ci-ok's three classes"
-# The fixture's lint job runs on every change and no changes output gates it, so dropping it
-# from CI_OK_ALWAYS_RUN leaves it in no class: ci-ok.sh would fail its result on every run, and
-# the author cannot answer that by mapping it, since its if: tests no output of changes.
-root=$(fixture ci-ok-classless)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" \
-  "CI_OK_ALWAYS_RUN: '[\"changes\"]'"
+echo "case: a job whose if: tests one output for not 'true' and none for 'true'"
+# The term skips the job on exactly the runs that output selects, so ci-ok, reading the job as
+# selected by it or as running on every change, fails that skip: the job is in no class.
+root=$(fixture ci-ok-not-true-alone)
+replace "$root/.github/workflows/ci.yaml" "  lint:
+    needs: changes
+    if: (github.event_name" "  lint:
+    needs: changes
+    if: needs.changes.outputs.image != 'true' && (github.event_name"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job and the three remedies" \
-  "$(contains "$out" "job lint is in none of ci-ok's three classes, so ci-ok.sh fails its result whatever the job did: map it in CI_OK_SELECTED_BY to the changes output its if: tests, name it in CI_OK_ALWAYS_RUN when it runs on every change and ci-ok must hold it to success, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting and out of job ci-ok's needs:")"
+check "names the job, the output and the way out" \
+  "$(contains "$out" "job lint's if: tests output image of changes for not 'true', which skips the job on a run that output selects, so ci-ok cannot judge it by a class and ci-ok.sh fails its result; gate it on an output tested for 'true', or name it in CI_OK_EXEMPT")"
 
-echo "case: a job in two of ci-ok's three classes"
-root=$(fixture ci-ok-two-classes)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" \
-  "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\", \"app\"]'"
+echo "case: ci-ok-classes.jq that cannot run"
+root=$(fixture ci-ok-program-broken)
+rm "$root/.github/scripts/ci-ok-classes.jq"
+echo 'this is not jq (' > "$root/.github/scripts/ci-ok-classes.jq"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job, the two classes and the three remedies" \
-  "$(contains "$out" "job app is in 2 of ci-ok's three classes (CI_OK_SELECTED_BY, CI_OK_ALWAYS_RUN), which judge it differently, and it belongs in exactly one: map it in CI_OK_SELECTED_BY")"
-
-echo "case: CI_OK_ALWAYS_RUN names a job an output of changes gates"
-# A gated job named here would be held to success on every run that rightly skipped it, which is
-# the opposite failure: ci-ok red for ever rather than green on nothing.
-root=$(fixture ci-ok-always-run-gated)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
-  "CI_OK_SELECTED_BY: '{\"image\": \"image\"}'"
-replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" \
-  "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\", \"app\"]'"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and the output that gates it" \
-  "$(contains "$out" "CI_OK_ALWAYS_RUN names app, whose if: tests needs.changes.outputs.app, so changes gates it rather than selecting every run of it, and ci-ok.sh would fail every run that rightly skipped it; map it in CI_OK_SELECTED_BY instead")"
-
-echo "case: CI_OK_ALWAYS_RUN names a job the file does not have"
-root=$(fixture ci-ok-always-run-gone)
-replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" \
-  "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\", \"gone\"]'"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names it" \
-  "$(contains "$out" "CI_OK_ALWAYS_RUN names gone, which is no job of this file; drop it, or name the job it was meant for")"
+check "names the program" "$(contains "$out" "ci-ok-classes.jq cannot read ci.yaml's jobs")"
 
 echo "case: a job whose last step is not the ci-ok report"
 root=$(fixture ci-ok-unreported)
@@ -3253,7 +3478,7 @@ replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the exempt job and why the verdict cannot read it" \
-  "$(contains "$out" "job ci-ok needs cancel, but CI_OK_EXEMPT holds it outside ci-ok's accounting, and ci-ok.sh fails a result for a job CI_OK_SELECTED_BY does not map; drop it from its needs:")"
+  "$(contains "$out" "job ci-ok needs cancel, but CI_OK_EXEMPT holds it outside ci-ok's accounting, and ci-ok.sh fails a result for a job in none of ci-ok's classes; drop it from its needs:")"
 
 echo "case: CI_OK_EXEMPT does not name the ci-ok job"
 root=$(fixture ci-ok-not-exempt)
@@ -3347,9 +3572,10 @@ check "names it" "$(contains "$out" 'PUSH_WORKFLOWS names .github/workflows/site
 # no read set is computed for it: what that filter selects stands for what its step reads), the
 # app job for the one that runs the untagged tests.
 
-# tag_run <root> <entry>: TAG_RUNS holds one entry, <entry> being its TagRun arguments.
+# tag_run <root> <entry>: TAG_RUNS holds one entry, <entry> being its TagRun arguments, bound in the
+# gate file of the tag step's filter (image.py), as a TAG_RUNS entry of this repository is.
 tag_run() {
-  replace "$1/.github/scripts/ci_job_reads.py" 'TAG_RUNS = []' "TAG_RUNS = [TagRun($2)]"
+  printf 'TAG_RUNS = [TagRun(%s)]\n' "$2" >> "$1/.github/ci-gates/image.py"
 }
 
 # tagged_step <root>: the image job's step runs its package under a tag and selects with -run.
@@ -3405,8 +3631,6 @@ check "with the tag step's files covered" \
 listed_tag_run() {
   local root=$1
   replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output tagged)"
-  replace "$root/.github/workflows/ci.yaml" '{"app": "app", "image": "image"}' \
-    '{"app": "app", "image": "image", "tagged": "tagged"}'
   replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" \
     "    needs: [changes, app, image, lint, tagged]"
   cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
@@ -3434,8 +3658,8 @@ GATE = gate("tagged", "tagged", exact=[
     ]),
 ], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
 PY
-  replace "$root/.github/scripts/ci_job_reads.py" 'TAG_RUNS = []' \
-    'TAG_RUNS = [TagRun("tagged", "tagged", "Test what the live tag adds", "app", "app", "the app job runs ./lib untagged")]'
+  printf '%s\n' 'TAG_RUNS = [TagRun("tagged", "tagged", "Test what the live tag adds", "app", "app", "the app job runs ./lib untagged")]' \
+    >> "$root/.github/ci-gates/tagged.py"
   printf '{}\n' > "$root/tsconfig.json"
   printf 'PROGRAMS = [("tagged", "tsconfig.json", "the tagged job typechecks it")]\nBUNDLES = []\nLISTED = [("tagged", "docs", ("tagged",), "the tagged job loads it")]\n' \
     > "$root/.github/scripts/ci_ts_programs.py"
@@ -3459,8 +3683,8 @@ tagged_step "$root"
 tag_run "$root" '"image", "image", "Build", "gone", "app", "the app job runs the package untagged"'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the filter and the step" \
-  "$(contains "$out" 'TAG_RUNS names filter gone for image step "Build", which the changes job does not have')"
+check "names the filter and the step, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names filter gone for image step "Build", which the changes job does not have')"
 
 echo "case: a TAG_RUNS entry naming a job ci.yaml does not have"
 root=$(fixture tag-run-no-job)
@@ -3468,7 +3692,8 @@ tagged_step "$root"
 tag_run "$root" '"image", "image", "Build", "app", "gone", "the gone job runs the package untagged"'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job" "$(contains "$out" 'TAG_RUNS names job gone, which .github/workflows/ci.yaml does not have')"
+check "names the job, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names job gone, which .github/workflows/ci.yaml does not have')"
 
 echo "case: a TAG_RUNS entry naming a step its job does not have"
 root=$(fixture tag-run-no-step)
@@ -3476,16 +3701,50 @@ tagged_step "$root"
 tag_run "$root" '"image", "image", "Gone", "app", "app", "the app job runs the package untagged"'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step and the job" \
-  "$(contains "$out" 'TAG_RUNS names step "Gone" of job image, which is not one run: step of it')"
+check "names the step and the job, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names step "Gone" of job image, which is not one run: step of it')"
 
 echo "case: a TAG_RUNS entry whose step passes no -run"
 root=$(fixture tag-run-no-run-flag)
 tag_run "$root" "$entry"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step" \
-  "$(contains "$out" 'TAG_RUNS names image step "Build", which passes no -run, so it runs the package.s untagged tests itself')"
+check "names the step, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names image step "Build", which passes no -run, so it runs the package.s untagged tests itself')"
+
+# A TAG_RUNS entry is its tag step's filter's own, in that filter's gate file: a list of them in the
+# module is the line two branches that each add a tag step both edit. A branch made before keeps
+# its list when it merges main, and the loader's list would replace it, dropping its entries.
+for stale in "TAG_RUNS = [TagRun($entry)]" "SHARED_FILE = {\"image\": \"app\"}"; do
+  name=${stale%% =*}
+  echo "case: a module that still binds $name"
+  root=$(fixture "stale-$name")
+  replace "$root/.github/scripts/ci_job_reads.py" 'READ_SETS = {}' "$stale"$'\nREAD_SETS = {}'
+  run_check "$root"
+  check "$name: fails" "$(is "$status" 1)"
+  check "$name: names it and where its entries go" \
+    "$(contains "$out" "binds $name, which this module no longer holds")"
+  check "$name: and the carry that moves them" "$(contains "$out" '.github/scripts/ci-router-carry')"
+done
+
+echo "case: a gate file whose TAG_RUNS is not a list of TagRun"
+root=$(fixture tag-run-not-a-list)
+printf 'TAG_RUNS = TagRun(%s)\n' "$entry" >> "$root/.github/ci-gates/image.py"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file" "$(contains "$out" 'image.py.*binds TAG_RUNS, which must be a list of TagRun')"
+
+# The gate file an entry is bound in is the one rule 15's refusals name, and the one the carry
+# writes the entry into: the file of the entry's own filter. An entry bound beside another filter
+# is refused, so no refusal of it names a file that does not declare its tag step's filter.
+echo "case: a TAG_RUNS entry bound in the gate file of another filter"
+root=$(fixture tag-run-other-file)
+tagged_step "$root"
+printf 'TAG_RUNS = [TagRun(%s)]\n' "$entry" >> "$root/.github/ci-gates/app.py"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, its filter and the entry's" \
+  "$(contains "$out" "::error file=.github/ci-gates/app.py::cannot read repository input: binds a TAG_RUNS entry of filter image, and this file declares filter app: bind the entry in the gate file of its tag step's filter")"
 
 # A tag step that passes -run and that no TAG_RUNS entry names is the hole rule 15 exists to
 # close, read from the other side: the four staleness refusals above all start from an entry, so
@@ -3497,7 +3756,8 @@ root=$(fixture tag-run-undeclared)
 tagged_step "$root"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step" "$(contains "$out" 'image step "Build"')"
+check "names the step, and the gate file of its filter to bind the entry in, on that file" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::image step "Build" of .github/workflows/ci.yaml runs only what its tag adds (-run), but no TAG_RUNS entry names it: bind a TagRun for it in the TAG_RUNS of .github/ci-gates/image.py, the gate file of the step.s filter')"
 
 # The other side of that walk: a `go test` passing -tags and no -run runs the package's untagged
 # tests itself, there being no selection to lean on another job for, so no entry is wanted and
@@ -3535,8 +3795,8 @@ root=$(fixture tag-run-audited-undeclared)
 audited_step "$root" 'scripts/natslive.sh ./core ./seed ./gcp' packages/envoy/infra
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step and the table it must be declared in" \
-  "$(contains "$out" 'image step "Build" runs only what its tag adds (-run), but no TAG_RUNS entry of .github/scripts/ci_job_reads.py names it')"
+check "names the step and the gate file it must be declared in" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs only what its tag adds (-run), but no TAG_RUNS entry names it: bind a TagRun for it in the TAG_RUNS of .github/ci-gates/image.py')"
 # The script moves into its module itself, so a step may run it from the repository root, by its
 # path from there. The expansion tool reads that step; so must this rule, or a tag step run that way
 # would pass with no entry, and one with an entry would be told to drop it.
@@ -3545,8 +3805,8 @@ root=$(fixture tag-run-audited-from-root)
 audited_step "$root" 'packages/envoy/infra/scripts/natslive.sh ./core ./seed ./gcp'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step and the table it must be declared in" \
-  "$(contains "$out" 'image step "Build" runs only what its tag adds (-run), but no TAG_RUNS entry of .github/scripts/ci_job_reads.py names it')"
+check "names the step and the gate file it must be declared in" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs only what its tag adds (-run), but no TAG_RUNS entry names it: bind a TagRun for it in the TAG_RUNS of .github/ci-gates/image.py')"
 echo "case: a step that runs an audited script from the repository root, named by an entry"
 root=$(fixture tag-run-audited-from-root-declared)
 audited_step "$root" 'packages/envoy/infra/scripts/natslive.sh ./core ./seed ./gcp'
@@ -3563,8 +3823,8 @@ audited_step "$root" 'scripts/natslive.sh ./core' packages/envoy/infra
 tag_run "$root" "$entry"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the entry's step and why the rule cannot read it" \
-  "$(contains "$out" 'TAG_RUNS names image step "Build", whose run: names packages/envoy/infra/scripts/natslive.sh in a form no AUDITED_SCRIPTS entry reads')"
+check "names the entry's step and why the rule cannot read it, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names image step "Build", whose run: names packages/envoy/infra/scripts/natslive.sh in a form no AUDITED_SCRIPTS entry reads')"
 check "and does not call the entry stale" \
   "$(is "$(grep -c 'drop the entry' <<<"$out" || true)" 0)"
 echo "case: the same step, which TAG_RUNS does not name"
@@ -3614,8 +3874,6 @@ check "names the step, its job and the file that does not have it" \
 calls_workflow() {
   local root=$1
   replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output suite)"
-  replace "$root/.github/workflows/ci.yaml" '{"app": "app", "image": "image"}' \
-    '{"app": "app", "image": "image", "suite": "suite"}'
   # The verdict job waits for every job of the file, and a job of ci.yaml carries the term that
   # holds it back on a re-run attempt of a merge-group run: rules 7 and 12 hold this job to both,
   # as they hold the real dispatch-browser job that calls dispatch-browser.yaml.
@@ -3885,8 +4143,6 @@ YAML
       ci-ok-changes: \${{ toJSON(needs.changes) }}
 YAML
   done
-  replace "$root/.github/workflows/ci.yaml" '{"app": "app", "image": "image"}' \
-    "{\"app\": \"app\", \"image\": \"image\", \"$slow\": \"app\", \"$fast\": \"app\"}"
   replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" \
     "    needs: [changes, app, image, lint, $slow, $fast]"
   # Rule 28: each caller's gate file, which names it on app and reads the steps it runs.
@@ -3986,7 +4242,6 @@ split_callers() {
   replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output fast)"
   replace "$root/.github/workflows/ci.yaml" $'  tooling-checks:\n    needs: changes\n    if: needs.changes.outputs.app ' \
     $'  tooling-checks:\n    needs: changes\n    if: needs.changes.outputs.fast '
-  replace "$root/.github/workflows/ci.yaml" '"tooling-checks": "app"' '"tooling-checks": "fast"'
   replace "$root/.github/workflows/shared.yaml" "        run: echo tooling-checks" \
     $'        run: go test ./cmd/app ./lib\n        working-directory: mod'
   # The fast caller's gate is fast.py now, not shared_file's gate of it on app.
@@ -4474,7 +4729,7 @@ check "names the step of ci.yaml" \
 # tests the filter given ("" for none: the job runs on every change), and passes 'true' for
 # enabled. Each also has the job of shared.yaml named for it, which a file two jobs call needs.
 shared_callers() {
-  local root=$1 caller filter if
+  local root=$1 caller filter caller_if
   write_build_script "$root" build.sh
   {
     printf 'name: Shared\non:\n  workflow_call:\n    inputs:\n      job:\n        type: string\n        required: true\n      enabled:\n        type: string\n        required: true\n      ci-ok-changes:\n        type: string\n        required: true\njobs:\n'
@@ -4484,23 +4739,17 @@ shared_callers() {
     done
     printf '  work:\n    if: inputs.enabled == '"'"'true'"'"'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Build the app\n        run: sh build.sh\n'
   } > "$root/.github/workflows/shared.yaml"
-  local selected="" always=""
+  # Each caller's class is read off its if: (ci-ok-classes.jq), as ci.yaml's jobs' are.
   for caller in called-a called-b; do
     [ "$caller" = called-a ] && filter=$2 || filter=$3
     if [ -n "$filter" ]; then
-      if="needs.changes.outputs.$filter == 'true' && "
-      selected+=", \"$caller\": \"$filter\""
+      caller_if="needs.changes.outputs.$filter == 'true' && "
     else
-      if=""
-      always+=", \"$caller\""
+      caller_if=""
     fi
     printf '  %s:\n    needs: changes\n    if: %s(github.event_name != '"'"'merge_group'"'"' || github.run_attempt == '"'"'1'"'"')\n    uses: ./.github/workflows/shared.yaml\n    with:\n      job: %s\n      enabled: '"'"'true'"'"'\n      ci-ok-changes: ${{ toJSON(needs.changes) }}\n' \
-      "$caller" "$if" "$caller" >> "$root/.github/workflows/ci.yaml"
+      "$caller" "$caller_if" "$caller" >> "$root/.github/workflows/ci.yaml"
   done
-  replace "$root/.github/workflows/ci.yaml" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
-    "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"$selected}'"
-  replace "$root/.github/workflows/ci.yaml" "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"]'" \
-    "CI_OK_ALWAYS_RUN: '[\"changes\", \"lint\"$always]'"
   replace "$root/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called-a, called-b]"
 }
 
@@ -4646,8 +4895,7 @@ script_caller() {
   local root=$1 caller=$2 filter=$3 script=$4
   local ci="$root/.github/workflows/ci.yaml" path=".github/workflows/ci-job-$2.yaml"
   script_output "$ci" "$filter"
-  replace "$ci" "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\"}'" \
-    "CI_OK_SELECTED_BY: '{\"app\": \"app\", \"image\": \"image\", \"$caller\": \"$filter\"}'"
+  # its class is read off the if: below, as ci.yaml's are (ci-ok-classes.jq)
   replace "$ci" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, $caller]"
   cat >> "$ci" <<YAML
   $caller:
@@ -8079,8 +8327,8 @@ self_tag_run() {
   replace "$1/.github/ci-gates/app.py" \
     '], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")' \
     $'], exact=[\n    exact("Test what the live tag adds", "mod", "go test -tags live -run TestLive ./lib", [\n        run("mod", ["./lib"], at("app", "Test what the live tag adds") + " (its pinned script): go test -tags live ./lib",\n            tags="live"),\n    ]),\n], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")'
-  replace "$1/.github/scripts/ci_job_reads.py" 'TAG_RUNS = []' \
-    'TAG_RUNS = [TagRun("app", "app", "Test what the live tag adds", "app", "app", "the app job runs ./lib untagged")]'
+  printf '%s\n' 'TAG_RUNS = [TagRun("app", "app", "Test what the live tag adds", "app", "app", "the app job runs ./lib untagged")]' \
+    >> "$1/.github/ci-gates/app.py"
 }
 
 echo "case: a self-paired tag step's filter keeps its ! patterns"

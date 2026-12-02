@@ -107,16 +107,15 @@
 #   6. a go command that fails or a first-party package go list cannot load, since its closure
 #      is then unknown, and a `!` pattern of a computed filter under `some`, or a brace in a
 #      pattern written by hand,
-#   7. a CI_OK_SELECTED_BY in ci.yaml's env that is not exactly {job: the output its if: tests}
-#      for every job whose if: tests an output of changes, or a CI_OK_PULL_REQUEST_ONLY that is
-#      not exactly the jobs whose if: restricts to github.event_name == 'pull_request': ci-ok.sh
-#      fails a job that map says changes selected unless it succeeded, so a wrong entry fails a
-#      job that was rightly skipped or passes one a failed-only re-run left skipped; a job but
+#   7. a job of ci.yaml that ci-ok-classes.jq leaves in none of ci-ok's classes (its header says
+#      how it reads each job's if:): one whose if: tests two outputs of changes, or tests one for
+#      not 'true', since ci-ok.sh judges a job by the one output that selects it and fails a job in
+#      no class on every run; or an env that still binds CI_OK_SELECTED_BY,
+#      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
 #      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
 #      calls a workflow with no such step reporting for it, since a merge-group run that job's
 #      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
-#      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or that
-#      CI_OK_SELECTED_BY also maps, or
+#      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
 #      pr-title and private-names), or named by an expression that can evaluate to one, that is not the job of
 #      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
@@ -151,14 +150,7 @@
 #      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
 #      needs: is not every job of the file but itself and the exempt ones, since a job outside
-#      that list ends after a verdict that says nothing about it; and a job of the file that is
-#      in none of ci-ok's three classes, or in two of them: CI_OK_SELECTED_BY maps it to the
-#      changes output its if: tests, CI_OK_ALWAYS_RUN names it (it runs on every change, no
-#      changes output gates it, and ci-ok passes only when it succeeded), or CI_OK_EXEMPT names
-#      it (outside ci-ok's accounting), and a job in none is one ci-ok.sh fails on every run
-#      whatever it did while a job in two is read by the wrong class; a CI_OK_ALWAYS_RUN name
-#      that is no job of the file, or whose if: does test an output of changes, since ci-ok.sh
-#      would then hold to success a job changes rightly skipped,
+#      that list ends after a verdict that says nothing about it,
 #   8. a workflow ci_job_reads.py's PUSH_WORKFLOWS pairs with a filter whose on.push.paths do not
 #      name exactly that computed filter's patterns, naming each missing and extra one, or that
 #      is missing or has no on.push.paths: it runs on main the work the filter's job runs on pull
@@ -284,7 +276,9 @@
 #      "ci-ok" is expected` while a green ci-ok sat in PR Title's suite. Work that must run on a
 #      merge group belongs in ci.yaml.
 #  15. a tag step of ci.yaml, or of a workflow ci.yaml calls, that passes `-run` and whose
-#      pairing in ci_job_reads.py's TAG_RUNS is missing or no longer holds. A step that runs a
+#      pairing, a TagRun in the TAG_RUNS of the gate file of its filter, is missing or no longer
+#      holds: a stale entry is refused on the gate file that binds it, and a step no entry names
+#      on the gate file to bind one in. A step that runs a
 #      package under a build tag and passes `-run` runs only the tests the tag adds, so the
 #      package's untagged tests must run elsewhere in every run that step runs. The job that runs
 #      them is declared, and the generation puts into its filter every file the tag step reads:
@@ -402,7 +396,7 @@
 #      name holding the filter's (`ci_tools_test` inside `mirror_ci_tools_test`); a condition
 #      without the `all` term is skipped on every run that selects every job, and one without the
 #      result term on every run whose changes failed; and a job-level read selects a job by an
-#      output that is never 'true', which ci-ok's CI_OK_SELECTED_BY cannot map. Also a condition, a
+#      output that is never 'true', by which ci-ok could never read it selected. Also a condition, a
 #      `with:` value of ci.yaml, or any other `${{ }}` of a job of ci.yaml or of a workflow it
 #      calls (but ci.yaml's ci-ok job), that names the changes job other than as
 #      needs.changes.result, needs.changes.outputs.<name> or needs.changes, or an input other than
@@ -572,27 +566,34 @@
 #      too, passed every other rule. A step that readies a gated step (a cache restore, a sysctl, a
 #      fetch) shares its gate, so a gate of the filter on the step's job is enough.
 #  29. a Go test file, or a Go file that holds a //ci: line, that reads a path outside its package
-#      through `..` while no //ci:reads, //ci:reads-set or //ci:builds line of that file names the
-#      path, naming the file, the path and the source text. The paths are read from the source,
-#      comments aside, with the other Go files of the file's directory under its package clause
+#      while no //ci:reads, //ci:reads-set or //ci:builds line of that file names the path, naming
+#      the file, the path and the source text. The paths are read from the source, comments aside,
+#      with the other Go files of the file's directory under its package clause
 #      (ci_filter_coverage.GoPackage): each filepath.Join and path.Join, each `+` of a name or a
 #      call and a string that opens with `/` (`root + "/a/b"`), and each `"../..."` string, read
 #      through a const or a var of the package, the last assignment of a name in the function it
 #      is used in, filepath.Abs, Dir, Clean, FromSlash and ToSlash, each element of a
-#      `[]string{...}` a range takes the name from, and a call of a function of the package, which
-#      stands for what it returns, so `root := filepath.Join("..", "..")`, `root, err :=
-#      filepath.Abs(filepath.Join("..", ".."))` and `func repoRoot(t *testing.T) string` each give
-#      the root that `filepath.Join(root, "a", "b")` extends. Each is read as far as the source
-#      names its parts. Where a path goes on with a value the source does not name (a parameter, a
-#      field of a list, a call of another package), each string of the file that reads as a path
-#      below a directory is read under the directory the path reaches, where the file or a
-#      function of its package that it calls builds it: a string of two elements or more where
-#      that directory is the module's or one around it, since there one name alone (`envoy`,
-#      `docs`) names a tree as often as a file the test reads; no string of the path itself; and
-#      no string the code compares a value with (`name == "testdata"`), which is a name it
-#      matches. Only a file of a directory some Go file of which holds a string opening with `..`
-#      is read, and only one of those files, or one that names a function, a const or a var of
-#      theirs whose own text holds such a string, is parsed. A path outside the file's Go module
+#      `[]string{...}` a range takes the name from, runtime.Caller(0), the file's own path, a loop
+#      that climbs to the first directory holding a marker (`.git` at the repository's root,
+#      `go.mod` at the module's), and a call of a function of the package or of another package
+#      of the repository, which stands for what it returns, so `root := filepath.Join("..", "..")`,
+#      `root, err := filepath.Abs(filepath.Join("..", ".."))` and `func repoRoot(t *testing.T)
+#      string` each give the root that `filepath.Join(root, "a", "b")` extends. Such a call, where
+#      its function's own text builds a path out of the directory or an argument is one, also
+#      reads what the function builds, its parameters standing for the arguments
+#      (`docnumbers.Check(t, root, ...)`), but for a function of another test file of the package:
+#      what that builds is its own file's read. Each is read as far as the source names its parts.
+#      Where a path goes on with a value the source does not name (a parameter, a field of a list,
+#      a call of another package), each string of the file that reads as a path below a directory
+#      is read under the directory the path reaches, where the file or a function that it calls
+#      builds it: a string of two elements or more where that directory is the module's or one
+#      around it, since there one name alone (`envoy`, `docs`) names a tree as often as a file the
+#      test reads; no string of the path itself; and no string the code compares a value with
+#      (`name == "testdata"`), which is a name it matches. Only a file of a directory some Go file
+#      of which holds a string opening with `..`, runtime.Caller(0), os.Getwd() or
+#      filepath.Abs("."), or calls a function of another package whose own text holds one, is
+#      read, and only one of those files, or one that names a function, a const or a var of theirs
+#      whose own text holds one, is parsed. A path outside the file's Go module
 #      always needs the line; one inside it needs it where a gate one of whose test runs compiles
 #      the file builds no package that holds the path: no package directory of a `go list -deps`
 #      of that gate's go commands, no file they embed and no testdata of a package its test runs
