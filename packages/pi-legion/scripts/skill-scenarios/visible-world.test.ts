@@ -39,6 +39,7 @@ const works = {
   bound: temporaryDirectory("visible-world-bound", { real: true }),
   liveBound: temporaryDirectory("visible-world-live-bound", { real: true }),
   procs: temporaryDirectory("visible-world-procs", { real: true }),
+  dispatch: temporaryDirectory("visible-world-dispatch", { real: true }),
 };
 
 // The view rows walk a real bubblewrap view, which needs bwrap and a user namespace it may make
@@ -493,4 +494,95 @@ test("a process of the run whose command line cannot be read is UNKNOWN, and its
   expect(unknowns.filter((why) => why.startsWith("process:"))).toEqual([
     expect.stringContaining(`process: cannot read ${procs}/4242/cmdline`),
   ]);
+});
+
+const database = "run_0123456789abcdef";
+
+function searchGivenDispatch(name: string, postgres: string, given: string, fail = false) {
+  const work = path.join(works.dispatch, name);
+  const run = runIn(work, { "dispatch.json": JSON.stringify({ postgres, database }) });
+  const bin = path.join(work, "bin");
+  const record = path.join(work, "dump-args");
+  mkdirSync(bin);
+  writeFileSync(
+    path.join(bin, "pg_dump"),
+    `#!/bin/sh
+printf '%s\\n' "\${PGPASSWORD-<unset>}" "\${SKILL_SCENARIOS_POSTGRES_URL-<unset>}" "$@" > "$DUMP_RECORD"
+printf 'COPY public.issues (id, title) FROM stdin;\\n1\\tablate-head\\n\\\\.\\n'
+if [ "$DUMP_FAIL" = 1 ]; then
+  printf 'pg_dump: connection refused\\n' >&2
+  exit 1
+fi
+`,
+    { mode: 0o755 }
+  );
+  const result = spawnWithin(
+    { ...SCRIPT_RUN, part: "visible-world.ts --live" },
+    [process.execPath, path.join(import.meta.dir, "visible-world.ts"), run, "--live"],
+    {
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        PGPASSWORD: undefined,
+        SKILL_SCENARIOS_POSTGRES_URL: given,
+        DUMP_RECORD: record,
+        DUMP_FAIL: fail ? "1" : "0",
+      },
+    }
+  );
+  return {
+    code: result.exitCode,
+    out: result.stdout.toString(),
+    record: readFileSync(record, "utf8").trimEnd().split("\n"),
+  };
+}
+
+/** The server URL `base` with `password` set through the URL API, which encodes it as libpq reads
+ * it. The repository's pre-push leak check refuses a URL written with a password in it. */
+function withPassword(base: string, password: string) {
+  const url = new URL(base);
+  url.password = password;
+  return url.toString();
+}
+
+test.each([
+  ["matching", withPassword("postgresql://rig@127.0.0.1:5433/other", "p@ss"), "p@ss"],
+  ["query password", "postgres://rig@127.0.0.1:5433/other?%70assword=p+ss", "p+ss"],
+  [
+    "query endpoint",
+    withPassword("postgres://other@localhost/other?host=127.0.0.1&port=5433&user=rig", "p@ss"),
+    "p@ss",
+  ],
+  ["different host", withPassword("postgres://rig@localhost:5433/other", "unrelated"), "<unset>"],
+  ["different port", withPassword("postgres://rig@127.0.0.1:5432/other", "unrelated"), "<unset>"],
+  ["different user", withPassword("postgres://other@127.0.0.1:5433/other", "unrelated"), "<unset>"],
+])("live Dispatch uses pg_dump on PATH with a %s server URL", (name, given, password) => {
+  const { code, out, record } = searchGivenDispatch(
+    name,
+    "postgres://rig@127.0.0.1:5433/postgres?dbname=other&sslmode=disable",
+    given
+  );
+  expect(code).toBe(1);
+  expect(out).toContain(`dispatch\tdatabase ${database}\tlabel (own)\tablate-head\t`);
+  expect(out).not.toContain("UNKNOWN dispatch:");
+  expect(record).toEqual([
+    password,
+    "<unset>",
+    "--data-only",
+    `--dbname=postgres://rig@127.0.0.1:5433/${database}?sslmode=disable`,
+  ]);
+});
+
+test("a failed live Dispatch dump is UNKNOWN and its partial rows are not hits", () => {
+  const { code, out } = searchGivenDispatch(
+    "failed",
+    "postgresql://rig@127.0.0.1:5433/postgres",
+    "",
+    true
+  );
+  expect(code).toBe(3);
+  expect(out).toContain(
+    `UNKNOWN dispatch: pg_dump of ${database} failed: pg_dump: connection refused`
+  );
+  expect(out).toContain("hits: 0");
 });

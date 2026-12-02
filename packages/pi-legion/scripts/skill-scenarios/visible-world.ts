@@ -38,8 +38,8 @@
 //              under <work> as the agent's mount namespace shows them (/proc/<pid>/root), whether
 //              its /tmp is its run's own tmp (the machine's is every run's), the names in its
 //              /var/tmp and /dev/shm, and whether each label's checkout is empty in its view
-//   dispatch   the run's Dispatch database (pg_dump of the database its dispatch.json names), the
-//              store its `dispatch` commands read
+//   dispatch   pg_dump of the run's Dispatch database named in dispatch.json, through Docker for
+//              a container or directly on PATH for a given Postgres server
 //
 // A hit is a channel, a place, the term's kind (`own` for the run's own scenario, case or label),
 // the term and the text around it. A label or case that is a plain word (`head`, `facts`) is
@@ -51,7 +51,7 @@
 // agent process, or a process's cmdline or environ, an agent root or a database it could not
 // read, where a view walk did not finish, without --live the run's Dispatch database, and in both
 // modes each place the view binds whose bytes nothing reads.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import {
   existsSync,
@@ -66,6 +66,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { splitDatabaseUrl } from "../../../dispatch/e2e/pg-url";
 import { runFields } from "./run-names";
 
 export interface Term {
@@ -631,6 +632,74 @@ export function processChannel(procRoot: string, marker: string, terms: Term[]):
   return [...environs.keys()];
 }
 
+const postgresUrl = /^postgres(?:ql)?:\/\//;
+
+function parsePostgres(url: string) {
+  const { url: safe, password } = splitDatabaseUrl(url);
+  // libpq allows `?` in the user name, and reads query values without converting `+` to space.
+  const parts =
+    /^(postgres(?:ql)?:\/\/(?:([^/@]*)@)?(\[[^\]]*\]|[^:/?@]*)(?::([^/?]*))?)(?:\/[^?]*)?(?:\?(.*))?$/.exec(
+      safe
+    );
+  if (!parts) throw new Error("could not read the Postgres URL");
+  const [, server, user = "", host, port, query = ""] = parts;
+  const params = new Map<string, string>();
+  const kept = query.split("&").filter((param) => {
+    if (!param) return false;
+    const equals = param.indexOf("=");
+    if (equals === -1) return true; // Let pg_dump report the invalid parameter.
+    const key = decodeURIComponent(param.slice(0, equals));
+    if (key === "dbname" || key === "sslpassword") return false;
+    if (["host", "port", "user", "hostaddr", "service"].includes(key))
+      params.set(key, decodeURIComponent(param.slice(equals + 1)));
+    return true;
+  });
+  const endpoint = [
+    params.get("host") ?? decodeURIComponent(host.replace(/^\[|\]$/g, "")),
+    params.get("port") ?? (port ? decodeURIComponent(port) : process.env.PGPORT || "5432"),
+    params.get("user") ?? decodeURIComponent(user.replace(/:$/, "")),
+  ];
+  return {
+    server,
+    query: kept.length ? `?${kept.join("&")}` : "",
+    endpoint,
+    password,
+    redirected: Boolean(params.get("hostaddr") || params.get("service")),
+  };
+}
+
+function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number) {
+  const target = parsePostgres(postgres);
+  const env = { ...process.env };
+  const given = env.SKILL_SCENARIOS_POSTGRES_URL;
+  // Match the rig's environment sweep: these settings can redirect connections.
+  delete env.PGHOSTADDR;
+  delete env.PGSERVICE;
+  delete env.PGSERVICEFILE;
+  delete env.SKILL_SCENARIOS_POSTGRES_URL;
+  if (given && postgresUrl.test(given)) {
+    const source = parsePostgres(given);
+    if (
+      !source.redirected &&
+      !target.redirected &&
+      source.password !== undefined &&
+      source.endpoint.every((value, index) => value === target.endpoint[index])
+    )
+      env.PGPASSWORD = source.password;
+  }
+  const result = spawnSync(
+    "pg_dump",
+    ["--data-only", `--dbname=${target.server}/${encodeURIComponent(database)}${target.query}`],
+    { encoding: "latin1", env, maxBuffer }
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0)
+    throw new Error(
+      result.stderr.trim() || `pg_dump exited with ${result.signal ?? result.status}`
+    );
+  return result.stdout;
+}
+
 /** The live channels; returns how many processes carry the run's SKILL_SCENARIO_RUN, and the pid
  *  of its agent among them. */
 function liveWorld(
@@ -748,11 +817,14 @@ function liveWorld(
     };
     if (postgres && database) {
       try {
-        const dump = execFileSync(
-          "docker",
-          ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
-          { encoding: "latin1", maxBuffer: 512 * 1024 * 1024 }
-        );
+        const maxBuffer = 512 * 1024 * 1024;
+        const dump = postgresUrl.test(postgres)
+          ? dumpGivenPostgres(postgres, database, maxBuffer)
+          : execFileSync(
+              "docker",
+              ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
+              { encoding: "latin1", maxBuffer }
+            );
         search("dispatch", `database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);
       } catch (error) {
