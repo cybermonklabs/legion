@@ -22,9 +22,8 @@ const (
 	// LEGION-386's benchmark measured (searchbench-results.md, linear-parity-plan.md "Who we
 	// call") - reached through the AWS SDK's default credential chain (Dispatch's task role in
 	// production, the devbox's instance role locally) and bedrock:InvokeModel, never Cohere's own
-	// API or a shared API key (LEGION-549 ask 649cdaf2: Sami ruled out a hand-seeded secret and
-	// any one-off admin apply). It is also the identity every Bedrock vector already stored
-	// carries, so a deployment that keeps Bedrock never re-embeds.
+	// API, a shared API key, a hand-seeded secret or a one-off admin apply. It is also the identity
+	// every Bedrock vector already stored carries, so a deployment that keeps Bedrock never re-embeds.
 	BedrockModel = "us.cohere.embed-v4:0"
 	// BedrockMaxBatchTexts is the most texts one Bedrock call sends: Cohere Embed v4's texts
 	// input accepts up to 96, on Bedrock as through Cohere's own API.
