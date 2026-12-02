@@ -584,9 +584,11 @@ const WITH_RAIL_ROOM = `
   [data-issue-page] [aria-label="Open navigation"] { display: none !important; }
 `;
 
-// Mirror the box-changing declarations in styles.css's two @media (max-width: 1279px)
+// Mirror the box-changing declarations of styles.css's touch floor, its `@media (width < 80rem)`
 // blocks. The touch floor belongs to the shell, so compare without it when only the
-// reference window has it. Keep other window rules in the comparison.
+// reference window has it. Keep other window rules in the comparison. The floor also sets the
+// copy control's height, `--copy-box`, which an ask header's lines take: a reference window here
+// is at least 896 px, past `md`, where the page without the floor draws that box 2rem tall.
 const WITHOUT_TOUCH_FLOOR = `
   input, select, textarea,
   [data-issue-page] [data-issue-header] :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
@@ -605,6 +607,7 @@ const WITHOUT_TOUCH_FLOOR = `
   }
   .prose a, .dispatch-inline-link { padding-block: revert-layer; }
   label:has(input[type="checkbox"]), label:has(input[type="radio"]) { min-height: revert-layer; }
+  :root { --copy-box: 2rem; }
 `;
 
 /** The Details-closed window a reading beside Details at `width` is compared with, and the test
