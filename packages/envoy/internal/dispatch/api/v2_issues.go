@@ -512,7 +512,7 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.text(&rows[index].NameTree, rows[index].Name)
+			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
 	documents, err := loadReferenceRowsV2(ctx, q, ids)
