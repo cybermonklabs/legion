@@ -237,10 +237,12 @@ func fixWorkArgs(jj, fix, fixFrom string) []string {
 // work is resumed only where it is this fix's (fixOfCopy): the adoption before a fix's task runs
 // again each time that task is sent again. A copy that holds the work of another fix of the task —
 // one whose claim failed, say, leaving commits it never pushed — is not resumed: this fix starts on
-// a fresh commit over FixFrom, as a copy with no work of its own does, and the other fix's commits
-// stay in the clone, which abandons none of them, under the ids the shim logs. Then the copy is
-// bound to this fix (bindCopyToFix) and the adoption command runs there, so the fix's commits carry
-// the role's identity. The answer names that directory.
+// a fresh commit over FixFrom, as a copy with no work of its own does. The other fix's commits stay
+// in the clone's store, which abandons none of them, under the ids the shim logs, but under no
+// working copy and no bookmark: the pod's work read no longer counts them (workspace.WorkRevset),
+// so a release of the pod does not keep them. Then the copy is bound to this fix (bindCopyToFix)
+// and the adoption command runs there, so the fix's commits carry the role's identity. The answer
+// names that directory.
 // Every workspace of the clone shares its store, so a commit a step makes in the workspace is there
 // in the fix's working copy by its id, and a rewrite made from the fix's working copy of a commit
 // under the workspace's working copy leaves that working copy stale. So where the fix's working
@@ -295,7 +297,7 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) (fixDir, movedTo s
 			}
 			resumes := work != "" && boundToFix(bound, request.FixBranch)
 			if work != "" && !resumes {
-				s.log.Printf("[worker-shim] the working copy %s holds the work of %s, not of %s: its commits (%s) stay in the clone, and this fix starts on a fresh commit over %s",
+				s.log.Printf("[worker-shim] the working copy %s holds the work of %s, not of %s: its commits (%s) stay in the clone under no working copy or bookmark, so a release of the pod does not keep them, and this fix starts on a fresh commit over %s",
 					fix, bound, request.FixBranch, strings.Join(strings.Fields(work), " "), at)
 			}
 			if !resumes {
@@ -418,16 +420,15 @@ func startCommit(request shimwire.AdoptWorkingCopy, rev, jj, dir string, runIn f
 	return at, nil
 }
 
-// taskBranchOf is the branch of the task the fix of fixBranch is of: a branch beside a fix names
-// its issue in its first part (claim.BesideBranch's form, which workflow's besideBranchFix reads
-// the same way), and the task's branch is that issue's (claim.IssueBranch). It is "" for a name of
+// taskBranchOf is the branch of the task the fix of fixBranch is of: the branch of the issue a
+// branch beside a fix is of (claim.BesideBranchIssue, claim.IssueBranch). It is "" for a name of
 // any other form, the empty name of a request that names no branch of the fix among them.
 func taskBranchOf(fixBranch string) string {
-	parts := strings.Split(fixBranch, "/")
-	if !claim.IsBesideBranch(fixBranch) || len(parts) != 6 {
+	issue, ok := claim.BesideBranchIssue(fixBranch)
+	if !ok {
 		return ""
 	}
-	return claim.IssueBranch(parts[1])
+	return claim.IssueBranch(issue)
 }
 
 // fixCopyMark is the file that names the fix a working copy beside the workspace is of, under
@@ -437,8 +438,7 @@ const fixCopyMark = "legion-fix"
 
 // fixOfCopy is the fix the copy at fix is of, by the branch that is one fix's own name
 // (bindCopyToFix), and "" where the copy names none: a copy made or adopted only by requests that
-// named no branch of a fix, which bind nothing. Such a copy is taken as this fix's, as every
-// request took the copy before a copy was bound to anything (boundToFix).
+// named no branch of a fix, which bind nothing. Such a copy is taken as this fix's (boundToFix).
 func fixOfCopy(fix string) (string, error) {
 	named, err := os.ReadFile(filepath.Join(fix, ".jj", fixCopyMark))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -466,5 +466,5 @@ func bindCopyToFix(fix, branch string) error {
 
 // boundToFix is whether a copy bound to bound is the copy of the fix whose branch is branch: its
 // own, or one bound to no fix (fixOfCopy). A request with no branch of a fix takes the copy as it
-// finds it, as every such request did before a copy was bound to anything.
+// finds it.
 func boundToFix(bound, branch string) bool { return bound == "" || branch == "" || bound == branch }

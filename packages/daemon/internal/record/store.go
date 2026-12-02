@@ -3937,19 +3937,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	// caller hands over rather than asked of the caller again: a payload that names no mark
 	// carries the mark's zero (SuperviseRequest.NeedsSlot is omitempty), which is a start that
 	// waits for no slot.
-	if _, err := tx.Exec(ctx, `with owed as (
-			delete from outbox where id = (select id from outbox
-				where `+pendingPhaseStart+`
-					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
-					and (lease_until is null or lease_until <= $3)
-				order by created_at, id limit 1)
-				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at)
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
-			coalesce(owed.created_at, now()), '', null
-		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
+	if err := replaceOwedStart(ctx, tx, row, pendingPhaseStart+`
+					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')`); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
@@ -3985,11 +3974,25 @@ func (s *Postgres) EnqueueFixStart(ctx context.Context, tx pgx.Tx, row OutboxRow
 	if start.NeedsSlot {
 		return fmt.Errorf("enqueue the start of fix %d of %s: a fix's start waits for no slot", start.Fix, row.Issue)
 	}
-	if _, err := tx.Exec(ctx, `with owed as (
-			delete from outbox where id = (select id from outbox
-				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+	if err := replaceOwedStart(ctx, tx, row, `issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 					and payload->>'fix' = ($2::jsonb)->>'fix' and payload->>'generation' = ($2::jsonb)->>'generation'
-					and coalesce(payload->>'fixBranch', '') = coalesce(($2::jsonb)->>'fixBranch', '')
+					and coalesce(payload->>'fixBranch', '') = coalesce(($2::jsonb)->>'fixBranch', '')`); err != nil {
+		return fmt.Errorf("enqueue the start of fix %d of %s: %w", start.Fix, row.Issue, err)
+	}
+	return nil
+}
+
+// replaceOwedStart is the one statement of EnqueueStart and EnqueueFixStart, so what a replaced
+// row carries cannot differ between them: it takes out the oldest row that owed selects (a
+// condition over outbox's columns, with $1 row's issue and $2 its payload) and no live lease
+// holds at row.NextAt, and writes row as a supervise row of its own carrying that row's attempts,
+// next_at, last_error and created_at, or its own values where owed selects none. The lease is
+// tested in the delete's where clause as well as in the sub-select that picks the row, so a lane
+// that claims the row while this statement waits on its lock keeps it (EnqueueStart says why).
+func replaceOwedStart(ctx context.Context, tx pgx.Tx, row OutboxRow, owed string) error {
+	_, err := tx.Exec(ctx, `with owed as (
+			delete from outbox where id = (select id from outbox
+				where `+owed+`
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
@@ -3998,10 +4001,8 @@ func (s *Postgres) EnqueueFixStart(ctx context.Context, tx pgx.Tx, row OutboxRow
 		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
-		return fmt.Errorf("enqueue the start of fix %d of %s: %w", start.Fix, row.Issue, err)
-	}
-	return nil
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError)
+	return err
 }
 
 // OwedStarts is every pending worker start of project's issues that waits for its issue's

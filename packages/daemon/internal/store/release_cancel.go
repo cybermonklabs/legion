@@ -387,7 +387,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of each
 // worker of the issue's open phase arms (the idle release's backstop_minutes; zero arms none, as
 // where the deployment releases no pod), which roles work an issue's open phase, given its phase
-// and whether a fix runs beside its step (workflow.OpenRolesOf), and whether such a worker gets a
+// and whether a fix runs beside its step (OpenRoles), and whether such a worker gets a
 // backstop (GetsBackstop), neither of which the store restates. At is required of every cancel,
 // since whether the project is paused is read inside the cancel's own transaction; a cancel made
 // while the project runs reads nothing else of it. For the same reason a cancel whose Backstop is

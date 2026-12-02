@@ -77,7 +77,7 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 // adoptionHeldByTurn names the other claim whose turn or send in a working copy this adoption
 // rewrites (copiesOf) prevents adoption, if any.
 func (m *Machine) adoptionHeldByTurn(delivery Delivery) bool {
-	other, inTurn := m.issueInTurn(copiesOf(delivery))
+	other, inTurn := m.issueInTurn(m.copiesOf(delivery))
 	if inTurn {
 		m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
 			"delivery", delivery.ID, "issue", m.claim.Issue, "inTurn", other)

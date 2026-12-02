@@ -24,7 +24,7 @@ const (
 
 // unmarkedSettlementNews is the row the workflow queues for a run that takes no fix: a settlement
 // of the task's head reaches a recipient for whom Legion has a next act — the testing move
-// waiting for Dispatch's states, which #6589 gives every run — so the settlement is told as a
+// waiting for Dispatch's states, which every run waits for — so the settlement is told as a
 // report of the runs it observed (tellChecks, internal/workflow/review.go) rather than as a
 // settlement message. It names no reader, so it is a role message in all but kind. tellChecks
 // reads the run's mark (record.Store.RunFixesCI) and hands a run that takes a fix to reportRuns,

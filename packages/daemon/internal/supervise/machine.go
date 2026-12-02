@@ -1753,6 +1753,12 @@ type Machine struct {
 	// again at every sweep, hello and turn end; the claim's process in another pod, the one its
 	// update round builds, is sent it. It is memory only: a restart asks the pod once more.
 	olderShimPod string
+	// fixCopyPod is the pod (podOf) whose shim answered an adoption of a fix's head with the fix's
+	// working copy (adopt), "" for none. Until the claim's pod is that one, an adoption that names a
+	// fix's head waits for the turns in the shared working copy too (copiesOf), since a shim built
+	// before the members would adopt the shared copy instead. It is memory only: a restart holds the
+	// first such adoption once more.
+	fixCopyPod string
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row a rotation the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
@@ -3394,7 +3400,7 @@ func StoredClaim(c Claim) Claim {
 // load-end lines are its record). The caller holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil,
-		Copies: servedCopies(m.claim.Pending)}}
+		Copies: m.servedCopies()}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	}
