@@ -626,10 +626,12 @@ func (d *heldDurable) createConfig(name string, deployed *natsgo.ConsumerInfo) n
 }
 
 // adoptionCreate is the create createFresh would send for candidate name replacing old, read as
-// the listener's adoption check and its correction read a family's create: createConfig from old
-// where the server still holds a predecessor a newer build made (predecessorOf), else from this
-// build's config, never from the candidate itself. A predecessor the server does not hold leaves
-// this build's config, and a read of old that fails is its own error so the operation stays open.
+// the listener's adoption check and its correction read a family's create: createConfig over old's
+// predecessor as predecessorOf answers it -- the info this process last read of it, the one the
+// take-over deleted to free its slot at the stream's max_consumers (freshNaming.replaced), else
+// the server's -- so a newer build's config of that predecessor is kept, and this build's config
+// where predecessorOf finds none; never the candidate itself. A read of old that fails is its own
+// error, so the operation stays open.
 func (d *heldDurable) adoptionCreate(ctx context.Context, name, old string) (jetstream.ConsumerConfig, error) {
 	predecessor, err := d.predecessorOf(ctx, old)
 	if err != nil {
@@ -861,10 +863,12 @@ func (d *heldDurable) freshStep(point, name string) error {
 }
 
 // firstCreate is the durable's first-create rule, for a record that selects nothing and saved no
-// start: its native policy (DeliverAll for the events durable, DeliverNew for the jobs durable),
-// with the numeric boundary a recovery creates at instead -- the stream's first sequence for
-// DeliverAll, the sequence after its last for DeliverNew -- read before the reservation, so it can
-// only redeliver.
+// start: its native policy, with the numeric boundary a recovery creates at instead, read before
+// the reservation, so it can only redeliver. Each of Dispatch's three durables is DeliverNew
+// (deliveryConsumerConfig, jobConsumerConfig, and the Legion state intake's consumerConfig), so its
+// first generation starts at the sequence after the stream's last; the DeliverAll branch, at the
+// stream's first sequence, serves a durable whose config delivers all, which none of Dispatch's
+// does.
 func (d *heldDurable) firstCreate(ctx context.Context) (consumernames.Start, error) {
 	info, err := d.fresh.reader.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
 	if err != nil {
