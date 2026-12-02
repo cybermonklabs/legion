@@ -89,8 +89,7 @@ func requireNilClockTicks(t *testing.T, form string, run func(context.Context, *
 			return
 		}
 		requireAttempts(start)
-		time.Sleep(interval)
-		synctest.Wait()
+		synctest.Sleep(interval)
 		requireAttempts(start, start.Add(interval))
 		stop(t, form, cancel, done)
 	})

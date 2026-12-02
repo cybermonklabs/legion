@@ -83,9 +83,14 @@ func TestHoldRefusesASecondHolderWhileTheFirstHoldsItLive(t *testing.T) {
 }
 
 // A holder that stops renewing, as a killed process does, lets the hold lapse on the database's
-// clock, and a standby that arms one timer to the lapse through Expiry takes it within a second of
-// it, measured on that clock: the take-over writes now() + TTL, so its own expiry minus the TTL is
-// the moment it ran.
+// clock, and a standby takes it within a second of the lapse, measured on that clock: the
+// take-over writes now() + TTL, so its own expiry minus the TTL is the moment it ran. A standby
+// arms one timer to the lapse through Expiry, so the remainder Expiry reports before the lapse is
+// read against the row: it is the row's expiry less the database's clock as Expiry read it, which
+// two reads of that clock around the call bracket. A remainder that would hold such a standby past
+// the lapse, or wake it short of it, falls outside the bracket. The standby here tries until it
+// takes the hold, so the bound on its take reads when the take's own rule, a row lapsed on the
+// database's clock, let it in.
 func TestHoldTakesOverWithinASecondAfterTheLapse(t *testing.T) {
 	// Not parallel: it holds the standby's take-over to within a second of the lapse on the
 	// database's clock, and its try before the lapse to inside the 2 s TTL; the parallel tests'
@@ -107,20 +112,26 @@ func TestHoldTakesOverWithinASecondAfterTheLapse(t *testing.T) {
 	if refused, err := duty.TryHold(ctx, database.Pool, holdName, standby, opts); err != nil || refused != nil {
 		t.Fatalf("the standby's try before the lapse: hold %v, error %v; want neither", refused, err)
 	}
+	nowBefore := databaseNow(t, database)
 	remaining, held, err := duty.Expiry(ctx, database.Pool, holdName)
 	if err != nil || !held || remaining <= 0 {
 		t.Fatalf("Expiry before the lapse = %s, held %v, error %v; want a positive remainder of a held name", remaining, held, err)
 	}
-	time.Sleep(remaining)
-	var taken *duty.Hold
-	for give := time.Now().Add(3 * time.Second); taken == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(give) {
-			t.Fatal("the standby did not take the hold within 3 s of its expiry")
-		}
-		if taken, err = duty.TryHold(ctx, database.Pool, holdName, standby, opts); err != nil {
+	nowAfter := databaseNow(t, database)
+	// Expiry read the database's clock between those two reads, so its remainder is the lapse less
+	// a moment of that window: never more than the lapse less the first read, never less than the
+	// lapse less the second.
+	if low, high := lapse.Sub(nowAfter), lapse.Sub(nowBefore); remaining < low || remaining > high {
+		t.Fatalf("Expiry before the lapse = %s, while the row lapses %s after the database's clock read before the call and %s after the one read after it: want a remainder in [%s, %s]",
+			remaining, high, low, low, high)
+	}
+	taken := testwait.Until(t, "the standby to take the hold once it lapses", func() (*duty.Hold, bool) {
+		hold, err := duty.TryHold(ctx, database.Pool, holdName, standby, opts)
+		if err != nil {
 			t.Fatalf("the standby's try: %v", err)
 		}
-	}
+		return hold, hold != nil
+	})
 	t.Cleanup(func() { _ = taken.Release(context.Background()) })
 
 	holder, _, expiresAt := holdRow(t, database.Pool)
