@@ -128,7 +128,26 @@ func anthropicToolUseCut(call toolUse) sseBlock {
 // anthropicStream is an Anthropic Messages streaming response of blocks.
 func anthropicStream(stopReason string, u usage, blocks ...sseBlock) string {
 	var b strings.Builder
-	event := func(name, data string) { fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", name, data) }
+	event := anthropicOpening(&b, u, blocks...)
+	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":%d}}`, stopReason, u.output))
+	event("message_stop", `{"type":"message_stop"}`)
+	return b.String()
+}
+
+// anthropicStreamFailed is an Anthropic Messages streaming response of blocks that then fails, as
+// Anthropic fails a stream it has begun: an error event whose error is errorJSON, and no
+// message_delta or message_stop.
+func anthropicStreamFailed(errorJSON string, u usage, blocks ...sseBlock) string {
+	var b strings.Builder
+	event := anthropicOpening(&b, u, blocks...)
+	event("error", `{"type":"error","error":`+errorJSON+`}`)
+	return b.String()
+}
+
+// anthropicOpening writes into b an Anthropic Messages stream's message_start and each of blocks
+// whole, and answers the writer of the stream's further events.
+func anthropicOpening(b *strings.Builder, u usage, blocks ...sseBlock) func(name, data string) {
+	event := func(name, data string) { fmt.Fprintf(b, "event: %s\ndata: %s\n\n", name, data) }
 	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5",`+
 		`"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":%d,"output_tokens":1,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}}`,
 		u.input, u.cacheRead, u.cacheWrite))
@@ -139,9 +158,7 @@ func anthropicStream(stopReason string, u usage, blocks ...sseBlock) string {
 		}
 		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, i))
 	}
-	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":%d}}`, stopReason, u.output))
-	event("message_stop", `{"type":"message_stop"}`)
-	return b.String()
+	return event
 }
 
 // responsesItem is one output item of an OpenAI Responses stream, as response.output_item.added
@@ -166,23 +183,43 @@ func responsesFunctionCall(id string, call toolUse) responsesItem {
 
 // responsesStream is an OpenAI Responses streaming response of items.
 func responsesStream(model string, u usage, items ...responsesItem) string {
+	return responsesEvents(model, u, "", items...)
+}
+
+// responsesStreamFailed is an OpenAI Responses streaming response of items that then fails, as
+// OpenAI fails a response it has begun: response.failed, its response's status failed and its error
+// errorJSON.
+func responsesStreamFailed(model string, u usage, errorJSON string, items ...responsesItem) string {
+	return responsesEvents(model, u, errorJSON, items...)
+}
+
+// responsesEvents is an OpenAI Responses streaming response of items, ending in response.completed
+// where errorJSON is empty, else in response.failed with errorJSON as its response's error.
+func responsesEvents(model string, u usage, errorJSON string, items ...responsesItem) string {
 	var b strings.Builder
 	sequence := 0
 	event := func(name, data string) {
 		fmt.Fprintf(&b, "event: %s\ndata: {\"type\":%q,\"sequence_number\":%d,%s}\n\n", name, name, sequence, data)
 		sequence++
 	}
-	response := func(status string) string {
-		return fmt.Sprintf(`"response":{"id":"resp_1","object":"response","created_at":1,"status":%q,"model":%q,"output":[],`+
+	response := func(status, failure string) string {
+		if failure != "" {
+			failure = `"error":` + failure + `,`
+		}
+		return fmt.Sprintf(`"response":{"id":"resp_1","object":"response","created_at":1,"status":%q,%s"model":%q,"output":[],`+
 			`"usage":{"input_tokens":%d,"output_tokens":%d,"total_tokens":%d,"input_tokens_details":{"cached_tokens":%d},"output_tokens_details":{"reasoning_tokens":0}}}`,
-			status, model, u.input+u.cacheRead, u.output, u.input+u.cacheRead+u.output, u.cacheRead)
+			status, failure, model, u.input+u.cacheRead, u.output, u.input+u.cacheRead+u.output, u.cacheRead)
 	}
-	event("response.created", response("in_progress"))
+	event("response.created", response("in_progress", ""))
 	for i, item := range items {
 		event("response.output_item.added", fmt.Sprintf(`"output_index":%d,"item":%s`, i, item.added))
 		event("response.output_item.done", fmt.Sprintf(`"output_index":%d,"item":%s`, i, item.done))
 	}
-	event("response.completed", response("completed"))
+	if errorJSON != "" {
+		event("response.failed", response("failed", errorJSON))
+		return b.String()
+	}
+	event("response.completed", response("completed", ""))
 	return b.String()
 }
 

@@ -129,7 +129,8 @@ type MessageEvent struct {
 
 // Message is the part of a transcript message (AgentMessage) the engine reads: its role and
 // content; for an assistant message the API, provider and model that wrote it, what it used and
-// why it stopped; for a tool result the call it answers and whether it is an error.
+// why it stopped; for a tool result the call it answers, whether it is an error, and whether Oh My
+// Pi wrote it itself for a call it never ran (Details).
 type Message struct {
 	Role         string          `json:"role"`
 	Content      json.RawMessage `json:"content"`
@@ -142,6 +143,7 @@ type Message struct {
 	ToolCallID   string          `json:"toolCallId"`
 	ToolName     string          `json:"toolName"`
 	IsError      bool            `json:"isError"`
+	Details      Details         `json:"details"`
 }
 
 // The roles, stop reasons and block types the engine reads (StopReason in wire/content.ts).
@@ -163,6 +165,30 @@ type Usage struct {
 	CacheWrite      int64 `json:"cacheWrite"`
 	TotalTokens     int64 `json:"totalTokens"`
 	ReasoningTokens int64 `json:"reasoningTokens"`
+}
+
+// Details is the part of a tool result's details the engine reads: whether Oh My Pi wrote the
+// result itself for a tool call it never ran, which it marks `__synthetic: true` beside the source
+// that names why (packages/agent/src/agent-loop.ts at the pin): each complete call of a model call
+// that ended in error (assistant_stop_error), was aborted (assistant_stop_aborted) or was cut at
+// its output limit (assistant_stop_length), and each call it skipped (assistant_stop_skipped,
+// interrupt_skipped). A refusal of a call's arguments, which Oh My Pi also writes itself, carries
+// no such mark. Each tool shapes its own details as it likes, so details of any other shape decode
+// as none of this (UnmarshalJSON), and no tool's details fail the decode of a frame or of a
+// session's messages.
+type Details struct {
+	Synthetic bool `json:"__synthetic"`
+}
+
+// UnmarshalJSON reads raw as a tool result's details: an object whose __synthetic is a boolean sets
+// Synthetic to it, and anything else leaves Synthetic false.
+func (d *Details) UnmarshalJSON(raw []byte) error {
+	type plain Details
+	var read plain
+	if json.Unmarshal(raw, &read) == nil {
+		*d = Details(read)
+	}
+	return nil
 }
 
 // Block is one content block of a message: its type, and the members of a text, thinking or tool
