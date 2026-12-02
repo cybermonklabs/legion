@@ -28,7 +28,7 @@ type fakeTool struct {
 	run      func(ctx context.Context, env Env, side Side, plan Plan) (Result, error)
 
 	mu    sync.Mutex
-	calls []string // "plan" and "run <side>", in order
+	calls []string
 	sides []Side
 }
 
