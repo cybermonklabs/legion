@@ -59,11 +59,13 @@ var (
 	// says why). Nothing is written.
 	ErrInvalidClaim = errors.New("a claim is only for a pod a launcher enrols and must match ^[a-z][a-z0-9-]{0,127}$")
 	// ErrNotEnrollingCredential refuses a revoke of an enrollment by any launcher credential but
-	// the one that made it, except, for a pod enrollment a launcher made of another account's pod,
-	// another token login of the same account and service while launches admits the pod
-	// (sameLauncher, Revoke). It holds for the enrollments that carry no operator, a
-	// service's pod's or a machine's own session. It holds too for the pod enrollments that a
-	// person's pod login makes (PersonPodLogin), which carry that person as their operator.
+	// the one that made it (Revoke). On this release legacySubjectIndex stands, so every login of
+	// one subject is that one credential. From the release that drops it, a pod enrollment a
+	// launcher made of another account's pod also ends under another token login of the same
+	// account and service while launches admits the pod (sameLauncher). It holds for the
+	// enrollments that carry no operator, a service's pod's or a machine's own session. It holds
+	// too for the pod enrollments that a person's pod login makes (PersonPodLogin), which carry
+	// that person as their operator.
 	ErrNotEnrollingCredential = errors.New("only the machine login that made this enrollment may end it")
 	ErrPodTokenRequired       = errors.New("a pod enrollment's renewal must carry its projected token")
 	// ErrPodSelfEnrollOnly refuses a pod enrollment under the enrolling pod's own token login —
@@ -367,12 +369,16 @@ type Service struct {
 	ServicesByAccount map[string]string
 	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a token login logs in as,
 	// answering the services whose pods (BROKER_SERVICES) that login may enrol beside its own
-	// (launches). Two logins can end the enrollment of such a pod that does not run as the login's
-	// own account: the login that made it, at any time, whatever the settings say, and another
-	// token login of the same ServiceAccount and service, such as a replaced daemon pod's, only
-	// while launches holds for that service and the pod's account (sameLauncher); every other
-	// service login is refused ErrNotEnrollingCredential, and a person's login ErrOperatorMismatch
-	// (authorized). Unset, a login launches only the pods of its own service.
+	// (launches). The login that made the enrollment of such a pod that does not run as the
+	// login's own account ends it at any time, whatever the settings say. On this release
+	// legacySubjectIndex stands, so one subject holds one live credential, and each later login
+	// of the launcher's account, from a restarted or a replaced pod, is that login: its end reads
+	// no setting. From the release that drops that index, each pod's login has a credential of
+	// its own, and another token login of the same ServiceAccount and service ends the enrollment
+	// only while launches holds for that service and the pod's account (sameLauncher), so this
+	// setting decides that end as it decides an enrollment. A login of another account or service
+	// is refused ErrNotEnrollingCredential, and a person's login ErrOperatorMismatch (authorized).
+	// Unset, a login launches only the pods of its own service.
 	ServiceEnrollers map[string][]string
 	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
 	// service the machines of that account are listed as. AuthenticateLauncher reads it for

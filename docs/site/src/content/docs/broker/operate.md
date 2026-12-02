@@ -397,16 +397,19 @@ whitespace-separated `<enroller service>=<pod service>` entries, for example
 its own pod and the pods of an account `BROKER_SERVICES` binds to its own service, and a pod of any
 other account is refused `403 POD_NOT_LAUNCHED`. With `E=S` listed, a login of service `E` also
 enrols the pods of every account `BROKER_SERVICES` binds to `S`. The login that made such an
-enrolment ends it at any time; another token login of the same ServiceAccount and service `E`,
-such as a replaced daemon pod's, ends it only while `BROKER_SERVICES` binds the pod's account to
-`S` and the setting lists `E=S`; every other service login is refused
-`403 NOT_ENROLLING_CREDENTIAL`, and a person's login `403 OPERATOR_MISMATCH`.
-Such a pod asks for secrets as `S` and never as `E`: it gets `S`'s secrets and none of `E`'s. The
-broker refuses to start, naming the entry, on an entry not of that form, an `E` that no
-`BROKER_SERVICE_LOGINS` entry logs in as, and an `S` that no `BROKER_SERVICES` entry binds an
-account to. `E` is read from the logins and not from `BROKER_SERVICES`, since a launcher's service
-need own no pod account: a deployment may bind its workers' account to `legion-worker` and no
-account to `legion-daemon`, the service its daemon logs in as, and list
+enrolment ends it at any time, whatever the settings say. On this release one ServiceAccount holds
+one live login credential, so each later login of the launcher's account, from a restarted or a
+replaced daemon pod, is that login. From the release that drops that one-credential index, each
+pod's login holds a credential of its own, and another token login of the same ServiceAccount and
+service `E` ends the enrolment only while `BROKER_SERVICES` binds the pod's account to `S` and the
+setting lists `E=S`, so the setting decides that end as it decides the enrolment. A login of
+another account or service is refused `403 NOT_ENROLLING_CREDENTIAL`, and a person's login
+`403 OPERATOR_MISMATCH`. Such a pod asks for secrets as `S` and never as `E`: it gets `S`'s secrets
+and none of `E`'s. The broker refuses to start, naming the entry, on an entry not of that form, an
+`E` that no `BROKER_SERVICE_LOGINS` entry logs in as, and an `S` that no `BROKER_SERVICES` entry
+binds an account to. `E` is read from the logins and not from `BROKER_SERVICES`, since a launcher's
+service need own no pod account: a deployment may bind its workers' account to `legion-worker` and
+no account to `legion-daemon`, the service its daemon logs in as, and list
 `legion-daemon=legion-worker`. A person's pod login (`BROKER_POD_OPERATORS`, below) enrols its own
 pod alone, whatever the setting lists. The broker reads the setting when it starts, so a change is
 an edit and a redeploy of the broker; a pod whose pair the change takes out asks as no service from
