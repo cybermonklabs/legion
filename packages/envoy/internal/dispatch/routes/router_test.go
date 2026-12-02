@@ -303,32 +303,30 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 		ServerURL:  serverURL,
 		Lifetime:   t.Context(),
 	}
-	var err error
-	rig.ctx, err = BuildAppContext(withDocuments(t, rig.options))
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	standInEventLog(rig.ctx, 0)
-	handler, background := New(rig.ctx)
-	cleanupRouterBackground(t, background)
-	rig.handler = handler
+	rig.build(t)
 	return rig
 }
 
-// newSignInRigWith is newSignInRig with configure applied to its options, its router built again
-// from them, as newServedRig builds its own.
-func newSignInRigWith(t *testing.T, configure func(*AppContextOptions)) *signInRig {
+// build builds the rig's router from its options, again after a caller changed them.
+func (r *signInRig) build(t *testing.T) {
 	t.Helper()
-	rig := newSignInRig(t, "")
-	configure(&rig.options)
-	ctx, err := BuildAppContext(withDocuments(t, rig.options))
+	ctx, err := BuildAppContext(withDocuments(t, r.options))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
 	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
-	rig.ctx, rig.handler = ctx, handler
+	r.ctx, r.handler = ctx, handler
+}
+
+// newSignInRigWith is newSignInRig with configure applied to its options, its router built again
+// from them.
+func newSignInRigWith(t *testing.T, configure func(*AppContextOptions)) *signInRig {
+	t.Helper()
+	rig := newSignInRig(t, "")
+	configure(&rig.options)
+	rig.build(t)
 	return rig
 }
 
