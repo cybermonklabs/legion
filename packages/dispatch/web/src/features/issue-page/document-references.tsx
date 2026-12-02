@@ -5,12 +5,12 @@ import { referenceTargetsQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { drawsEdge } from "../refs/ReferencedBy";
-import { useKnownReferences } from "../refs/reference-names";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { ReferenceList, useIssueItemWords } from "./node-references/NodeReferences";
 import { citingBlockRefs, referenceRows } from "./node-references/references-list";
+import { useIssueNames } from "./one-line";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
@@ -53,9 +53,10 @@ export const DocumentReferences = memo(function DocumentReferences({
   // issue beside them, and every other node says which issue it is of.
   const issueKey = artifact.issue_key ?? undefined;
   const itemWords = useIssueItemWords(issueKey, true);
-  // The names the page's one batched read gave what a citing item's words cite, and which of them
-  // name a post its author edited: a context the page publishes, so no request.
-  const { edited, names } = useKnownReferences();
+  // What the page's one batched read gave what a citing item's words cite, by which a reference
+  // in a citing item's line is named as the outline's row names it, a post's author by the page's
+  // rule for an author (`useIssueNames`): a context the page publishes, so no request.
+  const known = useIssueNames(issueKey);
   // An edge a newer build answers with, of a kind or to a node this page does not know, is left
   // out, as every list of a node's references leaves it (`drawsEdge`).
   const edges = useMemo(() => (query.data?.edges ?? []).filter(drawsEdge), [query.data]);
@@ -64,8 +65,8 @@ export const DocumentReferences = memo(function DocumentReferences({
   const lineRefs = useMemo(() => citingBlockRefs(edges, itemWords), [edges, itemWords]);
   const targets = useQuery({ ...referenceTargetsQuery(lineRefs), ...freshness });
   const rows = useMemo(
-    () => referenceRows(itemWords, edges, targets.data?.targets ?? [], { edited, names }, issueKey),
-    [edges, edited, issueKey, itemWords, names, targets.data]
+    () => referenceRows(itemWords, edges, targets.data?.targets ?? [], known, issueKey),
+    [edges, issueKey, itemWords, known, targets.data]
   );
   // Retry goes with its line once the read it sent lands, and the focus it held goes to the
   // heading rather than fall to the page (`useRetryHandOff`).

@@ -980,26 +980,55 @@ defect as a unified diff; for each, the script copies `packages/envoy` to a fres
 comparison fuzz test over the committed seed corpus, a `lean-*.patch` under `lake build` or, when
 it still builds, that same comparison against the mutated model, and a `proxy-*.patch`,
 `policy-*.patch` or `requests-*.patch` under every test its own `# must fail: <Test>` lines name,
-in that package. A `requests-*.patch` needs the Postgres `BROKER_TEST_DATABASE_URL` names. Without
-one it is not run: it prints `UNKNOWN:`, the summary names it, and the run exits 3, so a check that
-reads the exit never takes a mutant nobody ran for a caught one. `--skip-database-mutants` leaves
-those mutants out on purpose: each prints `SKIPPED:`, the summary lists them, and they alone do not
-make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*` mutant's named tests run first on
-an unpatched copy and must pass there: one that fails there (a database that refuses connections,
-a test broken on the head) is reported `UNKNOWN:` and not run, since its failure would read as a
-catch. A run in which no mutant ran exits 3. A mutant nothing catches fails the run.
+in that package. By default, a `proxy-*.patch` must fail each of those tests in both runs of the
+proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
+test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
+names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
+or the test binary itself, with its exit status. A `requests-*.patch` needs the Postgres
+`BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
+names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
+caught one.
+`--skip-database-mutants` leaves those mutants out on purpose: each prints `SKIPPED:`, the summary
+lists them, and they alone do not make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*`
+mutant's named tests run first on an unpatched copy and must pass there, a proxy mutant's in both
+runs: one that fails there (a database that refuses connections, a test broken on the head) is
+reported `UNKNOWN:` and not run, since its failure would read as a catch. A run in which no mutant
+ran exits 3. A mutant nothing catches fails the run.
+
+If a proxy mutant's defect affects only one protocol, add one `# fails in: http/1.1` or
+`# fails in: h2` line to its header. Say in the header why only that run is affected.
+Each named test must fail in that run. The script does not run the other protocol on the patched
+copy. Each test must still pass in both runs on the unpatched copy. The script refuses any other
+value, more than one `# fails in:` line, or a `# fails in:` line in a policy or requests mutant.
+The `PASS:` line names the runs that caught the mutant.
+
+Each named test of a `proxy-*`, `policy-*` or `requests-*` mutant runs in a test binary run of its
+own (`go test -c` once per package of the unpatched copy and once per run of a mutant, then the
+binary with `-test.run '^<Test>$'`), in each run it is held to, under a deadline of its own:
+`-test.timeout` from `AIRLOCK_MUTANT_RUN_TIMEOUT`, whole seconds or minutes above `30s` (`90s` by
+default; a wait of `internal/testwait` gives up 30 s before the deadline, so a row caught by a
+give-up fails 60 s into its run), with a kill a minute past it.
+For the proxy runs it sets `AIRLOCK_PROXY_TEST_PROTOCOL` to `http/1.1` or `h2`, which
+makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMain` runs both. One
+`go test` of all the named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends
+the deadline of every later named test, and `go test` kills the binary in the h2 run before that
+run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
 ```bash
-AIRLOCK_MODEL=<the built airlock-model> BROKER_TEST_DATABASE_URL=<a Postgres server> \
+BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
 ```
 
+The `go-*` mutants compare against the model this checkout built, at
+`internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
+`internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
 `.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
-exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when the
-model mutants need `lake` and it is not installed. `airlock-check.sh k15` passes it
-`BROKER_TEST_DATABASE_URL`, else `DEV_BROKER_POSTGRES_URL`. No patch ever touches this
-repository.
+exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
+tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
+`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
+`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
+`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
 
 `bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
 those four directories still applies to the tree (`git apply --check -p1`, which writes

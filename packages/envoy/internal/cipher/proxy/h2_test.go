@@ -621,7 +621,9 @@ func serveBoundHost(t *testing.T, r *rig, handler http.HandlerFunc) {
 // in one and HTTP/2 DATA frames in the other. The watch runs on the proxy's clock, which the row
 // moves one interval on once the grant has ended. The named revert: the watcher ending only the
 // command's side (proxy-cut-leaves-upload-open), which leaves the service reading the upload, and
-// the command waiting, until the row's wait gives up.
+// the command waiting, until the row's wait gives up in the HTTP/1.1 run. Under HTTP/2 the cut ends
+// the upload's stream without the read deadline, so the revert is caught in the HTTP/1.1 run alone
+// (its header's `# fails in: http/1.1`).
 func TestACallStillUploadingIsCutWhenItsGrantEnds(t *testing.T) {
 	r := newRig(t, Options{Clock: fakeClock()})
 	uploading := make(chan struct{})
