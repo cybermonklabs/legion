@@ -25,8 +25,9 @@
  *   judge-input.md        the texts the run's judged items need, naming no label and no form;
  *                         a run with no judged item gets none
  * scoreControllerP0Run reads fixture.json, captured.json, dispatch-writes.jsonl, and, if present,
- * pod-calls.jsonl and judgment.json. Its transcript evidence comes from score.ts. It writes the
- * same score.json and a judge-input.md when there is an item to judge.
+ * pod-calls.jsonl and judgment.json. From score.ts it gets transcript evidence and the recorded
+ * Envoy sends, when envoy-sent.jsonl is present. It writes the same score.json and judge-input.md
+ * when there is an item to judge.
  * cells() reads row.json, and world.json for owner-walk. caseCell() prints one label and case,
  * or one label and form for an owner-walk control.
  */
@@ -62,6 +63,7 @@ import {
   ControllerP0Fixture,
   DispatchProxyLine,
   DispatchWriteLine,
+  EnvoySentLine,
   FAMILIES,
   Judgment,
   mapRecordedKeys,
@@ -608,6 +610,11 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
 function controllerRecord<T>(dir: string, file: string, schema: z.ZodType<T>): T {
   const full = requiredRunFile(dir, file);
   return parseAt(file, () => schema.parse(JSON.parse(readFileSync(full, "utf8"))));
+}
+
+export function readControllerEnvoySends(dir: string): EnvoySentLine[] {
+  const file = "envoy-sent.jsonl";
+  return existsSync(path.join(dir, file)) ? jsonLines(dir, file, EnvoySentLine, true) : [];
 }
 
 export function scoreControllerP0Run(dir: string, run: string, intake: ControllerP0Intake): Score {

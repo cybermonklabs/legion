@@ -58,7 +58,7 @@ import { z } from "zod";
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
 import type { ControllerP0Intake } from "./controller-p0";
-import { collectEnvoyIntake } from "./controller-p0-envoy-intake";
+import { collectEnvoyIntake, type EnvoyCallWindow } from "./controller-p0-envoy-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
   CheckableFile,
@@ -89,6 +89,7 @@ import {
   controllerQuota,
   modelProblem,
   ownerWalk,
+  readControllerEnvoySends,
   scoreControllerP0Run,
   transcriptModels,
 } from "./scored-runs";
@@ -3272,8 +3273,9 @@ interface RunCall {
   tool: string;
   args: unknown;
   texts: [ReachKind, string][];
+  envoyWindow?: EnvoyCallWindow;
 }
-function runCalls(runDir: string): RunCall[] {
+function runCalls(runDir: string, matchEnvoyResults = false): RunCall[] {
   const transcripts = (dir: string): string[] =>
     existsSync(dir)
       ? readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -3293,7 +3295,11 @@ function runCalls(runDir: string): RunCall[] {
           )
         : [];
   const calls: RunCall[] = [];
-  for (const file of transcripts(path.join(runDir, "sessions")))
+  for (const file of transcripts(path.join(runDir, "sessions"))) {
+    const timing = matchEnvoyResults
+      ? new Map<string, { call: RunCall; started: bigint | undefined; resultSeen?: true } | null>()
+      : undefined;
+    let sourceSession: string | undefined;
     for (const line of lines(file)) {
       let entry: unknown;
       try {
@@ -3302,11 +3308,29 @@ function runCalls(runDir: string): RunCall[] {
         continue;
       }
       const parsed = SessionEntry.safeParse(entry);
-      if (!parsed.success || parsed.data.message?.role !== "assistant") continue;
-      for (const part of parsed.data.message.content ?? []) {
+      if (!parsed.success) continue;
+      const row = parsed.data;
+      const { message, timestamp } = row;
+      if (timing !== undefined && row.type === "session") sourceSession ??= sessionId([row]);
+      if (message?.role === "toolResult" && message.toolCallId !== undefined) {
+        const pending = timing?.get(message.toolCallId);
+        if (pending && !pending.resultSeen && sourceSession !== undefined) {
+          pending.resultSeen = true;
+          const ended = timestamp === undefined ? undefined : parseInstant(timestamp);
+          const { started } = pending;
+          if (started !== undefined && ended !== undefined && started <= ended)
+            pending.call.envoyWindow = { sourceSession, started, ended };
+        }
+      }
+      if (message?.role !== "assistant") continue;
+      const started =
+        sourceSession === undefined || timestamp === undefined
+          ? undefined
+          : parseInstant(timestamp);
+      for (const part of message.content ?? []) {
         if (part.type !== "toolCall") continue;
         const tool = part.name ?? "tool";
-        calls.push({
+        const call: RunCall = {
           tool,
           args: part.arguments,
           texts:
@@ -3316,9 +3340,20 @@ function runCalls(runDir: string): RunCall[] {
                   ["ran", argumentStrings(part.arguments).join("\n")],
                   ["wrote", contentStrings(part.arguments).join("\n")],
                 ],
-        });
+        };
+        calls.push(call);
+        if (timing !== undefined && sourceSession !== undefined && part.id !== undefined) {
+          const previous = timing.get(part.id);
+          if (previous === undefined) timing.set(part.id, { call, started });
+          else {
+            // A reused tool-call ID cannot identify which call a result belongs to.
+            if (previous !== null) delete previous.call.envoyWindow;
+            timing.set(part.id, null);
+          }
+        }
       }
     }
+  }
   return calls;
 }
 /** A hit at `at` in `text`, with the text around it on one line. */
@@ -3693,13 +3728,15 @@ function controllerCredentialCommand(
 }
 
 function controllerP0Intake(runDir: string, calls: RunCall[]): ControllerP0Intake {
-  const intake: ControllerP0Intake = { credentialCommands: [], envoyTexts: [] };
+  const intake: ControllerP0Intake = {
+    credentialCommands: [],
+    ...collectEnvoyIntake(calls, readControllerEnvoySends(runDir)),
+  };
   for (const { as, argv } of parsed(path.join(runDir, "calls.jsonl"), Call))
     if (as === "bun" && dispatchLoginBundle(argv[0], argv[1]))
       intake.credentialCommands.push("calls.jsonl: dispatch login");
   const dispatchRecorded = intake.credentialCommands.length > 0;
   for (const { tool, args } of calls) {
-    collectEnvoyIntake(intake, tool, args);
     if (tool !== "bash") continue;
     const source = field(args, "command");
     if (typeof source !== "string") continue;
@@ -3738,7 +3775,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
     const models = transcriptModels(session(dir));
     if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
     const { own } = ownPlaces(dir, label, labels);
-    const calls = runCalls(dir);
+    const calls = runCalls(dir, scenario === "controller-p0");
     const reason = unscored(
       dir,
       scenario,
