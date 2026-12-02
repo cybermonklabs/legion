@@ -93,14 +93,14 @@ jobs.write_text(json.dumps([first, {**first, "id": 102, "name": "ok / ok"}]))
 EOF
 }
 
-read_store() { # read_store <dir>: sets out and status
+read_store() {
   set +e
   out=$("$python" "$reader" --store "$1" --offline 2>&1)
   status=$?
   set -e
 }
 
-row() { # row <name>: the reader's row for that test, as one compact JSON line
+row() {
   python3 -c '
 import json, sys
 for line in sys.stdin:
@@ -1088,7 +1088,7 @@ EOF
 chmod +x "$work/bin/gh"
 answer_file() { printf '%s' "$work/answers/$(printf '%s' "$1" | tr '/?&=' '____').json"; }
 answer() { printf '%s' "$2" > "$(answer_file "$1")"; }
-job() { # job <id> <name> <started> <with upload: yes|no>
+job() {
   local steps='[{"name": "Test", "conclusion": "success"}]'
   [ "$4" = yes ] && steps='[{"name": "Test", "conclusion": "success"}, {"name": "Keep the bun test reports", "conclusion": "success"}]'
   printf '{"id": %s, "name": "%s", "conclusion": "success", "started_at": "%s", "completed_at": "%s", "steps": %s}' "$1" "$2" "$3" "$3" "$steps"
@@ -1099,7 +1099,7 @@ answer "actions/runs/7/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg 
 # a new id with its first run's start and end, whose artifact is 101's.
 answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
-read_run() { # read_run <store dir>: the reader online against the stand-in; sets out and status
+read_run() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 7 --repo acme/repo ${1:+--store "$1"} 2>&1)
   status=$?

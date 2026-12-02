@@ -336,6 +336,16 @@ func ReachedSession(state, session string) string {
 // the store can key: nothing is written for it, as the comment path writes none for a session
 // author past the bound (AuthorFacts). The census leaves such a session out of both sides
 // (graphcensus's recordedSessions).
+//
+// The statement runs as the owner (store.QueueAsOwner), as QueueAuthored's does for a session
+// author. The session is an end of the caller's own write, as the party a write is made in the
+// name of is (UncausedTuple.ToActor): the session the stored attempt names, which the settle of
+// the caller's own send reached or whose answer flips that attempt to sent, and never one the
+// caller's body names. While a project is private a session that nothing ties to a project is
+// seen by no viewer but its own (access.SessionClause), the writer's included, so graph_nodes'
+// policy refused its node to the request that reached it, and to its own answer under the shared
+// token. The policy judges the row before the upsert finds one there, so it refused a node
+// another write had made too. The request reads nothing the statement answers.
 func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, at time.Time, event int64) error {
 	if session == "" || !AddressFits(session) {
 		return nil
@@ -344,7 +354,9 @@ func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, 
 	if err != nil {
 		return err
 	}
-	b.Queue(fmt.Sprintf("record the session %s", session), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("record the session %s", session), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	})
 	return nil
 }
 

@@ -155,9 +155,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
 }
 
-// rawFieldKeyOf names one field of one Go type: the owner by its reflect.Type rather than by an
-// unqualified name, so two packages cannot collide and a renamed type fails to compile here
-// rather than at the emit. schemaNames in this file is keyed the same way.
+// rawFieldKeyOf names one field of one Go type: the struct that declares the field, by its
+// reflect.Type rather than by an unqualified name, so two packages cannot collide and a renamed
+// type fails to compile here rather than at the emit. schemaNames in this file is keyed the same
+// way.
 type rawFieldKeyOf struct {
 	Owner reflect.Type
 	Field string
@@ -176,20 +177,23 @@ type rawField struct {
 	Nullable bool
 }
 
-// rawFieldSchemas names the Go type a json.RawMessage field carries, for the fields whose three
-// states (absent, null, a value) are why the handler holds the bytes unparsed.
+// rawFieldSchemas describes fields that hold raw JSON so a handler can distinguish
+// absence, null, and a value, or decide whether to parse the field.
 //
-// A field named here is left out of its object's `required` by its json tag alone: absent is one
-// of the three states the handler reads, so a document that required every such field would deny
-// a write the server takes. The one whose handler does refuse an absent field, answerAskInput's
-// expected_edited_at, says so with `required:"true"`, the tag jsonschema-go reads, as every other
-// request field does. An entry whose key names no field of any emitted type fails the emit, so
-// the table cannot rot.
+// A field that always refuses absence, such as answerAskInput's expected_edited_at, uses
+// `required:"true"`, the tag jsonschema-go reads.
+// An entry whose key names no field that a struct of any emitted object declares fails the emit.
+//
+// A row is keyed by the struct that declares the field, and serves every object that embeds that
+// struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
+// answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
 	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(answerAskInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
+	// planAskMark (v2_me.go): null un-snoozes the ask, a string is the time it is snoozed until.
+	{reflect.TypeOf(askMarkV2Input{}), "snoozed_until"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	// parseIssueAssignee (issue_assignee.go) reads create and update alike: a string names a
 	// person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise); null clears the assignee on
 	// an update, and on a create names nobody, so the create's chain fills it in (defaultAssignee).
@@ -212,6 +216,17 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(updateIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(projectDefaultRepositoryInput{}), "repo"}:     rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(patchProjectV2Input{}), "default_repository"}: rawField{Fragment: openAPIRepository, Nullable: true},
+	// parseIssueDueDate (issue_due_date.go): null clears the due date, a string is a calendar day
+	// "YYYY-MM-DD" from 0001-01-01 to 9999-12-31.
+	{reflect.TypeOf(createIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(updateIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
+	// putProjectController (project_controller.go): a null session clears the binding.
+	// A valid session string from the project's proven daemon publishes it.
+	// The handler parses revision only for that daemon. An authorized manual clear by
+	// another caller ignores even a malformed revision. The schema leaves revision
+	// optional because only the daemon must supply it.
+	{reflect.TypeOf(projectControllerInput{}), "session"}:  rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
+	{reflect.TypeOf(projectControllerInput{}), "revision"}: rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
 	// An upload refuses `primary` whenever it carries one, JSON or multipart (artifacts.go):
 	// primary is fixed at issue creation. The field is described so a client reading the document
 	// knows what the bytes would have to be, never because one may send them.
@@ -287,6 +302,12 @@ var (
 	openAPIRepository = map[string]any{
 		"type":        "string",
 		"description": `a GitHub repository as "owner/name"`,
+	}
+	openAPIDay = map[string]any{
+		"type":        "string",
+		"format":      "date",
+		"pattern":     "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+		"description": `a calendar day as "YYYY-MM-DD" (0001-01-01 to 9999-12-31)`,
 	}
 	openAPIExpectedValues = map[string]any{
 		"anyOf": []any{

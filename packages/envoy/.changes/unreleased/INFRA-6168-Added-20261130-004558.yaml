@@ -3,9 +3,11 @@ body: |-
   Postgres row security enforces who sees a project. Every API route now reads and writes as
   `dispatch_app`, a role that owns nothing and does not bypass row security, under its caller's
   viewer: a project the caller may not see, and its issues, documents, asks, comments, messages,
-  events and search results, are absent from every API read, and a write that would reach one
-  answers as for a missing object. The live socket's events and agent subscriptions and the
-  document socket's room read under the caller's viewer too. A delivery or Legion view of the live
+  events, Legion controller and search results, are absent from every API read, and a write that
+  would reach one answers as for a missing object. A search's record and its opened hits are read
+  back under the request role only by the caller who made the search, within the projects it
+  sees. The live socket's events and agent subscriptions and the document socket's room read
+  under the caller's viewer too. A delivery or Legion view of the live
   socket is shared by its subscribers: it reads under the viewer of the subscriber who opened it,
   and every later subscriber is sent the same frames. While no project is private and no member is
   limited, every caller reads and writes what it did, and every subscriber of a view sees what its
