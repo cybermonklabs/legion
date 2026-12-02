@@ -15,10 +15,10 @@ type counts struct {
 	// no stamp, where none has succeeded yet.
 	marks     bool
 	marksRead bool
-	// unread counts the heads the pass took up: open pull request heads an event left unread for
-	// CI (unreadHeads). recorded counts those of them whose record the listener's webhooks had
-	// made already, which the pass stamps with no GitHub read, and heads those it read from
-	// GitHub whole.
+	// unread counts the heads the pass took up (unreadHeads): the open pull request heads an
+	// event left unread for CI, and beside the older listener every open head it took up, stamped
+	// or not. recorded counts those of them whose record carried them already, which the pass
+	// stamps with no GitHub read, and heads those it read from GitHub whole.
 	unread   int
 	recorded int
 	heads    int

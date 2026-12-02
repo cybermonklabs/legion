@@ -104,8 +104,9 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 // the older listener takes up again costs no write. Beside a listener that marks records (marks)
 // the pass forgets any wait of the head; beside the older listener, whose round reads stamped heads
 // too, it remembers when it took the head up (headStamped), so the round reads it again only after
-// every head read before it. A stamp that fails is logged, and the head comes back to the next
-// pass, which finds its record and stamps it then.
+// every head read before it. A stamp that fails is logged, and the head comes back unstamped:
+// beside a listener that marks records at the next pass, which finds its record and stamps it
+// then, and beside the older listener in its round, after every head read before it.
 func (r *Reconciler) stampRead(ctx context.Context, head unreadHead, marks bool) {
 	if marks {
 		delete(r.headWaits, head.key())
@@ -166,17 +167,17 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // has not read, the newest event first, then those it read longest ago. A process that does not
 // know which listener ran in the last MarkWindow (knowsTheLastHour) reads the unread heads by that
 // listener's rule and no stamped head. No pass clears the stamps of other heads: a head is stamped
-// only where its record carries it, and a stamped head whose read leaves a record that carries
-// nothing ends unread (leaveUnread). That round costs what the listing pass spent, bound by the
-// pass's own bound and RequestPace: some 200 heads a pass. A head whose read failed is left unread
-// and waits the verify loop's wait, 1 minute doubled to 8, before it is read again: beside a
-// listener that marks records at the first pass after that wait, and beside the older listener in
-// the round, after every head read before its failed read, as the listing pass reached such a head
-// only in its next round. One whose read no later read mends (permanentVerifyFailure) is stamped
-// and named at WARN. Each pass costs the bucket one read of the records written since the last
-// read of them that succeeded, and the first pass of a process, or one whose last such read began
-// more than MarkWindow before, the metadata of every record and the records written in the last
-// MarkWindow (cistore's ReadMarks).
+// only where its record carries it or the pass gives it up, and a stamped head whose read leaves a
+// record that carries nothing ends unread (leaveUnread). That round costs what the listing pass
+// spent, bound by the pass's own bound and RequestPace: some 200 heads a pass. A head whose read
+// failed is left unread and waits the verify loop's wait, 1 minute doubled to 8, before it is read
+// again: beside a listener that marks records at the first pass after that wait, and beside the
+// older listener in the round, after every head read before its failed read, as the listing pass
+// reached such a head only in its next round. One whose read no later read mends
+// (permanentVerifyFailure) is stamped and named at WARN. Each pass costs the bucket one read of the
+// records written since the last read of them that succeeded, and the first pass of a process, or
+// one whose last such read began more than MarkWindow before, the metadata of every record and the
+// records written in the last MarkWindow (cistore's ReadMarks).
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that

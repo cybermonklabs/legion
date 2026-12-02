@@ -309,15 +309,15 @@ func TestAProcessThatServedBesideTheOlderListenerReadsAgainTheHeadsItsPassesStam
 
 // A stamped head that the older listener's round reads, and whose record then carries nothing, ends
 // unread, so once the listener moves forward to a release that marks records again a pass reads it
-// on #6376's wait. Process P runs beside a listener that marks records, which marks the record of a
-// head held on a run GitHub has not finished, and P stamps that head with no GitHub read. The
-// listener is rolled back and writes that record again without the mark. An hour and an Interval
-// after the mark P runs beside the older listener, reads the stamped head, which GitHub still runs,
-// and leaves it unread. The listener moves forward again: its webhook marks the record of another
-// head. GitHub finishes the held head's run, and its completion webhook is lost. A new process Q,
-// beside that listener (listener_marks true), reads the held head's check runs and the head settles
-// green. The control is a read that keeps the stamp of a head whose record carries nothing, under
-// which the held head stays stamped and no pass of Q reads it.
+// on the marking listener's wait. Process P runs beside a listener that marks records, which marks
+// the record of a head held on a run GitHub has not finished, and P stamps that head with no GitHub
+// read. The listener is rolled back and writes that record again without the mark. An hour and an
+// Interval after the mark P runs beside the older listener, reads the stamped head, which GitHub
+// still runs, and leaves it unread. The listener moves forward again: its webhook marks the record
+// of another head. GitHub finishes the held head's run, and its completion webhook is lost. A new
+// process Q, beside that listener (listener_marks true), reads the held head's check runs and the
+// head settles green. The control is a read that keeps the stamp of a head whose record carries
+// nothing, under which the held head stays stamped and no pass of Q reads it.
 func TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
