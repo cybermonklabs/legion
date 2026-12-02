@@ -137,7 +137,7 @@ func (c Change) Validate() error {
 			return fmt.Errorf("a state change of %s names the field %q, which is none of %v", c.Issue, change.Field, Fields)
 		}
 		if change.Field == FieldClaim && !claim.IsRole(change.Role) {
-			return fmt.Errorf("a claim change of %s names the role %q, which is none of a claim's six", c.Issue, change.Role)
+			return fmt.Errorf("a claim change of %s names the role %q, which is no role of a claim: a name of the role grammar other than the controller's and the sub-owner's", c.Issue, change.Role)
 		}
 		if change.Field != FieldClaim && change.Role != "" {
 			return fmt.Errorf("a %s change of %s names the role %q; only a claim change names one", change.Field, c.Issue, change.Role)

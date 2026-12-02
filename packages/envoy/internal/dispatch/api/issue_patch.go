@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -366,7 +368,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// document versions and asks; the checks under the owner lock decide each close this read lets
 	// through (refuseP0BeforeSettlement).
 	if closes {
-		if err := s.refuseP0BeforeSettlement(ctx, call.writer.credential, key, p0); err != nil {
+		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -381,9 +383,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
 	}
-	tx, err := s.begin(ctx)
+	// Use a fresh snapshot per statement. In particular, a controller check at the start
+	// of the write phase must see any change since the read phase.
+	pool, err := s.readyPool()
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	// A close withdraws the issue's open asks and a reopen restores them, writing their blocks
@@ -504,19 +512,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
-	// The p0 checks (p0_scope.go) are the first refusals that read the issue: a write that makes
-	// its own priority 0 without the scope is refused before the sequence, the parent and the
-	// closed issue are, so a credential without p0 meets this refusal and no other. before.Priority
-	// is the issue's own column, never a priority its parent has.
-	if err := refuseP0WithoutScope(call.writer.credential, priority, before.Priority); err != nil {
-		return issueWriteResult{}, err
-	}
-	// Then the move and the clear: a write that names a parent, or clears the issue's own priority,
-	// and so makes the priority the issue resolves to go from 1 to 3, or none, to 0 makes the issue
-	// and each issue under it that takes its priority from it P0, which needs the scope as well.
-	// It judges by the move read under the dependency lock taken above, which every write of a
-	// priority or a parent takes, so the chain it judges by is the one the write commits under.
-	if err := refuseResolvedP0WithoutScope(call.writer.credential, key, p0, move); err != nil {
+	// Check explicit P0 first against the issue's own priority, then moves and clears
+	// against the effective priority held still by the dependency lock. These are the
+	// first refusals that read the issue. Recheck a controller grant in the write phase.
+	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
+	if err != nil {
 		return issueWriteResult{}, err
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
@@ -734,14 +734,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes
-	// are queued, not made, so the advice's queries still hold no transaction id. The reopen's
-	// second half runs here too (recordRestoredAsksTx): its follow of the versions a settlement
-	// wrote while the issue was closed reads and renders those versions, document work that must
-	// not run once the issue's update below has given the transaction its id, and it plans the
-	// restored asks' parts before the follow plans the parts of the request it moves. Its writes
-	// and events queue after the document writes and before everything the patch queues below,
-	// which is where its writes run in the write phase.
-	var closingAsks []model.Ask
+	// are queued, not made, so the advice's queries still hold no transaction id. The close plans
+	// each ask's withdrawal here too, reading each ask's row and node before the issue's update
+	// below gives the transaction its id, and queues it after that update (recordWithdrawnAsksTx).
+	// The reopen's second half runs here too (recordRestoredAsksTx): its follow of the versions a
+	// settlement wrote while the issue was closed reads and renders those versions, document work
+	// that must not run once the issue's update below has given the transaction its id, and it
+	// plans the restored asks' parts before the follow plans the parts of the request it moves.
+	// Its writes and events queue after the document writes and before everything the patch
+	// queues below, which is where its writes run in the write phase.
+	var closingAsks withdrawal
 	var restore restoration
 	var restoredEvents []*model.Event
 	switch {
@@ -771,7 +773,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: askIDs(closingAsks),
+		excluded: askIDs(closingAsks.asks),
 		opened:   askIDs(restore.restored),
 	})
 	// The external links' owners are read here, before the first write, in one statement: a URL
@@ -785,6 +787,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	// The write phase: the statements from here on run back to back.
+	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
 		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
@@ -884,7 +890,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	var withdrawn []model.Ask
 	appended := append([]*model.Event{}, restoredEvents...)
 	if closing {
-		if withdrawn, appended, err = s.recordWithdrawnAsksTx(documentCtx, tx, ledger, key, closingAsks, actor); err != nil {
+		if withdrawn, appended, err = s.recordWithdrawnAsksTx(ledger, key, closingAsks, actor); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -917,6 +923,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	payload.P0Role = p0Role
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read
@@ -1103,6 +1110,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// rooms of the issue's documents so their browsers reconnect with the scope the issue now
 	// allows.
 	s.publish(ctx, appendedEvents(appended...)...)
+	if input.ExternalLinks != nil {
+		// After the commit, never inside it (delivery.Attributor.LeaveLinkedHeadsUnread), and on
+		// the context that outlives the client, so a client that goes away does not cost the mark.
+		s.leaveRelinkedHeadsUnread(call.outliving, before.ExternalLinks, after.ExternalLinks)
+	}
 	if call.comment != nil {
 		s.storeDisplayTrees(ctx, key, commentBody)
 	}
@@ -1390,6 +1402,42 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
 	}
 	return err
+}
+
+// leaveRelinkedHeadsUnread leaves unread the head row of each pull request whose URL a committed
+// write added to an issue's links or removed from them (delivery.Attributor.LeaveLinkedHeadsUnread):
+// a link is the first source of a pull request's attribution, no GitHub event reports one, and the
+// delivery reconcile reads no row a read has stamped, so its next pass reads each such row once and
+// judges it with the links as they now stand. A failure is logged rather than answered, since the
+// write has committed; the link then reaches the row at the pull request's next event.
+func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, before, after []model.ExternalLink) {
+	changed := changedLinkURLs(before, after)
+	if len(changed) == 0 {
+		return
+	}
+	if err := s.deps.Attributor.LeaveLinkedHeadsUnread(ctx, s.deps.Store.Pool, changed); err != nil {
+		slog.Warn("dispatch: leave the pull request heads of changed links unread", "links", len(changed), "error", err)
+	}
+}
+
+// changedLinkURLs is each URL that one of before and after holds and the other does not.
+func changedLinkURLs(before, after []model.ExternalLink) []string {
+	held := make(map[string]bool, len(before))
+	for _, link := range before {
+		held[link.URL] = true
+	}
+	var changed []string
+	for _, link := range after {
+		if held[link.URL] {
+			delete(held, link.URL)
+			continue
+		}
+		changed = append(changed, link.URL)
+	}
+	for url := range held {
+		changed = append(changed, url)
+	}
+	return changed
 }
 
 // takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,

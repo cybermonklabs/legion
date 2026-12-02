@@ -53,6 +53,13 @@ describe("searchAnswer: degraded wording", () => {
     expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
+  test("labels keyword results after the meaning statement times out", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: "meaning_timeout" };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain("Searched by keyword only: meaning search timed out.");
+    expect(details.degraded).toBe("meaning_timeout");
+  });
+
   test("names the degraded reason even when the fallback finds nothing", () => {
     const search = degradedResponse([]);
     const { text, details } = searchAnswer(

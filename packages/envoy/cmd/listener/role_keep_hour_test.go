@@ -1869,6 +1869,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 		logger:            logging.NewWithWriter("test", &logs),
 		messagesDelivered: counts.NewCounter("test_messages_delivered", "test"),
 	}
+	cfg.roleKeptExpiredUnaccounted = counts.NewCounter(hourExpiredUnaccounted, "test")
 	verdict := judgeKeptRoleCopy(cfg, role, "", session.SessionEntry{}, stored,
 		keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(time.Minute) }, nil)
 	if verdict.step != keptCopyEnd || verdict.report == nil {
@@ -1883,6 +1884,9 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	}
 	if body := string(counts.Text("test_messages_delivered")); !strings.Contains(body, `test_messages_delivered{delivery_status="failed"} 1`+"\n") {
 		t.Fatalf("want one failed delivery: %s", body)
+	}
+	if body := string(counts.Text(hourExpiredUnaccounted)); !strings.Contains(body, hourExpiredUnaccounted+" 1\n") {
+		t.Fatalf("want one unaccounted kept copy ended by conflict: %s", body)
 	}
 }
 

@@ -1,16 +1,14 @@
 import type { ReactNode, Ref } from "react";
 
+import { askBlockPill, controlHoverBorder, surfaceMutedStrongBg } from "../theme/classes";
 import {
-  askBlockPill,
   borderDefault,
   borderStrong,
   borderTransparent,
-  controlHoverBorder,
   surfaceMutedBg,
-  surfaceMutedStrongBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 import { TruncatedText } from "./TruncatedText";
 

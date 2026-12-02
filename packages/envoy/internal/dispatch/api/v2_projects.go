@@ -3,12 +3,10 @@ package api
 // v2_projects.go is the projects, architecture, repositories, priorities and deployment settings
 // of /api/v2 (R1 of dispatch://INFRA-4071/spec): the projects and the patch of one, which takes
 // the default assignee, the gated steps, the default repository and the proven-sessions setting
-// that PUTs and a DELETE of /api/v1 wrote (the route map's J16, and #4725's setting); a
-// project's architecture, its sources and the sync route the syncs of /api/v1 become
-// (J15); the finished issues with their plans and ratings, a row #4488 added; the related-item
-// search; the near-copy gate's records, in the envelope (rows #4103 added); the read-only
-// repository mappings the last release left and the App's
-// installation on one repository; the priorities and the acts of one (J29); the deployment
+// that PUTs and a DELETE of /api/v1 wrote (the route map's J16); a project's architecture, its
+// sources and the sync route the syncs of /api/v1 become (J15); the finished issues with their
+// plans and ratings; the related-item search; the near-copy gate's records, in the envelope; the
+// App's installation on one repository; the priorities and the acts of one (J29); the deployment
 // settings (J19); and the counts of the related-item checks (J30). The app-installation
 // read's {owner}/{repo} keeps the answer /api/v1 gives it (R7).
 
@@ -341,16 +339,22 @@ func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // projectPlansV2Query is GET /api/v2/projects/{key}/plans's query: one page of the finished
-// issues, their close within [from, to), each bound optional.
+// issues, their close within [from, to), each bound optional, and with planned_or_rated=true only
+// those with a plan or at least one rating, as /api/v1's ?planned_or_rated=true keeps them.
 type projectPlansV2Query struct {
 	pageQuery
 	From *time.Time `query:"from"`
 	To   *time.Time `query:"to"`
+	// PlannedOrRated, true, lists only an issue with a plan or at least one rating, which the
+	// page's total then counts.
+	PlannedOrRated bool `query:"planned_or_rated"`
 }
 
 // listProjectPlansV2 answers GET /api/v2/projects/{key}/plans: one page of the finished issues GET
 // /api/v1/projects/{key}/plans lists (projectFinishedIssues), newest close first, the project held
-// to exist first and its close within from and to, which /api/v1 names since and until.
+// to exist first, its close within from and to, which /api/v1 names since and until, and only
+// those with a plan or a rating with planned_or_rated=true. The page is its limit and offset, so
+// the read takes no limit of /api/v1's and answers none of its counts but the page's total.
 func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -364,12 +368,12 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To})
+	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(finished, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(finished.Issues, query.pageQuery))
 }
 
 // architectureSourcesV2Query is GET /api/v2/projects/{key}/architecture-sources's query: one page.
@@ -626,57 +630,6 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, check)
-}
-
-// repositoriesV2Query is GET /api/v2/repositories's query.
-type repositoriesV2Query struct {
-	pageQuery
-	// Project keeps the mappings of these projects; none is every project.
-	Project []string `query:"project"`
-}
-
-// The reads of GET /api/v2/repositories: one page of the mappings of the projects $1 names, or
-// of every project where it is null, by repository, $2 of them from $3, and how many there are.
-const (
-	repositoriesV2PageQuery = `
-		select ` + repoProjectColumns + `
-		from repo_projects
-		where $1::text[] is null or project = any($1)
-		order by repo
-		limit $2 offset $3`
-	repositoriesV2CountQuery = `
-		select count(*) from repo_projects where $1::text[] is null or project = any($1)`
-)
-
-// listRepositoriesV2 answers GET /api/v2/repositories: one page of the mappings GET
-// /api/v1/settings/repo-projects lists, of the projects project= names (the route map's J18).
-func (s *server) listRepositoriesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	query := v2Query[repositoriesV2Query](r)
-	var projects []string
-	for _, project := range query.Project {
-		if named := strings.TrimSpace(project); named != "" {
-			projects = append(projects, named)
-		}
-	}
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), repositoriesV2CountQuery, projects).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), repositoriesV2PageQuery, projects, query.Limit, query.Offset)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	mappings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.RepoProject, error) { return scanRepoProject(row) })
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, newPage(mappings, total, query.pageQuery))
 }
 
 // prioritiesV2Query is GET /api/v2/priorities's query.

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -130,6 +131,18 @@ type Deps struct {
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
+	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
+	// arms to the earliest back-off of an unpublished event or of a held fallback copy
+	// (Outbox.nextRetry), the NATS-loss grace (natsLossGrace), the standby's wait for the
+	// current hold to lapse, and the kept lanes' probes: the bound of each read through
+	// KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is the real
+	// clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and moves
+	// it. The ticker of the expiry pass that runs while nothing wakes the holder
+	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
+	// claimTimeout, through context.WithTimeout) run on the wall clock, and the publisher hold's
+	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
+	// clock below).
+	Clock clock.Clock
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
@@ -1263,7 +1276,8 @@ func (d *destinations) err(cause error) error {
 // eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
 // topic (item.item.Topic), then - for an event that notifies and is not a targeted message - its
 // owner's route, its claimant route, its primary document's sessions and its author routes, then
-// its follower routes and the previous claimant's notice. It answers the whole reading: the list,
+// its follower routes, the agents and roles an answer's text names (addAnswerParties) and the
+// previous claimant's notice. It answers the whole reading: the list,
 // and whether a session's copy was held back for a mention still being sent (destinations.leftTo).
 // A session a mention already delivered the comment to is no destination of it, and the batch
 // sends it nothing: that delivery is recorded under the attempt's own receipt (deliveredGraph).
@@ -1312,6 +1326,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, d.err(err)
 	}
+	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
 	return d, d.err(nil)
 }
@@ -1338,15 +1353,22 @@ func addRoute(d *destinations, route *string) error {
 	}
 	switch parsed.Kind {
 	case "role":
-		d.addDestination(destination{subject: contracts.RoleTopicPrefix + parsed.ID, label: "publish route", id: *route,
-			role: parsed.ID, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
-			mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive()})
+		d.addRole(parsed.ID, "publish route", *route)
 	case "session":
 		d.addWorkingSession(parsed.ID, "publish route", *route)
 	default:
 		return fmt.Errorf("unsupported route %q", *route)
 	}
 	return nil
+}
+
+// addRole adds role's topic, which the batch forwards to the role's holder (resolveRoleHolders),
+// named by label and id, with the mentions of a new comment its copy is keyed by, as addRoute
+// states. Every other event has no mention to key by, and its copy carries none.
+func (d *destinations) addRole(role, label, id string) {
+	d.addDestination(destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id,
+		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
+		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive()})
 }
 
 // addClaimantRoute delivers a person's answer, comment or untargeted message on an issue - and
@@ -1452,6 +1474,38 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	}
 	d.addSessions(sessionIDs, "publish follower route to")
 	return nil
+}
+
+// addAnswerParties delivers an answer to each agent and each role its text names, as the answer
+// route recorded them on its ask.answered event (model.AskAnsweredEventPayload.NamedTargets): a
+// session on its own topic, as a follower is (destinations.addSessions), and a role on its role
+// topic, which the batch forwards to the role's holder as it forwards a role route (addRole,
+// resolveRoleHolders). Like the follower routes this ignores Notify. A party that is also the
+// asker, a follower or the route gets one copy: destinations adds a subject once per event. The
+// event's published_destinations record each copy, and a copy that is not sent is sent again
+// with the outbox's back-off, as every destination is.
+//
+// The text is not read again here, so an event that records no party - an answer written before
+// the field, an approve-only token's answer, the review route's answer of an approval request, a
+// settlement's restored answer and a carried approval - goes where it went before. A route that
+// does not parse names nobody, as it would have named nobody in the text: the answer route records
+// none such.
+func addAnswerParties(event model.Event, d *destinations) {
+	if event.Type != "ask.answered" {
+		return
+	}
+	for _, target := range payloadStrings(event.Payload, "named_targets") {
+		route, err := model.ParseRoute(target)
+		if err != nil {
+			continue
+		}
+		switch route.Kind {
+		case "session":
+			d.addSessions([]string{route.ID}, "publish answer party route to")
+		case "role":
+			d.addRole(route.ID, "publish answer party route to", target)
+		}
+	}
 }
 
 // addPrimaryDocumentAuthors delivers a person's comment, its edit or its delete, on an issue
@@ -1969,6 +2023,20 @@ func payloadBool(payload any, key string) bool {
 	}
 	value, _ := values[key].(bool)
 	return value
+}
+
+// payloadStrings is the strings of an event payload's list under key, in its order, leaving out
+// an item that is no string; none for a payload that holds no list there.
+func payloadStrings(payload any, key string) []string {
+	values, _ := payload.(map[string]any)
+	items, _ := values[key].([]any)
+	found := make([]string, 0, len(items))
+	for _, item := range items {
+		if value, ok := item.(string); ok {
+			found = append(found, value)
+		}
+	}
+	return found
 }
 
 // askAnswerText renders an ask's answer as one line: the text alone, the selected options
