@@ -248,7 +248,10 @@ var linksOutQuery = sync.OnceValue(func() string {
 // keeps a nested loop keyed by the kind, as the out statement keeps its reads: a source block of
 // an item while it is current (itemBlockLinks, itemBlockCurrent), a block's pointer while
 // block_refs lists it (blockRefListed), and an item's own mention of a target that a block of
-// that item holds as that block's link alone (heldByABlock).
+// that item holds as that block's link alone (the same rule heldByABlock states). The four block
+// link tables are read once into a materialized CTE (block_links) with no filter, so the block
+// links arms filter from it and the refs arm drops its held mentions by an anti-join against it
+// rather than probing block_refs once per refs row.
 //
 // Each link's source is reduced to its node: a document's block to its document and a block of
 // an item to the item. A source document, or a source block's document, is named by its ref_key,
@@ -280,35 +283,69 @@ var linksInQuery = sync.OnceValue(func() string {
 			where x.issue_key = $1 and `+itemBlockCurrent+` and `+visibleItem+`
 			  and `+VisibleKindReserved(item.BlockKind(), "b.node_id", "$2"))
 	}
-	// byTarget reads the links of from, its link table aliased r, that end at a target of each
-	// kind of keys and meet condition, as rows of their source node (columns), their kind and
-	// their target.
-	byTarget := func(columns, from, condition string) string {
-		return `select r.node_kind, r.node_id, r.kind, r.to_kind, r.to_id
+	// blockLinkArms reads every row of block_refs and of each item kind's block refs table whose
+	// target is one of keys into one materialized CTE (block_links), with no filter (not
+	// blockRefListed, not current, not visible), because an item's mention of a target a block of
+	// that item holds is hidden whether or not that block's link is listed. Each arm reads through
+	// its table's index of targets in a lateral that `offset 0` keeps a nested loop keyed by the
+	// kind.
+	blockLinkArms := []string{
+		`select 'artifact', r.artifact_id, r.artifact_id::text, r.block_id, r.from_node, r.kind, r.to_kind, r.to_id, r.node_kind, r.to_types
 			from keys k
 			cross join lateral (
-				select ` + columns + `
-				from ` + from + `
-				where r.to_kind = k.kind and r.to_id = any(k.ids) and ` + condition + `
+				select r.artifact_id, r.block_id, r.from_node, r.kind, r.to_kind, r.to_id, r.node_kind, r.to_types
+				from block_refs r
+				where r.to_kind = k.kind and r.to_id = any(k.ids)
 				offset 0
-			) r (node_kind, node_id, kind, to_kind, to_id)`
-	}
-	links := []string{
-		byTarget(`r.from_kind, case when r.from_kind = 'artifact' then src.ref_key else r.from_id end, r.kind, r.to_kind, r.to_id`,
-			`refs r
-				left join lateral (
-					select a.ref_key from artifacts a where r.from_kind = 'artifact' and a.id::text = r.from_id limit 1
-				) src on true`,
-			`not `+heldByABlock("r")),
-		byTarget(`'artifact', src.ref_key, r.kind, r.to_kind, r.to_id`,
-			`block_refs r
-				cross join lateral (select a.ref_key from artifacts a where a.id = r.artifact_id limit 1) src`,
-			blockRefListed("r")+` and `+VisibleKindReserved("block", "r.from_node", "$2")),
+			) r`,
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		links = append(links, byTarget(`'`+string(item)+`', r.`+tables.item+`::text, r.kind, r.to_kind, r.to_id`,
-			itemBlockLinks(item), itemBlockCurrent+` and `+VisibleKindReserved(item.BlockKind(), "r.from_node", "$2")))
+		blockLinkArms = append(blockLinkArms, `select '`+string(item)+`', r.`+tables.item+`, r.`+tables.item+`::text, r.block_id, r.from_node, r.kind, r.to_kind, r.to_id, null::text, null::text[]
+			from keys k
+			cross join lateral (
+				select r.`+tables.item+`, r.block_id, r.from_node, r.kind, r.to_kind, r.to_id
+				from `+tables.refs+` r
+				where r.to_kind = k.kind and r.to_id = any(k.ids)
+				offset 0
+			) r`)
+	}
+	links := []string{
+		`select r.from_kind, case when r.from_kind = 'artifact' then src.ref_key else r.from_id end, r.kind, r.to_kind, r.to_id
+			from keys k
+			cross join lateral (
+				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id
+				from refs r
+				where r.to_kind = k.kind and r.to_id = any(k.ids)
+				offset 0
+			) r
+			left join lateral (
+				select a.ref_key from artifacts a where r.from_kind = 'artifact' and a.id::text = r.from_id limit 1
+			) src on true
+			where not exists (
+				select 1 from block_links h
+				where r.kind = 'mentions'
+				  and h.holder_kind = r.from_kind and h.holder_id = r.from_id
+				  and h.to_kind = r.to_kind and h.to_id = r.to_id
+			)`,
+		`select 'artifact', src.ref_key, r.kind, r.to_kind, r.to_id
+			from block_links r
+			cross join lateral (select a.ref_key from artifacts a where a.id = r.holder_uuid limit 1) src
+			where r.holder_kind = 'artifact'
+			  and ` + blockRefListed("r") + `
+			  and ` + VisibleKindReserved("block", "r.from_node", "$2"),
+	}
+	for _, item := range itemKinds {
+		tables, _ := item.tables()
+		links = append(links, `select '`+string(item)+`', r.holder_id, r.kind, r.to_kind, r.to_id
+			from block_links r
+			cross join lateral (
+				select 1 from `+tables.blocks+` b
+				where b.`+tables.item+` = r.holder_uuid and b.block_id = r.block_id and `+itemBlockCurrent+`
+				limit 1
+			) b
+			where r.holder_kind = '`+string(item)+`'
+			  and `+VisibleKindReserved(item.BlockKind(), "r.from_node", "$2"))
 	}
 	return `
 		with ` + ownDocuments() + `,
@@ -319,6 +356,11 @@ var linksInQuery = sync.OnceValue(func() string {
 		),
 		keys (kind, ids) as (
 			select t.kind, array_agg(t.id) from targets t group by t.kind
+		),
+		block_links (holder_kind, holder_uuid, holder_id, block_id, from_node, kind, to_kind, to_id, node_kind, to_types) as materialized (
+			` + strings.Join(blockLinkArms, `
+			union all
+			`) + `
 		),
 		links (node_kind, node_id, kind, to_kind, to_id) as (
 			` + strings.Join(links, `
