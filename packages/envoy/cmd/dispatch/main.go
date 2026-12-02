@@ -1534,19 +1534,10 @@ func main() {
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
 	waitFill := func() { <-fillStopped }
-	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
-	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
-	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes
-	// less the recount's bound (coverageRecountTimeout) after the one before started, or at a random
-	// time from 10 minutes up to that while the bound is under a minute, so a write the triggers
-	// missed is counted within 11 minutes. It starts at every start, with an embedder or with none,
-	// since the counts follow every write whatever embeds; its goroutine starts here, but like the
-	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
-	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
-	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
-	// returns at once, rolling back the fill, fold or recount in flight. The three
-	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
-	// timeout and the route's bound and make fills fail, for a test of each.
+	// Keep folding and recounting the previous release's counts while its triggers stand.
+	// Separately repair the head's counts after the upkeep worker activates them. Both
+	// loops start after serving, with or without an embedder, and stop before the pool closes.
+	// The DISPATCH_TEST_COVERAGE_* settings exercise the kept fill and the route's bound.
 	if boot.CoverageFillTimeout > 0 {
 		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
 	}
@@ -1561,7 +1552,15 @@ func main() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
-	waitCounts := func() { <-countsStopped }
+	upkeepRecountStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepRecountStopped)
+		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	}()
+	waitCounts := func() {
+		<-countsStopped
+		<-upkeepRecountStopped
+	}
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
 	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
 	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an

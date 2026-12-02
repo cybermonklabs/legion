@@ -14,13 +14,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -279,107 +280,30 @@ func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
 	requireMainsAnswer(t, database, "after A and B committed")
 }
 
-// TestAClaimOfAnIssuesRowRefreshesNothing holds that a claim is no input of an issue's class: an
-// update of an issue's embeddings row refreshes the issue's state row only where it changed the
-// row's embedding is null, embedded_hash, model, dead or pending_since. The issue's row holds a
-// vector of an older title, so the queue claims it. Each of the queue's two claims, scanPending's
-// and claimRenewal's, writes the row (its xmin moves) and changes next_attempt_at alone, and each
-// leaves the issue's state row as it was, its xmin unchanged, and writes no delta row. An update
-// of embedded_hash alone, to the row's content_hash, refreshes it: the state row is written again
-// and the issue moves from lacking to current, one delta row minus and one plus. After each write
-// the counts equal main's statement's.
-func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	const key = "CLM-1"
-	seedIssue(t, database, "CLM", key, "The title the vector is of")
-	embedRowAs(t, database.Pool, "issue", key, configuredIdentity)
-	mustExec(t, database.Pool, `update issues set title = 'The title the queue claims' where key = $1`, key)
-	fillCounts(t, database)
-	requireMainsAnswer(t, database, "before the claims")
-
-	// rows reads the xmin of the issue's embeddings row and of its state row, and how many delta
-	// rows there are.
-	rows := func() (embeddingXmin, stateXmin string, deltas int64) {
-		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `
-			select e.xmin::text, s.xmin::text, (select count(*) from search_coverage_deltas)
-			from embeddings e, search_coverage_issues s
-			where e.kind = 'issue' and e.id = $1 and s.key = $1`, key).Scan(&embeddingXmin, &stateXmin, &deltas); err != nil {
-			t.Fatalf("read the issue's rows: %v", err)
-		}
-		return embeddingXmin, stateXmin, deltas
-	}
-	embeddingXmin, stateXmin, deltas := rows()
-	requireUnrefreshed := func(claim string) {
-		t.Helper()
-		claimedXmin, gotStateXmin, gotDeltas := rows()
-		if claimedXmin == embeddingXmin {
-			t.Fatalf("%s did not write the issue's embeddings row (xmin %s before and after)", claim, claimedXmin)
-		}
-		embeddingXmin = claimedXmin
-		if gotStateXmin != stateXmin || gotDeltas != deltas {
-			t.Fatalf("after %s the issue's state row has xmin %s and there are %d delta rows, want xmin %s and %d: the claim refreshed the issue",
-				claim, gotStateXmin, gotDeltas, stateXmin, deltas)
-		}
-		requireMainsAnswer(t, database, "after "+claim)
-	}
-
-	// The queue's clock, on which the renewal reads the claim's age: the test moves it on by the
-	// renewal's interval (renewClaimInterval) rather than dating the claim back on Go's clock.
-	queueClock := clocktest.Held()
-	deps := Deps{Store: database, Embedder: &fakeEmbedder{}, Clock: queueClock}
-	claimed, settled, err := scanPending(ctx, deps)
-	if err != nil || len(claimed) != 1 || claimed[0].id != key || settled != 0 {
-		t.Fatalf("scanPending = %v, %d settled, %v, want %s claimed", claimed, settled, err, key)
-	}
-	requireUnrefreshed("scanPending's claim")
-	renewal := newClaimRenewal(deps, claimed, queueClock.Now())
-	queueClock.Advance(renewClaimInterval)
-	renewal.renew(ctx, 0)
-	requireUnrefreshed("claimRenewal's renewal")
-
-	updateRow(t, database.Pool, "issue", key, `embedded_hash = content_hash`)
-	if _, gotStateXmin, gotDeltas := rows(); gotStateXmin == stateXmin || gotDeltas != deltas+2 {
-		t.Fatalf("after the update of embedded_hash the issue's state row has xmin %s and there are %d delta rows, want a new xmin and %d: the update did not refresh the issue",
-			gotStateXmin, gotDeltas, deltas+2)
-	}
-	requireMainsAnswer(t, database, "after the update of embedded_hash")
-}
-
-// countedTables are the seven tables the counting triggers are on (countingTriggers, but for the
-// issues' state rows, which the triggers write themselves).
-var countedTables = []string{"embeddings", "issues", "artifacts", "artifact_versions", "components", "check_results", "handoffs"}
+// countedTables are the sources whose writes can leave marks.
+var countedTables = []string{"embedding_queue", "embeddings", "issues", "artifacts", "artifact_versions", "components", "check_results", "handoffs"}
 
 // writeTally is what the session it runs in has written and not yet sent to the cumulative
 // statistics, as pg_stat_xact_user_tables counts it: the rows inserted, updated or deleted in the
-// counted tables ($1, countedTables), triggers' writes and cascades included, and the delta rows
+// counted tables ($1, countedTables), triggers' writes and cascades included, and the marks
 // inserted. Since Postgres 15 those counts hold, beside the current transaction's, an earlier
 // transaction's of the same session until the session flushes them, which it does only between
 // transactions; so what one transaction wrote is the tally at its end less the tally at its start.
 const writeTally = `
 	select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del) filter (where relname = any($1::text[])), 0)::bigint,
-	       coalesce(sum(n_tup_ins) filter (where relname = 'search_coverage_deltas'), 0)::bigint
+	       coalesce(sum(n_tup_ins) filter (where relname = 'search_upkeep_marks'), 0)::bigint
 	from pg_stat_xact_user_tables where schemaname = 'public'`
 
-// requireDeltaRowsBounded fails the test unless write inserted at most twice as many delta rows as
-// it changed rows of the counted tables: each write statement inserts one delta row for each class
-// it moved, and a write that passed twice its changed rows would build delta rows up faster than
-// the bound the route reads (coverageDeltaBound) was sized for.
-func requireDeltaRowsBounded(t *testing.T, write string, deltas, changed int64) {
+// A statement can emit a mark for the old class and the new class of a changed row.
+func requireMarksBounded(t *testing.T, write string, marks, changed int64) {
 	t.Helper()
-	if deltas > 2*changed {
-		t.Errorf("%s inserted %d delta rows for %d rows it changed in the counted tables, more than twice as many", write, deltas, changed)
+	if marks > 2*changed {
+		t.Errorf("%s inserted %d marks for %d changed rows, more than twice as many", write, marks, changed)
 	}
 }
 
-// requireWriteKept runs write in a transaction of its own and commits it, then compares the
-// report's three sides in one snapshot (requireMainsAnswer) right after it, with no fold and no
-// recount between. Inside the write's transaction it reads what the write did (writeTally, at the
-// transaction's start and again before its commit) and holds its delta rows to its changed rows
-// (requireDeltaRowsBounded). write answers the rows it changed that pg_stat_xact_user_tables does
-// not count: a truncate's, the rows the table held. It answers the delta rows the write inserted.
+// requireWriteKept commits one write and compares the head with its source without a recount.
+// The age of marked issues awaiting replay is covered separately.
 func requireWriteKept(t *testing.T, database *store.Store, write string, run func(tx pgx.Tx) (uncounted int64)) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -388,92 +312,23 @@ func requireWriteKept(t *testing.T, database *store.Store, write string, run fun
 		t.Fatalf("%s: begin its transaction: %v", write, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tally := func() (changed, deltas int64) {
+	tally := func() (changed, marks int64) {
 		t.Helper()
-		if err := tx.QueryRow(ctx, writeTally, countedTables).Scan(&changed, &deltas); err != nil {
+		if err := tx.QueryRow(ctx, writeTally, countedTables).Scan(&changed, &marks); err != nil {
 			t.Fatalf("%s: read what it wrote: %v", write, err)
 		}
-		return changed, deltas
+		return changed, marks
 	}
-	changedBefore, deltasBefore := tally()
+	changedBefore, marksBefore := tally()
 	uncounted := run(tx)
-	changed, deltas := tally()
-	changed, deltas = changed-changedBefore, deltas-deltasBefore
+	changed, marks := tally()
+	changed, marks = changed-changedBefore, marks-marksBefore
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("%s: commit: %v", write, err)
 	}
-	requireDeltaRowsBounded(t, write, deltas, changed+uncounted)
-	requireMainsAnswer(t, database, "after "+write)
-	return deltas
-}
-
-// deltaRows is how many delta rows search_coverage_deltas holds.
-func deltaRows(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	var rows int64
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from search_coverage_deltas`).Scan(&rows); err != nil {
-		t.Fatalf("count the delta rows: %v", err)
-	}
-	return rows
-}
-
-// requirePoolWriteKept is requireWriteKept for a write of this package that sends its one
-// statement on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so
-// that the test holds no transaction of it: each is one update of rows of embeddings, which writes
-// no other counted table, so the rows it changed are the rows it answers (run's answer), and the
-// delta rows it inserted are how many more search_coverage_deltas holds after it, since nothing in
-// the test folds or recounts. It answers those delta rows.
-func requirePoolWriteKept(t *testing.T, database *store.Store, write string, run func() (changed int64)) int64 {
-	t.Helper()
-	before := deltaRows(t, database)
-	changed := run()
-	deltas := deltaRows(t, database) - before
-	requireDeltaRowsBounded(t, write, deltas, changed)
-	requireMainsAnswer(t, database, "after "+write)
-	return deltas
-}
-
-// issueStateXmins is the xmin of every issue's state row (search_coverage_issues), by key: a write
-// that leaves an issue's xmin as it was did not write its state row.
-func issueStateXmins(t *testing.T, database *store.Store) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select key, xmin::text from search_coverage_issues`)
-	if err != nil {
-		t.Fatalf("read the issues' state rows: %v", err)
-	}
-	xmins, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var pair [2]string
-		return pair, row.Scan(&pair[0], &pair[1])
-	})
-	if err != nil {
-		t.Fatalf("read the issues' state rows: %v", err)
-	}
-	byKey := make(map[string]string, len(xmins))
-	for _, pair := range xmins {
-		byKey[pair[0]] = pair[1]
-	}
-	return byKey
-}
-
-// requireClaimRefreshedNothing fails the test unless claim claimed an issue's row and left the
-// state row of every issue whose row it claimed as before (its xmin unchanged): a claim moves
-// next_attempt_at alone, which moves no count and refreshes no issue.
-func requireClaimRefreshedNothing(t *testing.T, database *store.Store, claim string, claimed []pendingRow, before map[string]string) {
-	t.Helper()
-	after := issueStateXmins(t, database)
-	issues := 0
-	for _, row := range claimed {
-		if row.kind != issueKind {
-			continue
-		}
-		issues++
-		if after[row.id] != before[row.id] {
-			t.Errorf("%s wrote the state row of %s (xmin %s, was %s): a claim refreshed the issue", claim, row.id, after[row.id], before[row.id])
-		}
-	}
-	if issues == 0 {
-		t.Errorf("%s claimed no issue's row, so it shows nothing of the issues' state rows: %v", claim, claimed)
-	}
+	requireMarksBounded(t, write, marks, changed+uncounted)
+	requireHeadAnswer(t, database, "after "+write, false)
+	return marks
 }
 
 // documentOf is a document's markdown made of blocks, each (id, type, text), one blank line apart,
@@ -492,26 +347,20 @@ func documentOf(blocks ...[3]string) (string, []model.ArtifactBlock) {
 	return markdown.String(), parsed
 }
 
-// TestEveryWriteKeepsTheCounts holds R7c: right after each write of R7's writers (plan, the four
-// lists, "R7's tables and writers"), each firing the triggers of the table it writes, with no fold
-// and no recount between, the report's three sides answer the same members, kinds and counts in one
-// snapshot for the configured identity, for none and for another (requireMainsAnswer). The counts
-// are filled once after a seed of every state an item can be in (seedEveryCoverageState). Each write
-// inserts at most twice as many delta rows as the rows it changed in the counted tables
-// (requireDeltaRowsBounded). The queue's two claims, scanPending's and claimRenewal's, leave the
-// state row of every issue whose row they claimed as it was, and a claim that settles nothing, the
-// renewal and the project_key fill insert no delta row.
-//
-// A write of this package is made by its own function or statement: the claims, the embed, the
-// failure and the death by scanPending, claimRenewal.renew, commitEmbeddings and retryRows, and the
-// coverage pass's steps by their statements (insertMissingIssues, repairStaleIssues,
-// dropForeignVectors, readmitForeignDead, settleDeadNothingToEmbed); a document's windows by
-// refs.WriteDocumentWindows, the one writer of them (writeWindows). A write of a package that
-// imports this one is the statement it sends: the version removal of api/artifact_removal.go, the
-// re-import of architecture/importer.go, the vector writes of cmd/dispatch-seed, the project_key
-// fill of store and the whole-text delete of docs/block_index.go.
+// Each counted write is compared with the source immediately after its commit, without a
+// recount. The worker may have applied the marks, or the report may still have to read them.
 func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	t.Parallel()
+	for _, dropped := range []bool{false, true} {
+		for _, running := range []bool{false, true} {
+			t.Run(fmt.Sprintf("dropped=%t/worker=%t", dropped, running), func(t *testing.T) {
+				testEveryWriteKeepsTheCounts(t, dropped, running)
+			})
+		}
+	}
+}
+
+func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	q := database.Pool
@@ -525,7 +374,7 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	} {
 		seedIssue(t, database, project, issue[0], issue[1])
 	}
-	// A row that died at a text with nothing to embed, which settleDeadNothingToEmbed settles.
+	// Keep a dead blank row in the legacy fixture before activating the new counts.
 	updateRow(t, q, "issue", "EVRY-BLANK", `dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $3`, configuredIdentity)
 	projectDocument := func(slug string) string {
 		t.Helper()
@@ -562,34 +411,61 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		mustExec(t, q, `update issues set title = 'A title restored with its trigger off' where key = $1`, states.titleRestored)
 	})
 	// A whole-text row, which the block index retires once its owner's window is current.
-	mustExec(t, q, `select embeddings_enqueue('comment', 'every-write-comment', 'A whole-text row the block index retires')`)
+	mustExec(t, q, `insert into embeddings (kind,id,text_snapshot,content_hash)
+		values ('comment','every-write-comment','A whole-text row the block index retires','legacy')`)
 	// Issue rows with no project, which the project_key fill labels again.
 	mustExec(t, q, `update embeddings set project_key = null where kind = 'issue' and id like 'ORCL-%'`)
-	fillCounts(t, database)
-	requireMainsAnswer(t, database, "after the fill")
+	wake := make(chan struct{}, 1)
+	start := headCoverageWorker(t, database, wake)
+	stop := start()
+	waitForHeadCoverage(t, database)
+	if dropped {
+		stop()
+		mustExec(t, q, kepttriggers.DropSQL)
+		if running {
+			stop = start()
+		}
+	}
+	if !running {
+		stop()
+	}
+	requireHeadAnswer(t, database, "after activation", true)
 
-	// issues, and embeddings through embeddings_enqueue.
-	requireWriteKept(t, database, "an issue's insert, which its trigger enqueues through embeddings_enqueue", func(tx pgx.Tx) int64 {
+	checkWrite := func(name string, run func(pgx.Tx) int64) int64 {
+		marks := requireWriteKept(t, database, name, run)
+		// Read first. Then let the worker finish replaying this write before the
+		// next plain SQL fixture, which does not take the head writer's locks.
+		if running {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+			waitForHeadCoverage(t, database)
+		}
+		return marks
+	}
+
+	checkWrite("an issue's insert", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `insert into issues (key, project_key, number, title, created_by, rank)
 			values ('EVRY-1', $1, 100, 'An issue every write keeps', '{"kind":"user","id":"alice"}', 'A')`, project)
 		return 0
 	})
-	requireWriteKept(t, database, "an issue's row embedded at its text, as commitEmbeddings commits it", func(tx pgx.Tx) int64 {
-		embedRowAs(t, tx, "issue", "EVRY-1", configuredIdentity)
+	checkWrite("an issue's row embedded at its text, as commitEmbeddings commits it", func(tx pgx.Tx) int64 {
+		saveHeadIssueVector(t, tx, "EVRY-1", configuredIdentity)
 		return 0
 	})
-	requireWriteKept(t, database, "a title edit", func(tx pgx.Tx) int64 {
+	checkWrite("a title edit", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `update issues set title = 'An issue every write keeps, edited' where key = 'EVRY-1'`)
 		return 0
 	})
-	requireWriteKept(t, database, "a created_at change", func(tx pgx.Tx) int64 {
+	checkWrite("a created_at change", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `update issues set created_at = now() - interval '2 hours' where key = 'EVRY-1'`)
 		return 0
 	})
 
 	// artifacts and artifact_versions.
 	var spec string
-	requireWriteKept(t, database, "a primary document's insert", func(tx pgx.Tx) int64 {
+	checkWrite("a primary document's insert", func(tx pgx.Tx) int64 {
 		if err := tx.QueryRow(ctx, `
 			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 			values ('EVRY-1', $1, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
@@ -598,27 +474,27 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		}
 		return 0
 	})
-	requireWriteKept(t, database, "a new primary version", func(tx pgx.Tx) int64 {
+	checkWrite("a new primary version", func(tx pgx.Tx) int64 {
 		addVersion(t, tx, spec, 1, "## Summary\n\nThe spec every write keeps.\n")
 		return 0
 	})
-	requireWriteKept(t, database, "a primary version's markdown changed in place", func(tx pgx.Tx) int64 {
+	checkWrite("a primary version's markdown changed in place", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `update artifact_versions set markdown = '## Summary\n\nThe spec, changed in place.\n' where artifact_id = $1 and number = 1`, spec)
 		return 0
 	})
-	requireWriteKept(t, database, "a version of a document that is not primary", func(tx pgx.Tx) int64 {
+	checkWrite("a version of a document that is not primary", func(tx pgx.Tx) int64 {
 		addVersion(t, tx, other, 1, "Notes on EVRY-2, which are not its spec.")
 		return 0
 	})
-	requireWriteKept(t, database, "an update of is_primary", func(tx pgx.Tx) int64 {
+	checkWrite("an update of is_primary", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `update artifacts set is_primary = false where id = $1`, spec)
 		return 0
 	})
-	requireWriteKept(t, database, "an update of issue_key", func(tx pgx.Tx) int64 {
+	checkWrite("an update of issue_key", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `update artifacts set issue_key = 'EVRY-2', is_primary = true where id = $1`, spec)
 		return 0
 	})
-	requireWriteKept(t, database, "a primary document's removal, its versions first (api/artifact_removal.go)", func(tx pgx.Tx) int64 {
+	checkWrite("a primary document's removal, its versions first (api/artifact_removal.go)", func(tx pgx.Tx) int64 {
 		for _, table := range []string{"artifact_versions", "doc_updates", "doc_snapshots", "doc_checkpoints", "document_search",
 			"doc_compaction_owed", "search_term_queue", "user_threads"} {
 			mustExec(t, tx, `delete from `+table+` where artifact_id = $1`, spec)
@@ -644,143 +520,92 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		{"a document's window rewritten (refs.WriteDocumentWindows)", rewritten, rewrittenBlocks},
 		{"a document's window dropped (refs.WriteDocumentWindows)", oneSection, oneSectionBlocks},
 	} {
-		requireWriteKept(t, database, write.name, func(tx pgx.Tx) int64 {
+		checkWrite(write.name, func(tx pgx.Tx) int64 {
 			if err := refs.WriteDocumentWindows(ctx, tx, notes, write.markdown, write.blocks); err != nil {
 				t.Fatalf("%s: %v", write.name, err)
 			}
 			return 0
 		})
 	}
-	requireWriteKept(t, database, "a window whose text becomes blank", func(tx pgx.Tx) int64 {
-		enqueueWindow(t, tx, "comment_block", "comment_block/oracle", "current", " \t ", "b1")
+	checkWrite("a window whose text becomes blank", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `select embedding_window_enqueue('comment_block','comment_block/oracle#current',' ',array['b1'])`)
 		return 0
 	})
-	requireWriteKept(t, database, "the delete of a whole-text row (docs/block_index.go)", func(tx pgx.Tx) int64 {
+	checkWrite("the delete of a whole-text row (docs/block_index.go)", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from embeddings where kind = 'comment' and id = 'every-write-comment'`)
 		return 0
 	})
-	requireWriteKept(t, database, "a delete of an issue's row", func(tx pgx.Tx) int64 {
+	checkWrite("a delete of an issue's row", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from embeddings where kind = 'issue' and id = 'EVRY-1'`)
 		return 0
 	})
-	requireWriteKept(t, database, "an issue's row enqueued again through embeddings_enqueue", func(tx pgx.Tx) int64 {
-		mustExec(t, tx, `select embeddings_enqueue('issue', key, `+issueText+`) from issues i where key = 'EVRY-1'`)
+	queueIssue := func(tx pgx.Tx, key string) {
+		mustExec(t, tx, `insert into embedding_queue (kind,id,text_snapshot,content_hash)
+			select 'issue', key, body, encode(sha256(convert_to(body,'UTF8')),'hex')
+			from (select key, issue_embedding_text(title, issue_embedding_spec(key)) as body
+				from issues where key = $1) s on conflict (kind,id) do nothing`, key)
+	}
+	checkWrite("an issue enqueued again", func(tx pgx.Tx) int64 {
+		queueIssue(tx, "EVRY-1")
 		return 0
 	})
-
-	// embeddings: the queue's own writes, on the queue's clock, which the test moves on by the
-	// renewal's interval (renewClaimInterval) so the renewal finds the claim due.
-	queueClock := clocktest.Held()
-	deps := Deps{Store: database, Embedder: &fakeEmbedder{}, Clock: queueClock}
-	var claimed []pendingRow
-	before := issueStateXmins(t, database)
-	requirePoolWriteKept(t, database, "scanPending's settling of the blank rows and claim of the rest", func() int64 {
-		pending, settled, err := scanPending(ctx, deps)
-		if err != nil || settled == 0 || len(pending) == 0 {
-			t.Fatalf("scanPending = %d claimed, %d settled, %v; want blank rows settled and rows claimed", len(pending), settled, err)
-		}
-		claimed = pending
-		return int64(len(pending) + settled)
+	checkWrite("an embedding result stored", func(tx pgx.Tx) int64 {
+		saveHeadIssueVector(t, tx, "EVRY-1", configuredIdentity)
+		return 0
 	})
-	requireClaimRefreshedNothing(t, database, "scanPending's claim", claimed, before)
-
-	before = issueStateXmins(t, database)
-	renewal := newClaimRenewal(deps, claimed, queueClock.Now())
-	queueClock.Advance(renewClaimInterval)
-	if deltas := requirePoolWriteKept(t, database, "claimRenewal's renewal of the claim", func() int64 {
-		renewal.renew(ctx, 0)
-		return int64(len(claimed))
-	}); deltas != 0 {
-		t.Errorf("claimRenewal's renewal inserted %d delta rows, want none: a claim moves no count", deltas)
-	}
-	requireClaimRefreshedNothing(t, database, "claimRenewal's renewal", claimed, before)
-
-	requirePoolWriteKept(t, database, "commitEmbeddings' embed of the claimed rows", func() int64 {
-		succeeded, permanent, err := commitEmbeddings(ctx, deps, claimed, fakeVectors(len(claimed)))
-		if err != nil || len(permanent) != 0 || succeeded != len(claimed) {
-			t.Fatalf("commitEmbeddings = %d, %d permanent, %v; want all %d committed", succeeded, len(permanent), err, len(claimed))
-		}
-		return int64(succeeded)
-	})
-	requireWriteKept(t, database, "a title edit that makes an issue's row wait", func(tx pgx.Tx) int64 {
+	checkWrite("a title edit that makes an issue wait", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `update issues set title = 'An issue a primary document moved to, edited' where key = 'EVRY-2'`)
 		return 0
 	})
-	var reclaimed []pendingRow
-	before = issueStateXmins(t, database)
-	if deltas := requirePoolWriteKept(t, database, "scanPending's claim of a row, settling none", func() int64 {
-		pending, settled, err := scanPending(ctx, deps)
-		if err != nil || settled != 0 || !slices.ContainsFunc(pending, func(row pendingRow) bool { return row.kind == issueKind && row.id == "EVRY-2" }) {
-			t.Fatalf("scanPending = %v, %d settled, %v; want EVRY-2's row claimed and nothing settled", pending, settled, err)
-		}
-		reclaimed = pending
-		return int64(len(pending))
-	}); deltas != 0 {
-		t.Errorf("scanPending's claim inserted %d delta rows, want none: a claim moves no count", deltas)
-	}
-	requireClaimRefreshedNothing(t, database, "scanPending's claim of a row", reclaimed, before)
-	row := reclaimed[slices.IndexFunc(reclaimed, func(row pendingRow) bool { return row.kind == issueKind && row.id == "EVRY-2" })]
-	requirePoolWriteKept(t, database, "retryRows' failure of a row", func() int64 {
-		if blocked := retryRows(ctx, deps, []pendingRow{row}, false); blocked {
-			t.Fatal("retryRows' failure of EVRY-2's row did not write it")
-		}
-		return 1
+	checkWrite("settling blank queued text", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `delete from embedding_queue where text_snapshot !~ '[^[:space:]]'`)
+		return 0
 	})
-	row.attempts++
-	row.confirmedFailures = retry.DeadLetterAttempts - 1
-	requirePoolWriteKept(t, database, "retryRows' death of a row", func() int64 {
-		if blocked := retryRows(ctx, deps, []pendingRow{row}, true); blocked {
-			t.Fatal("retryRows' death of EVRY-2's row did not write it")
-		}
-		return 1
+	if marks := checkWrite("a retry changes only queue retry fields", func(tx pgx.Tx) int64 {
+		queueIssue(tx, "EVRY-2")
+		mustExec(t, tx, `update embedding_queue set attempt_count = attempt_count + 1,
+			next_attempt_at = now() + interval '5 seconds' where kind='issue' and id='EVRY-2'`)
+		return 0
+	}); marks > 1 {
+		t.Errorf("queue fixture and its retry wrote %d marks, want at most the fixture's mark", marks)
+	}
+	checkWrite("an issue dies after the model refuses its current text", func(tx pgx.Tx) int64 {
+		queueIssue(tx, "EVRY-2")
+		mustExec(t, tx, `update embedding_queue set dead=true, dead_model=$1 where kind='issue' and id='EVRY-2'`, configuredIdentity)
+		return 0
 	})
-	var dead bool
-	if err := q.QueryRow(ctx, `select dead from embeddings where kind = 'issue' and id = 'EVRY-2'`).Scan(&dead); err != nil || !dead {
-		t.Fatalf("EVRY-2's row is dead %t (%v) after retryRows' death, want dead", dead, err)
-	}
-
-	// embeddings: the coverage pass's steps, each its own statement.
-	for _, step := range []struct {
-		name      string
-		statement string
-		kinds     []string
-		identity  bool
-	}{
-		{"insertMissingIssues", insertMissingIssues, []string{issueKind}, false},
-		{"repairStaleIssues", repairStaleIssues, []string{issueKind}, false},
-		{"dropForeignVectors after an identity change", dropForeignVectors, coverageKinds, true},
-		{"readmitForeignDead", readmitForeignDead, coverageKinds, true},
-		{"settleDeadNothingToEmbed", settleDeadNothingToEmbed, coverageKinds, true},
-	} {
-		requireWriteKept(t, database, step.name, func(tx pgx.Tx) int64 {
-			for _, kind := range step.kinds {
-				args := []any{kind, coverageStatementRows}
-				if step.identity {
-					args = []any{kind, configuredIdentity, coverageStatementRows}
-				}
-				if _, err := tx.Exec(ctx, step.statement, args...); err != nil {
-					t.Fatalf("%s of %s: %v", step.name, kind, err)
-				}
-			}
-			return 0
-		})
-	}
+	checkWrite("a foreign dead issue is readmitted", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update embedding_queue set dead=false, dead_model=null where kind='issue' and id='EVRY-2'`)
+		return 0
+	})
+	checkWrite("a foreign vector is cleared and its text waits", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update embeddings set embedding=null, embedded_hash=null, model=null
+			where kind='document_block' and id='document_block/oracle#foreign'`)
+		mustExec(t, tx, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
+			select kind,id,text_snapshot,content_hash,pending_since from embeddings
+			where kind='document_block' and id='document_block/oracle#foreign'
+			on conflict (kind,id) do nothing`)
+		return 0
+	})
 
 	// embeddings: the writes of other packages.
-	requireWriteKept(t, database, "the seed's vector writes (cmd/dispatch-seed)", func(tx pgx.Tx) int64 {
+	checkWrite("the seed's vector writes (cmd/dispatch-seed)", func(tx pgx.Tx) int64 {
 		literal := embed.Literal(oneVector())
 		mustExec(t, tx, `
 			update embeddings e
 			   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
-			       embedded_at = $2, pending_since = $2, next_attempt_at = $2, attempt_count = 0
+			       embedded_at = $2, pending_since = $2
 			  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
 			 where e.kind = v.kind and e.id = v.id`, configuredIdentity, time.Now(),
 			[]string{"document_block", "message_block"}, []string{"document_block/oracle#pending", "message_block/oracle#pending"},
 			[]string{literal, literal})
+		mustExec(t, tx, `delete from embedding_queue q using embeddings e
+			where e.kind = q.kind and e.id = q.id and e.embedded_hash = q.content_hash
+			and (q.kind,q.id) in (('document_block','document_block/oracle#pending'),('message_block','message_block/oracle#pending'))`)
 		return 0
 	})
 	var labelled int64
-	if deltas := requireWriteKept(t, database, "the project_key fill (store.FillEmbeddingProjectKeys)", func(tx pgx.Tx) int64 {
+	if deltas := checkWrite("the project_key fill (store.FillEmbeddingProjectKeys)", func(tx pgx.Tx) int64 {
 		tag, err := tx.Exec(ctx, `
 			update embeddings e set project_key = embeddings_owner_project_key(e.kind, e.id)
 			where e.project_key is null and embeddings_owner_project_key(e.kind, e.id) is not null`)
@@ -794,31 +619,31 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	}
 
 	// components, check_results, handoffs and route_roster.
-	requireWriteKept(t, database, "a source's re-import, delete then insert (architecture/importer.go)", func(tx pgx.Tx) int64 {
+	checkWrite("a source's re-import, delete then insert (architecture/importer.go)", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from components where project_key = $1 and source_id = 1`, project)
 		for _, id := range []string{"new-a", "new-b", "new-c"} {
 			insertComponent(t, tx, project, id, 906)
 		}
 		return 0
 	})
-	requireWriteKept(t, database, "a result's insert", func(tx pgx.Tx) int64 {
+	checkWrite("a result's insert", func(tx pgx.Tx) int64 {
 		insertResult(tx, "EVRY-3", notes)
 		return 0
 	})
-	requireWriteKept(t, database, "a handoff's insert", func(tx pgx.Tx) int64 {
+	checkWrite("a handoff's insert", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `insert into handoffs (issue_key, phase, version, body, author)
 			values ('EVRY-3', 'implement', 1, '{}', '{"kind":"user","id":"alice"}'::jsonb)`)
 		return 0
 	})
-	requireWriteKept(t, database, "an issue's delete, which cascades to its result and its handoff", func(tx pgx.Tx) int64 {
+	checkWrite("an issue's delete, which cascades to its result and its handoff", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from issues where key = 'EVRY-3'`)
 		return 0
 	})
-	requireWriteKept(t, database, "a document's delete, which cascades to a result through check_artifact_id", func(tx pgx.Tx) int64 {
+	checkWrite("a document's delete, which cascades to a result through check_artifact_id", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from artifacts where id = $1`, checked)
 		return 0
 	})
-	requireWriteKept(t, database, "route_roster's upsert", func(tx pgx.Tx) int64 {
+	checkWrite("route_roster's upsert", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `insert into route_roster (answered, sessions, sent_at, expires_at)
 			values (true, '[{"session_id":"s-one"},{"session_id":"s-two"},{"session_id":"s-three"}]'::jsonb, now(), now() + interval '5 seconds')
 			on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
@@ -826,8 +651,8 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		return 0
 	})
 
-	// Last, a truncate of embeddings, which empties every window kind.
-	requireWriteKept(t, database, "a truncate of embeddings", func(tx pgx.Tx) int64 {
+	// Truncating the stored vectors keeps queue-only items and clears every stored age.
+	checkWrite("a truncate of embeddings", func(tx pgx.Tx) int64 {
 		var rows int64
 		if err := tx.QueryRow(ctx, `select count(*) from embeddings`).Scan(&rows); err != nil {
 			t.Fatalf("count embeddings' rows: %v", err)
@@ -835,13 +660,23 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		mustExec(t, tx, `truncate embeddings`)
 		return rows
 	})
+	_, err := q.Exec(ctx, `truncate embedding_queue`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+		t.Fatalf("truncate embedding_queue returned %v, want SQLSTATE 55000", err)
+	}
+	requireHeadAnswer(t, database, "after the refused queue truncate", false)
+	if running {
+		waitForHeadCoverage(t, database)
+		requireHeadAnswer(t, database, "after upkeep drained", true)
+	}
 }
 
 // TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff holds R7d: rows written with no trigger
 // firing - an issue's title, an issue's spec in place, a window row of embeddings inserted and
 // another deleted, and a row of each not-indexed table a count keeps (components,
-// artifact_versions, check_results, handoffs), each inside withTableTriggersOff, and an issue
-// written under session_replication_role = replica (withTriggersOff) - are in the counts after one
+// artifact_versions, check_results, handoffs), and an issue inserted with its triggers off -
+// are in the counts after one
 // recount (CountsDeps.recount), which the report's three sides then answer alike (requireMainsAnswerFor).
 // It runs once with an embedder configured, the queue having embedded every row it could with that
 // identity before the writes and the report read for it, and once with none, the report read for
@@ -899,9 +734,9 @@ func TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff(t *testing.T) {
 				mustExec(t, q, `insert into handoffs (issue_key, phase, version, body, author)
 					values ('OFFT-1', 'implement', 1, '{}', '{"kind":"user","id":"alice"}'::jsonb)`)
 			})
-			withTriggersOff(t, database, func(q querier) {
+			withTableTriggersOff(t, database, "issues", func(q querier) {
 				mustExec(t, q, `insert into issues (key, project_key, number, title, created_by, rank)
-					values ('OFFT-2', $1, 100, 'An issue written under session_replication_role = replica', '{"kind":"user","id":"alice"}', 'A')`, project)
+					values ('OFFT-2', $1, 100, 'An issue written with its triggers off', '{"kind":"user","id":"alice"}', 'A')`, project)
 			})
 
 			report, err := Coverage(ctx, database, configured.identity)

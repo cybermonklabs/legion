@@ -17,9 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-// The coverage counts are kept by triggers as delta rows (migration
+// The previous release's coverage counts are kept by triggers as delta rows (migration
 // 20261124011834_search_coverage_counts): each write statement on a counted table inserts one delta
 // row for each class it moved, in its own transaction, and the report sums the base rows and the
 // delta rows not yet folded (coverageRead). This file is what keeps the base: the fold, which moves
@@ -477,8 +478,9 @@ func orFloat64(random func() float64) func() float64 {
 	return random
 }
 
-// RunCounts keeps the coverage counts until ctx ends. It waits for deps.Serving, so nothing of it
-// runs before the server listens and no start waits for a count. Its first run is the fill when no
+// RunCounts keeps the previous release's counts until ctx ends or its triggers are dropped. It
+// waits for deps.Serving, so nothing runs before the server listens and no start waits for a
+// count. Its first run is the fill when no
 // fill has ended (fillUnlessFilled), and a recount otherwise; then it folds every
 // coverageFoldInterval plus up to coverageFoldJitter (foldGap, CountsDeps.fold), and starts each
 // recount the gap its bound's schedule names after the one before started (recountGap,
@@ -521,6 +523,9 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 		if !deps.wait(ctx, due) {
 			return
 		}
+		if gate, err := upkeep.ReadGate(ctx, deps.Store.Pool); err == nil && !gate.KeptTriggers {
+			return
+		}
 		started := c.Now()
 		if !recount {
 			if err := deps.fold(ctx); err != nil {
@@ -554,9 +559,16 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, ok bool) {
 	c, backoffRandom := d.clock(), orFloat64(d.backoffRandom)
 	for failures := 0; ; {
+		gate, gateErr := upkeep.ReadGate(ctx, d.Store.Pool)
+		if gateErr == nil && !gate.KeptTriggers {
+			return time.Time{}, false
+		}
 		started := c.Now()
 		var filled bool
-		err := d.Store.Pool.QueryRow(ctx, countsFilled).Scan(&filled)
+		err := gateErr
+		if err == nil {
+			err = d.Store.Pool.QueryRow(ctx, countsFilled).Scan(&filled)
+		}
 		switch {
 		case err == nil && filled:
 			return time.Time{}, true
@@ -632,3 +644,406 @@ func (d CountsDeps) wait(ctx context.Context, until time.Time) bool {
 		return ctx.Err() == nil
 	}
 }
+
+// RunUpkeepRecount repairs counts after activation. Unlike RunCounts, it folds no marks:
+// each worker transaction already moves the effect of its marks into the head's base.
+func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-deps.Serving:
+	}
+	ctx = store.ForConcurrentWorker(ctx)
+	c := deps.clock()
+	random, backoff := orFloat64(deps.recountRandom), orFloat64(deps.backoffRandom)
+	failures := 0
+	for started := c.Now(); ctx.Err() == nil; started = c.Now() {
+		active, err := deps.recountHead(ctx)
+		var next time.Time
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			failures++
+			wait := backoffWait(backoff, failures)
+			deps.log().Error("dispatch embedqueue: upkeep recount failed; it runs again later", "error", err, "retryIn", wait)
+			next = c.Now().Add(wait)
+		case !active:
+			failures = 0
+			next = c.Now().Add(time.Second)
+		default:
+			failures = 0
+			next = started.Add(recountGap(random, coverageRecountTimeout))
+		}
+		if !deps.wait(ctx, next) {
+			return
+		}
+	}
+}
+
+// The guard transaction serializes measurements with other recounts, not with normal writes
+// or the upkeep worker. Its input locks prevent a TRUNCATE (which replaces the affected base
+// outright) from getting between the snapshot and addition of the error.
+const headRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
+const headRecountInputs = `lock table issues, artifacts, artifact_versions, embeddings,
+	components, check_results, handoffs, embedding_queue in access share mode`
+
+type headClassError struct {
+	Kind, Model   string
+	Matched, Dead bool
+	Items         int64
+}
+
+type headWindowKey struct{ Kind, ID string }
+
+func (d CountsDeps) recountHead(parent context.Context) (bool, error) {
+	c, bound := d.clock(), cmp.Or(d.recountBound, coverageRecountTimeout)
+	started := c.Now()
+	deadline := started.Add(bound)
+	ctx, cancel := c.WithDeadline(parent, deadline)
+	defer cancel()
+
+	var measured headRecount
+	var active, counted bool
+	err := countsTransaction(ctx, c, deadline, d.Store, false, func(guard pgx.Tx) error {
+		gate, err := upkeep.ReadGateInTx(ctx, guard)
+		if err != nil || !gate.On {
+			return err
+		}
+		active = true
+		var locked bool
+		if err := guard.QueryRow(ctx, headRecountLock).Scan(&locked); err != nil || !locked {
+			return err
+		}
+		if _, err := guard.Exec(ctx, headRecountInputs); err != nil {
+			return err
+		}
+		d.log().Info("dispatch embedqueue: upkeep recount started", "timeout", bound)
+		measured, err = d.measureHeadRecount(ctx, deadline, c)
+		if err != nil || measured.activatedAt.IsZero() {
+			active = false
+			return err
+		}
+		counted, err = sameHeadActivation(ctx, guard, measured.activatedAt)
+		if err != nil || !counted {
+			active = false
+			return err
+		}
+		return addHeadCountErrors(ctx, guard, measured.differences)
+	})
+	if err != nil || !counted {
+		return active, err
+	}
+
+	for keys := range slices.Chunk(measured.issues, coverageRefreshBatch) {
+		if err := countsTransaction(ctx, c, deadline, d.Store, false, func(tx pgx.Tx) error {
+			return repairHeadIssues(ctx, tx, keys, measured.activatedAt)
+		}); err != nil {
+			return active, fmt.Errorf("repair issue coverage state: %w", err)
+		}
+	}
+	for keys := range slices.Chunk(measured.windows, coverageStatementRows) {
+		if err := countsTransaction(ctx, c, deadline, d.Store, false, func(tx pgx.Tx) error {
+			return repairHeadWindowAges(ctx, tx, keys, measured.activatedAt)
+		}); err != nil {
+			return active, fmt.Errorf("repair stored window ages: %w", err)
+		}
+	}
+	d.log().Info("dispatch embedqueue: upkeep recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
+	return active, nil
+}
+
+// Check the activation generation before each write, excluding deactivation or a new fill
+// until it commits. A fill after the measurement has already replaced the base we measured.
+func sameHeadActivation(ctx context.Context, tx pgx.Tx, at time.Time) (bool, error) {
+	var same bool
+	err := tx.QueryRow(ctx, `select coalesce(marking and activated_at = $1, false)
+		from search_upkeep_state where id for share`, at).Scan(&same)
+	return same, err
+}
+
+type headRecount struct {
+	differences []headClassError
+	issues      []string
+	windows     []headWindowKey
+	activatedAt time.Time
+}
+
+func (d CountsDeps) measureHeadRecount(ctx context.Context, deadline time.Time, c clock.Clock) (headRecount, error) {
+	var measured headRecount
+	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return measured, err
+	}
+	defer func() {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))); err != nil {
+		return measured, err
+	}
+	// Do not wait behind an ACCESS EXCLUSIVE waiter on a lock already held by the
+	// guard connection. Leave the guard and let the truncate proceed instead.
+	if _, err := tx.Exec(ctx, headRecountInputs+` nowait`); err != nil {
+		return measured, err
+	}
+	gate, err := upkeep.ReadGateInTx(ctx, tx)
+	if err != nil || !gate.On {
+		return measured, err
+	}
+	if err := tx.QueryRow(ctx, `select activated_at from search_upkeep_state where id`).Scan(&measured.activatedAt); err != nil {
+		return measured, err
+	}
+	marked, err := readHeadRecountMarks(ctx, tx, &measured)
+	if err != nil {
+		return measured, fmt.Errorf("measure unapplied marks: %w", err)
+	}
+	measured.issues, err = collectRecountRows(ctx, tx, pgx.RowTo[string], headIssueDrift, marked)
+	if err != nil {
+		return measured, fmt.Errorf("find stale issue coverage state: %w", err)
+	}
+	if err := measureHeadSource(ctx, tx, &measured); err != nil {
+		return measured, fmt.Errorf("measure coverage counts and ages: %w", err)
+	}
+	return measured, tx.Commit(ctx)
+}
+
+func collectRecountRows[T any](ctx context.Context, tx pgx.Tx, scan pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scan)
+}
+
+// Read only owned marks through the source index, then restore the planner's choices
+// before reading the full source tables. An issue mark needs only its distinct key.
+func readHeadRecountMarks(ctx context.Context, tx pgx.Tx, measured *headRecount) ([]string, error) {
+	probe, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := probe.Exec(ctx, `set local enable_seqscan = off; set local enable_bitmapscan = off`); err != nil {
+		return nil, err
+	}
+	rows, err := probe.Query(ctx, headRecountMarks, upkeep.OwnSources)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var marked []string
+	for rows.Next() {
+		var d headClassError
+		if err := rows.Scan(&d.Kind, &d.Model, &d.Matched, &d.Dead, &d.Items); err != nil {
+			return nil, err
+		}
+		if d.Kind == issueKind {
+			marked = append(marked, d.Model)
+		} else {
+			measured.differences = append(measured.differences, d)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return marked, probe.Rollback(ctx)
+}
+
+const headRecountMarks = `with marks as materialized (
+	select source, kind, key, items from search_upkeep_marks where source = any($1::text[])
+), ` + markedIssues + `,
+numeric_marks(kind, model, matched, dead, items) as (` + numericMarkClasses + `)
+select 'issue', key, false, false, 0::bigint from marked_issues
+union all
+select kind, model, matched, dead, -sum(items)::bigint from numeric_marks
+group by 1, 2, 3, 4 having sum(items) <> 0`
+
+func measureHeadSource(ctx context.Context, tx pgx.Tx, measured *headRecount) error {
+	rows, err := tx.Query(ctx, headRecountSource)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var age bool
+		var d headClassError
+		if err := rows.Scan(&age, &d.Kind, &d.Model, &d.Matched, &d.Dead, &d.Items); err != nil {
+			return err
+		}
+		if age {
+			measured.windows = append(measured.windows, headWindowKey{Kind: d.Kind, ID: d.Model})
+		} else {
+			measured.differences = append(measured.differences, d)
+		}
+	}
+	return rows.Err()
+}
+
+// The worker writes source classes of marked issues minus their state classes. The
+// repairs below write that same difference for unmarked issues. Subtracting both from
+// the source's issue total leaves exactly the state classes to compare with the base;
+// comparing those directly avoids counting each unmarked repair twice.
+var headRecountSource = `
+	with windows as materialized (
+		select coalesce(e.kind, q.kind) as kind, coalesce(e.id, q.id) as id,
+			e.model, e.pending_since, q.id is not null as queued, coalesce(q.dead, false) as dead,
+			coalesce(q.has_text, e.has_text) as has_text,
+			coalesce(e.has_vector and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched
+		from (
+			select kind, id, model, pending_since, content_hash, embedded_hash,
+				embedding is not null as has_vector, text_snapshot ~ '[^[:space:]]' as has_text
+			from embeddings where kind = any(` + windowKindArray + `) offset 0
+		) e full join (
+			select kind, id, dead, content_hash, text_snapshot ~ '[^[:space:]]' as has_text
+			from embedding_queue where kind = any(` + windowKindArray + `) offset 0
+		) q using (kind, id)
+	), expected_ages as (
+		select kind, id, model, pending_since, queued
+		from windows where matched and (queued or has_text)
+	), differences(kind, model, matched, dead, items) as (
+		select kind, case when matched then coalesce(model, '') else '' end, matched, dead, count(*)
+		from windows where has_text group by 1, 2, 3, 4
+		union all select 'issue', model, matched, dead, count(*) from search_upkeep_issues where has_text group by 2, 3, 4
+		union all select 'document_version', '', false, false, count(*) from artifact_versions
+		union all select 'result', '', false, false, count(*) from check_results
+		union all select 'handoff', '', false, false, count(*) from handoffs
+		union all select 'component', '', false, false, count(*) from components
+		union all select kind, model, matched, dead, -items from search_upkeep_counts
+	)
+	select false, kind, model, matched, dead, sum(items)::bigint
+	from differences group by kind, model, matched, dead having sum(items) <> 0
+	union all
+	select true, coalesce(w.kind, a.kind), coalesce(w.id, a.id), false, false, 0
+	from expected_ages w full join search_upkeep_window_ages a using (kind, id)
+	where w.queued or (w.model, w.pending_since) is distinct from (a.model, a.written_at)`
+
+func addHeadCountErrors(ctx context.Context, tx pgx.Tx, differences []headClassError) error {
+	if len(differences) == 0 {
+		return nil
+	}
+	n := len(differences)
+	kinds, models := make([]string, n), make([]string, n)
+	matched, dead := make([]bool, n), make([]bool, n)
+	items := make([]int64, n)
+	for i, d := range differences {
+		kinds[i], models[i], matched[i], dead[i], items[i] = d.Kind, d.Model, d.Matched, d.Dead, d.Items
+	}
+	_, err := tx.Exec(ctx, `insert into search_upkeep_counts as c (kind, model, matched, dead, items)
+		select kind, model, matched, dead, sum(items)
+		from unnest($1::text[], $2::text[], $3::boolean[], $4::boolean[], $5::bigint[]) d(kind, model, matched, dead, items)
+		group by 1, 2, 3, 4 having sum(items) <> 0
+		order by 1, 2, 3, 4
+		on conflict (kind, model, matched, dead) do update set items = c.items + excluded.items`,
+		kinds, models, matched, dead, items)
+	return err
+}
+
+const headIssueDrift = `
+	select coalesce(c.key, s.key) as key
+	from search_upkeep_issue_classes(null) c full join search_upkeep_issues s using (key)
+	where (c.has_text, c.matched, c.model, c.dead, c.waited_since) is distinct from
+	      (s.has_text, s.matched, s.model, s.dead, s.waited_since)
+	and not exists (select from unnest($1::text[]) m(key) where m.key = coalesce(c.key, s.key))
+	order by key`
+
+func repairHeadIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.Time) error {
+	if _, err := tx.Exec(ctx, headRecountInputs); err != nil {
+		return err
+	}
+	owners, slots := make([]store.Owner, len(keys)), make([]upkeep.Slot, len(keys))
+	for i, key := range keys {
+		owners[i], slots[i] = store.IssueOwner(key), upkeep.ItemSlot(issueKind, key)
+	}
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return err
+	}
+	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
+		return err
+	}
+	same, err := sameHeadActivation(ctx, tx, at)
+	if err != nil || !same {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `set local enable_seqscan = off; set local enable_bitmapscan = off`); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, headIssueRepair, keys, upkeep.OwnSources)
+	return err
+}
+
+// A mark may have arrived after the measurement. Under the slots, leave marked issues
+// alone and adjust each unmarked state's class in the same transaction as its repair.
+const headIssueRepair = `with eligible as materialized (
+	select key from unnest($1::text[]) k(key) where not exists (
+		select from search_upkeep_marks where source = any($2::text[])
+		and source in ('issue_text', 'issue_item') and search_upkeep_marks.key = k.key
+	)
+), before as materialized (
+	select s.* from eligible k cross join lateral (
+		select * from search_upkeep_issues where key = k.key offset 0
+	) s order by s.key
+), after as materialized (
+	select * from search_upkeep_issue_classes(array(select key from eligible))
+), removed as (
+	delete from search_upkeep_issues s using before b where s.key = b.key
+	  and not exists (select from after a where a.key = b.key)
+), saved as (
+	insert into search_upkeep_issues as s (key, has_text, matched, model, dead, waited_since)
+	select key, has_text, matched, model, dead, waited_since from after order by key
+	on conflict (key) do update set has_text = excluded.has_text, matched = excluded.matched,
+		model = excluded.model, dead = excluded.dead, waited_since = excluded.waited_since
+	where (s.has_text, s.matched, s.model, s.dead, s.waited_since) is distinct from
+	      (excluded.has_text, excluded.matched, excluded.model, excluded.dead, excluded.waited_since)
+), differences as (
+	select model, matched, dead, -1 as items from before where has_text
+	union all select model, matched, dead, 1 from after where has_text
+)
+insert into search_upkeep_counts as c (kind, model, matched, dead, items)
+select 'issue', model, matched, dead, sum(items) from differences
+group by model, matched, dead having sum(items) <> 0 order by model, matched, dead
+on conflict (kind, model, matched, dead) do update set items = c.items + excluded.items`
+
+func repairHeadWindowAges(ctx context.Context, tx pgx.Tx, keys []headWindowKey, at time.Time) error {
+	if _, err := tx.Exec(ctx, headRecountInputs); err != nil {
+		return err
+	}
+	kinds, ids, slots := make([]string, len(keys)), make([]string, len(keys)), make([]upkeep.Slot, len(keys))
+	for i, key := range keys {
+		kinds[i], ids[i], slots[i] = key.Kind, key.ID, upkeep.ItemSlot(key.Kind, key.ID)
+	}
+	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
+		return err
+	}
+	same, err := sameHeadActivation(ctx, tx, at)
+	if err != nil || !same {
+		return err
+	}
+	// The head never leaves queued text its vector already holds. A hand SQL write
+	// can do that: the counts are exact, but the oldest age can differ until this
+	// recount settles the queue row, as the old enqueue did for a matched vector.
+	if _, err := tx.Exec(ctx, `delete from embedding_queue q using embeddings e,
+		unnest($1::text[], $2::text[]) k(kind, id)
+		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
+		and e.embedding is not null and e.embedded_hash = q.content_hash`, kinds, ids); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, headAgeRepair, kinds, ids)
+	return err
+}
+
+const headAgeRepair = `with keys as materialized (
+	select * from unnest($1::text[], $2::text[]) k(kind, id)
+), kept as materialized (
+	select e.kind, e.id, e.model, e.pending_since as written_at
+	from keys k join embeddings e using (kind, id)
+	where e.embedding is not null and e.embedded_hash = e.content_hash and e.text_snapshot ~ '[^[:space:]]'
+	  and not exists (select from embedding_queue q where q.kind = k.kind and q.id = k.id)
+), removed as (
+	delete from search_upkeep_window_ages a using keys k where a.kind = k.kind and a.id = k.id
+	and not exists (select from kept w where w.kind = k.kind and w.id = k.id)
+)
+insert into search_upkeep_window_ages as a (kind, id, model, written_at)
+select kind, id, model, written_at from kept order by kind, id
+on conflict (kind, id) do update set model = excluded.model, written_at = excluded.written_at
+where (a.model, a.written_at) is distinct from (excluded.model, excluded.written_at)`

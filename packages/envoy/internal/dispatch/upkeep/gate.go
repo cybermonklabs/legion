@@ -40,7 +40,7 @@ func ReadGate(ctx context.Context, db gateDB) (Gate, error) {
 		return Gate{}, fmt.Errorf("begin the search upkeep gate read: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	g, err := readGate(ctx, tx)
+	g, err := ReadGateInTx(ctx, tx)
 	if err != nil {
 		return Gate{}, err
 	}
@@ -48,6 +48,12 @@ func ReadGate(ctx context.Context, db gateDB) (Gate, error) {
 		return Gate{}, fmt.Errorf("finish the search upkeep gate read: %w", err)
 	}
 	return g, nil
+}
+
+// ReadGateInTx reads the gate inside an existing transaction so a repeatable-read
+// caller can choose which state to read at that same snapshot.
+func ReadGateInTx(ctx context.Context, tx pgx.Tx) (Gate, error) {
+	return readGate(ctx, tx)
 }
 
 func readGate(ctx context.Context, tx pgx.Tx) (Gate, error) {

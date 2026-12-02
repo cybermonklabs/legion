@@ -3,6 +3,7 @@ package main
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_coverage_query.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_statement.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_settings.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
+//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/head_coverage_query.sql TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped reads it as the source oracle
 
 import (
 	"context"
@@ -16,12 +17,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The lines the coverage counts loop logs (embedqueue/counts.go), as a server's text log writes
@@ -87,6 +93,7 @@ func coverageDatabase(t *testing.T) *store.Store {
 			t.Fatalf("seed the coverage corpus: %v\n%s", err, statement)
 		}
 	}
+	holdSearchUpkeep(t, database)
 	return database
 }
 
@@ -270,6 +277,102 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 		differences = append(differences, fmt.Sprintf("%s: the route counts %d, %s no row", kind, counted, side))
 	}
 	return differences
+}
+
+func holdSearchUpkeep(t *testing.T, database *store.Store) {
+	t.Helper()
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("coverage test hold")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, err := duty.TryHold(t.Context(), leases, "search-upkeep", uuid.New(), duty.HoldOptions{
+		TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
+	})
+	if err != nil || hold == nil {
+		t.Fatalf("take the search upkeep hold: %v", err)
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+}
+
+func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
+		t.Fatal(err)
+	}
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := upkeep.ReserveLeases(callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving := make(chan struct{})
+	close(serving)
+	worker, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		upkeep.Run(worker, upkeep.Config{Leases: leases, Serving: serving})
+	}()
+	testwait.Eventually(t, "coverage to activate before the server starts", func() bool {
+		gate, err := upkeep.ReadGate(ctx, database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gate.On
+	})
+	stop()
+	testwait.Receive(t, "the search upkeep worker to stop", done)
+	holdSearchUpkeep(t, database)
+
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process.waitHealthy(t)
+	oracle, err := os.ReadFile(filepath.Join(embedqueueTestdata, "head_coverage_query.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert := func() {
+		t.Helper()
+		for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
+			data := process.call(t, http.MethodGet, path, "", http.StatusOK)
+			var report model.SearchCoverage
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			differences := statementDifference(t, tx, "head source", string(oracle), "", report)
+			_ = tx.Rollback(ctx)
+			if len(differences) != 0 {
+				t.Errorf("%s:\n%s", path, strings.Join(differences, "\n"))
+			}
+		}
+	}
+	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
+	created := process.call(t, http.MethodPost, "/api/v1/issues",
+		`{"project":"COV","title":"An issue with pending marks","spec":"Its initial spec","force":true}`, http.StatusCreated)
+	var issue model.Issue
+	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
+		t.Fatalf("issue create returned %s: %v", created, err)
+	}
+	assert()
+	process.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		`{"name":"notes.md","content":"A separate document."}`, http.StatusCreated)
+	assert()
+	var waiting bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from search_upkeep_marks
+		where source = any($1) and source = 'issue_text' and key = $2)`, upkeep.OwnSources, issue.Key).Scan(&waiting); err != nil || !waiting {
+		t.Fatalf("the API write's issue mark did not wait for the worker: waiting=%t, %v", waiting, err)
+	}
 }
 
 // requireCoverageIsMains fails the test unless the route answers 200 with the kept counts, and

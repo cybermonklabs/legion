@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -757,75 +758,66 @@ var notIndexedPositions = func() map[string]int {
 // from pg_stat_user_tables over a weekday hour of the agents' peak load.
 const coverageDeltaBound = 100000
 
-// ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
-// since the migration that made them (search_coverage_filled holds no row): the counts loop fills
-// them in the background after the server listens (RunCounts), and until a fill ends the counts
-// hold nothing to answer. The route answers it 503 SEARCH_COVERAGE_NOT_FILLED.
+// ErrCoverageNotFilled is what Coverage answers before the first fill of the counts it reads
+// has committed. The route answers it 503 SEARCH_COVERAGE_NOT_FILLED.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
-// ErrCoverageFoldBehind is what Coverage answers when it read more than coverageDeltaBound delta
-// rows: the counts are the base rows plus every delta row not yet folded into them, and the report
-// refuses rather than read more. The route answers it 503 SEARCH_COVERAGE_FOLD_BEHIND with its
-// text, which writes the bound with thousands separators ("100,000").
+// ErrCoverageFoldBehind is what Coverage answers when more than coverageDeltaBound marks (or
+// kept deltas) have not been applied to the base. The route answers 503 SEARCH_COVERAGE_FOLD_BEHIND.
+// Its text writes the bound with thousands separators ("100,000").
 var ErrCoverageFoldBehind = fmt.Errorf(
 	"more than %s rows of writes are not folded into the search coverage counts yet", pgmigrate.Thousands(coverageDeltaBound))
 
-// coverageReadStatement is the report's one statement (coverageRead), so one snapshot and one
-// now() answer every count and every age. $1 is the identity, the empty string when none is
-// configured, and then no item is current. It reads:
-//
-//   - search_coverage_filled's one row, by its key: whether a fill has ended
-//     (ErrCoverageNotFilled);
-//   - every base row (search_coverage_counts) and at most coverageDeltaBound + 1 delta rows
-//     (search_coverage_deltas), with how many delta rows it read (ErrCoverageFoldBehind), summed by
-//     class: a class is (kind, model, matched, dead), as the counting triggers and the recount
-//     write it (migration 20261124011834_search_coverage_counts), model being the empty string
-//     where not matched;
-//   - for each covered kind, the oldest lacking item, through the first entry of an index: for a
-//     window kind, of the unembedded half (windowUnembedded) by kind and not dead, of the embedded
-//     half (windowEmbedded) by kind, not dead and each model other than the identity's that one of
-//     the kind's live matched classes names, and of the embedded rows that name no model, which are
-//     current for no identity; for the issue, the same over search_coverage_issues' two partial
-//     indexes, by not dead and by not dead and model;
-//   - route_roster's one row, the session count, which no count keeps.
-//
-// A covered kind's items are the sum of its classes; current, of those matched under the
-// identity's model; failed, of the dead ones not current; lacking is computed in Go. A not-indexed
-// kind's count is its one class. Each kind's row answers the six columns main's coverage
-// statement answered (mainRouteCoverageStatement in this package's tests, the text of
-// testdata/main_route_coverage_statement.sql), after two that every row carries: how many delta
-// rows the statement read, and whether the counts are filled.
-//
-// What it reads does not grow with the corpus: a base row for each class, the bounded delta rows,
-// one index entry for each probe, and route_roster's row. Under planCoverage's settings no other
-// path reads a probe's rows: each orders by the key after its index's equality keys, and the paths
-// that would sort or scan the table are off.
-var coverageReadStatement = func() string {
+// Both statements return the mark/delta count, the fill flag and the six columns of the report,
+// at one snapshot and one now(). Each age probe takes the earliest entry of one partial index.
+var coverageReadStatement = makeCoverageRead(false)
+var headCoverageReadStatement = makeCoverageRead(true)
+
+func makeCoverageRead(head bool) string {
 	const current = "matched and $1::text <> '' and model = $1::text"
-	// otherModels is the earliest wait of probe over each model a live matched class of kind names
-	// that is not current: every model when there is no identity, which then holds nothing current.
+	// Probe every other model with a live matched class. With no identity, probe all of them.
 	otherModels := func(kind, probe string) string {
 		return `(select min((` + probe + `)) from classes c
-			  where c.kind = '` + kind + `' and c.matched and not c.dead and c.items > 0 and ($1::text = '' or c.model <> $1::text))`
+			where c.kind = '` + kind + `' and c.matched and not c.dead and c.items > 0 and ($1::text = '' or c.model <> $1::text))`
 	}
-	oldest := map[string]string{
-		issueKind: `least(
+	oldest := make(map[string]string, len(coverageKinds))
+	if head {
+		const issueWait = `select waited_since from search_upkeep_issues
+			where has_text and not dead and key not in (select key from marked_issues) and `
+		oldest[issueKind] = `least(
+			(` + issueWait + `not matched order by waited_since limit 1),
+			` + otherModels(issueKind, issueWait+`matched and model = c.model order by waited_since limit 1`) + `,
+			(select min(waited_since) from current_issues where has_text and not dead and not (` + current + `)))`
+		for _, kind := range windowCoverageKinds {
+			age := `select written_at from search_upkeep_window_ages where kind = '` + kind + `' and model `
+			oldest[kind] = `least(
+				(select pending_since from embedding_queue where kind = '` + kind + `' and not dead
+				 and text_snapshot ~ '[^[:space:]]' order by pending_since limit 1),
+				(` + age + `is null order by written_at limit 1),
+				` + otherModels(kind, age+`= c.model order by written_at limit 1`) + `)`
+		}
+	} else {
+		oldest[issueKind] = `least(
 			(select waited_since from search_coverage_issues where not dead and has_text and not matched order by waited_since limit 1),
-			` + otherModels(issueKind, `select waited_since from search_coverage_issues where not dead and model = c.model and has_text and matched order by waited_since limit 1`) + `)`,
-	}
-	for _, kind := range windowCoverageKinds {
-		window := "select pending_since from embeddings where kind = '" + kind + "' and not dead and "
-		oldest[kind] = `least(
-			(` + window + `(` + windowUnembedded + `) order by pending_since limit 1),
-			(` + window + `model is null and (` + windowEmbedded + `) order by pending_since limit 1),
-			` + otherModels(kind, window+`model = c.model and (`+windowEmbedded+`) order by pending_since limit 1`) + `)`
+			` + otherModels(issueKind, `select waited_since from search_coverage_issues where not dead and model = c.model and has_text and matched order by waited_since limit 1`) + `)`
+		for _, kind := range windowCoverageKinds {
+			window := "select pending_since from embeddings where kind = '" + kind + "' and not dead and "
+			oldest[kind] = `least(
+				(` + window + `(` + windowUnembedded + `) order by pending_since limit 1),
+				(` + window + `model is null and (` + windowEmbedded + `) order by pending_since limit 1),
+				` + otherModels(kind, window+`model = c.model and (`+windowEmbedded+`) order by pending_since limit 1`) + `)`
+		}
 	}
 	arms := make([]string, 0, len(coverageKinds)+len(notIndexedKinds))
 	for _, kind := range coverageKinds {
+		waited := `floor(extract(epoch from now() - ` + oldest[kind] + `))::bigint`
+		if head {
+			waited = `case when coalesce(sum(items) filter (where not dead and not (` + current + `)), 0) > 0 then ` + waited + ` end`
+		}
 		arms = append(arms, `select '`+kind+`'::text as kind, true as indexed, coalesce(sum(items), 0)::bigint as items,
 			       coalesce(sum(items) filter (where `+current+`), 0)::bigint as current,
 			       coalesce(sum(items) filter (where dead and not (`+current+`)), 0)::bigint as failed,
-			       floor(extract(epoch from now() - `+oldest[kind]+`))::bigint as oldest
+			       `+waited+` as oldest
 			from classes where kind = '`+kind+`'`)
 	}
 	for _, kind := range notIndexedKinds {
@@ -835,20 +827,99 @@ var coverageReadStatement = func() string {
 		}
 		arms = append(arms, "select '"+kind.kind+"'::text, false, ("+items+")::bigint, 0::bigint, 0::bigint, null::bigint"+from)
 	}
-	return `
-		with deltas as (
+	queries := `
+		deltas as (
 			select kind, model, matched, dead, items from search_coverage_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
 		),
-		classes as (
+		base_and_deltas as (
+			select kind, model, matched, dead, items from search_coverage_counts
+			union all select kind, model, matched, dead, items from deltas
+		)`
+	status := `(select count(*) from deltas), exists (select 1 from search_coverage_filled where id)`
+	if head {
+		queries = headBoundedMarks + `,
+		` + markedIssues + `,
+		` + currentMarkedIssues + `,
+		` + markClasses + `,
+		base_and_deltas as (
+			select kind, model, matched, dead, items from search_upkeep_counts
+			union all select kind, model, matched, dead, items from mark_classes
+		)`
+		status = `(select n from mark_count), true`
+	}
+	return `with ` + queries + `,
+		classes as materialized (
 			select kind, model, matched, dead, sum(items)::bigint as items
-			from (select kind, model, matched, dead, items from search_coverage_counts
-			      union all
-			      select kind, model, matched, dead, items from deltas) kept
-			group by kind, model, matched, dead
+			from base_and_deltas group by kind, model, matched, dead
 		)
-		select (select count(*) from deltas), exists (select 1 from search_coverage_filled where id), counted.*
+		select ` + status + `, counted.*
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
-}()
+}
+
+// The extra mark distinguishes exactly at the bound from above it. Do not open the issue
+// rows or decode any numeric mark on a snapshot that will be refused.
+var headBoundedMarks = `
+	mark_sample as materialized (
+		select id, source, kind, key, items, title, version_id, written_at
+		from search_upkeep_marks where source = any($2::text[])
+		limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+	), mark_count as materialized (select count(*) as n from mark_sample),
+	marks as materialized (
+		select * from mark_sample where (select n from mark_count) <= ` + strconv.Itoa(coverageDeltaBound) + `
+	)`
+
+const markedIssues = `marked_issues as materialized (
+	select distinct key from marks where source in ('issue_text', 'issue_item') and key is not null
+)`
+
+// Match the worker's text replay for waiting age. A new version with the same text does not
+// restart the wait. Use preserved markdown when an outstanding mark's version has changed.
+const currentMarkedIssues = `
+	mark_texts as (
+		select m.key, m.id, m.written_at,
+			encode(sha256(convert_to(
+				case when m.title is not null then issue_embedding_text(m.title,
+					case when t.mark_id is not null then t.markdown else v.markdown end) end,
+				'UTF8')), 'hex') as hash
+		from marks m
+		left join lateral (select markdown from artifact_versions where id = m.version_id offset 0) v on true
+		left join lateral (select mark_id, markdown from search_upkeep_mark_texts where mark_id = m.id offset 0) t on true
+		where m.source = 'issue_text'
+	), text_changes as (
+		select key, id, written_at, hash, lag(hash) over by_issue as previous,
+			row_number() over by_issue = 1 as is_first
+		from mark_texts window by_issue as (partition by key order by id)
+	), newest_change as (
+		select distinct on (key) key, written_at from text_changes m
+		where hash is distinct from case when is_first then coalesce(
+			(select content_hash from embedding_queue where kind = 'issue' and id = m.key),
+			(select embedded_hash from embeddings where kind = 'issue' and id = m.key)
+		) else previous end order by key, id desc
+	), current_issues as materialized (
+		select c.key, c.has_text, c.matched, c.model, c.dead,
+			case when n.written_at is null then c.waited_since
+				else greatest((select created_at from issues where key = c.key), n.written_at)
+			end as waited_since
+		from search_upkeep_issue_classes(array(select key from marked_issues)) c
+		left join newest_change n using (key)
+	)`
+
+const numericMarkClasses = `
+	select kind, '' as model, false as matched, false as dead, items
+	from marks where source = 'count'
+	union all
+	select kind, key::jsonb->>0, (key::jsonb->>1)::boolean, (key::jsonb->>2)::boolean, items
+	from marks where source = 'window'`
+
+const markClasses = `mark_classes as (` + numericMarkClasses + `
+	union all
+	select 'issue', model, matched, dead, 1 from current_issues where has_text
+	union all
+	select 'issue', s.model, s.matched, s.dead, -1
+	from marked_issues k cross join lateral (
+		select model, matched, dead from search_upkeep_issues where key = k.key and has_text offset 0
+	) s
+)`
 
 // coverageStatementTimeout is the statement_timeout Coverage holds its statement to: Postgres ends
 // a statement that runs past it, and Coverage answers that as ErrCoverageTimedOut, which the
@@ -991,9 +1062,9 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // model.SearchCoverageCounts'; Total sums the covered kinds, and its oldest lacking age is
 // theirs. An uncovered kind is in no total: it has no vector to be behind on.
 //
-// It reads the counts the writes keep (coverageRead), in one statement, and never counts an item's
-// rows: it answers ErrCoverageNotFilled while no fill has ended, ErrCoverageFoldBehind when more
-// than coverageDeltaBound delta rows wait for the fold, and otherwise the counts.
+// The fleet gate chooses the counts at the same snapshot as the report. The head reads the
+// base and unapplied marks; during a roll the read still uses the kept counts and deltas.
+// Both refuse a backlog over coverageDeltaBound.
 //
 // It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a
 // statement Postgres ends at that bound while ctx is live answers ErrCoverageTimedOut
@@ -1011,7 +1082,7 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // caller that leaves once the rows are read still hands its connection back to the pool rather
 // than pgx destroying it over a rollback it refused to send.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
 	}
@@ -1023,8 +1094,21 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
 	}
+	gate, err := upkeep.ReadGateInTx(ctx, tx)
+	if err != nil {
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
+	}
+	if !gate.On && !gate.KeptTriggers {
+		return model.SearchCoverage{}, ErrCoverageNotFilled
+	}
 	if err := planCoverage(ctx, tx); err != nil {
 		return model.SearchCoverage{}, err
+	}
+	if gate.On {
+		if _, err := tx.Exec(ctx, `set local enable_bitmapscan = off`); err != nil {
+			return model.SearchCoverage{}, coverageFailed(ctx, err)
+		}
+		return queryCoverage(ctx, tx, headCoverageReadStatement, identity, upkeep.OwnSources)
 	}
 	return coverageRead(ctx, tx, identity)
 }
@@ -1038,6 +1122,10 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 // covered kind's counts with lacking computed here, an oldest lacking age past the statement's
 // now() read as 0, each not-indexed kind's items, and the totals.
 func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
+	return queryCoverage(ctx, tx, coverageReadStatement, identity, nil)
+}
+
+func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, sources []string) (model.SearchCoverage, error) {
 	var report model.SearchCoverage
 	if identity != "" {
 		place, name := embed.IdentityPlace(identity)
@@ -1054,7 +1142,12 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
 	}
-	rows, err := tx.Query(ctx, coverageReadStatement, identity)
+	args := [2]any{identity}
+	nargs := 1
+	if sources != nil {
+		args[1], nargs = sources, 2
+	}
+	rows, err := tx.Query(ctx, statement, args[:nargs]...)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
