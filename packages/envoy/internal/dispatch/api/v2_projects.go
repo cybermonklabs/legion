@@ -26,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -522,7 +522,7 @@ func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := v2Body[relatedRequest](r)
-	if length := itemblocks.Units16(request.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(request.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}

@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -213,7 +213,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := itemblocks.Units16(input.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}

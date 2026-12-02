@@ -1,5 +1,7 @@
 package pmdoc
 
+import "github.com/sjawhar/envoy/internal/dispatch/text"
+
 // Walk visits every node in document order without calculating positions. Returning false stops the
 // whole traversal, not just the node's subtree: a visitor that only means to pass over a node's
 // children returns true and ignores them as they are visited.
@@ -118,11 +120,12 @@ func isOpaqueNodeType(nodeType string) bool {
 	return nodeType == "text" || isLeafNodeType(nodeType)
 }
 
-// opaqueNodeSize is the size of an opaque node (isOpaqueNodeType) of nodeType holding text: a text
-// run is its text's UTF-16 length, counted without copying it (len16), a leaf one position.
-func opaqueNodeSize(nodeType, text string) int {
+// opaqueNodeSize is the size of an opaque node (isOpaqueNodeType) of nodeType holding value: a
+// text run is its text's UTF-16 length, counted without copying it (text.Units16), a leaf one
+// position.
+func opaqueNodeSize(nodeType, value string) int {
 	if nodeType == "text" {
-		return len16(text)
+		return text.Units16(value)
 	}
 	return 1
 }

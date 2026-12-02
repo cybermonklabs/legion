@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The three routes of an answer: the POST that asks a question, the stream that carries the
@@ -137,7 +137,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	// Counted as search counts its own query, after trimming, so a question this route accepts
 	// is one the answerer can send whole.
-	if length := itemblocks.Units16(words); length > contracts.GoingWordsMax {
+	if length := text.Units16(words); length > contracts.GoingWordsMax {
 		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
 	}

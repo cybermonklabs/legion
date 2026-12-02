@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // getCommentBlocks answers GET /api/v1/comments/{id}/blocks: the comment's current blocks, read as
@@ -87,7 +88,7 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 	// UTF-16 offsets counted once over the body: each block's offsets from the end of the one before.
 	byteAt, unitAt := 0, 0
 	units := func(byteOffset int) (int, error) {
-		counted, err := itemblocks.UTF16Offset(stored.body[byteAt:], byteOffset-byteAt)
+		counted, err := text.WriteOffset16(stored.body[byteAt:], byteOffset-byteAt)
 		if err != nil {
 			return 0, fmt.Errorf("the offset of a block of %s %s: %w", kind, id, err)
 		}

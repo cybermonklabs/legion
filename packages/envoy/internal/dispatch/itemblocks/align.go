@@ -5,6 +5,8 @@ import (
 	"math"
 	"slices"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Stored is a block an item holds: its id, type and identity hash (Hash of its last text), and its
@@ -237,7 +239,7 @@ func ReadCarried(stored []Stored, body string, carried []Carried) ([]Carried, er
 			return nil, &CarriedError{Field: fmt.Sprintf("blocks[%d].id", index), Reason: fmt.Sprintf("%q is named twice", span.ID)}
 		}
 		seen[span.ID] = true
-		from, err := ByteOffset(body, span.From)
+		from, err := text.WriteByte16(body, span.From)
 		if err != nil {
 			return nil, &CarriedError{Field: fmt.Sprintf("blocks[%d].from", index), Reason: err.Error()}
 		}

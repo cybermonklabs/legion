@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // An accepted suggestion writes blocks, so what it stores is read back before it is written, and an
@@ -42,11 +42,11 @@ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmd
 			return with
 		}
 	}
-	var text strings.Builder
+	var written strings.Builder
 	for _, child := range at.Node.Children {
-		text.WriteString(child.Text)
+		written.WriteString(child.Text)
 	}
-	code := utf16.Encode([]rune(text.String()))
+	code := text.Encode16(written.String())
 	to := min(match.To, at.Content.To) - at.Content.From
 	if !slices.ContainsFunc(code[to:], func(unit uint16) bool { return unit != '\n' }) {
 		with = strings.TrimRight(with, "\n")

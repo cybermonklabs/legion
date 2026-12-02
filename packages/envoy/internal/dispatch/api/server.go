@@ -2504,7 +2504,7 @@ func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scop
 
 // capExceededError names how far a text field is over its cap so one trim lands:
 // "<field> is N characters over the M-character limit (L/M)". Lengths are UTF-16 units
-// (itemblocks.Units16).
+// (text.Units16).
 func capExceededError(field string, length, limit int) *apiError {
 	return errorf(apicode.CapExceeded,
 		"%s is %d characters over the %d-character limit (%d/%d)", field, length-limit, limit, length, limit)

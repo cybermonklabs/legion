@@ -8,10 +8,11 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Range is a half-open ProseMirror position range.
@@ -230,7 +231,7 @@ func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, error)
 // choose is the range quote's matches resolve to: the one the occurrence names, the only one, or
 // the one nearest near; otherwise the miss or the ambiguity Find answers.
 func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, near *int) (Range, error) {
-	doc, text := f.doc, f.text
+	doc := f.doc
 	if len(matches) == 0 {
 		return Range{}, quoteNotFound(doc, quote)
 	}
@@ -258,7 +259,7 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 	for _, match := range matches {
 		candidates = append(candidates, Candidate{
 			Range:   match.Range,
-			Context: context16(text.value, max(0, match.textFrom-40), min(len16(text.value), match.textTo+40)),
+			Context: context16(f.text.value, max(0, match.textFrom-40), min(text.Units16(f.text.value), match.textTo+40)),
 		})
 	}
 	return Range{}, &ErrTargetAmbiguous{Target: quote, Candidates: candidates}
@@ -537,7 +538,7 @@ type textForms struct {
 // units16 is value encoded as UTF-16 units, computed on first use.
 func (t flattenedText) units16() []uint16 {
 	if !t.forms.unitsDone {
-		t.forms.units = utf16.Encode([]rune(t.value))
+		t.forms.units = text.Encode16(t.value)
 		t.forms.unitsDone = true
 	}
 	return t.forms.units
@@ -559,8 +560,8 @@ func (t flattenedText) normalizedForm() ([]rune, []range16) {
 // allocating nothing, which costs less than the doubling the appends pay for without it.
 //
 // Per text node the count is exact. nulAsReplacement writes each U+0000 as U+FFFD, three bytes in
-// place of one but one UTF-16 unit either way, so only the byte count moves for it; len16 counts
-// the units of the text as it stands, replaced or not.
+// place of one but one UTF-16 unit either way, so only the byte count moves for it; text.Units16
+// counts the units of the text as it stands, replaced or not.
 //
 // The gaps are counted high: the second pass writes a space, one position and one mark only
 // between two text nodes whose ProseMirror ranges do not touch, and this counts one gap for every
@@ -578,7 +579,7 @@ func flattenedTextSize(doc *Node) (units, bytes int) {
 			return true
 		}
 		texts++
-		units += len16(node.Text)
+		units += text.Units16(node.Text)
 		bytes += len(node.Text) + 2*strings.Count(node.Text, "\x00")
 		return true
 	})
@@ -615,10 +616,7 @@ func buildFlattenedText(doc *Node) flattenedText {
 		// here too; both are one UTF-16 unit, so no position moves.
 		for _, char := range nulAsReplacement(node.Text) {
 			out.WriteRune(char)
-			width := 1
-			if char > 0xffff {
-				width = 2
-			}
+			width := text.RuneUnits16(char)
 			for offset := range width {
 				positions = append(positions, pos+offset)
 				marks = append(marks, markup)
@@ -667,14 +665,14 @@ func quoteMatches(text flattenedText, quote string) []quoteMatch {
 	return matches
 }
 
-func exactQuoteMatches(text flattenedText, quote string) []quoteMatch {
-	needle := utf16.Encode([]rune(quote))
+func exactQuoteMatches(flat flattenedText, quote string) []quoteMatch {
+	needle := text.Encode16(quote)
 	var matches []quoteMatch
-	for _, offset := range findAllUnits(text.units16(), needle) {
+	for _, offset := range findAllUnits(flat.units16(), needle) {
 		matches = append(matches, quoteMatch{
 			Range: Range{
-				From: text.positions[offset],
-				To:   text.positions[offset+len(needle)-1] + 1,
+				From: flat.positions[offset],
+				To:   flat.positions[offset+len(needle)-1] + 1,
 			},
 			textFrom: offset,
 			textTo:   offset + len(needle),
@@ -1005,7 +1003,7 @@ func normalizedRanges(value string) ([]rune, []range16) {
 	inWhitespace := false
 	whitespace := range16{}
 	for _, value := range []rune(value) {
-		width := len16(string(value))
+		width := text.RuneUnits16(value)
 		if unicode.IsSpace(value) {
 			if !inWhitespace {
 				whitespace = range16{from: unitOffset, to: unitOffset + width}
@@ -1528,7 +1526,7 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 				}
 				// Outside located children no position is read, so their widths go uncounted.
 				if locations != nil {
-					width := len16(value)
+					width := text.Units16(value)
 					*locations = append(*locations, textLocation{pos: pos, end: pos + width})
 					pos += width
 				}
@@ -1596,11 +1594,11 @@ func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string)
 			}
 			for attributeName, attributeValue := range operation.Attributes {
 				if yattrToMarkName(attributeName) == markType && markAttributeID(attributeValue) == id {
-					span.text.Format(txn, offset, len16(value), crdt.Attributes{attributeName: nil})
+					span.text.Format(txn, offset, text.Units16(value), crdt.Attributes{attributeName: nil})
 					found = true
 				}
 			}
-			offset += len16(value)
+			offset += text.Units16(value)
 		}
 	}
 	if !found {

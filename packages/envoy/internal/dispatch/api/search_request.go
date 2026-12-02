@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // searchParameters is one validated search: the words, the filters every leg of it is narrowed
@@ -471,7 +471,7 @@ func searchStatusRefusal() *apiError {
 // the search route take: one actor id, holding no whitespace, of at most searchAuthorMax
 // characters.
 func searchAuthorTaken(author string) bool {
-	return searchAuthorPattern.MatchString(author) && itemblocks.Units16(author) <= searchAuthorMax
+	return searchAuthorPattern.MatchString(author) && text.Units16(author) <= searchAuthorMax
 }
 
 // searchAuthorRefusal is the refusal of an author filter searchAuthorTaken does not take.

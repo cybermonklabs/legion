@@ -25,10 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -990,7 +990,7 @@ func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 	f.decline(t, askID, &note)
 	f.publishOutbox(t)
 
-	words := itemblocks.Units16(model.DeclineDispatchWords)
+	words := text.Units16(model.DeclineDispatchWords)
 	// The decline's own note is three units, so counting it alone would leave room for the
 	// message under it; the sentences take the sum past this window on the decline itself.
 	stopped := f.list(t, answersSession, "?max_chars="+strconv.Itoa(words-1))
@@ -998,7 +998,7 @@ func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 		t.Fatalf("max_chars just under Dispatch's sentences = %+v, want the decline of %s alone out of 2", stopped, askID)
 	}
 	// A window that holds the decline whole is not past it, and takes the message under it too.
-	roomy := f.list(t, answersSession, "?max_chars="+strconv.Itoa(words+itemblocks.Units16(note)))
+	roomy := f.list(t, answersSession, "?max_chars="+strconv.Itoa(words+text.Units16(note)))
 	ids := []string{}
 	for _, item := range roomy.Items {
 		ids = append(ids, item.ID)

@@ -232,10 +232,14 @@ type subsystemRule struct {
 }
 
 // subsystemRules are §2b's subsystems, then INFRA-512's write-path functions (matched by function
-// name suffix; len16 is pmdoc's, not the API package's own len16, and loadRoom is ygo's
-// (*Server).loadRoom), which overlap the subsystems and each other.
+// name suffix; len16 is the UTF-16 length of a text, pmdoc.len16 in a profile of the replay seed's
+// build at 35efd326 and of the builds before dispatch/text took it, text.Units16 in a build since,
+// and loadRoom is ygo's (*Server).loadRoom), which overlap the subsystems and each other.
 var subsystemRules = []subsystemRule{
 	{"dispatch/docs (fold, read cache, rooms)", false, hasPrefix(docsPkg)},
+	// A build since dispatch/text took the UTF-16 length counts it there (text.Units16), outside this
+	// row: its samples count here only through the pmdoc caller on their stack, as the len16 row
+	// below counts them under either name.
 	{"pmdoc (document tree, render, block tokens)", false, hasPrefix(dispatchPkg + "pmdoc.")},
 	{"API handlers (dispatch/api)", false, hasPrefix(apiPkg)},
 	{"GC mark (background workers and assists)", false, isFunc("runtime.gcBgMarkWorker", "runtime.gcAssistAlloc", "runtime._GC")},
@@ -250,7 +254,7 @@ var subsystemRules = []subsystemRule{
 	{"NATS client", false, hasPrefix("github.com/nats-io/nats.go", "github.com/nats-io/nats%2ego")},
 	{"refreshAnchors", true, hasSuffix(".refreshAnchors")},
 	{"pmdoc.walkNode", true, hasSuffix("/pmdoc.walkNode")},
-	{"len16", true, hasSuffix("/pmdoc.len16")},
+	{"len16", true, hasSuffix("/pmdoc.len16", "/text.Units16")},
 	{"MarkQuote/MarkSpans", true, hasSuffix(".MarkQuote", ".MarkSpans")},
 	{"ProjectMark", true, hasSuffix(".ProjectMark")},
 	{"publishLiveWrite", true, hasSuffix(".publishLiveWrite")},
@@ -1159,7 +1163,7 @@ func subsystemMD(md *markdown, c *cpCPU, subs []cpSubsystem) {
 		return
 	}
 	md.line("\n## CPU by subsystem (inclusive)\n")
-	md.line("A sample counts toward every subsystem on its stack, so the shares add up to more than 100%%. The subsystems are the production profile's §2b; the rows marked *(write path, overlapping)* are INFRA-512's write-path functions, matched by function name suffix (`len16` is `pmdoc.len16`; `loadRoom` is ygo's `(*Server).loadRoom`, `fold` is `docs.fold`), which overlap the subsystems and each other. `(not in profile)`: no function of the profile has that name.\n")
+	md.line("A sample counts toward every subsystem on its stack, so the shares add up to more than 100%%. The subsystems are the production profile's §2b; the rows marked *(write path, overlapping)* are INFRA-512's write-path functions, matched by function name suffix (`len16` is `pmdoc.len16`, or `text.Units16` in a build since `dispatch/text` took the UTF-16 length; `loadRoom` is ygo's `(*Server).loadRoom`, `fold` is `docs.fold`), which overlap the subsystems and each other. `(not in profile)`: no function of the profile has that name.\n")
 	md.header("subsystem", "samples", "share", "CPU s (profile)", "cores")
 	for _, s := range subs {
 		r := s.cpCPURow

@@ -6,8 +6,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // newIssueSettings is what the dashboard's search bar needs to file a person's typed words as an
@@ -31,7 +31,7 @@ type newIssueSettings struct {
 // states its own refusal, because a startup error and a 400 are read by different people.
 func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	set := newIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
-	if itemblocks.Units16(set.Label) > contracts.IssueLabelMax {
+	if text.Units16(set.Label) > contracts.IssueLabelMax {
 		return set, "label"
 	}
 	if set.Session != "" {

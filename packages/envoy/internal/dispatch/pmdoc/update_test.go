@@ -489,8 +489,8 @@ func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 }
 
 // simpleDiff reads the text a ygo document holds as runes and counts them as ygo counts its units
-// (units16). It assumes that text is valid UTF-8, which ygo keeps true at both doors: an insert of
-// invalid UTF-8 panics, and an update carrying it is refused.
+// (text.RunesUnits16). It assumes that text is valid UTF-8, which ygo keeps true at both doors: an
+// insert of invalid UTF-8 panics, and an update carrying it is refused.
 func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
 	t.Parallel()
 	writer := crdt.New()
