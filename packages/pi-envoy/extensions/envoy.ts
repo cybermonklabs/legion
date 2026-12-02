@@ -2057,9 +2057,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           sendUserInput(turn.body, {
             ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
             tag: turn.messageId,
-            // The person's own turn, from outside the session: like a line typed at the terminal,
-            // it ends a cyber-policy hold the session is under (`PiApi.sendUserInput`'s `origin`).
-            origin: "outside",
+            // No `origin`: the person's own turn ends no cooldown of the session's. A fallback's
+            // cooldown, the host's cyber-policy hold among them, ends by its time alone
+            // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
           })
         )
         .then(
@@ -2539,8 +2539,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             void Promise.resolve(
               pi.sendUserMessage(delivery.content, {
                 ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-                // The person's own turn, from outside the session, as `runTypedInput` sends it.
-                origin: "outside",
+                // No `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
               })
             ).catch((error: unknown) =>
               logger.warn(
