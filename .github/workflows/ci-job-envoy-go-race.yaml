@@ -144,6 +144,11 @@ jobs:
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/envoy-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m
         working-directory: packages/envoy
+        env:
+          # storetest.Restore runs pg_dump and pg_restore of the server's major, 18, which the
+          # runner lacks and the service container holds: it runs them there, its password passed
+          # in PGPASSWORD, and they dial localhost:5432, the server itself inside that container.
+          DISPATCH_TEST_PG_TOOLS: docker exec -i -e PGPASSWORD ${{ job.services.postgres.id }}
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
