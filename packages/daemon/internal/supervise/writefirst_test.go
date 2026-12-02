@@ -291,7 +291,7 @@ func daemonDecisions() []daemonDecision {
 					r.t.Fatalf("control: the suspension of a launch waiting with no process answered %v, want it held", err)
 				}
 				r.s.refuseWhere(nil)
-				r.staleTimer() // the owed launching write is made, so the row holds the launch
+				r.staleTimer()
 			},
 			record: writesState(StateSuspended),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerRelaunch) },
