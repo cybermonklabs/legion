@@ -1,8 +1,5 @@
-# A copy of the way back of the release that wakes a role on a followed topic, as
-# docs/kubernetes.md carries it under "Rolling back the release that wakes a role on a
-# followed topic": the content of the fenced block that holds its
-# `update outbox set payload = jsonb_set(payload, '{wakeKind}',` line, in the guide's
-# own bytes and none of the prose around it.
+# The SQL block in docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md
+# that updates the outbox wake kind.
 #
 # The release runs no migration, so no header carries the block. This package's
 # followed_topic_way_back_test.go runs this copy over a store, and packages/daemon/internal/textcheck's

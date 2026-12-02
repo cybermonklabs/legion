@@ -26,6 +26,9 @@ const LIST_POINTER =
   "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.";
 const LEGACY_LIST_POINTER =
   "The migrations recorded above this one each have a file of their own in [`docs/kubernetes/migrations/`](kubernetes/migrations/), named for the migration, which says what it adds or changes and what this block does to it.";
+// The full-directory pointer supersedes the notice that covered only the new entries.
+const TRANSITION_POINTER =
+  "Each migration recorded after 20261202072600_task_copies has its entry in a file of its own, [`docs/rollbacks/<migration>.md`](rollbacks/README.md), and those files, in name order, are the rest of this list.";
 const LEDGER_AFTER = "The test runs no way back but the two blocks.";
 const LEDGER_POINTER =
   "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/rollbacks/`](rollbacks/README.md).";
@@ -183,10 +186,17 @@ function anchorOf(heading: string): string {
 }
 
 /** The canonical page that holds the section named by `anchor`. */
-function sectionPath(anchor: string, knownMigrations?: ReadonlySet<string>): string {
-  const migration = SECTION_MIGRATION[anchor];
-  return migration === undefined ||
-    (knownMigrations !== undefined && !knownMigrations.has(migration))
+function sectionPath(
+  anchor: string,
+  knownMigrations?: ReadonlySet<string>,
+  linkedMigrations?: ReadonlyMap<string, string>
+): string {
+  const historical = SECTION_MIGRATION[anchor];
+  const migration =
+    historical !== undefined && (knownMigrations === undefined || knownMigrations.has(historical))
+      ? historical
+      : linkedMigrations?.get(anchor);
+  return migration === undefined
     ? `${ROLLBACK_DIR}/${anchor}.md`
     : `${MIGRATIONS_DIR}/${migration}.md`;
 }
@@ -214,6 +224,30 @@ function fenced(lines: string[]): boolean[] {
     if (fence === open) open = null;
     return true;
   });
+}
+
+/** Find explicit first-line links to procedures in the old migration list. */
+function inlineProcedureOwners(lines: string[], inFence: boolean[]): Map<string, string> {
+  const owners = new Map<string, string>();
+  let listing = false;
+  for (const [i, line] of lines.entries()) {
+    if (inFence[i]) continue;
+    if (line === LIST_OPENING || line === LIST_POINTER || line === LEGACY_LIST_POINTER) {
+      listing = true;
+      continue;
+    }
+    if (!listing) continue;
+    if (line.startsWith(LIST_END)) break;
+    const migration = MIGRATION_ENTRY.exec(line)?.[0];
+    if (migration === undefined) continue;
+    for (const [, anchor] of line.matchAll(
+      /\[(?:Rolling back |Rolling out and rolling back )[^\]]+\]\(#([\p{L}\p{N}_-]+)\)/gu
+    )) {
+      const before = owners.get(anchor);
+      if (before === undefined || migration < before) owners.set(anchor, migration);
+    }
+  }
+  return owners;
 }
 
 /**
@@ -319,6 +353,7 @@ export function splitGuideLeavingStrays(
 ): { layout: Layout; strays: string[] } {
   const lines = guide.split("\n");
   const inFence = fenced(lines);
+  const linkedMigrations = inlineProcedureOwners(lines, inFence);
   const files = new Map<string, string>();
   const procedures = new Map<string, string>();
   const sections: Section[] = [];
@@ -367,7 +402,7 @@ export function splitGuideLeavingStrays(
       );
     }
     headingOf.set(anchor, heading);
-    const path = sectionPath(anchor, knownMigrations);
+    const path = sectionPath(anchor, knownMigrations, linkedMigrations);
     moved.set(anchor, path);
     if (text.length === 1 && text[0] === stubOf(anchor, path)) {
       for (let k = i; k < end; k++) {
@@ -476,6 +511,10 @@ export function splitGuideLeavingStrays(
     }
     if (i === listAt) {
       out.push(LIST_POINTER);
+      continue;
+    }
+    if (inList && line === TRANSITION_POINTER) {
+      item = null;
       continue;
     }
     if (inLedger && (line === LEDGER_POINTER || line === LEGACY_LEDGER_POINTER)) {
@@ -587,10 +626,13 @@ export function normalizeRollbackLayout(
       .filter((migration): migration is string => migration !== undefined)
   );
   const moved = new Map<string, string>();
-  for (const line of guide.split("\n")) {
-    if (!ROLLBACK_HEADING.test(line)) continue;
+  const lines = guide.split("\n");
+  const inFence = fenced(lines);
+  const linkedMigrations = inlineProcedureOwners(lines, inFence);
+  for (const [i, line] of lines.entries()) {
+    if (inFence[i] || !ROLLBACK_HEADING.test(line)) continue;
     const anchor = anchorOf(line.slice(5).trim());
-    moved.set(anchor, sectionPath(anchor, externalMigrations));
+    moved.set(anchor, sectionPath(anchor, externalMigrations, linkedMigrations));
   }
   let layout: Layout;
   try {

@@ -1,7 +1,5 @@
-# A copy of the way back of the release that records each task's needs, as docs/kubernetes.md
-# carries it under "Rolling back the release that records each task's needs": the content of the
-# fenced block that holds its `update outbox set payload = jsonb_set(payload, '{tasks}',` line, in
-# the guide's own bytes and none of the prose around it.
+# The SQL block in docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md
+# that removes needs from the outbox payload's tasks.
 #
 # The release runs no migration, so no header carries the block. This package's
 # plan_needs_way_back_test.go runs this copy over a store, and

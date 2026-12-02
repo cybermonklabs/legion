@@ -187,6 +187,36 @@ test("a list entry written into a split guide, after the pointer to the files, m
   expect(layout.guide).toBe(split);
 });
 
+test("the carry layout drops only the superseded cutoff notice from an inline migration list", () => {
+  const split = splitGuide(OLD, STUBS).guide;
+  const entry = "20990101000009_ninth adds an index and touches none of the six.";
+  const notice =
+    "Each migration recorded after 20261202072600_task_copies has its entry in a file of its own, [`docs/rollbacks/<migration>.md`](rollbacks/README.md), and those files, in name order, are the rest of this list.";
+  const end = "The `20261111225552` is the identifier of";
+  const layout = splitGuide(split.replace(end, `${entry}\n${notice}\n${end}`), STUBS);
+  expect(layout.files.get("docs/rollbacks/20990101000009_ninth.md")).toBe(`${entry}\n`);
+  expect(layout.guide).toBe(split);
+});
+
+test("a migration entry linking an inline procedure keeps it with the first linked migration", () => {
+  const listing = "The migrations recorded above this one are these.";
+  const first = "20990101000007_seventh";
+  const second = "20990101000008_eighth";
+  const heading = "Rolling back a new release";
+  const anchor = "rolling-back-a-new-release";
+  const guide = OLD.replace(
+    "### Pinning a release",
+    `#### ${heading}\n\nStop the daemon.\n\n### Pinning a release`
+  ).replace(
+    listing,
+    `${listing}\n${second} adds a column. [${heading}](#${anchor}).\n${first} adds a table. [${heading}](#${anchor}).`
+  );
+  const { files } = splitGuide(guide, STUBS);
+  expect(files.get(`docs/rollbacks/${first}.md`)).toContain(`# ${heading}\n\nStop the daemon.`);
+  expect(files.get(`docs/rollbacks/${second}.md`)).toContain(`](${first}.md#${anchor})`);
+  expect(files.has(`docs/rollbacks/sections/${anchor}.md`)).toBe(false);
+});
+
 test("migrations in a shared guide entry each receive a rollback file", () => {
   const first = "20990101000004_first_shared";
   const second = "20990101000005_second_shared";

@@ -308,6 +308,10 @@ async function main() {
   const root = resolve(values.root ?? join(import.meta.dir, ".."));
   if (values.carry) {
     if (!(await carry(root))) process.exit(1);
+    process.stdout.write(
+      "Stage the carried files with `git add -- docs/kubernetes.md docs/rollbacks/` before committing.\n" +
+        "If the branch tracked files under `docs/kubernetes/`, stage their deletions with `git add -u -- docs/kubernetes/`.\n"
+    );
     return;
   }
   const layout = splitGuide(await readFile(join(root, GUIDE), "utf8"));
