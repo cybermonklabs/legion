@@ -70,6 +70,17 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
   /** The default thinking level a selector's model names (`thinking.defaultLevel`); a selector
    * absent here names none. */
   const defaultLevels = new Map<string, string>();
+  /** Selectors that name another selector's model with something more, as the host's selector of
+   * a serving tier does: each resolves to that selector's `provider/id`. */
+  const sameModelAs = new Map<string, string>();
+  /** The selector each model the context handed out was resolved from, which a switch to that
+   * model writes, as the host's resolved model keeps its tier. */
+  const selectors = new WeakMap<HostModel, string>();
+  const resolved = (spec: string): HostModel => {
+    const found = model(sameModelAs.get(spec) ?? spec);
+    selectors.set(found, spec);
+    return found;
+  };
   const live = {
     now: 1_000_000_000,
     current: startOn,
@@ -136,8 +147,8 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
     hasPendingMessages: () => live.pending,
     models: {
       list: () => [],
-      current: () => model(live.current),
-      resolve: (spec) => (unresolvable.has(spec) ? undefined : model(spec)),
+      current: () => resolved(live.current),
+      resolve: (spec) => (unresolvable.has(spec) ? undefined : resolved(spec)),
     },
     modelRegistry: {
       // The chain walk itself is the `nextModel` dep here, so the lookup is never consulted; it
@@ -150,17 +161,18 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
 
   const runner = createModelFallback({
     setModel: async (next) => {
-      setModelCalls.push(`${next.provider}/${next.id}`);
+      const selector = selectors.get(next) ?? `${next.provider}/${next.id}`;
+      setModelCalls.push(selector);
       live.onSetModel?.();
       await live.setModelHeld;
       if (!live.setModelAnswers) return false;
       // `pi.setModel` clears the active retry fallback and appends an ordinary `model_change`
       // (`session/model-controls.ts:327-331` at the pinned tag), never a fallback claim.
-      append(`${next.provider}/${next.id}`, "default", false);
+      append(selector, "default", false);
       // It sets the level the model names as its default, and otherwise keeps the level the
       // session runs at; it writes a `thinking_level_change` only for a level that changes
       // (`session/model-controls.ts:347-349`).
-      const defaultLevel = defaultLevels.get(`${next.provider}/${next.id}`);
+      const defaultLevel = defaultLevels.get(selector);
       if (defaultLevel !== undefined && defaultLevel !== live.thinkingLevel)
         appendLevel(defaultLevel);
       return true;
@@ -213,6 +225,7 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
     defaultLevels,
     suppressed,
     unresolvable,
+    sameModelAs,
     live,
     ctx,
     runner,
@@ -345,16 +358,21 @@ describe("a fallback the host applied", () => {
       restoreTo: OPUS,
       entryId: `entry-${entries}`,
       armedAt: pane.live.now,
-      dueAt: pane.live.now + 2 * HOUR,
+      dueAt: pane.live.now + HOUR,
       cause: "refusal",
       thinkingLevel: "auto",
       fallbackLevel: "auto",
     });
-    // The walk continued the host's own, so the level that rose is the one of the model the
-    // session comes back to, and its wait had already doubled once.
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
+    // The walk continued the host's own. The model that refused this time is the fallback model,
+    // so its own level rises and its own cooldown starts; the return stays due when the cooldown
+    // of the model the session comes back to ends.
+    expect(pane.last()?.levels).toEqual({ [OPUS]: 2, [SONNET]: 2 });
+    expect(pane.last()?.cooldowns).toEqual({
+      [OPUS]: pane.live.now + HOUR,
+      [SONNET]: pane.live.now + HOUR,
+    });
 
-    pane.live.now += 2 * HOUR;
+    pane.live.now += HOUR;
     await pane.runner.maybeRestore(pane.ctx);
     expect(pane.setModelCalls).toEqual([GPT, OPUS]);
   });
@@ -396,18 +414,18 @@ describe("a fallback the host applied", () => {
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
     expect(pane.setModelCalls).toEqual([GPT]);
-    // The walk continued the host's own, so the level that rose is the one of the model the
-    // session comes back to, and its wait had already doubled once.
+    // The walk continued the host's own: the fallback model's own level rises, and the return
+    // stays due when the cooldown of the model the session comes back to ends.
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: `entry-${entries}`,
       armedAt: pane.live.now,
-      dueAt: pane.live.now + 2 * HOUR,
+      dueAt: pane.live.now + HOUR,
       cause: "refusal",
       thinkingLevel: "auto",
       fallbackLevel: "auto",
     });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
+    expect(pane.last()?.levels).toEqual({ [OPUS]: 2, [SONNET]: 2 });
   });
 
   test("is not walked twice when the turn settles on a content filter the host walked for with no reason", async () => {
@@ -438,19 +456,28 @@ describe("a fallback the host applied", () => {
     const pane = fixture();
     pane.hostFallback(SONNET);
     pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
+    const first = pane.live.now;
+    pane.live.now += 600_000;
     const second = pane.hostFallback(GPT);
 
     pane.runner.armFromEvent(applied(SONNET, GPT), pane.ctx);
 
-    // The second step's wait is the doubled one of the model the session comes back to.
+    // The second step is the fallback model's failure: it doubles nothing of the model the
+    // session comes back to, whose return stays due when that model's own cooldown ends (GPT-6.2
+    // Astra's review of #6849, finding 3: before, this waited two hours).
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: second,
       armedAt: pane.live.now,
-      dueAt: pane.live.now + 2 * HOUR,
+      dueAt: first + HOUR,
       cause: "other",
       thinkingLevel: "auto",
       fallbackLevel: "auto",
+    });
+    expect(pane.last()?.levels).toEqual({ [OPUS]: 2, [SONNET]: 2 });
+    expect(pane.last()?.cooldowns).toEqual({
+      [OPUS]: first + HOUR,
+      [SONNET]: pane.live.now + HOUR,
     });
   });
 
@@ -458,17 +485,49 @@ describe("a fallback the host applied", () => {
     const pane = fixture();
     pane.hostFallback(SONNET);
 
-    // The host keeps the model and drops only the tier; the return waits out the same cooldown.
+    // The return waits out the same cooldown whatever role the host's walk names.
     pane.runner.armFromEvent(applied(OPUS, SONNET, "fireworks-fast"), pane.ctx);
     expect(pane.saved.length).toBe(1);
     expect(pane.last()?.arming).toMatchObject({ restoreTo: OPUS, dueAt: pane.live.now + HOUR });
-
     // An advisor's failover appends no entry of its own, so the newest model change is the one
     // the session's own walk already claimed.
     pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
     expect(pane.saved.length).toBe(1);
     pane.runner.armFromEvent(applied(GPT, SONNET), pane.ctx);
     expect(pane.saved.length).toBe(1);
+  });
+
+  // GPT-6.2 Astra's review of #6849, finding 1: the host's Fast degrade keeps the model and moves
+  // the session off the Fast serving tier, so the selector it leaves and the one it moves to name
+  // one `provider/id`. Before, the return compared only `provider/id`, marked itself made at the
+  // due time, and left the session on the Standard tier.
+  test("whose degrade kept the model sets the serving tier again once the cooldown is over", async () => {
+    const FAST = "fireworks/kimi-k3@fast";
+    const STANDARD = "fireworks/kimi-k3";
+    const pane = fixture(FAST);
+    pane.sameModelAs.set(FAST, STANDARD);
+    pane.modelChange(FAST);
+    const entry = pane.hostFallback(STANDARD);
+
+    pane.runner.armFromEvent(
+      applied(FAST, STANDARD, "fireworks-fast", "Request rejected by the Fast tier."),
+      pane.ctx
+    );
+    expect(pane.last()?.arming).toMatchObject({
+      restoreTo: FAST,
+      entryId: entry,
+      dueAt: pane.live.now + HOUR,
+    });
+    expect(pane.last()?.levels).toEqual({ [STANDARD]: 2 });
+
+    pane.live.now += HOUR - 1;
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+    pane.live.now += 1;
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.setModelCalls).toEqual([FAST]);
+    expect(pane.live.current).toBe(FAST);
+    expect(pane.last()?.arming).toBeUndefined();
   });
 });
 
@@ -492,13 +551,15 @@ describe("a refusal the host did not walk", () => {
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
 
-  test("walked a second time keeps the model the session started on and raises that model's wait", async () => {
+  test("walked a second time keeps the model the session started on and raises the fallback model's own wait", async () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
     pane.chain.set(SONNET, GPT);
     await pane.runner.turnSettled(REFUSED, pane.ctx);
+    const first = pane.live.now;
 
     // The next turn, on the model the first walk moved the session to, is refused as well.
+    pane.live.now += 600_000;
     pane.runner.runStarted();
     await pane.runner.turnSettled(refusedAgain(), pane.ctx);
 
@@ -507,12 +568,44 @@ describe("a refusal the host did not walk", () => {
       restoreTo: OPUS,
       entryId: `entry-${entries}`,
       armedAt: pane.live.now,
-      dueAt: pane.live.now + 2 * HOUR,
+      dueAt: first + HOUR,
       cause: "refusal",
       thinkingLevel: "auto",
       fallbackLevel: "auto",
     });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
+    expect(pane.last()?.levels).toEqual({ [OPUS]: 2, [SONNET]: 2 });
+  });
+
+  // GPT-6.2 Astra's review of #6849, finding 2: a chain that leads back to a model that failed
+  // earlier (Sol's to Opus 5.5 and Opus 5.5's to Sol) put the session back on that model before
+  // its cooldown was over.
+  test("passes over a model still in its cooldown, and stays where it is when every next model is in one", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, GPT);
+    pane.chain.set(GPT, OPUS);
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([GPT]);
+
+    // Both failures in one session: the fallback model refuses too, and the chain's next model
+    // is the one still in its cooldown.
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
+    expect(pane.setModelCalls).toEqual([GPT]);
+    expect(pane.warnings).toEqual([
+      "legion: a content filter refused this turn and every next model of the chain is in its cooldown",
+    ]);
+
+    // With a third model below the cooling one, the step goes past it.
+    pane.chain.set(OPUS, SONNET);
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
+    expect(pane.setModelCalls).toEqual([GPT, SONNET]);
+    expect(pane.last()?.arming).toMatchObject({ restoreTo: OPUS, dueAt: pane.live.now + HOUR });
+
+    // Once the first model's cooldown is over, the session goes back to it.
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.setModelCalls).toEqual([GPT, SONNET, OPUS]);
   });
 
   // A run that appended no reply ends on the run before's refusal; the fallback walked for that
@@ -890,10 +983,12 @@ describe("the return to the session's own model", () => {
   test("leaves a timer whose arming a newer one replaced, and makes the newer one's return at its own time", async () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
-    pane.chain.set(SONNET, GPT);
+    pane.chain.set(GPT, SONNET);
     await pane.runner.turnSettled(REFUSED, pane.ctx);
-    // The fallback model is refused too: the walk goes one step further and the wait doubles.
+    // A second later the operator's `/model` moves the session onto a third model, which is then
+    // refused: a walk of its own, whose return is due when that model's own cooldown ends.
     pane.live.now += 1_000;
+    pane.modelChange(GPT);
     pane.runner.runStarted();
     await pane.runner.turnSettled(refusedAgain(), pane.ctx);
     const dueAt = pane.last()?.arming?.dueAt ?? 0;
@@ -902,7 +997,7 @@ describe("the return to the session's own model", () => {
     // The first timer is due; it belongs to an arming that is no longer the session's.
     pane.live.now = (pane.timers[0]?.at ?? 0) + 1;
     await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, GPT]);
+    expect(pane.setModelCalls).toEqual([SONNET, SONNET]);
     // The pane comes back onto the same arming, as a session switch back does: the timer that
     // arming has is still the one set, so no second one is.
     pane.runner.restore(pane.last(), pane.ctx);
@@ -910,7 +1005,7 @@ describe("the return to the session's own model", () => {
 
     pane.live.now = dueAt;
     await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, GPT, OPUS]);
+    expect(pane.setModelCalls).toEqual([SONNET, SONNET, GPT]);
   });
 
   test("waits out a cooldown longer than one timer holds with one timer for each piece of it", async () => {
@@ -1171,6 +1266,53 @@ describe("the return to the session's own model", () => {
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.last()?.arming?.dueAt).toBe(pane.live.now + 4 * HOUR);
     expect(pane.last()?.levels).toEqual({ [OPUS]: 4 });
+  });
+
+  // GPT-6.2 Astra's review of #6849, finding 4: before every fallback waited out the cooldown, a
+  // build armed a fallback for anything but a content filter due at once (`dueAt` equal to
+  // `armedAt`), and a worker resumed onto that record read the deadline as it stood and went back
+  // at its first request.
+  test("an arming an older build recorded due at once waits a cooldown from its failure after a restart", async () => {
+    const pane = fixture();
+    const entry = pane.hostFallback(SONNET);
+    const failedAt = pane.live.now;
+    // The relaunch comes twenty minutes into the cooldown.
+    pane.live.now += HOUR / 3;
+
+    pane.runner.restore(
+      {
+        arming: {
+          restoreTo: OPUS,
+          entryId: entry,
+          armedAt: failedAt,
+          dueAt: failedAt,
+          cause: "other",
+        },
+        levels: {},
+      },
+      pane.ctx
+    );
+
+    expect(pane.last()).toEqual({
+      arming: {
+        restoreTo: OPUS,
+        entryId: entry,
+        armedAt: failedAt,
+        dueAt: failedAt + HOUR,
+        cause: "other",
+      },
+      levels: { [OPUS]: 2 },
+      cooldowns: { [OPUS]: failedAt + HOUR },
+    });
+    expect(pane.timers.map((timer) => timer.at)).toEqual([failedAt + HOUR]);
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+    pane.live.now = failedAt + HOUR - 1;
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+    pane.live.now = failedAt + HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+    expect(pane.setModelCalls).toEqual([OPUS]);
   });
 });
 

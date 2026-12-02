@@ -2092,6 +2092,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
       /** Which extension handles a session event first: the manifest's `envoy.ts` unless given. */
       readonly order?: "envoy.ts" | "legion.ts";
+      /** The session manager's `ensureOnDisk`: a publish that succeeds at once, unless given. */
+      readonly ensureOnDisk?: () => Promise<void>;
     }) => {
       let owed = options.owed ?? owesWork;
       // Nothing in these panes reaches the architect: the notice a run of reminders earns is the
@@ -2143,6 +2145,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         branch: options.branch,
         asyncJobs: options.asyncJobs,
         order: options.order,
+        ensureOnDisk: options.ensureOnDisk,
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             return Response.json(state.issues["REPO-43"]);
@@ -2398,6 +2401,109 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       // closes that run's turn with no pass.
       await architect.starts();
       await architect.ends(endedOn("Read the job's result."));
+      expect(activityReports(architect)).toEqual([
+        reportOf(architect, null),
+        reportOf(architect, null),
+      ]);
+    });
+
+    /** An `ensureOnDisk` that loses the transcript's publish lock at every call of the subagent
+     * check (Oh My Pi's `SessionLockError`), so the pane's check never settles and publishes again
+     * at each hook that asks it (`subagentSessionCheck`), and that waits first on whatever `hold`
+     * names: one call's worth, taken by the call that finds it. The boot's own publish before it
+     * registers (legion.ts's `persistedTranscript`, the one other caller) goes through. A
+     * `session_stop` pass asks that check before anything else, so a held publish is the pass the
+     * runner stops waiting for. */
+    const losingPublish = () => {
+      const publish: { hold: Promise<void> | undefined } = { hold: undefined };
+      const ensureOnDisk = async () => {
+        if (new Error().stack?.includes("persistedTranscript") === true) return;
+        const held = publish.hold;
+        publish.hold = undefined;
+        await held;
+        throw Object.assign(
+          new Error(
+            "Session publish lock unavailable for /tmp/ses_stall.jsonl: another writer holds the publish lock."
+          ),
+          { name: "SessionLockError" }
+        );
+      };
+      return { publish, ensureOnDisk };
+    };
+
+    // The pinned runner stops waiting for a `session_stop` handler on an abort of the pass and at
+    // its timeout (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336` at the pinned
+    // tag), and the host then publishes the run's end while the pass still awaits. Here the pass
+    // awaits the publish of the transcript its subagent check asks for. The end reports the turn,
+    // once; the pass, its await returned after the abort, reports nothing and leaves no mark; and
+    // the next turn the host closes with no pass is reported, once. Red when the pass marks and
+    // settles after its await whatever happened meanwhile: the turn is reported twice.
+    test("a session_stop pass the runner stopped waiting for reports nothing, and the next turn closed with no pass is reported once", async () => {
+      const { publish, ensureOnDisk } = losingPublish();
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43", ensureOnDisk });
+      // No transcript of this process's is on record, so the transcript on disk says top-level.
+      envoyPluginInterface().bootstrappedSession.file = undefined;
+      await architect.starts();
+      await architect.arrives(assignment);
+
+      // The pass waits on its publish.
+      const published = Promise.withResolvers<void>();
+      publish.hold = published.promise;
+      const interrupted = new AbortController();
+      const stop = settlingOn("Spec posted.", interrupted.signal);
+      const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+
+      // The runner stopped waiting for it: the host ends the run, and the next run starts.
+      await architect.ends({ messages: [stop.last_assistant_message] });
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      await architect.starts();
+
+      // The abort comes, the publish returns, and the pass returns having reported nothing.
+      interrupted.abort();
+      published.resolve();
+      expect(await pass).toBeUndefined();
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      await architect.ends(endedOn("Read the review."));
+      expect(activityReports(architect)).toEqual([
+        reportOf(architect, null),
+        reportOf(architect, null),
+      ]);
+    });
+
+    // The runner also stops waiting for a `session_stop` handler at its timeout, and that aborts
+    // nothing: the pass's signal stays live. The host then ends the run with no `willContinue`,
+    // and that end reports the turn, once. Here the pass's await returns after that end and before
+    // the next run starts, so the run's end is the one sign that the pass is too late. The pass
+    // then reports nothing and leaves no mark, and the next turn the host closes with no pass is
+    // reported, once. Red when a pass whose await returns after its run's end marks and settles:
+    // the turn is reported twice.
+    test("a session_stop pass the runner stopped waiting for at its timeout reports nothing once its await returns, and the next turn closed with no pass is reported once", async () => {
+      const { publish, ensureOnDisk } = losingPublish();
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43", ensureOnDisk });
+      envoyPluginInterface().bootstrappedSession.file = undefined;
+      await architect.starts();
+      await architect.arrives(assignment);
+
+      // The pass waits on its publish. Its signal never aborts.
+      const published = Promise.withResolvers<void>();
+      publish.hold = published.promise;
+      const stop = settlingOn("Spec posted.");
+      const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
+
+      // The runner stopped waiting for it at its timeout: the host ends the run with no
+      // `willContinue`.
+      await architect.ends({ messages: [stop.last_assistant_message] });
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      // The next run has not started. The publish returns, and the pass returns having reported
+      // nothing.
+      published.resolve();
+      expect(await pass).toBeUndefined();
+      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+
+      await architect.starts();
+      await architect.ends(endedOn("Read the review."));
       expect(activityReports(architect)).toEqual([
         reportOf(architect, null),
         reportOf(architect, null),
@@ -9063,6 +9169,7 @@ describe("the model fallback", () => {
           fallbackLevel: "auto",
         },
         levels: { [OPUS]: 2 },
+        cooldowns: { [OPUS]: expect.any(Number) },
       },
     ]);
     const { arming } = armings(pane)[0] as { arming: { armedAt: number; dueAt: number } };
@@ -9159,6 +9266,7 @@ describe("the model fallback", () => {
           fallbackLevel: "auto",
         },
         levels: { [OPUS]: 2 },
+        cooldowns: { [OPUS]: expect.any(Number) },
       },
     ]);
 

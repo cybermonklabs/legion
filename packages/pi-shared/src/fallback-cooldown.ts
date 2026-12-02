@@ -11,14 +11,15 @@ import { integerSetting, type StallLimitsLog } from "./stall-limits";
  *
  * One rule holds for every fallback, whatever failed the turn and whichever model the session
  * moved to (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the model that
- * failed waits out a cooldown that doubles each time it fails again, one hour, then two, four,
- * and eight hours at most, and once the cooldown is over the session goes back to it. Nothing
- * else ends a cooldown: no message, no prompt of the daemon's, no input. A clean turn on a model
- * puts its wait back to one hour; a turn that ended in a provider error which is no content
- * filter is no input at all. Before, a fallback the host applied for any reason but a content
- * filter was armed due at once and waited only for the host's own suppression of the model, which
- * can end at the next request: LINUX-2216 went back to the model that failed 32 times in one
- * turn, each within 233 ms of its switch.
+ * failed waits out a cooldown that doubles each time that model fails again, one hour, then two,
+ * four, and eight hours at most; the session's next step down the chain passes over every model
+ * still in its cooldown; and once the cooldown of the session's own model is over, the session
+ * goes back to it. Nothing else ends a cooldown: no message, no prompt of the daemon's, no input.
+ * A clean turn on a model puts its next wait back to one hour; a turn that ended in a provider
+ * error which is no content filter is no input at all. Before, a fallback the host applied for
+ * any reason but a content filter was armed due at once and waited only for the host's own
+ * suppression of the model, which can end at the next request: LINUX-2216 went back to the model
+ * that failed 32 times in one turn, each within 233 ms of its switch.
  */
 
 /** Why the session fell back: its turn was refused by a content filter, or anything else the host
@@ -54,15 +55,27 @@ export interface FallbackArming {
 
 export interface FallbackCooldownState {
   readonly arming?: FallbackArming;
-  /** How long the next fallback off each selector waits, as a doubling level (1 = the base wait). */
+  /** How long the next cooldown of each model waits, as a doubling level (1 = the base wait),
+   * keyed by the model's `provider/id` (`modelSelector`). */
   readonly levels: Readonly<Record<string, number>>;
+  /** Epoch ms: the end of the cooldown of each model that failed a turn, keyed as `levels` is. A
+   * model is in its cooldown until that time (`inCooldown`), and the session's next step down the
+   * chain passes it over. Absent when no model is in one, and from a record an older build wrote. */
+  readonly cooldowns?: Readonly<Record<string, number>>;
 }
 
 export type FallbackCooldownInput =
-  /** The host moved the session off `restoreTo`, writing the `model_change` entry `entryId`. */
+  /** The host moved the session off `failedModel`, writing the `model_change` entry `entryId`; the
+   * session goes back to `restoreTo`. */
   | {
       readonly kind: "fallback-applied";
       readonly restoreTo: string;
+      /** The `provider/id` of the model `restoreTo` names, which keys its cooldown. */
+      readonly restoreModel: string;
+      /** The `provider/id` of the model that failed the turn: the one whose cooldown starts, and
+       * whose level rises. It is `restoreModel` when the session fell back off its own model, and
+       * a model further down the chain when a fallback model failed too. */
+      readonly failedModel: string;
       /** The thinking level the session ran at before the fallback, and the level the switch left
        * (`FallbackArming`), each undefined when none is known. Required, so no caller drops one
        * by leaving it out. */
@@ -73,11 +86,11 @@ export type FallbackCooldownInput =
       readonly now: number;
     }
   /** The session is back on the arming's `restoreTo`. */
-  | { readonly kind: "restored" }
+  | { readonly kind: "restored"; readonly now: number }
   /** A model change that is not this arming's: the operator's `/model`, the host's own restore,
    * another session, or a launch that started the session on another model and wrote no
    * `model_change`. Nothing the fallback did is undone. */
-  | { readonly kind: "superseded" }
+  | { readonly kind: "superseded"; readonly now: number }
   /** A turn on `selector` that ended with no provider error. A turn that ended in a provider
    * error which is no content filter is no input: it changes nothing here. */
   | { readonly kind: "clean-turn"; readonly selector: string };
@@ -95,13 +108,46 @@ function levelOf(state: FallbackCooldownState, selector: string): number {
   return Number.isInteger(level) && level >= 1 ? level : 1;
 }
 
+/** The cooldowns still running at `now`, with `keep`'s whatever its time: a state's record holds
+ * no cooldown that is over, so it stays as small as the chain. */
+function runningCooldowns(
+  cooldowns: Readonly<Record<string, number>> | undefined,
+  now: number,
+  keep?: string
+): Record<string, number> {
+  const running: Record<string, number> = {};
+  for (const [model, until] of Object.entries(cooldowns ?? {})) {
+    if (until > now || model === keep) running[model] = until;
+  }
+  return running;
+}
+
+/** `levels` and `cooldowns` as a state holds them: no `cooldowns` key when none runs. */
+function withCooldowns(
+  levels: Readonly<Record<string, number>>,
+  cooldowns: Readonly<Record<string, number>>
+): FallbackCooldownState {
+  return Object.keys(cooldowns).length === 0 ? { levels } : { levels, cooldowns };
+}
+
+/** Whether `model` (`provider/id`) is in its cooldown at `now`: a step down the chain passes it
+ * over. */
+export function inCooldown(state: FallbackCooldownState, model: string, now: number): boolean {
+  const until = state.cooldowns?.[model];
+  return until !== undefined && until > now;
+}
+
 /**
  * The state after one input.
  *
- * A fallback's arming is due `waitMs` from now and raises that selector's level, because the
- * **next** fallback off the same model must wait longer. The level stops climbing once its wait
- * has reached the cap: a higher level would buy nothing and could only overflow. The cause does
- * not change the wait.
+ * A fallback starts the cooldown of the model that failed, `waitMs` from now, and raises that
+ * model's level, because the **next** cooldown of the same model must last longer. The level
+ * stops climbing once its wait has reached the cap: a higher level would buy nothing and could
+ * only overflow. A model further down the chain that fails raises its own level, never the level
+ * of the model the session goes back to. The return is due when the cooldown of the model it goes
+ * back to ends: the new one when that model is the one that failed, and the one that model is
+ * already in otherwise. A return to a model with no cooldown on record (a record an older build
+ * wrote) waits the failed model's. The cause does not change the wait.
  */
 export function stepFallbackCooldown(
   state: FallbackCooldownState,
@@ -110,23 +156,40 @@ export function stepFallbackCooldown(
 ): FallbackCooldownState {
   switch (input.kind) {
     case "fallback-applied": {
-      const { restoreTo, thinkingLevel, fallbackLevel, entryId, cause, now } = input;
+      const {
+        restoreTo,
+        restoreModel,
+        failedModel,
+        thinkingLevel,
+        fallbackLevel,
+        entryId,
+        cause,
+        now,
+      } = input;
       // An arming with no level records no key for it, as a state with no arming records no
       // `arming` key (`recordedFallbackCooldown`).
       const thinking = {
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         ...(fallbackLevel === undefined ? {} : { fallbackLevel }),
       };
-      const level = levelOf(state, restoreTo);
+      const level = levelOf(state, failedModel);
       const wait = waitMs(limits, level);
+      const cooldowns = {
+        ...runningCooldowns(state.cooldowns, now, restoreModel),
+        [failedModel]: now + wait,
+      };
+      const dueAt = cooldowns[restoreModel] ?? now + wait;
       return {
-        arming: { restoreTo, entryId, armedAt: now, dueAt: now + wait, cause, ...thinking },
-        levels: { ...state.levels, [restoreTo]: wait < limits.maxMs ? level + 1 : level },
+        arming: { restoreTo, entryId, armedAt: now, dueAt, cause, ...thinking },
+        ...withCooldowns(
+          { ...state.levels, [failedModel]: wait < limits.maxMs ? level + 1 : level },
+          cooldowns
+        ),
       };
     }
     case "restored":
     case "superseded":
-      return { levels: state.levels };
+      return withCooldowns(state.levels, runningCooldowns(state.cooldowns, input.now));
     case "clean-turn":
       return levelOf(state, input.selector) === 1
         ? state
@@ -146,6 +209,42 @@ export function restoreDue(state: FallbackCooldownState, now: number): FallbackA
   const arming = state.arming;
   if (arming === undefined) return undefined;
   return now >= arming.dueAt ? arming : undefined;
+}
+
+/**
+ * `state` with its arming made due a cooldown after the failure, when an older build recorded that
+ * arming due at once: before every fallback waited out the cooldown, a fallback for anything but a
+ * content filter was armed with `dueAt` equal to `armedAt`, its wait the host's own suppression.
+ * Read as it stands, such a record would put a resumed session back on the failed model at once.
+ * The failure is `armedAt`, or `failedAt` (the time of the arming's `model_change` entry) for a
+ * record with none; `restoreModel` is the `provider/id` of the model the arming goes back to,
+ * which such a record names as the one that failed. Every other state is answered as it is.
+ */
+export function upgradeRecordedArming(
+  state: FallbackCooldownState,
+  restoreModel: string,
+  failedAt: number | undefined,
+  limits: FallbackCooldownLimits
+): FallbackCooldownState {
+  const arming = state.arming;
+  if (arming === undefined || arming.cause !== "other") return state;
+  const at = arming.armedAt ?? failedAt;
+  if (at === undefined || arming.dueAt > at) return state;
+  return stepFallbackCooldown(
+    state,
+    {
+      kind: "fallback-applied",
+      restoreTo: arming.restoreTo,
+      restoreModel,
+      failedModel: restoreModel,
+      thinkingLevel: arming.thinkingLevel,
+      fallbackLevel: arming.fallbackLevel,
+      entryId: arming.entryId,
+      cause: arming.cause,
+      now: at,
+    },
+    limits
+  );
 }
 
 export interface FallbackCooldownLimits {
@@ -202,11 +301,15 @@ export const LEGION_FALLBACK_ENTRY = "legion-model-fallback";
 
 /** The state as a record holds it, for the caller's `pi.appendEntry(LEGION_FALLBACK_ENTRY, …)`:
  * a state with no arming records none rather than an `arming` key a reader would find present and
- * undefined. */
+ * undefined, and one with no cooldown records no `cooldowns` key. */
 export function recordedFallbackCooldown(state: FallbackCooldownState): FallbackCooldownState {
-  return state.arming === undefined
-    ? { levels: state.levels }
-    : { arming: state.arming, levels: state.levels };
+  return {
+    ...(state.arming === undefined ? {} : { arming: state.arming }),
+    levels: state.levels,
+    ...(state.cooldowns === undefined || Object.keys(state.cooldowns).length === 0
+      ? {}
+      : { cooldowns: state.cooldowns }),
+  };
 }
 
 /** The arming one record's `arming` field holds, or undefined when it is not one this build can
@@ -254,16 +357,32 @@ function levelsFrom(value: unknown): Record<string, number> | undefined {
   return levels;
 }
 
+/** The cooldowns one record's `cooldowns` field holds: none for a record with no such field (an
+ * older build's), and undefined when it holds anything that is not a finite time. */
+function cooldownsFrom(value: unknown): Record<string, number> | undefined {
+  if (value === undefined) return {};
+  if (typeof value !== "object" || value === null) return undefined;
+  const cooldowns: Record<string, number> = {};
+  for (const [model, until] of Object.entries(value)) {
+    if (typeof until !== "number" || !Number.isFinite(until)) return undefined;
+    cooldowns[model] = until;
+  }
+  return cooldowns;
+}
+
 /** The state one entry's data holds, or undefined when it holds none this build understands: an
  * entry an older build wrote, or one with a field of the wrong type, is passed over rather than
  * read in part. */
 function fallbackCooldownFrom(data: object): FallbackCooldownState | undefined {
   const levels = levelsFrom("levels" in data ? data.levels : undefined);
   if (levels === undefined) return undefined;
+  const cooldowns = cooldownsFrom("cooldowns" in data ? data.cooldowns : undefined);
+  if (cooldowns === undefined) return undefined;
+  const counts = withCooldowns(levels, cooldowns);
   const recorded = "arming" in data ? data.arming : undefined;
-  if (recorded === undefined) return { levels };
+  if (recorded === undefined) return counts;
   const arming = armingFrom(recorded);
-  return arming === undefined ? undefined : { arming, levels };
+  return arming === undefined ? undefined : { arming, ...counts };
 }
 
 /** The state the branch's newest readable fallback entry holds, or undefined when it holds none (a

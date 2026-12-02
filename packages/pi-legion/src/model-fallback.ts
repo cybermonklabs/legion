@@ -11,8 +11,10 @@ import {
   type FallbackCooldownInput,
   type FallbackCooldownLimits,
   type FallbackCooldownState,
+  inCooldown,
   restoreDue,
   stepFallbackCooldown,
+  upgradeRecordedArming,
 } from "@legion/pi-shared/fallback-cooldown";
 import type {
   AgentEndEvent,
@@ -366,6 +368,24 @@ function sameModel(a: HostModel | undefined, b: HostModel | undefined): boolean 
   return a !== undefined && b !== undefined && a.provider === b.provider && a.id === b.id;
 }
 
+/** The `provider/id` of the model `selector` names for this session, which keys that model's
+ * cooldown and its level (`FallbackCooldownState`), or the selector itself where this session
+ * resolves it to no model. A selector can carry more than the model (a thinking level, a serving
+ * tier); the cooldown is the model's. */
+function modelKey(ctx: ModelFallbackContext, selector: string): string {
+  const model = ctx.models?.resolve?.(selector);
+  return model === undefined ? selector : modelSelector(model);
+}
+
+/** When the `model_change` entry `entryId` was written, or undefined when the branch holds no such
+ * entry or this build cannot read its time. */
+function entryTime(ctx: ModelFallbackContext, entryId: string): number | undefined {
+  const entry = (ctx.sessionManager.getBranch?.() ?? []).find(
+    (candidate) => isModelChange(candidate) && candidate.id === entryId
+  );
+  return isModelChange(entry) ? changedAt(entry) : undefined;
+}
+
 /** The newest `model_change` the branch holds with the entries around it, or undefined when it
  * holds none this build reads. */
 function newestModelChange(ctx: ModelFallbackContext): NewestChange | undefined {
@@ -599,20 +619,28 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * host's own restore — finds that change there and arms on the model it is leaving, which is
    * the same one. The level is the newest the branch records before that run (`levelBefore`).
    *
-   * The cooldown keys its doubling level by this selector, so a continued walk raises the level
-   * of the model the session will return to rather than one in the middle of the chain.
+   * The arming keeps the selector whole, with whatever it carries beyond the model: the return
+   * sets the model that selector resolves to, a serving tier such as Fireworks Fast's included
+   * (`restoreIfDue`). The cooldown keys the model by its `provider/id` (`modelKey`). The model
+   * whose cooldown starts and whose level rises is the one that failed, never this one unless it
+   * failed (`FallbackCooldownInput`): a continued walk leaves the return due when this model's
+   * own cooldown ends.
    */
   const restoreTarget = (
+    ctx: ModelFallbackContext,
     change: NewestChange,
     leaving: string
-  ): { readonly restoreTo: string; readonly thinkingLevel: string | undefined } => {
+  ): {
+    readonly restoreTo: string;
+    readonly restoreModel: string;
+    readonly thinkingLevel: string | undefined;
+  } => {
     const arming = state.arming;
-    if (arming !== undefined && change.previous?.id === arming.entryId)
-      return { restoreTo: arming.restoreTo, thinkingLevel: arming.thinkingLevel };
-    return {
-      restoreTo: change.walkedFrom?.model ?? leaving,
-      thinkingLevel: change.walkedFromLevel,
-    };
+    const target =
+      arming !== undefined && change.previous?.id === arming.entryId
+        ? { restoreTo: arming.restoreTo, thinkingLevel: arming.thinkingLevel }
+        : { restoreTo: change.walkedFrom?.model ?? leaving, thinkingLevel: change.walkedFromLevel };
+    return { ...target, restoreModel: modelKey(ctx, target.restoreTo) };
   };
 
   /**
@@ -625,6 +653,12 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * after it. The host's own fallback claim would not do: `pi.setModel` clears the active retry
    * fallback and appends an ordinary `model_change` (`session/model-controls.ts:327-331` at the
    * pinned tag), so nothing on the branch would carry the host's claim at all.
+   *
+   * The step passes over every model of the chain still in its cooldown (`inCooldown`): a chain
+   * that leads back to a model that failed earlier, such as Sol's to Opus and Opus's to Sol, would
+   * otherwise put the session back on that model before its cooldown is over. Where every model
+   * below is in its cooldown, or the chain comes back round to a model it already passed, the
+   * session stays where it is.
    */
   const walkChain = async (ctx: ModelFallbackContext, current: HostModel): Promise<void> => {
     const selector = modelSelector(current);
@@ -638,11 +672,21 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
       );
       return;
     }
-    const next = await deps.nextModel(chain, current);
-    if (next === undefined) {
-      deps.log.warn("legion: a content filter refused this turn and the chain has no next model", {
-        model: selector,
-      });
+    const now = deps.now();
+    const passed = new Set([selector]);
+    let next = await deps.nextModel(chain, current);
+    while (next !== undefined && !passed.has(modelSelector(next))) {
+      if (!inCooldown(state, modelSelector(next), now)) break;
+      passed.add(modelSelector(next));
+      next = await deps.nextModel(chain, next);
+    }
+    if (next === undefined || passed.has(modelSelector(next))) {
+      deps.log.warn(
+        passed.size === 1
+          ? "legion: a content filter refused this turn and the chain has no next model"
+          : "legion: a content filter refused this turn and every next model of the chain is in its cooldown",
+        { model: selector, inCooldown: [...passed].slice(1) }
+      );
       return;
     }
     await applyStep(ctx, current, next);
@@ -674,7 +718,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     save(
       step({
         kind: "fallback-applied",
-        ...restoreTarget(change, selector),
+        ...restoreTarget(ctx, change, selector),
+        failedModel: selector,
         fallbackLevel: change.currentLevel,
         entryId: change.entry.id,
         cause: "refusal",
@@ -763,7 +808,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     // Any model change since the fallback — the operator's `/model`, the host's own restore,
     // another session resumed in this process — is not this arming's to undo.
     if (newest === undefined || newest.entry.id !== arming.entryId) {
-      save(step({ kind: "superseded" }));
+      save(step({ kind: "superseded", now }));
       return;
     }
     const resolve = ctx.models?.resolve;
@@ -776,18 +821,22 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     const current = ctx.models?.current?.();
     const fallback = newest.entry.model === undefined ? undefined : resolve?.(newest.entry.model);
     if (!sameModel(current, fallback)) {
-      save(step({ kind: "superseded" }));
+      save(step({ kind: "superseded", now }));
       return;
     }
     const target = resolve?.(arming.restoreTo);
     if (target === undefined) {
       // Gone from this session's roster (a credential lost, a catalog change): nothing to go back
       // to, so the arming ends rather than being tried at every request for the rest of the run.
-      save(step({ kind: "superseded" }));
+      save(step({ kind: "superseded", now }));
       return;
     }
-    if (sameModel(current, target)) {
-      save(step({ kind: "restored" }));
+    // The fallback's own entry names the same model as the target only where the fallback kept
+    // the model and changed what else its selector carries: a Fireworks Fast degrade that drops
+    // the serving tier, say. That return still sets the model the arming's selector resolves to,
+    // with its tier; only an entry that names the arming's selector itself has nothing to undo.
+    if (sameModel(current, target) && newest.entry.model === arming.restoreTo) {
+      save(step({ kind: "restored", now }));
       return;
     }
     const sessionBefore = ctx.sessionManager.getSessionId?.();
@@ -819,7 +868,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     // `restore` can replace the state while the switch is awaited: this arming's return is not
     // that state's to record.
     if (state.arming !== arming) return;
-    save(step({ kind: "restored" }));
+    save(step({ kind: "restored", now }));
   };
 
   /** What a handler does with a failure of its own: one warning, and the host's event is over. */
@@ -837,9 +886,23 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         // A fallback applied in a turn of the session this pane has just left is no fallback of
         // this one.
         appliedThisTurn = undefined;
-        if (state.arming !== undefined) {
+        const recorded = state.arming;
+        if (recorded !== undefined) {
           // A relaunched worker's arming: its return is due when the record says, whatever the
           // relaunch's boot cost, and the timer is set for that moment, or now when it is past.
+          // An older build recorded a fallback for anything but a content filter as due at once;
+          // such an arming is due a cooldown after its failure instead, as every fallback is now
+          // (`upgradeRecordedArming`), and the record is written again.
+          const upgraded = upgradeRecordedArming(
+            state,
+            modelKey(ctx, recorded.restoreTo),
+            recorded.armedAt === undefined ? entryTime(ctx, recorded.entryId) : undefined,
+            deps.limits
+          );
+          if (upgraded !== state) {
+            save(upgraded);
+            return;
+          }
           armReturn();
           return;
         }
@@ -873,6 +936,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
           step({
             kind: "fallback-applied",
             restoreTo: walkedFrom.model,
+            restoreModel: modelKey(ctx, walkedFrom.model),
+            failedModel: modelKey(ctx, walkedFrom.model),
             thinkingLevel: walkedFromLevel,
             fallbackLevel: change.currentLevel,
             entryId: entry.id,
@@ -886,8 +951,9 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     },
     armFromEvent: (event, ctx) => {
       try {
-        // A Fireworks Fast degrade keeps the model and drops only the tier that refused the
-        // session; its return waits out the same cooldown as every other fallback's.
+        // A Fireworks Fast degrade keeps the model's weights and moves the session off the Fast
+        // serving tier; its return waits out the same cooldown as every other fallback's, and sets
+        // the tier again with the model (`restoreIfDue`).
         const own = ownFallback(event, ctx);
         if (own === undefined) return;
         appliedThisTurn = { entryId: own.entry.id, reasoned: event.reason !== undefined };
@@ -912,7 +978,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
           step({
             kind: "fallback-applied",
             cause: refusal?.kind === "content-filter" ? "refusal" : "other",
-            ...restoreTarget(own, event.from),
+            ...restoreTarget(ctx, own, event.from),
+            failedModel: modelKey(ctx, event.from),
             fallbackLevel: own.currentLevel,
             entryId: own.entry.id,
             now: deps.now(),

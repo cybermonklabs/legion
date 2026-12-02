@@ -3,25 +3,37 @@ import {
   DEFAULT_FALLBACK_COOLDOWN,
   type FallbackCooldownState,
   fallbackCooldownLimits,
+  inCooldown,
   LEGION_FALLBACK_ENTRY,
   recordedFallbackCooldown,
   restoreDue,
   restoreFallbackCooldown,
   stepFallbackCooldown,
+  upgradeRecordedArming,
 } from "./fallback-cooldown";
 
 const HOUR = 3_600_000;
 const OPUS = "anthropic/claude-opus-5-5";
 const GPT = "openai/gpt-5.5";
+const SONNET = "anthropic/claude-sonnet-5";
 const EMPTY: FallbackCooldownState = { levels: {} };
 
-/** The state after one refusal of `selector` at `now`, from `state`. */
-function refused(state: FallbackCooldownState, selector: string, now: number, entryId = "e1") {
+/** The state after one refusal at `now`, from `state`: `failed` refused, and the session goes
+ * back to `restoreTo`, which is `failed` when the session fell back off its own model. */
+function refused(
+  state: FallbackCooldownState,
+  failed: string,
+  now: number,
+  entryId = "e1",
+  restoreTo = failed
+) {
   return stepFallbackCooldown(
     state,
     {
       kind: "fallback-applied",
-      restoreTo: selector,
+      restoreTo,
+      restoreModel: restoreTo,
+      failedModel: failed,
       thinkingLevel: undefined,
       fallbackLevel: undefined,
       entryId,
@@ -43,6 +55,7 @@ describe("the wait a refusal earns", () => {
       cause: "refusal",
     });
     expect(state.levels).toEqual({ [OPUS]: 2 });
+    expect(state.cooldowns).toEqual({ [OPUS]: 1_000 + HOUR });
   });
 
   test("the second and third refusals of the same model wait two and four hours", () => {
@@ -83,6 +96,41 @@ describe("the wait a refusal earns", () => {
     expect(state.arming?.dueAt).toBe(HOUR);
     expect(refused(state, OPUS, 0).arming?.dueAt).toBe(4 * HOUR);
   });
+
+  // The model that failed is the one whose cooldown starts and whose level rises, never the model
+  // the session goes back to unless that one failed (GPT-6.2 Astra's review of #6849, finding 3).
+  test("a fallback model that fails raises its own level and leaves the return where it was", () => {
+    const first = refused(EMPTY, OPUS, 0);
+    const second = refused(first, SONNET, 600_000, "e2", OPUS);
+    expect(second.arming).toEqual({
+      restoreTo: OPUS,
+      entryId: "e2",
+      armedAt: 600_000,
+      dueAt: HOUR,
+      cause: "refusal",
+    });
+    expect(second.levels).toEqual({ [OPUS]: 2, [SONNET]: 2 });
+    expect(second.cooldowns).toEqual({ [OPUS]: HOUR, [SONNET]: 600_000 + HOUR });
+    // The next failure of the session's own model waits two hours, not four.
+    expect(refused(second, OPUS, HOUR).arming?.dueAt).toBe(HOUR + 2 * HOUR);
+  });
+
+  test("a model is in its cooldown until its time is over, and a return leaves another model's running", () => {
+    const state = refused(refused(EMPTY, OPUS, 0), SONNET, 600_000, "e2", OPUS);
+    expect(inCooldown(state, OPUS, HOUR - 1)).toBe(true);
+    expect(inCooldown(state, OPUS, HOUR)).toBe(false);
+    expect(inCooldown(state, GPT, 0)).toBe(false);
+    const back = stepFallbackCooldown(
+      state,
+      { kind: "restored", now: HOUR },
+      DEFAULT_FALLBACK_COOLDOWN
+    );
+    expect(back).toEqual({
+      levels: { [OPUS]: 2, [SONNET]: 2 },
+      cooldowns: { [SONNET]: 600_000 + HOUR },
+    });
+    expect(inCooldown(back, SONNET, HOUR)).toBe(true);
+  });
 });
 
 describe("when the session goes back", () => {
@@ -102,6 +150,8 @@ describe("when the session goes back", () => {
         {
           kind: "fallback-applied",
           restoreTo: OPUS,
+          restoreModel: OPUS,
+          failedModel: OPUS,
           thinkingLevel: undefined,
           fallbackLevel: undefined,
           entryId: "e9",
@@ -129,7 +179,7 @@ describe("when the session goes back", () => {
   test("a restored session keeps its levels and is due nothing", () => {
     const state = stepFallbackCooldown(
       refused(EMPTY, OPUS, 0),
-      { kind: "restored" },
+      { kind: "restored", now: 9 * HOUR },
       DEFAULT_FALLBACK_COOLDOWN
     );
     expect(state).toEqual({ levels: { [OPUS]: 2 } });
@@ -139,11 +189,75 @@ describe("when the session goes back", () => {
   test("a superseded arming is dropped and nothing is undone", () => {
     const state = stepFallbackCooldown(
       refused(EMPTY, OPUS, 0),
-      { kind: "superseded" },
+      { kind: "superseded", now: 9 * HOUR },
       DEFAULT_FALLBACK_COOLDOWN
     );
     expect(state).toEqual({ levels: { [OPUS]: 2 } });
     expect(restoreDue(state, 9 * HOUR)).toBeUndefined();
+  });
+
+  test("a superseded arming leaves every cooldown still running", () => {
+    const state = stepFallbackCooldown(
+      refused(EMPTY, OPUS, 0),
+      { kind: "superseded", now: HOUR - 1 },
+      DEFAULT_FALLBACK_COOLDOWN
+    );
+    expect(state).toEqual({ levels: { [OPUS]: 2 }, cooldowns: { [OPUS]: HOUR } });
+  });
+});
+
+// A worker relaunched onto a record an older build wrote for a fallback that was no content
+// filter's: that build armed it due at once (GPT-6.2 Astra's review of #6849, finding 4).
+describe("an arming an older build recorded due at once", () => {
+  const legacy: FallbackCooldownState = {
+    arming: { restoreTo: OPUS, entryId: "e1", armedAt: 5_000, dueAt: 5_000, cause: "other" },
+    levels: {},
+  };
+
+  test("is due a cooldown after its failure, with the model's cooldown and level this build keeps", () => {
+    const upgraded = upgradeRecordedArming(legacy, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN);
+    expect(upgraded).toEqual({
+      arming: {
+        restoreTo: OPUS,
+        entryId: "e1",
+        armedAt: 5_000,
+        dueAt: 5_000 + HOUR,
+        cause: "other",
+      },
+      levels: { [OPUS]: 2 },
+      cooldowns: { [OPUS]: 5_000 + HOUR },
+    });
+    expect(restoreDue(upgraded, 5_000 + HOUR - 1)).toBeUndefined();
+  });
+
+  test("with no moment it was armed counts from its model change's time, and stands without one", () => {
+    const older: FallbackCooldownState = {
+      arming: { restoreTo: OPUS, entryId: "e1", dueAt: 5_000, cause: "other" },
+      levels: {},
+    };
+    expect(upgradeRecordedArming(older, OPUS, 4_000, DEFAULT_FALLBACK_COOLDOWN).arming?.dueAt).toBe(
+      4_000 + HOUR
+    );
+    expect(upgradeRecordedArming(older, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(older);
+  });
+
+  test("leaves every other record as it is", () => {
+    const refusal = refused(EMPTY, OPUS, 5_000);
+    expect(upgradeRecordedArming(refusal, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(
+      refusal
+    );
+    const waited: FallbackCooldownState = {
+      arming: {
+        restoreTo: OPUS,
+        entryId: "e1",
+        armedAt: 5_000,
+        dueAt: 5_000 + HOUR,
+        cause: "other",
+      },
+      levels: { [OPUS]: 2 },
+    };
+    expect(upgradeRecordedArming(waited, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(waited);
+    expect(upgradeRecordedArming(EMPTY, OPUS, undefined, DEFAULT_FALLBACK_COOLDOWN)).toBe(EMPTY);
   });
 });
 
@@ -200,7 +314,7 @@ describe("what a relaunch restores", () => {
   test("a state with no arming records none and reads back with its levels", () => {
     const state = stepFallbackCooldown(
       refused(EMPTY, OPUS, 0),
-      { kind: "restored" },
+      { kind: "restored", now: HOUR },
       DEFAULT_FALLBACK_COOLDOWN
     );
     const record = recordedFallbackCooldown(state);
@@ -215,6 +329,8 @@ describe("what a relaunch restores", () => {
       {
         kind: "fallback-applied",
         restoreTo: OPUS,
+        restoreModel: OPUS,
+        failedModel: OPUS,
         thinkingLevel: "xhigh",
         fallbackLevel: "max",
         entryId: "e1",
@@ -233,6 +349,7 @@ describe("what a relaunch restores", () => {
       fallbackLevel: "max",
     });
     expect(restoreFallbackCooldown([entry(recordedFallbackCooldown(state))])).toEqual(state);
+    expect(recordedFallbackCooldown(state).cooldowns).toEqual({ [OPUS]: 1_000 + HOUR });
     // An arming with no level records no key for one, as an older build's record holds none.
     expect("thinkingLevel" in (refused(EMPTY, OPUS, 1_000).arming ?? {})).toBe(false);
   });
@@ -253,6 +370,7 @@ describe("what a relaunch restores", () => {
         }),
         entry({ state: "open", count: 2 }),
         entry({ levels: { [OPUS]: "two" } }),
+        entry({ levels: { [OPUS]: 2 }, cooldowns: { [OPUS]: "later" } }),
         entry("not an object"),
       ])
     ).toEqual({
@@ -264,6 +382,7 @@ describe("what a relaunch restores", () => {
         cause: "refusal",
       },
       levels: { [OPUS]: 2 },
+      cooldowns: { [OPUS]: 1_000 + HOUR },
     });
   });
 
