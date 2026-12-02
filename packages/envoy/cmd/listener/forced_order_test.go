@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -249,24 +250,33 @@ func requireListenerDelivered(t *testing.T, got, want []uint64, what string) {
 
 // requireCreatedAgainNew fails t unless the rig's durable, created again after the server removed
 // physical, whose messages were seqs, has a name of its own, was created at deliver policy new with
-// nothing of the removed one's state (no message pending, its ack floor at or past the last of
-// seqs), and delivers to received every message stored after its create and none of seqs. A
-// same-name replacement the held write reached loads the removed one's ack floor and pending
-// messages, which this refuses.
+// nothing of the removed one's state (no message pending or redelivered, its delivered and ack floor
+// consumer sequences at 0, and its start past the last of seqs), and delivers to received every
+// message stored after its create and none of seqs. A same-name replacement the held write reached
+// loads the removed one's consumer sequences and pending messages, which this refuses.
+//
+// It judges the info its leader answers (durableLed). The rig holds the replacement's store create
+// on every host, so a member can still be applying its assignment when the create answers, and on
+// nats-server v2.15.1 such a member answers the info with the config alone and every sequence 0
+// (jetstream_api.go :5686-5701). The start is the delivered stream sequence: a first leader sets it
+// at its selection and a later one reads it from its store, whose ack floor stays 0 until the first
+// ack (filestore.go :13795-13808), so the ack floor's stream sequence is no part of it.
 func (r *durableForcedRig) requireCreatedAgainNew(t *testing.T, physical string, seqs []uint64, received chan *natsgo.Msg, what string) {
 	t.Helper()
 	again := forcedDurableName(t, r.client, r.durable)
 	if again == physical {
 		t.Fatalf("%s is named %s, the removed durable's name: want a name of its own", what, again)
 	}
-	info, err := r.js(t).ConsumerInfo(bus.Stream, again)
-	if err != nil {
-		t.Fatalf("read %s, %s: %v", what, again, err)
-	}
+	js := r.js(t)
+	info := testwait.Until(t, fmt.Sprintf("%s, %s, to be led", what, again), func() (*natsgo.ConsumerInfo, bool) {
+		info, err := js.ConsumerInfo(bus.Stream, again)
+		return info, err == nil && r.durableLed(info)
+	})
 	last := seqs[len(seqs)-1]
-	if info.Config.DeliverPolicy != natsgo.DeliverNewPolicy || info.NumAckPending != 0 || info.AckFloor.Stream < last {
-		t.Fatalf("%s, %s, holds deliver policy %v, %d messages pending and its ack floor at stream sequence %d; want deliver policy new (%v), none pending and the floor at %d or later, the last message stored before its create: nothing of the removed %s's state",
-			what, again, info.Config.DeliverPolicy, info.NumAckPending, info.AckFloor.Stream, natsgo.DeliverNewPolicy, last, physical)
+	if info.Config.DeliverPolicy != natsgo.DeliverNewPolicy || info.NumAckPending != 0 || info.NumRedelivered != 0 ||
+		info.Delivered.Consumer != 0 || info.AckFloor.Consumer != 0 || info.Delivered.Stream < last {
+		t.Fatalf("%s, %s, holds deliver policy %v, %d messages pending, %d redelivered, consumer sequence %d delivered with its ack floor at %d, and its start after stream sequence %d; want deliver policy new (%v), none pending, redelivered or delivered, and its start after %d or later, the last message stored before its create: nothing of the removed %s's state",
+			what, again, info.Config.DeliverPolicy, info.NumAckPending, info.NumRedelivered, info.Delivered.Consumer, info.AckFloor.Consumer, info.Delivered.Stream, natsgo.DeliverNewPolicy, last, physical)
 	}
 	after := r.publish(t, durableMessages)
 	got := collect(t, received, after)
@@ -274,6 +284,18 @@ func (r *durableForcedRig) requireCreatedAgainNew(t *testing.T, physical string,
 	if slices.ContainsFunc(got, func(seq uint64) bool { return slices.Contains(seqs, seq) }) {
 		t.Fatalf("%s delivered %v within the window, among them messages of %v, stored before its create", what, got, seqs)
 	}
+}
+
+// durableLed reports whether info, the durable's info as the server the rig's connection reaches
+// answers it, shows the durable led. On a cluster the info names the consumer's leader in its
+// cluster information, which a member that has not applied the consumer's assignment yet leaves
+// out (nats-server v2.15.1 jetstream_api.go :5686-5701). A lone server's consumer has no Raft group
+// and no cluster information, and is led once it answers.
+func (r *durableForcedRig) durableLed(info *natsgo.ConsumerInfo) bool {
+	if r.conn.ConnectedClusterName() == "" {
+		return true
+	}
+	return info.Cluster != nil && info.Cluster.Leader != ""
 }
 
 // The monitor's rebuild of a durable the server removed (rebuildListenerDependencies): its probe
