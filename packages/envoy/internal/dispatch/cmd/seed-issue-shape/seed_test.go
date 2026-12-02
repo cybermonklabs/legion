@@ -788,6 +788,12 @@ func steps(project string, shape Shape, cites citing) []step {
 			       case when n between 3 and 2 + $1 then $2 end, $3::jsonb, 'U'
 			from generate_series(1, 2 + $1 + $4) n`,
 			[]any{shape.Children, issue, shapeActor, shape.BlockedIssues, project}},
+		// An issue's create takes projects.next_number (api/issue_create.go), so the seed moves it
+		// past the issues it wrote: a create in the project after the seed writes the next key,
+		// rather than the issue's own, which its unique key refuses.
+		{"move the project's next issue number past the seeded issues", `
+			update projects set next_number = 3 + $1 + $2 where key = $3`,
+			[]any{shape.Children, shape.BlockedIssues, project}},
 		{"block the issues the issue blocks", `
 			insert into issue_links (issue_key, kind, target_key)
 			select $4 || '-' || n, 'blocked_by', $2 from generate_series(3 + $1, 2 + $1 + $3) n`,
