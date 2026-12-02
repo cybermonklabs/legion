@@ -1,5 +1,7 @@
 package upkeep_test
 
+//ci:reads packages/envoy/cmd/dispatch-seed TestAKeywordMarkSurvivesEveryDeleteOfThisIssue builds and runs dispatch-seed
+
 import (
 	"context"
 	"encoding/json"
@@ -7,12 +9,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	osexec "os/exec"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -313,4 +317,18 @@ func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
 	must(t, w.GateOff(t.Context()))
 	requireNoMarkLeft(t, f)
 	check()
+
+	// The seed requires an empty corpus. Reuse the same keyword sentinel in
+	// an empty migrated database and run the actual command's delete path.
+	seed := openFixture(t, false)
+	exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
+	bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
+	cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", seed.Pool.Config().ConnString())
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run dispatch-seed: %v\n%s", err, output)
+	}
+	requireNoMarkLeft(t, seed)
+	if n := number(t, seed, `select count(*) from search_upkeep_marks where source='keyword' and key='seed sentinel'`); n != 1 {
+		t.Fatalf("dispatch-seed left %d keyword sentinel marks, want 1", n)
+	}
 }

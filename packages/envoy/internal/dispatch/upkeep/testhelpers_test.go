@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -36,11 +37,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return storetest.Main(m) })) }
 
 type fixture struct {
 	*store.Store
-	handler http.Handler
+	handler   http.Handler
+	documents *docs.Service
 }
 
 func openFixture(t *testing.T, dropped bool) *fixture {
@@ -57,11 +59,18 @@ func openFixture(t *testing.T, dropped bool) *fixture {
 // is private to its tests; api.Register exposes the same router and shutdown wait.
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
+	f.registerAPI(t, configure...)
+	f.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "UP", "name": "Upkeep"}, http.StatusCreated)
+}
+
+func (f *fixture) registerAPI(t *testing.T, configure ...func(*api.DepsInput)) {
+	t.Helper()
 	const serverURL = "https://dispatch.example"
 	broker := events.NewBroker()
 	// Keep background settlements from racing the tests that replace or move a
 	// version in SQL. The real API upload and named-version writes still run.
 	documents := docs.New(docs.Deps{Store: f.Store, Events: broker, Origins: text.NewOrigins(serverURL), Settle: time.Hour})
+	f.documents = documents
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -83,7 +92,6 @@ func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	mux := http.NewServeMux()
 	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
 	f.handler = mux
-	f.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "UP", "name": "Upkeep"}, http.StatusCreated)
 }
 
 func (f *fixture) request(t *testing.T, method, path string, body any, want int) []byte {

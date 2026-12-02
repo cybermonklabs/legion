@@ -50,7 +50,7 @@ var reportTables = []string{
 	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
 	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
 	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",
-	"events", "embeddings", "search_term_stats", "search_term_totals",
+	"events", "embeddings", "embedding_queue", "search_term_stats", "search_term_totals",
 }
 
 // report prints every row count, every distribution the spec states as one, the measurement
@@ -109,6 +109,15 @@ func (r *seedRun) rowCounts(ctx context.Context) (map[string]int, error) {
 	return counts, rows.Err()
 }
 
+// A waiting row, if present, names the current text. Count an item once even
+// when the kept triggers left a second copy of its pending text in embeddings.
+const seededEmbeddingItems = `with items as (
+	select coalesce(e.kind,q.kind) as kind, coalesce(e.id,q.id) as id,
+	       e.embedding is not null and e.embedded_hash = coalesce(q.content_hash,e.content_hash) as current
+	from embeddings e full join embedding_queue q using (kind,id)
+	where coalesce(q.text_snapshot,e.text_snapshot) ~ '[^[:space:]]'
+) `
+
 // reportDistributions prints every figure the spec states as a distribution rather than a row
 // count: a row count cannot show any of them, so without these lines nothing a run prints says
 // whether the data set it wrote has the shape the measurements were designed on.
@@ -157,13 +166,13 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			count(distinct actor->>'id') || ' sessions' from events where actor->>'kind' = 'session'`},
 		{"person events with deliveries", `select e.type || '=' || count(*) from events e where ` + answerswindow.DeliveredPersonEvent + `
 			group by e.type order by e.type`},
-		{"rows with an embedding", `select kind || '=' || count(*) filter (where embedding is not null) || '/' || count(*)
-			from embeddings group by kind order by kind`},
+		{"rows with an embedding", seededEmbeddingItems + `select kind || '=' || count(*) filter (where current) || '/' || count(*)
+			from items group by kind order by kind`},
 		// A document, an ask, a comment and a message are embedded in windows of their blocks, and
 		// the seed gives a vector to one window of every other one of them (embeddedRows), so the
 		// row counts above are windows and this is how many of their owners hold a vector.
-		{"owners with an embedded window", `select kind || '=' || count(distinct split_part(id, '#', 1)) filter (where embedding is not null) ||
-			'/' || count(distinct split_part(id, '#', 1)) from embeddings where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
+		{"owners with an embedded window", seededEmbeddingItems + `select kind || '=' || count(distinct split_part(id, '#', 1)) filter (where current) ||
+			'/' || count(distinct split_part(id, '#', 1)) from items where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
 		{"issues with a repository of their own", `select count(*) || ' of ' || (select count(*) from issues) from issues where repo is not null`},
 		{"graph edges by kind", `select kind || '->' || to_kind || '=' || rows from (
 			select kind, to_kind, count(*) as rows from graph_edges group by 1, 2) e order by kind, to_kind`},
