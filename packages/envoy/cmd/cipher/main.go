@@ -25,7 +25,7 @@
 //	agent-secrets unenroll --helper --enrollment <id>
 //	agent-secrets machine login|login-status|list [--json]|revoke <credential_id>
 //	agent-secrets grant list [--json]|revoke <grant_id>
-//	agent-secrets login
+//	agent-secrets login [--approve]
 //	agent-secrets register [--wait SECONDS] [--session-id ID] [--projects KEYS] [--exec -- COMMAND [ARGS...]]
 //	agent-secrets identity [--source]
 //	agent-secrets renew [--pod-token-file FILE | --sign-in]
@@ -52,8 +52,8 @@
 // client and the machine identity settings from ~/.config/agent-secrets/config, where a variable
 // that is set wins (config.go). AGENT_SECRETS_ENROLL_WAIT (a duration, default 20s) bounds how
 // long a call waits while a box's launcher is still enrolling it. AGENT_SECRETS_APPROVE_URL
-// (Dispatch's origin) makes `machine login` print the Dispatch page
-// where a person types its code, and nothing else: a pending secret request (request, status, the
+// (Dispatch's origin) makes `machine login` and `login --approve` print the Dispatch page
+// where a person types the code. It sets no other page: a pending secret request (request, status, the
 // exec form's wait) names the approver the broker names, and the record's page on the secrets
 // broker that the broker's own answer carries as approve_url. The exec form's child keeps
 // AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR and AGENT_SECRETS_HELPER_SOCK, since it is the same
@@ -161,8 +161,8 @@ var commands = []command{
 		"List the live grants of your sessions and those you approved, under this machine's login:\neach one's id, secrets, how it was granted, who approved it, who decided it (the model judge\nfor a grant it approved), its session and operator, and when it expires. Dispatch's Live\ngrants page lists the same."},
 	{"grant revoke", "agent-secrets grant revoke <grant_id>",
 		"End a grant. From your own shell, end it as its operator or approver, under this\nmachine's login, as Dispatch's Live grants page does; ending an automatic grant also\nmakes its session ask before it gets those secrets again. Inside a session, end a grant\ngiven to the broker identity this session signs as, as `revoke` does; any other grant is\nrefused NOT_YOURS, or answered as an unknown grant (NOT_FOUND) when it is a private\nproject's grant this session does not name."},
-	{"login", "agent-secrets login",
-		"Sign in on this machine as yourself: print the code to type in at Google, then record the\nsign-in at the secrets broker, which binds it to a box key this machine makes. Every session\nof yours on this machine then acts as you. A second person signs in beside you, and\nAGENT_SECRETS_PERSON then says which of you a session acts for."},
+	{"login", "agent-secrets login [--approve]",
+		"Sign in on this machine as yourself: print the code to type in at Google, then record the\nsign-in at the secrets broker, which binds it to a box key this machine makes. Every session\nof yours on this machine then acts as you. A second person signs in beside you, and\nAGENT_SECRETS_PERSON then says which of you a session acts for.\nWith --approve, request Dispatch's approve scope for this sign-in. The command prints the\nDispatch page, a confirmation code, and a short box-key thumbprint. Sign in to Dispatch in\nyour browser to decide. Confirm only if the box key on the page matches the one printed."},
 	{"register", "agent-secrets register [--wait SECONDS] [--session-id ID] [--projects KEYS] [--exec -- COMMAND [ARGS...]]",
 		"Register a machine session with agent-secrets-helper. With --exec, register this process and\nrun COMMAND as this same process, so it and everything it starts are that session. Without\n--exec, name the session this process runs inside, or else the session launcher (omp) above\nit, never this process, which ends with the command; with neither, exit 1 and say to relaunch\nunder --exec. With --session-id, the session keeps one broker identity — and the requests and\ngrants bound to it — across a restart of the helper or of the machine, rather than enrolling\nafresh as a new pid; run it again with the id from inside a session that could not name one\nat launch. With --projects (default AGENT_SECRETS_PROJECTS), the session names the Dispatch\nprojects it works on, fixed at its first register."},
 	{"identity", "agent-secrets identity [--source]",
@@ -204,8 +204,8 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
   AGENT_SECRETS_HELPER_SOCK  a machine session's agent-secrets-helper socket
   AGENT_SECRETS_ENROLL_WAIT  how long a call waits while a box's launcher is still enrolling it
                              (default 20s)
-  AGENT_SECRETS_APPROVE_URL  Dispatch's address; machine login names the page under it where the
-                             operator types the code
+  AGENT_SECRETS_APPROVE_URL  Dispatch's address. machine login and login --approve use it to
+                             print the page where the person enters the code.
   OMP_SESSION_ID             the agent session the broker names and notifies if a pending request
                              expires; falls back to ENVOY_SESSION_ID, then CLAUDE_CODE_SESSION_ID,
                              so a harness that sets one of those instead still names its session
