@@ -1382,18 +1382,20 @@ type laterGraphTuplesIndex struct {
 // (dispatch://INFRA-7284, api's
 // TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex). Its predicate is
 // two lists of literals, the three kinds a tuple that arm renders comes from and the kinds of node
-// the graph resolves, which the edge read's own text proves and a read that names no from_kind,
-// or binds the node's kind, cannot, so it is no read index of this package: CurrentIn and AsOfIn
-// read every kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written
-// as indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns
-// the index includes are read with the keys they follow.
+// the graph resolves, and the rest of that arm's test of kinds, which the edge read's own text
+// proves and a read that names no from_kind, binds the node's kind or reads a kind of tuple the arm
+// does not read cannot, so it is no read index of this package: CurrentIn and AsOfIn read every
+// kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written as
+// indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
+// index includes are read with the keys they follow.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
 		requiredGraphIndex: requiredGraphIndex{
 			name: "graph_tuples_current_in", table: "graph_tuples",
 			keys: "to_kind, to_id, kind, from_kind, from_id, seq desc) include (at, legacy_source_seq, asserted",
 			predicate: "from_kind in ('block', 'comment', 'ask') and to_kind in ('artifact', 'ask', 'ask_block', 'block', " +
-				"'comment', 'comment_block', 'component', 'issue', 'message', 'message_block', 'page', 'person', 'role', 'session')",
+				"'comment', 'comment_block', 'component', 'issue', 'message', 'message_block', 'page', 'person', 'role', 'session') " +
+				"and kind <> 'part_of' and (from_kind = 'block' or kind in ('anchored_to', 'owned_by', 'followed_by', 'shaped'))",
 		},
 		migration: "20261202194346_graph_tuples_current_in.up.sql",
 	},
@@ -1533,8 +1535,8 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 	// the set leaves out the ones no read needs: an index keyed on the far end with the near end
 	// after it cost a delivered_to tuple 8.1 WAL records where the four read indexes cost 6.1, and
 	// served no read graph_tuples_as_of_in does not. graph_tuples_current_in is such an index over
-	// the tuples a block, a comment or an ask states into a node the graph resolves, admitted
-	// since for the graph's edge read alone (laterGraphTuplesIndexes).
+	// the tuples the tuple arm of graph_edges reads into a node the graph resolves, admitted since
+	// for the graph's edge read alone (laterGraphTuplesIndexes).
 	later := make([]string, len(laterGraphTuplesIndexes))
 	for at, want := range laterGraphTuplesIndexes {
 		later[at] = want.name

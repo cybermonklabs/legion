@@ -337,10 +337,12 @@ func TupleKinds() []string {
 // reaches. Two indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
 // graph_tuples_current_in keys the far end and then the near end, for the graph's own reads into
 // a node, under a predicate that lists as literals the kinds a tuple comes from (block, comment
-// and ask) and the kinds of node the graph resolves: this read writes toKind as a literal and its
-// callers' narrow names a block or a comment as the kind the tuple comes from, so the planner
-// proves that predicate here and reads through that index where it costs less. Its rows answer
-// asserted, which the caller keeps them by, so a relation whose newest tuple retracts it is
+// and ask) and the kinds of node the graph resolves, and leaves out the kinds of tuple that arm
+// reads no row of (a block's part_of, and a comment's or an ask's kinds but four): this read
+// writes toKind as a literal and its callers' narrow names as literals a block or a comment as
+// the kind the tuple comes from and a kind of tuple that arm reads, so the planner proves that
+// predicate here and reads through that index where it costs less. Its rows answer asserted,
+// which the caller keeps them by, so a relation whose newest tuple retracts it is
 // absent rather than answered as ended. narrow tests columns of the relation's key alone, so it
 // keeps or drops whole relations and changes no newest tuple. The sort is in byte order
 // (`collate "C"`): the default collation is deterministic, so it groups exactly the rows byte

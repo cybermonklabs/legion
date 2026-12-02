@@ -2,9 +2,9 @@
 -- 20261202194346_graph_tuples_current_in.up.sql
 --
 -- The in-direction index of the tuple log for the graph's edge read (dispatch://INFRA-7284, the
--- architect's decision D19): the mirror of graph_tuples_current (20261109013400), keyed on the
--- far end and then the near end, over the tuples the tuple arm of graph_edges can answer into a
--- node the graph resolves. The edge read (refs' readEdgeRows, behind refs.Edges and
+-- architect's decisions D19 and D21): the mirror of graph_tuples_current (20261109013400), keyed
+-- on the far end and then the near end, over the tuples the tuple arm of graph_edges can answer
+-- into a node the graph resolves. The edge read (refs' readEdgeRows, behind refs.Edges and
 -- refs.ReferencedBy) reads the edges into one node from graph_edges by to_kind and to_id, and the
 -- view's tuple arm (20261125163554) picks the newest tuple of each relation by
 -- `distinct on (to_kind, to_id, kind, from_kind, from_id) ... order by` those five columns and
@@ -18,14 +18,22 @@
 -- the key (at, legacy_source_seq, asserted) are included, so it reads no row of the table where
 -- the visibility map vouches for the page.
 --
--- The predicate is two lists of literals. The planner proves it only for a read that writes, as
--- literals, the kind of the node it reads into and a kind its tuples come from, which is how the
--- graph's own reads into a node are written: the edge read, the tuple arms of the backlink counts
--- (refs' currentRelations) and the members of a held document (refs' heldDocumentBlocks), each
--- keyed on the far end as the index is. A read that names no from_kind, or that states
--- `to_kind <> 'value'` alone, cannot prove it under any plan, and a read that binds the node's
--- kind cannot under the generic plan a cached statement settles on, so none of them reads the
--- index.
+-- The predicate is two lists of literals and the rest of the arm's own test of kinds. The planner
+-- proves it for a read that writes as literals the kind of the node it reads into, a kind its
+-- tuples come from and a kind of tuple the arm reads, under the generic plan a cached statement
+-- settles on as well as under a custom plan. The graph's own reads into a node are written so,
+-- each keyed on the far end as the index is: the edge read (refs' readEdgeRows into a node,
+-- through the arm's own text), the tuple arms of the backlink counts (refs' currentRelations: a
+-- comment's anchored_to and owned_by and a block's in_document into a document, and every link a
+-- block states but its in_document and its part_of) and the members of a held document (refs'
+-- heldDocumentBlocks: its blocks' in_document). Two reads keyed on both ends of an ask's
+-- followed_by to a session bind the ask's kind, that kind of tuple and the session's kind, so the
+-- planner proves it for them under a custom plan alone: the read of an unfollow that
+-- asks.CatchUpFollower makes, and docs' applyCaughtUpEvent's read of that relation's newest tuple
+-- (newestSource). A read that names no from_kind, that states `to_kind <> 'value'` alone or that
+-- reads a kind of tuple the arm does not read cannot prove it under any plan, and so never reads
+-- the index: graphcensus' answeredHistory proves both lists, since it reads an ask's tuples into a
+-- person, but it reads them by answered_by and decided_by, of which the arm reads no row.
 --
 -- `from_kind in ('block', 'comment', 'ask')` names the three kinds a tuple the arm renders comes
 -- from: each of the six alternatives of the arm's test names `from_kind = 'block'`, `'comment'`
@@ -51,28 +59,44 @@
 -- 15,749 buffers for 1,000 blocks, where graph_tuples_as_of_out takes 1,000 and 11,000 (refs'
 -- TestTheHeldDocumentReadProbesEachMembersNodeOnce).
 --
--- So the two lists are the text of two pieces of code. A migration that gives the arm a
--- from_kind outside the first, and a build whose registry resolves a node kind outside the
--- second, leave the predicate unproven for the reads they add, which then read
--- graph_tuples_as_of_in and sort. api's
--- TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex holds the in read
--- of a node of every kind the graph resolves to this index and fails then; the change that adds
--- the kind carries the migration that builds the index again with the kind in its list.
+-- `kind <> 'part_of'` and `(from_kind = 'block' or kind in ('anchored_to', 'owned_by',
+-- 'followed_by', 'shaped'))` are the rest of the arm's test: a block's tuple passes it in any kind
+-- but part_of (the arm's in_document alternative is a block's too), and a comment's or an ask's
+-- only in those four kinds, of which the arm reads a comment's anchored_to and owned_by and an
+-- ask's all four. Each of the six alternatives proves both clauses from the literals it writes, so
+-- the planner proves them for the edge read under a generic plan too. So the index leaves out each
+-- tuple the arm reads no row of, which pays no write of it: a block's part_of into the block or
+-- the document that holds it, and a comment's or an ask's tuple of any other kind, a comment's
+-- authored_by and delivered_to and an ask's authored_by, part_of, answered_by and decided_by
+-- among them. Each tuple the arm reads into a node of a listed kind pays one more index write:
+-- the cost 20261109013400 names when it leaves an index keyed on the far end and then the near
+-- end out.
 --
--- The predicate names no kind of tuple. The arm's test proves no kind absent, since a block's
--- tuple of any kind but part_of passes it, so a predicate that left delivered_to out, as
--- graph_tuples_current's does, is one the planner could not prove for this read. Every tuple a
--- block, a comment or an ask states into a node of a listed kind therefore pays one more index
--- write, a comment's delivered_to into a session or a role among them: the cost 20261109013400
--- names when it leaves an index keyed on the far end and then the near end out.
+-- So the predicate is the text of two pieces of code: the first list and the two clauses of kinds
+-- are the arm's test, and the second list is the registry's kinds. A migration that changes the
+-- arm's test so it reads a tuple the predicate leaves out (a from_kind outside the first list, a
+-- block's part_of, a comment's or an ask's kind outside the four) leaves the predicate unproven
+-- for every edge read, since the planner proves an index's predicate from an OR only through each
+-- of its alternatives, and a build whose registry resolves a node kind outside the second leaves
+-- it unproven for the in read of that kind; each such read then reads graph_tuples_as_of_in and
+-- sorts. api's TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex holds
+-- the in read of a node of every kind the graph resolves to an index-only scan of this index and
+-- fails then. A kind added to either list needs an index of a new name, built by a migration of
+-- its own, and a separate migration that drops this one: `create index concurrently if not
+-- exists` keeps an index of this name as it stands, so a migration that built this name again
+-- with another predicate would change nothing on a database this one has run on.
 --
 -- Measured on a copy of Dispatch at production's size (dispatch://INFRA-7284/comment/f5045d40-0c22-4773-ba4b-e3d7b550b3de),
 -- with `to_kind <> 'value'` for the whole predicate, the index took the cold p95 of the edge read
 -- into a document from 242-320 ms to 85.5 ms and of the one into an issue from 77-79 ms to
--- 49.3 ms, and the whole cold pass of the measurement read 26% fewer buffers from disk. With the
--- two lists it is 1,082,703,872 bytes on that copy, over 6,034,176 of its 13,788,120 tuples:
--- 179.4 bytes for each tuple it holds, 78.5 for each tuple of the log. The lists leave out 37
--- tuples there, each from an attribute into a supertag, which no edge read reads.
+-- 49.3 ms, and the whole cold pass of the measurement read 26% fewer buffers from disk. With this
+-- predicate it is 675,201,024 bytes on that copy, plant 2, over 3,692,448 of its 13,788,120 tuples
+-- (49.0 bytes for each tuple of the log), built in 11 s, and a batch of 10,000 new block mentions
+-- writes 7.2 WAL records a tuple with it against 6.1 without it, and after a checkpoint twice the
+-- WAL bytes, 10.4 KB against 5.2 KB a tuple, from full-page images of its leaf pages
+-- (dispatch://INFRA-7284/comment/0c75e2a1-b92a-424a-89e3-075275079c07). The two lists alone held
+-- 6,034,176 of those tuples there, and leave out 37, each from an attribute into a supertag, which
+-- no edge read reads.
 --
 -- It is built `concurrently`, outside the runner's transaction, because graph_tuples is written
 -- by every write that states a node or an edge, and a table past the census limit takes a new
@@ -86,4 +110,6 @@ create index concurrently if not exists graph_tuples_current_in on graph_tuples 
     include (at, legacy_source_seq, asserted)
     where from_kind in ('block', 'comment', 'ask')
       and to_kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'component', 'issue',
-                      'message', 'message_block', 'page', 'person', 'role', 'session');
+                      'message', 'message_block', 'page', 'person', 'role', 'session')
+      and kind <> 'part_of'
+      and (from_kind = 'block' or kind in ('anchored_to', 'owned_by', 'followed_by', 'shaped'));

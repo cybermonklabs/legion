@@ -15,8 +15,8 @@ body: |-
   far end and then the near end, `graph_tuples_current_in`, in place of a read of each of the
   node's inbound tuples and a sort: on the same copy, its cold p95 into a document went from
   242-320 ms to 85.5 ms. Migration `20261202194346_graph_tuples_current_in` builds it
-  `concurrently`, so it holds off no write of `graph_tuples`; it is about 1.1 GB on that copy, and
-  each tuple a block, a comment or an ask states into a node writes one more index entry.
+  `concurrently`, so it holds off no write of `graph_tuples`. It holds only the tuples the edge
+  read reads: about 675 MB on that copy, and each such tuple writes one more index entry.
 time: 2026-12-02T17:47:59Z
 custom:
     Issue: INFRA-7284

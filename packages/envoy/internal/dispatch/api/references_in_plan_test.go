@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The references read's in statement (refs' linksInQuery) leaves the issue's own nodes out of the
@@ -166,16 +168,19 @@ func TestTheReferencesReadsProbeTheReservedNodesThroughTheirPartialIndex(t *test
 // The kinds are the registry's (refs.VisibilityKinds) for which readEdgeRows sends a statement,
 // which are refs' nodeKinds, the kinds whose nodes a loader resolves; the test fails unless they
 // are the kinds the graph counts links into (refstest.BacklinkKinds), so no kind's read is left
-// out in silence. The index is partial on two lists of literals: the three kinds the arm's own
-// test names as a tuple's from_kind (block, comment and ask, migration 20261125163554), and those
-// kinds of node as the tuple's to_kind. readEdgeRows writes the kind of the node it reads into its
-// statement as a literal, so the planner proves both lists from the statement's text, under the
-// generic plan too, while a read that states `to_kind <> 'value'` alone, binds the kind or names
-// no from_kind cannot prove both and so cannot read the index (heldDocumentBlocks' read of each
-// block's links in refs, graphstore's CurrentIn and AsOfIn). So a build whose registry resolves a
-// kind the index's list lacks, and a migration that gives the arm another from_kind, fail this
-// test for the reads they add, as its controls do: the change that adds the kind carries the
-// migration that builds the index again.
+// out in silence. The index is partial on two lists of literals and on the rest of the arm's own
+// test of kinds (migration 20261125163554): the three kinds the arm's test names as a tuple's
+// from_kind (block, comment and ask), those kinds of node as the tuple's to_kind, any kind but
+// part_of, and for a tuple that is no block's one of the four kinds the arm reads of a comment's
+// or an ask's. readEdgeRows writes the kind of the node it reads into its statement as a literal,
+// and the arm writes its test of kinds as literals, so the planner proves the predicate from the
+// statement's text, under the generic plan too, while a read that states `to_kind <> 'value'`
+// alone, binds the kind or names no from_kind cannot and so cannot read the index
+// (heldDocumentBlocks' read of each block's links in refs, graphstore's CurrentIn and AsOfIn). So
+// a build whose registry resolves a kind the index's list lacks fails this test for the reads of
+// that kind, as its second control shows, and a migration that gives the arm's test a kind the
+// predicate leaves out fails it for every read: either change carries an index of a new name,
+// since `create index concurrently if not exists` keeps this one as it stands.
 //
 // Over the seed of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
 // (seedLinkedInto). The document is one of the issue's, into which each of its blocks states its
@@ -185,9 +190,22 @@ func TestTheReferencesReadsProbeTheReservedNodesThroughTheirPartialIndex(t *test
 // of other documents mention, and the issue is the seed's. The seed holds no node of the other
 // kinds, whose read is planned for an address nothing holds: the planner picks its index from the
 // statement and the table's statistics, which count no tuple into such a kind. Each plan, read
-// by EXPLAIN (ANALYZE, BUFFERS), holds a scan of graph_tuples, and every such scan is an index
-// scan of graph_tuples_current_in whose Index Cond names to_kind, the index's first key column,
-// and to_id.
+// by EXPLAIN (ANALYZE, BUFFERS), holds a scan of graph_tuples, and every such scan is an Index
+// Only Scan of graph_tuples_current_in whose Index Cond names to_kind, the index's first key
+// column, and to_id, which fetches no row from the table (its Heap Fetches is 0), and over which
+// no Sort or Incremental Sort stands below the Unique that picks the arm's newest tuple of each
+// relation. The index keys the five columns of the relation and seq and includes at,
+// legacy_source_seq and asserted, which is every column of graph_tuples the arm reads, so an arm
+// that comes to read a column outside them, or a key out of the arm's order, fails here.
+//
+// An index-only scan reads a tuple's row from the table wherever the visibility map does not mark
+// its page all-visible. A vacuum marks a page so once every row on it is visible to every
+// transaction and carries its committed hint, and the hint of a row whose transaction committed
+// asynchronously, as the test servers' synchronous_commit off leaves the seed's writes for a
+// moment, waits for that commit to be flushed: the seed's own `vacuum (analyze)`, right after
+// those writes, can leave pages unmarked. So before the plans are read the test vacuums
+// graph_tuples again until pg_class counts every page of it all-visible. That vacuum is a plain
+// one, with no ANALYZE, so the statistics the planner plans each read from stay the seed's.
 //
 // graph_tuples_as_of_in leads with (to_kind, to_id, kind) too, and the read proves its predicate
 // as well, so a read of it is a keyed read to every other plan test and answers alike, while it
@@ -202,7 +220,9 @@ func TestTheReferencesReadsProbeTheReservedNodesThroughTheirPartialIndex(t *test
 // so the test fails naming each kind, each statement, each mode and that index. With the index
 // built again with one kind left out of its to_kind list, the reads of a node of that kind read
 // graph_tuples_as_of_in under each mode and every other read keeps the index, so the test fails
-// naming that kind alone.
+// naming that kind alone. With the index built again with asserted left out of its INCLUDE list,
+// every read reads graph_tuples_current_in by an Index Scan under each mode, since the arm reads
+// asserted from the table, so the test fails naming each statement, each mode and that node type.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -214,7 +234,8 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		       (select min(d.node_id) from document_blocks d
 		        where d.artifact_id = a.id and exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = d.node_id)),
 		       (select count(*) from graph_tuples g
-		        where g.to_kind = 'artifact' and g.to_id = a.ref_key and g.from_kind in ('block', 'comment', 'ask'))
+		        where g.to_kind = 'artifact' and g.to_id = a.ref_key and g.from_kind in ('block', 'comment', 'ask')
+		          and g.kind <> 'part_of' and (g.from_kind = 'block' or g.kind in ('anchored_to', 'owned_by', 'followed_by', 'shaped')))
 		from artifacts a
 		where a.issue_key = $1 and exists (
 			select 1 from document_blocks d join block_refs r on r.to_kind = 'block' and r.to_id = d.node_id
@@ -223,9 +244,9 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.issue.Key, err)
 	}
 	if into == 0 {
-		t.Fatalf("no block, comment or ask states a tuple into %s, so its in read reads an empty range of %s", document, currentInIndex)
+		t.Fatalf("no tuple of %s's predicate ends at %s, so its in read reads an empty range of it", currentInIndex, document)
 	}
-	t.Logf("blocks, comments and asks state %d tuples into %s", into, document)
+	t.Logf("%d tuples of %s's predicate end at %s", into, currentInIndex, document)
 
 	type edgeRead struct {
 		name      string
@@ -288,22 +309,44 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, refs.EdgesTag)},
 		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, recordedReferencesReads(t, ctx, seed, document).Holding(t, refs.EdgesTag)})
 
+	// Every page of graph_tuples all-visible, so an index-only scan reads no row of the table: a
+	// plain vacuum, which gathers no statistics, again until pg_class counts every page so.
+	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
+		if _, err := seed.store.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {
+			t.Fatalf("vacuum graph_tuples: %v", err)
+		}
+		var pages, visible int
+		if err := seed.store.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = 'graph_tuples'::regclass`).Scan(&pages, &visible); err != nil {
+			t.Fatalf("read the visibility of graph_tuples: %v", err)
+		}
+		return fmt.Sprintf("%d of %d pages all-visible", visible, pages), pages > 0 && visible == pages
+	})
+
 	keys := explaintest.NewIndexKeys(seed.store.Pool)
 	for _, read := range reads {
 		for _, mode := range explaintest.PlanCacheModes {
 			plan := explaintest.ExplainBuffered(t, ctx, seed.store.Pool, read.statement, mode, "json")
 			nodes := explaintest.Nodes(t, plan)
-			var scans, keyed int
-			var unkeyed []string
+			var keyed int
+			var scans, unkeyed, fetching, sorted []string
 			for at, node := range nodes {
 				if node.Relation != "graph_tuples" {
 					continue
 				}
-				scans++
+				scans = append(scans, fmt.Sprintf("%s, %g heap fetches", node, node.HeapFetches))
 				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == currentInIndex &&
 					explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, currentInIndex)) &&
 					explaintest.CondNamesFirstKey(node.IndexCond, "to_id") {
 					keyed++
+					if node.Type != "Index Only Scan" || node.HeapFetches != 0 {
+						fetching = append(fetching, fmt.Sprintf("  %s: %s, %g heap fetches", node.Alias, node, node.HeapFetches))
+					}
+					switch sorts, picked := sortsBelowThePick(nodes, at); {
+					case !picked:
+						sorted = append(sorted, "  "+node.Alias+": no Unique stands over it")
+					case len(sorts) > 0:
+						sorted = append(sorted, "  "+node.Alias+": "+strings.Join(sorts, " over ")+" between it and the Unique over it")
+					}
 					continue
 				}
 				// A bitmap heap scan names no index of its own: the bitmap index scans under it do.
@@ -315,16 +358,41 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 				}
 				unkeyed = append(unkeyed, "  "+node.Alias+": "+strings.Join(described, "; "))
 			}
-			t.Logf("under %s, %s reads graph_tuples %d times, %d of them through %s by to_kind and to_id", mode, read.name, scans, keyed, currentInIndex)
-			if scans == 0 {
+			t.Logf("under %s, %s reads graph_tuples %d times, %d of them through %s by to_kind and to_id: %s",
+				mode, read.name, len(scans), keyed, currentInIndex, strings.Join(scans, "; "))
+			if len(scans) == 0 {
 				t.Errorf("under %s, %s holds no scan of graph_tuples", mode, read.name)
 			}
 			if len(unkeyed) > 0 {
 				t.Errorf("under %s, %s reads graph_tuples otherwise than through %s by to_kind and to_id:\n%s",
 					mode, read.name, currentInIndex, strings.Join(unkeyed, "\n"))
 			}
+			if len(fetching) > 0 {
+				t.Errorf("under %s, %s reads graph_tuples through %s otherwise than by an Index Only Scan that fetches no row from the table, every page of it all-visible:\n%s",
+					mode, read.name, currentInIndex, strings.Join(fetching, "\n"))
+			}
+			if len(sorted) > 0 {
+				t.Errorf("under %s, %s sorts what it reads through %s before the tuple arm picks the newest tuple of each relation:\n%s",
+					mode, read.name, currentInIndex, strings.Join(sorted, "\n"))
+			}
 		}
 	}
+}
+
+// sortsBelowThePick is the type of each Sort and Incremental Sort between the scan at position at
+// of nodes, Nodes' answer, and the Unique nearest above it, nearest first: the Unique that picks
+// the tuple arm's newest tuple of each relation (its `distinct on`), which reads the scan's order
+// as it stands where no sort lies between them. picked is false where no Unique stands over it.
+func sortsBelowThePick(nodes []explaintest.Node, at int) (sorts []string, picked bool) {
+	for above := nodes[at].Parent; above >= 0; above = nodes[above].Parent {
+		switch nodes[above].Type {
+		case "Unique":
+			return sorts, true
+		case "Sort", "Incremental Sort":
+			sorts = append(sorts, nodes[above].Type)
+		}
+	}
+	return sorts, false
 }
 
 // recordedReferencesReads runs the references reads of seed as the server builds and binds them,
