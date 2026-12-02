@@ -717,7 +717,7 @@ func TestAMintThatRefusesTheStoredValueRefusesTheSecret(t *testing.T) {
 // The named revert: write no line and refuse nothing for every mint failure of a release whose
 // caller went away, and this release leaves the secret served.
 func TestAStoredValueRefusedAsItsCallerLeavesStillRefusesTheSecret(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	// Not parallel: it reads policy.RefusedMessage, a line the policy package writes to the process's default logger (policy.Current's publish), through policytest.CaptureLog's log.SetOutput and log.SetFlags.
 	machine, enrollmentID, key, _ := newAppFixture(t, "LEFT_APP_KEY")
 	retag(t, machine, requestTypeSecret("LEFT_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -733,12 +733,16 @@ func TestAStoredValueRefusedAsItsCallerLeavesStillRefusesTheSecret(t *testing.T)
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
 	}
+	capture := captureRecords(machine)
 	logged := policytest.CaptureLog(t)
 	if release, err := machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{}); !errors.Is(err, ErrMintFailed) || !errors.Is(err, secrets.ErrMintStoredValue) || release.Values != nil {
 		t.Fatalf("Values whose caller went away = %v, %v; want ErrMintFailed for the stored value", release.Values, err)
 	}
-	if want := "ERROR " + MintFailedMessage + " name=LEFT_APP_KEY type=github-app class=stored-value attempts=0 error="; !strings.Contains(logged.String(), want) {
-		t.Fatalf("the log holds %q; want a line holding %q", logged, want)
+	if lines := loggedLines(t, capture, MintFailedMessage); len(lines) != 1 || lines[0].level != slog.LevelError {
+		t.Fatalf("the log holds\n%s\nwant one %q line at ERROR", loggedText(capture), MintFailedMessage)
+	}
+	if want := MintFailedMessage + " name=LEFT_APP_KEY type=github-app class=stored-value attempts=0 error="; !strings.Contains(loggedText(capture), want) {
+		t.Fatalf("the log holds\n%s\nwant a line that opens %q", loggedText(capture), want)
 	}
 	id := policytest.ID("LEFT_APP_KEY")
 	if refusal := machine.Policy.Get().Refused[id]; refusal.Reason != policy.ReasonValueMalformed || refusal.Owner != fixtureOperator {
