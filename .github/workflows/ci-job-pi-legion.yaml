@@ -60,9 +60,9 @@ jobs:
     # steps with the containers stopped (5), and the seconds the job's own clock holds over the
     # sum of its steps (5). That is 616 s, 10 m 16 s, with the typecheck and the pack. It is no
     # ceiling: the longest pi-legion job of the record that package.json's test:score note names
-    # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-01T17:48Z)
-    # took 653 s (run 46179913803, job 141088164989), its test step 579 s, and that note sizes
-    # that command's guard inside 28 minutes less that run and the 20 s that command adds.
+    # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T02:31Z)
+    # took 728 s (run 46748410207, job 143005426542), its test step 648 s, and that note sizes
+    # that command's guard inside 31 minutes less that run and the 20 s that command adds.
     # The test step's first command, the package's `test:main` script, runs the package's files but
     # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
     # "Development", says why the count is fixed and why the slowest files start first), one per
@@ -76,7 +76,7 @@ jobs:
     # above is over the slowest of them. Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
     # The row's own limit is 1,200 s, so a row that reaches it still
-    # leaves the job under the 28 minutes below. Run one after another, the files took a median
+    # leaves the job under the 31 minutes below. Run one after another, the files took a median
     # 774 s on 2026-11-22. The step's second command, `test:score`, runs score.test.ts alone,
     # which gives the other 20: in main's merge-group runs 45723571545, 45721434343 and
     # 45721301880 the file took at most 20 s inside the single `--parallel` run of main's test
@@ -84,15 +84,15 @@ jobs:
     # A job its own limit cuts off reports `cancelled`, which ci-ok fails, and 10 did that to
     # the merge groups of 2026-11-08T23:22Z and 2026-11-09T00:53Z with every step of the job
     # concluded `success`, when the files still ran one after another under a 10-minute limit.
-    # 28 rather than the next minute up: #2918 (dispatch://INFRA-1545) makes install-jj retry
-    # on a 1057 s ladder and gates a job's ceiling above its slowest retried step, a refusal
-    # that names 18 minutes, and that branch carries 28, so both hold one value on this line.
+    # 31 minutes leaves test:score's guard its room (package.json's test:score note). #2918
+    # (dispatch://INFRA-1545) makes install-jj retry on a 1057 s ladder and gates a job's
+    # ceiling above its slowest retried step, a refusal that names 18 minutes; 31 is above it.
     # Every figure here is a cold-Bun one: off main the setup-bun wrapper passes no-cache, so a
     # pull request's run and a merge group's both download the 34 MB release asset rather than
     # restore it, and that download is the 2 s above.
-    timeout-minutes: 28
+    timeout-minutes: 31
     env:
-      JOB_TIMEOUT_MINUTES: 28 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 31 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
     # needs (LEGION_TEST_NATS_URL on the test step), on the image the envoy-client job pulls.
     services:
