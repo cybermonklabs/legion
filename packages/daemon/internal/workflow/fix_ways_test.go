@@ -140,8 +140,8 @@ func TestRow2ApprovalWhileTheFixRunsWithNoCommit(t *testing.T) {
 	r := fixAtTheEnd(t, returnEngine())
 	r.fixEnds(fixHead)
 
-	if fix := r.latestFix(); fix.Way != 3 {
-		t.Fatalf("the fix took way %d, want 3: %+v", fix.Way, fix)
+	if fix := r.latestFix(); fixWay(fix.Way) != wayOn {
+		t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayOn, fix)
 	}
 	r.assertEndHold(record.HoldForCI)
 	r.assertTaskAtItsRetro()
@@ -163,8 +163,8 @@ func TestRow2ApprovalWhileTheFixRunsWithNoCommit(t *testing.T) {
 	t.Run("the control: the fix ending at another commit returns the task once", func(t *testing.T) {
 		r := fixAtTheEnd(t, returnEngine())
 		r.fixEnds(headTwo)
-		if fix := r.latestFix(); fix.Way != 2 {
-			t.Fatalf("the fix took way %d, want 2: %+v", fix.Way, fix)
+		if fix := r.latestFix(); fixWay(fix.Way) != wayAfterFix {
+			t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayAfterFix, fix)
 		}
 		if counts := r.counts(); counts.Pass != 1 {
 			t.Fatalf("the task counts %+v, want one return", counts)
@@ -189,8 +189,8 @@ func TestRow1RunPastItsReturn(t *testing.T) {
 	if got := stepStartCounts(t, r.pool, "LEGION-208"); !slices.Contains(got, "a/step/2=2") {
 		t.Fatalf("the starts of LEGION-208 = %v, want a/step/2=2: the tester ran twice", got)
 	}
-	if fix := r.latestFix(); fix.Way != 2 {
-		t.Fatalf("the fix took way %d, want 2: %+v", fix.Way, fix)
+	if fix := r.latestFix(); fixWay(fix.Way) != wayAfterFix {
+		t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayAfterFix, fix)
 	}
 	r.assertEndHold(record.HoldForCI)
 	r.assertTaskAtItsRetro()
@@ -236,8 +236,8 @@ func TestRow6ChangesAfterTheFixEndedWithNewCommits(t *testing.T) {
 func TestRow7ApprovalAfterTheFixEndedWithNoCommit(t *testing.T) {
 	t.Parallel()
 	r := fixAfterReview(t, returnEngine(), TriggerReviewApproved, true, fixHead)
-	if fix := r.latestFix(); fix.Way != 3 {
-		t.Fatalf("the fix took way %d, want 3: %+v", fix.Way, fix)
+	if fix := r.latestFix(); fixWay(fix.Way) != wayOn {
+		t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, wayOn, fix)
 	}
 	if task := taskOf(t, r.pool, r.engine, "LEGION-208"); task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
 		t.Fatalf("the task stands at %+v, want its end", task.Place)
