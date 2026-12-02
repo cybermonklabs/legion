@@ -628,7 +628,7 @@ reaches it, and the session's next comment in the thread rejoins it, as does
 reply until it releases the claim (`dispatch claim --release`), and a session the issue is routed
 to keeps getting them while the route names it.
 Whole-issue or whole-document subscription is the model's own `envoy_subscribe` of the topic a
-write result names (`notifications.dispatch.issue.<KEY>.>` or
+write result names (`notifications.dispatch.issue.<PROJECT>.<KEY>.>` or
 `notifications.dispatch.document.<PROJECT>.<SLUG>.>`), which it names only when none of the
 session's subscriptions, as the Envoy listener records them, covers that owner.
 
