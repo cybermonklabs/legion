@@ -9,9 +9,9 @@
 # `exec -a` gives argv[0] any name, so a process is told by the program the kernel records it runs
 # (/proc/<pid>/exe).
 #
-# Sourced, never run, by lib/rig.sh, by lib/leftovers.sh when no script has sourced it yet (for
-# proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh. It needs nothing
-# of its caller's.
+# Sourced, never run, by lib/rig.sh and lib/live-rig.sh, by lib/leftovers.sh when no script has
+# sourced it yet (for proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh.
+# It needs nothing of its caller's.
 
 # record_pid_sh is the POSIX sh a tmux pane's command runs as
 # `sh -c "$record_pid_sh" record-pid FILE COMMAND…`: it writes its own pid and its start time (stat
@@ -598,6 +598,36 @@ stop_marked_processes() {
     freeze_if "${entry%% *}" "${entry#* }" KILL || true
   done
   return "$status"
+}
+
+# proc_describe PID... prints one line for each PID that runs: its pid, parent, process group,
+# session, start time and command line, in the fields of `ps -o pid,ppid,pgid,sid,lstart,args -p`,
+# read from that process alone and from /proc/stat, whose btime turns a start into a clock time.
+# The command line's words are joined by spaces, and each control character becomes a space, which
+# keeps one process on one line; procps-ng prints a control character as `?` instead, so a line of
+# this and a line of ps are not the same bytes. A PID that is gone prints nothing, as ps prints no
+# line for it. A host with no /proc asks ps.
+proc_describe() {
+  local pid stat boot ticks IFS=' '
+  local -a fields words
+  if [ ! -d /proc/self ]; then
+    IFS=,
+    ps -o pid,ppid,pgid,sid,lstart,args -p "$*" 2>&1 || true
+    return 0
+  fi
+  boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
+  ticks=$(getconf CLK_TCK)
+  for pid in "$@"; do
+    stat=
+    { IFS= read -r -d '' stat <"/proc/$pid/stat"; } 2>/dev/null || :
+    [ -n "$stat" ] || continue
+    read -r -a fields <<<"${stat##*) }"
+    words=()
+    { mapfile -d '' -t words <"/proc/$pid/cmdline"; } 2>/dev/null || true
+    words=(${words[@]+"${words[@]//[[:cntrl:]]/ }"})
+    printf '%s ppid %s pgid %s sid %s started %s: %s\n' "$pid" "${fields[1]}" "${fields[2]}" \
+      "${fields[3]}" "$(date -d "@$((boot + fields[19] / ticks))" '+%a %b %e %T %Y')" "${words[*]-}"
+  done
 }
 
 # launched PID EXE… prints the one process below PID, in the process tree PID started, that runs
