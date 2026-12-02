@@ -343,19 +343,25 @@ func (p *liveProof) architectNotices(key, kind string) []listenerPublish {
 	}
 	var got []listenerPublish
 	for _, published := range p.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-		var payload struct {
-			Kind   string `json:"kind"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			p.t.Fatalf("decode the notice payload %q: %v", published.Payload, err)
-		}
-		if payload.Kind == kind {
-			published.Payload = payload.Reason
+		if noticeKind, reason := decodeNotice(p.t, published.Payload); noticeKind == kind {
+			published.Payload = reason
 			got = append(got, published)
 		}
 	}
 	return got
+}
+
+// decodeNotice is the kind and the reason of payload, a notice as the outbox publishes it.
+func decodeNotice(t testing.TB, payload string) (kind, reason string) {
+	t.Helper()
+	var notice struct {
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+		t.Fatalf("decode the notice payload %q: %v", payload, err)
+	}
+	return notice.Kind, notice.Reason
 }
 
 // waitArchitectNotices polls until the daemon has told key's architect count notices of kind, and

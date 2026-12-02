@@ -669,19 +669,18 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	}
 }
 
-// Rows a to f of BET-2171's table (plan.md version 5), beside the rows of
-// TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: the task's last line after the
-// closing fence is the daemon's, whatever its words, and the rewrite keeps it as it stands. A
-// parent's implementer start holds "Text one", composed by the daemon's own code. (a) A worker
-// stopped in its phase twice comes back on the task its first return gave it, so its last line
-// holds two merged-children sentences (returnTask twice); it takes the later text. (b) A last line
-// that holds a base-merge sentence in other words, as another release wrote it, takes the later
-// text and stays as it is. (c) Two lines after the closing fence are no owners part, and the task
-// is answered as it is. (d) A parent's testing task with no plan rows, which ends with the
-// base-merge sentence (withBaseMergeRun), holds no owners part. (e) The return's task as a testing
-// start sends it, a merged-children then a base-merge sentence on its last line, given the text it
-// holds, is the same string, no copy made. (f) The same task given a later text that holds a run
-// of three backticks takes it in a fence of four, its last line kept.
+// Rows a to f, beside the rows of TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: the
+// task's last line after the closing fence is the daemon's, whatever its words, and the rewrite
+// keeps it as it stands. A parent's implementer start holds "Text one", composed by the daemon's
+// own code. (a) A worker stopped in its phase twice comes back on the task its first return gave
+// it, so its last line holds two merged-children sentences (returnTask twice); it takes the later
+// text. (b) A last line that holds a base-merge sentence in other words, as another release wrote
+// it, takes the later text and stays as it is. (c) Two lines after the closing fence are no owners
+// part, and the task is answered as it is. (d) A parent's testing task with no plan rows, which
+// ends with the base-merge sentence (withBaseMergeRun), holds no owners part. (e) The return's
+// task as a testing start sends it, a merged-children then a base-merge sentence on its last line,
+// given the text it holds, is the same string, no copy made. (f) The same task given a later text
+// that holds a run of three backticks takes it in a fence of four, its last line kept.
 func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"

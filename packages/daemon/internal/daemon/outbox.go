@@ -2243,14 +2243,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
 	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
 	// tellOwner), and a later version of the plan can change the text of its task's block while the
-	// row waits, so the Reason takes the text the plan in force gives now in its owners part, at the
-	// issue's generation as the run's read found it (withTextInForce). The rewrite is made once,
-	// here, so every reader of the payload after it reads the one text: the park and the kept-pod
-	// hand-off, the publish and noticeAnswered, and a re-held copy. The read repeats on each attempt
-	// of the row. A Reason withTextInForce answers as it is goes as it was queued; a failed read
-	// retries the row rather than publish the text the Reason was composed with.
+	// row waits, so the Reason takes the text the plan in force gives now in its owners part
+	// (withTextInForce) before Published, and the publish and the copy noticeAnswered holds again
+	// carry one text. A failed read retries the row rather than publish the text the Reason was
+	// composed with.
 	if payload.OwnerStep != nil {
-		runs, generation, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
+		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
 			return err
 		}
@@ -2259,7 +2257,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, generation, payload.Reason); err != nil {
+		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
