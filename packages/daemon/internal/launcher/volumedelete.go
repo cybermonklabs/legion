@@ -415,7 +415,7 @@ func VolumeTrimDelete(cover RoleCover, requests io.Reader, replies io.Writer) er
 		line, err := reader.ReadString('\n')
 		if line == "" {
 			if err == nil || errors.Is(err, io.EOF) {
-				return nil // the sweep is over and closed the pipe
+				return nil
 			}
 			return fmt.Errorf("volume-trim-delete: read a request: %w", err)
 		}

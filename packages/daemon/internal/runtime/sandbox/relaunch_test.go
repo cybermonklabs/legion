@@ -982,8 +982,8 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		spec      func(*testing.T) runtime.SpawnSpec
 		session   string
-		pinned    string            // the image the restarted daemon is configured with
-		stored    func(*corev1.Pod) // what the stored pod is edited to carry before the restart
+		pinned    string
+		stored    func(*corev1.Pod)
 		plugins   *runtime.PluginInstall
 		suspended bool // the Sandbox is suspended before the start, as a stopped issue's is
 		replaced  bool

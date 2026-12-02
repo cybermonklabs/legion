@@ -780,7 +780,7 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	p.send(chunks[1])
 	p.send(shimwire.AgentStart{})
 	for _, chunk := range chunks[2:] {
-		p.send(chunk) // the tail of a sequence whose head is gone: refused, not a frame
+		p.send(chunk)
 	}
 	p.send(shimwire.AgentEnd{})
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {

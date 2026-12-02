@@ -647,7 +647,7 @@ func TestTheOrphanSweepKeepsTheSandboxOfAControllerLaunchedSinceItsClaimsWereRea
 	t.Parallel()
 	g := newRig(t, nil)
 	g.dyn.PrependReactor("delete", "sandboxes", fenceSandboxDeletes(g))
-	var known []runtime.Known // read before the controller's launch
+	var known []runtime.Known
 	g.store.admit(controllerToken)
 	name := g.spawn(controllerSpec(t)).Sandbox.Name
 	launched := g.sandbox(name)

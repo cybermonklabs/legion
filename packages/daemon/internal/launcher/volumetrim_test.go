@@ -114,7 +114,7 @@ var fixtureKeptFiles = len(ProtectedPaths) + 5
 // trimFixture is one pod's volume as a case drives it.
 type trimFixture struct {
 	t     *testing.T
-	root  string // the volume root of this case
+	root  string
 	proc  string // the /proc the trimmer reads: a fixture, or the container's own
 	self  int
 	roots []ReclaimableRoot
@@ -131,14 +131,14 @@ type trimFixture struct {
 
 	protected  []fixtureFile
 	entries    []*fixtureEntry
-	namedAfter int // how many entries the builder has made, which names and ages them
+	namedAfter int
 
 	clock *fakeClock
 	ticks *fakeTicks
 
 	mu      sync.Mutex
 	set     *shimwire.LauncherVolumeTrim
-	period  time.Duration // the interval of the last settings in force (setSettings)
+	period  time.Duration
 	onSet   func()
 	reads   int
 	reading func(call int) volumeUsage
@@ -330,7 +330,7 @@ func (f *trimFixture) buildRoots(perRoot int) {
 				}
 				name := filepath.Join(shard, fmt.Sprintf("%032x%s", at, suffix))
 				if suffix == "-d" && at%8 == 3 {
-					f.addTree(name, root.Entry) // the directory form, removed whole
+					f.addTree(name, root.Entry)
 					continue
 				}
 				f.addFile(name, root.Entry)
@@ -751,7 +751,7 @@ type fakeClock struct {
 	start time.Time
 	step  time.Duration
 	hook  func(clock *fakeClock)
-	reads int // how many times the trimmer has read it
+	reads int
 }
 
 func newFakeClock() *fakeClock {
@@ -2546,8 +2546,8 @@ func TestAnEntryWrittenASecondAfterTheTimeItsListingReadIsSkipped(t *testing.T) 
 	t.Parallel()
 	for _, kind := range []struct {
 		name    string
-		dir     bool   // whether the entry is a directory, or a single file
-		written string // what of the entry is written, below its path
+		dir     bool
+		written string
 	}{
 		{"a file in a directory entry", true, filepath.Join("b1", "out")},
 		{"a directory entry's own time", true, ""},
@@ -3049,7 +3049,7 @@ func TestTheSweepSkipsARootAProcessTakesOpenWhileItRuns(t *testing.T) {
 	locked := f.roots[3] // bun's install cache, the flock target of every rendered install
 	f.proc = linkProcFixture(t, os.Getpid())
 	oldest := f.oldestFirst()[0]
-	var held []string // the entries of the locked root that stood when the lock was taken
+	var held []string
 	taken := false
 	f.clock.setHook(func(clock *fakeClock) {
 		if taken || f.exists(oldest.path) {
@@ -3248,7 +3248,7 @@ func (f *trimFixture) assertNothingHalfRemoved() {
 // stop lets run return at once rather than after the budget.
 func TestTheThreeEndingsTakeEffectAtTheNextEntryBoundary(t *testing.T) {
 	t.Parallel()
-	const before = 3 // deletions before the ending arrives
+	const before = 3
 
 	// The budget is five minutes, and it is driven here from both sides rather than written
 	// out: at an entry boundary the clock is advanced by exactly it, where the sweep must end,
@@ -3404,7 +3404,7 @@ func TestTheThreeEndingsTakeEffectAtTheNextEntryBoundary(t *testing.T) {
 // the stop was taken at the boundary after it.
 func TestAStopInAnEntrysPreDeleteReReadEndsTheSweepWithTheEntryWhole(t *testing.T) {
 	t.Parallel()
-	const before = 3 // deletions before the stop arrives
+	const before = 3
 	f := newTrimFixture(t, 0)
 	root := f.roots[3]
 	for n := range 6 {
@@ -4691,11 +4691,11 @@ func TestTheAnchorOfAnEpisodeNoRiseRaisedIsTheLowestStartOfItsReportedSweeps(t *
 	f.useVolume(script(
 		90, 88.5, // the first reported sweep: episode 1, anchored at 90
 		94.9, 93.4, // a later reported sweep that starts higher, four and nine tenths above: the anchor stays at 90
-		87, 85.5, // one that starts lower, still at the high mark: anchored at 87
-		91.9, 90.4, // four and nine tenths above the 87: nothing, and the anchor stays at 87
-		92, 90.5, // five above the 87, after the 91.9: nothing
-		92, 90.5, // five above the 87 twice in a row: episode 2, rise
-		80, // between the marks: nothing
+		87, 85.5,
+		91.9, 90.4,
+		92, 90.5,
+		92, 90.5,
+		80,
 	))
 	f.setSettings(trimSettings())
 	f.start(f.trimmer())
@@ -4711,12 +4711,12 @@ func TestTheAnchorOfAnEpisodeNoRiseRaisedIsTheLowestStartOfItsReportedSweeps(t *
 	}
 
 	assertReportEpisodes(t, f, []reportEpisode{
-		{1, shimwire.VolumeEpisodeFirst}, // the sweep from 90%
-		{1, shimwire.VolumeEpisodeFirst}, // the sweep from 94.9%
-		{1, shimwire.VolumeEpisodeFirst}, // the sweep from 87%
-		{1, shimwire.VolumeEpisodeFirst}, // the sweep from 91.9%
-		{1, shimwire.VolumeEpisodeFirst}, // the first sweep from 92%
-		{2, shimwire.VolumeEpisodeRise},  // the second sweep from 92%
+		{1, shimwire.VolumeEpisodeFirst},
+		{1, shimwire.VolumeEpisodeFirst},
+		{1, shimwire.VolumeEpisodeFirst},
+		{1, shimwire.VolumeEpisodeFirst},
+		{1, shimwire.VolumeEpisodeFirst},
+		{2, shimwire.VolumeEpisodeRise},
 	})
 	assertOneRise(t, f, "the floor of the last two reported sweep starts, 92.0% and 92.0%, is 92.0%, 5.0 points above the 87.0%")
 }
@@ -4749,9 +4749,9 @@ func TestTheRiseLineNamesTheGapTheTrimmerRead(t *testing.T) {
 	sweepsAndPauses(f, 3)
 
 	assertReportEpisodes(t, f, []reportEpisode{
-		{1, shimwire.VolumeEpisodeFirst}, // the sweep from 86%, which anchors the episode
-		{1, shimwire.VolumeEpisodeFirst}, // the first sweep from 95%, after the one from 86%
-		{2, shimwire.VolumeEpisodeRise},  // the second sweep from 95%
+		{1, shimwire.VolumeEpisodeFirst},
+		{1, shimwire.VolumeEpisodeFirst},
+		{2, shimwire.VolumeEpisodeRise},
 	})
 	assertOneRise(t, f, "the floor of the last two reported sweep starts, 95.0% and 95.0%, is 95.0%, 9.0 points above the 86.0%", "where 5 points raise a new episode")
 }
@@ -4809,7 +4809,7 @@ func TestAVolumeThatOnlyOscillatesRaisesNoNewEpisodeOnEveryCycle(t *testing.T) {
 // skips the pod's hour, the architect hears nothing while the volume climbs from 88% to full.
 func TestOneTransientReadingDoesNotSilenceAVolumeThatThenKeepsFilling(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 0) // no entry: every sweep frees nothing, reports and pauses
+	f := newTrimFixture(t, 0)
 	cycle := 1 + volumeQuietIntervals
 	f.useVolume(func(call int) volumeUsage {
 		if call == 6 { // the middle of the first pause
@@ -4826,7 +4826,7 @@ func TestOneTransientReadingDoesNotSilenceAVolumeThatThenKeepsFilling(t *testing
 
 	sweepsAndPauses(f, 20)
 
-	first := map[int]float64{} // each episode's first report, by the reading that report carries
+	first := map[int]float64{}
 	raisedBy := map[int]string{}
 	var seen []string
 	for _, report := range f.reports() {
@@ -4863,7 +4863,7 @@ func TestOneTransientReadingDoesNotSilenceAVolumeThatThenKeepsFilling(t *testing
 func TestARiseAnchorsTheEpisodeItRaisesAtTheFloorThatRaisedIt(t *testing.T) {
 	t.Parallel()
 	t.Run("from an anchor of 95%", func(t *testing.T) {
-		f := newTrimFixture(t, 0) // no entry: every sweep frees nothing, reports and pauses
+		f := newTrimFixture(t, 0)
 		starts := []float64{90, 95, 96, 90, 100, 99.9, 100, 100, 100}
 		f.useVolume(sweepStarts(starts...))
 		f.setSettings(trimSettings())
@@ -4872,7 +4872,7 @@ func TestARiseAnchorsTheEpisodeItRaisesAtTheFloorThatRaisedIt(t *testing.T) {
 		sweepsAndPauses(f, len(starts))
 
 		assertReportEpisodes(t, f, []reportEpisode{
-			{1, shimwire.VolumeEpisodeFirst}, // the sweep from 90%, which anchors episode 1 at 90%
+			{1, shimwire.VolumeEpisodeFirst},
 			{1, shimwire.VolumeEpisodeFirst}, // from 95%, after the 90%
 			{2, shimwire.VolumeEpisodeRise},  // from 96%, after the 95%: the first rise, anchored at 95%
 			{2, shimwire.VolumeEpisodeRise},  // from 90%, which leaves the anchor at 95%
@@ -4880,7 +4880,7 @@ func TestARiseAnchorsTheEpisodeItRaisesAtTheFloorThatRaisedIt(t *testing.T) {
 			{2, shimwire.VolumeEpisodeRise},  // from 99.9%, after a 100%
 			{2, shimwire.VolumeEpisodeRise},  // from 100%, after the 99.9%
 			{3, shimwire.VolumeEpisodeRise},  // from 100%, after a 100%: the second rise, anchored at 100%
-			{3, shimwire.VolumeEpisodeRise},  // from 100% once more, which raises nothing
+			{3, shimwire.VolumeEpisodeRise},
 		})
 		assertRises(t, f,
 			"the floor of the last two reported sweep starts, 95.0% and 96.0%, is 95.0%, 5.0 points above the 90.0%",
@@ -4901,7 +4901,7 @@ func TestARiseAnchorsTheEpisodeItRaisesAtTheFloorThatRaisedIt(t *testing.T) {
 			{1, shimwire.VolumeEpisodeFirst}, // the sweep from 90%, which anchors episode 1 at 90%
 			{1, shimwire.VolumeEpisodeFirst}, // from 95.5%, after the 90%
 			{2, shimwire.VolumeEpisodeRise},  // from 95.5%, after a 95.5%: the rise, anchored at 95.5%
-			{2, shimwire.VolumeEpisodeRise},  // from 100%, four sweeps in a row, which raise nothing
+			{2, shimwire.VolumeEpisodeRise},
 			{2, shimwire.VolumeEpisodeRise},
 			{2, shimwire.VolumeEpisodeRise},
 			{2, shimwire.VolumeEpisodeRise},
@@ -5160,7 +5160,7 @@ func TestALowerStartLowersTheAnchorSoStartsOf97Then86And91And92RaiseARise(t *tes
 func TestARiseTwoStartsOf97RaiseHoldsAFillFromLowerDownUntilARecovery(t *testing.T) {
 	t.Parallel()
 	starts := []float64{86, 97, 97, 86, 88, 90, 92, 94, 96, 98, 100, 100, 86, 91, 92}
-	const recovered = 11 // the sweep from the second 100%, counted from 0, whose pause falls to 65%
+	const recovered = 11
 	steps := sweepStarts(starts...)
 	f := newTrimFixture(t, 0) // no entry: every sweep frees nothing, reports and pauses
 	f.useVolume(func(interval int) volumeUsage {
@@ -5461,7 +5461,7 @@ func TestASweepThatReachedTheLowMarkNeitherAnchorsNorPairs(t *testing.T) {
 func TestASweepWhoseReportPanicsHasBeenReadForARise(t *testing.T) {
 	t.Parallel()
 	const fell = "the report's bound fell over"
-	f := newTrimFixture(t, 0) // no entry: every sweep frees nothing, reports and pauses
+	f := newTrimFixture(t, 0)
 	f.useVolume(sweepStarts(86, 91, 92))
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
@@ -5494,13 +5494,13 @@ func TestASweepWhoseReportPanicsHasBeenReadForARise(t *testing.T) {
 // process and gives it to every trimmer, under which the two reports name the same trimmer.
 func TestATrimmerStartedAfreshCarriesAnIdentifierOfItsOwn(t *testing.T) {
 	t.Parallel()
-	f := newTrimFixture(t, 0) // no entry: the sweep frees nothing and reports
+	f := newTrimFixture(t, 0)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	set := *trimSettings()
 	var ids []string
 	for range 2 {
-		tr := f.trimmer() // newTrimmer, with the machine pointed at the case's tree
+		tr := f.trimmer()
 		tr.tick(context.Background(), &set)
 		ids = append(ids, tr.id)
 	}
@@ -5569,7 +5569,7 @@ func TestASweepThatBringsTheVolumeBelowTheLowMarkEndsTheEpisode(t *testing.T) {
 	f := newTrimFixture(t, 0)
 	var mu sync.Mutex
 	level := 86.0
-	sweepReads := map[int]float64{} // the clearing sweep's own two readings, by read
+	sweepReads := map[int]float64{}
 	f.useVolume(func(call int) volumeUsage {
 		mu.Lock()
 		defer mu.Unlock()
@@ -5650,7 +5650,7 @@ func TestASweepThatEndsExactlyAtTheLowMarkEndsTheEpisode(t *testing.T) {
 	f := newTrimFixture(t, 0)
 	var mu sync.Mutex
 	level := 86.0
-	sweepReads := map[int]float64{} // the clearing sweep's own two readings, by read
+	sweepReads := map[int]float64{}
 	f.useVolume(func(call int) volumeUsage {
 		mu.Lock()
 		defer mu.Unlock()
@@ -5805,10 +5805,10 @@ func TestAnIntervalReadingAtTheHighMarkSweepsAndRaisesTheFirstEpisodeAndOneAByte
 		// The first interval's reading, the sweep's last where it sweeps, above the low mark so
 		// that the sweep reports, and the second interval's reading, at the low mark.
 		readings []volumeUsage
-		reads    int    // in the first interval: its reading, and the sweep's last where it sweeps
-		episode  int    // the episode the first interval leaves the trimmer in
-		raisedBy string // and what raised it
-		recovery bool   // whether the second interval's reading at the low mark is a recovery
+		reads    int
+		episode  int
+		raisedBy string
+		recovery bool
 	}{
 		{"exactly at the high mark", []volumeUsage{usageAt(85), usageAt(84.6), usageAt(70)}, 2, 1, shimwire.VolumeEpisodeFirst, true},
 		{"a byte under the high mark", []volumeUsage{aByteUnder, usageAt(70)}, 1, 0, "", false},
@@ -6204,7 +6204,7 @@ func TestASweepThatFreedNothingSaysSoAndOneTheVolumeGrewAByteUnderSaysThat(t *te
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		grown uint64 // what the sweep's last reading holds over its first
+		grown uint64
 		want  []string
 	}{
 		{"freed nothing", 0, []string{
@@ -6321,9 +6321,9 @@ func TestAReportThatReplacesAHeldOneCarriesItsFaultsAndRefusedReads(t *testing.T
 	f.refuseSends(errors.New("the bound connection is gone"))
 
 	tr.fault("a panic of A's interval", []byte("goroutine 1 [running]:\nA's stack"))
-	tr.carryRefused([]string{refusedA}) // as A's sweep hands the trimmer what it met (sweep)
+	tr.carryRefused([]string{refusedA})
 	tr.deliver(tr.report(context.Background(), sweepOutcome{reason: "A"}))
-	tr.carryRefused([]string{refusedB, refusedA}) // B's sweep met both
+	tr.carryRefused([]string{refusedB, refusedA})
 	tr.deliver(tr.report(context.Background(), sweepOutcome{reason: "B"}))
 	if tr.held == nil || tr.held.StopReason != "B" {
 		t.Fatalf("the trimmer holds %+v after two failed sends, want report B in place of A", tr.held)
@@ -6429,7 +6429,7 @@ func TestAReportWhoseMergeWithAHeldOnePanicsGivesBackWhatItCarried(t *testing.T)
 	set := *trimSettings()
 	ctx := context.Background()
 
-	tr.tick(ctx, &set) // report A, held
+	tr.tick(ctx, &set)
 	if tr.held == nil {
 		t.Fatalf("the trimmer holds no report after a send that failed; it wrote %q", f.linesWritten())
 	}
@@ -6459,7 +6459,7 @@ func TestAReportWhoseMergeWithAHeldOnePanicsGivesBackWhatItCarried(t *testing.T)
 	tr.boundReport = previous
 	f.refuseSends(nil)
 	tr.pause = 0
-	tr.tick(ctx, &set) // A goes, and then report C
+	tr.tick(ctx, &set)
 	sent := f.reports()
 	if len(sent) != 2 {
 		t.Fatalf("the trimmer sent %d reports once the connection took them, want A and C", len(sent))
@@ -6686,7 +6686,7 @@ func TestAPanicInTheIntervalThatChangedThePeriodLeavesTheClockAtTheNewOne(t *tes
 		t.Errorf("the trimmer still runs its clock of %s, want it stopped once the settings say %s", started, settingsInterval(shorter))
 	}
 
-	f.tick("nothing to sweep") // on the clock of the period the settings in force name (f.interval)
+	f.tick("nothing to sweep")
 	var asked []time.Duration
 	for at := range f.ticks.count() {
 		asked = append(asked, f.ticks.periodOf(at))
