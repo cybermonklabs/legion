@@ -46,6 +46,7 @@ const ON_PAGE = {
 export function AskAsker({
   agentNames,
   ask,
+  label,
   marks,
   onOpenChange,
   open,
@@ -54,6 +55,9 @@ export function AskAsker({
   agentNames: AgentNames;
   /** The ask the body draws (`AskAnswerForm.displayedAsk`). */
   ask: Ask;
+  /** Pre-rendered asker name from `AskHeader` (`CardAskHeader`'s `control`), wrapped directly in
+   *  the trigger button so the header keeps its own baseline, clamp and `data-ask-asker-name`. */
+  label?: ReactNode;
   marks?: TextMarks;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -90,11 +94,11 @@ export function AskAsker({
     ) : (
       <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
     );
-  const askerButton = (name: ReactNode) => (
+  const askerButton = (name: ReactNode, raw = false) => (
     <PanelTrigger
       label={
         <>
-          {askerName(name)}
+          {raw ? name : askerName(name)}
           <ChevronIcon expanded={open} />
         </>
       }
@@ -150,13 +154,16 @@ export function AskAsker({
       />
     </>
   );
+  if (label !== undefined) {
+    return askerButton(label, true);
+  }
   return ask.author.id === "" ? (
     askerName(ownWords(marks, ASK_LINE_WORDS.asked))
   ) : agentNames === "live" ? (
     <AgentName
       actor={ask.author}
       className={`flex min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-      control={askerButton}
+      control={(name) => askerButton(name)}
       kind="control"
     />
   ) : (

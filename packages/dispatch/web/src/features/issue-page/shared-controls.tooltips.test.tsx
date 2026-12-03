@@ -1499,7 +1499,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Approved at version 3; the latest version is 5"],
+    // The dialog's Request changes is a `RefusableButton`, which carries
+    // its refusal of an empty reason as its `title` outside `NoTooltips`.
+    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1523,10 +1525,13 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
+      // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
+      // session's handles open onto their own line under the ask body.
       "Copy reference dispatch://CORE-1/ask/ask-1",
-      // The split button's chevron, which `main`'s card does not have: the title it
-      // draws today, which it keeps outside `NoTooltips`. The session's handles follow it, in the
-      // asker's popover, which is drawn at the end of the page's body.
+      // Answer is the split button's action, carrying its refusal as its `title` outside
+      // `NoTooltips`, followed by its chevron. The session's handles follow it, in the asker's
+      // popover, which is drawn at the end of the page's body.
+      "Pick an option or write an answer.",
       "More actions",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
@@ -1541,7 +1546,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
-      // The split button's chevron, as in the row above.
+      // The compact card's box and its split button stand in place: Answer refuses an empty
+      // draft with its reason, followed by the chevron.
+      "Pick an option or write an answer.",
       "More actions",
     ],
   ],
@@ -1550,8 +1557,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     [
       "alice",
       localTime("2026-10-08T00:00:00Z"),
-      // The card's reference stands at the end of the body's first line, and
-      // the hint names the split button's action, before its chevron.
+      // The card's reference stands at the end of the ask body's first line, in its one header
+      // (`ask-body/AskHeader.tsx`), and the hint names the split button's action before its
+      // chevron.
       "Copy reference dispatch://CORE-1/ask/ask-2",
       "Add a reason to send Request changes",
       "More actions",
@@ -2257,11 +2265,11 @@ const ON_PAGE_FILES = [
   "components/SplitButton.tsx",
   "features/ask-body/AskAsker.tsx",
   "features/ask-body/AskBody.tsx",
+  "features/ask-body/AskHeader.tsx",
   "features/ask-body/AskTurnLine.tsx",
+  "features/conversation/MentionField.tsx",
   "features/doc/ApprovalChip.tsx",
-  // The card's Answer, which the split button draws, and the card's children a press draws. The
-  // card's own article draws no words of the page's palette since the ask body draws the
-  // asker's popover, so it holds no ON_PAGE table.
+  "features/inbox/AskAnswerArea.tsx",
   "features/inbox/AskThread.tsx",
   "features/inbox/DefinePopover.tsx",
   "features/inbox/RewriteBadge.tsx",

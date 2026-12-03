@@ -9,13 +9,14 @@ import type {
   AskUrgency,
   Comment,
   CreateCommentInput,
+  OpenAskOwner,
 } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
-import { AskBody, answerTakesQuote, askUploadOwner } from "../ask-body/AskBody";
+import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
@@ -26,14 +27,13 @@ import {
   getAskThread,
   rewriteAsk,
 } from "../ask-body/ask-writes";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
-import { buildDispatchReference, itemRoute } from "../refs/routes";
+import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { AskThread } from "./AskThread";
+import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -45,7 +45,7 @@ export interface AskCardProps {
   ask: OwnedAsk;
   /** The project document that owns an ask whose read lacks `document` (only Inbox rows carry
    *  it), so the card can still name the ask's `dispatch://` reference. */
-  owner?: { project: string; slug: string };
+  owner?: DocumentOwner;
   thread?: "inline" | "collapsed";
   /** `compact` (the margin, a decision block and the Conversation) takes tighter padding
    *  (`px-3 pt-3 pb-3` against `px-4 pt-4 pb-4`). Nothing else depends on the variant: the
@@ -94,11 +94,9 @@ export interface AskCardProps {
   /** The reply a deep link named: the Conversation marks that reply and opens the card's
    *  collapsed thread over it. No other surface lands on a reply. */
   currentReplyId?: string;
-  /** A decision block's header, where the card draws its first line - who asked, when, the
-   *  rewrite's badge and the reference (`AskBodyProps.provenanceSlot`, `frame="block"`): null
-   *  while the block has not mounted it yet. A block host that passes none gets the line in the
-   *  card. */
-  provenanceSlot?: HTMLElement | null;
+  /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
+   *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
+  threadOn?: OpenAskOwner | null;
 }
 
 /** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking
@@ -112,14 +110,14 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
 
 /**
  * One ask on every surface: the ask body (`ask-body/AskBody.tsx`), which draws the ask's
- * question, options and answer parts, its split button and its settled record, inside the
- * card's own frame. The card holds what its surfaces alone draw - the urgency accent, the copy of
- * its reference at the end of the body's first line, the edit history, the references and the
- * ask's thread - and draws each above the body or below it, never between its parts: the thread
- * above it where the reader's thread order puts the answer box at the foot (Oldest first), else
- * below it. The urgency is the card's coloured edge alone, and its name for a screen reader: no
- * label on the card repeats it, in a phone's reading view either. It also holds
- * the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's thread.
+ * question, options and answer parts, its split button and its settled record, and the ask's one
+ * header on their first line (`ask-body/AskHeader.tsx`), inside the card's own frame. The card
+ * holds what its surfaces alone draw - the urgency accent, the edit history, the references and
+ * the ask's thread - and draws each above the body or below it, never between its parts: the
+ * thread above it where the reader's thread order puts the answer box at the foot (Oldest first),
+ * else below it. The urgency is the card's coloured edge alone, and its name for a screen reader:
+ * no label on the card repeats it, in a phone's reading view either. It also holds the form that
+ * holds the ask's state (`useAskAnswerForm`), which reads the ask's thread.
  */
 export function AskCard({
   artifactSlug,
@@ -141,7 +139,7 @@ export function AskCard({
   markRead = false,
   unread,
   currentReplyId,
-  provenanceSlot,
+  threadOn,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
     answer,
@@ -160,10 +158,14 @@ export function AskCard({
   // panel each control names is this instance's.
   const referencesPanelId = useId();
   const inBlock = frame === "block";
-  // `document` is the Inbox row's: the ask read carries no owner, so the fresher `displayedAsk`
-  // cannot name it and this card's own row is where it is read.
-  const reference = itemRoute("ask", displayedAsk, ask.document ?? owner);
-  const uploadOwner = askUploadOwner(ask, displayedAsk, owner);
+  /** The project document this ask belongs to: the one it was asked on, else the one the host
+   *  is showing it under. It names the ask's own reference, the replies' references, and where
+   *  a file dropped into the box goes. `document` is the Inbox row's: the ask read carries no
+   *  owner, so the fresher `displayedAsk` cannot name it and this card's own row is where it
+   *  is read. */
+  const askOwner = ask.document ?? owner;
+  const reference = itemRoute("ask", displayedAsk, askOwner);
+  const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const tooltips = useTooltips();
   const urgency = askUrgency(displayedAsk.urgency);
   // In a phone's reading view the card starts its question 8 px under its top edge, under the
@@ -257,6 +259,7 @@ export function AskCard({
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
+        owner={askOwner}
         quote={threadQuote}
         thread={threadQuery}
         unread={unreadReplies}
@@ -270,8 +273,10 @@ export function AskCard({
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
+        owner={askOwner}
         quote={threadQuote}
         thread={threadQuery}
+        threadOn={threadOn}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />
@@ -286,12 +291,9 @@ export function AskCard({
       form={form}
       frame={frame}
       kindWords={false}
-      // The ask's own reference at the end of the body's first line.
-      lineEnd={reference === undefined ? undefined : <CopyRefButton route={reference} />}
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
-      owner={owner}
-      provenanceSlot={provenanceSlot}
+      owner={askOwner}
       quote={{ answer: answerQuoteKey, record: answeredQuoteRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}

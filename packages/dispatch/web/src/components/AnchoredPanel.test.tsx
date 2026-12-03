@@ -21,6 +21,8 @@ function Page({ taken }: { taken: string[] }) {
   useKeymapScope("inbox");
   useKeymap("inbox", [
     {
+      // It only notes the key it took, so it moves no one's focus.
+      effect: "moves nothing",
       id: "next",
       keys: ["j", "ArrowDown"],
       label: "Next row",

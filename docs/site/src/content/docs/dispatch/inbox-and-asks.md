@@ -287,12 +287,12 @@ row.
 
 ![An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
 
-1. Read the question.
-   Who asked and when stand at the end of its first line, or under it on a narrow card, with a button that copies the ask's `dispatch://` reference.
+1. Read the question. The line above it shows the kind of ask, who asked, and when, and the
+   question uses the full width of the card. The copy button at the end of that line copies the
+   ask's `dispatch://` reference.
    Where the turn is not yours, a line under the question says whose it is.
-2. Pick an option.
-   When the ask allows more than one, the options are checkboxes.
-   To answer in your own words, pick **Other** and type your answer; Other needs text.
+2. Pick an option. When the ask allows more than one, the options are checkboxes. To answer in your
+   own words, pick **Other** and type your answer; Other needs text.
    `1` to `9` pick an option too.
 3. Add a note if you want. You can type context beside any option.
 4. Choose **Answer**, or press `Ctrl+Enter` (`⌘Enter` on a Mac). `Enter` alone starts a new line.

@@ -39,9 +39,8 @@ export interface AskCardMenu {
    *  picker, and Define. */
   readonly overlays: ReactNode;
   /** The open ask's action, Answer, or Ask back while the reader asks a question back, and the
-   *  menu of the card's other actions. */
-  readonly splitButton: ReactNode;
-  /** Takes a box asking back to answering again; false when it is not asking back. */
+   *  menu of the card's other actions, wired to `AskAnswerArea`'s refusal state. */
+  readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
   readonly stopAskingBack: () => boolean;
 }
 
@@ -63,7 +62,6 @@ export function useAskCardMenu({
   palette,
   rewriting,
   root,
-  submitHintId,
   uploading,
 }: {
   /** The answer box, which takes the focus as it starts asking back. */
@@ -83,23 +81,20 @@ export function useAskCardMenu({
   rewriting: AskRewrite;
   /** The body's root while it draws an ask to answer: Define reads the words selected in it. */
   root: HTMLElement | null;
-  /** The id of the line under the actions that says why Answer cannot be pressed. */
-  submitHintId: string;
   /** Whether a file pasted or dropped into the answer box is still uploading. */
   uploading: boolean;
 }): AskCardMenu {
   const {
-    cannotAnswer,
+    answerRefusal,
     changing,
     clarification,
-    disabledWhileOut,
+    clarificationRefusal,
     displayedAsk,
     isApproval,
     mutation,
-    nothingToAskBack,
     refusedWhileOut,
+    refusing,
     setQuestionChoice,
-    submitHint,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -250,29 +245,36 @@ export function useAskCardMenu({
           },
         ],
       ];
-  const splitButton = (
+  const actionLabel = askingBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
+  const actionBusy = askingBack
+    ? clarification.isPending
+      ? ASK_FORM_WORDS.sending
+      : uploading
+        ? ASK_FORM_WORDS.ask_back
+        : undefined
+    : mutation.isPending
+      ? ASK_FORM_WORDS.answering
+      : uploading
+        ? ASK_FORM_WORDS.answer
+        : undefined;
+  const actionRefusal = sendsQuestionBack ? clarificationRefusal : answerRefusal;
+  const splitButton = ({
+    onRefusedPress,
+    reasonId,
+  }: {
+    onRefusedPress?: () => void;
+    reasonId?: string;
+  }) => (
     <div className="inline-flex" ref={actionsRef} {...marks?.pageChrome}>
       <SplitButton
-        action={
-          askingBack
-            ? clarification.isPending
-              ? ASK_FORM_WORDS.sending
-              : ASK_FORM_WORDS.ask_back
-            : mutation.isPending
-              ? ASK_FORM_WORDS.answering
-              : ASK_FORM_WORDS.answer
-        }
-        actionDescribedBy={submitHint === undefined ? undefined : submitHintId}
-        // While nothing can be sent - no pick, no text to ask back, an upload out - the action
-        // is `disabled` alone, on both sides of `NoTooltips`; while the body refuses, that is
-        // read from the form as the refusal found it (`held`).
-        actionRefused={
-          (sendsQuestionBack ? nothingToAskBack : cannotAnswer) || disabledWhileOut || uploading
-        }
-        actionRefusedHoldingFocus={refusedWhileOut}
-        actionTitle={submitHint}
+        action={actionLabel}
+        actionBusy={actionBusy}
+        actionHeld={refusing}
+        actionRefusal={actionRefusal}
+        actionRefusalShownBy={reasonId}
         groups={menuGroups}
         menuOpen={menuOpen}
+        onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
       />
     </div>

@@ -11,8 +11,8 @@
 // harness's listener client (loadtest/listenerclient), the refill rig
 // (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
 // registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus, and the daemon's hand-off reader
-// (internal/intake) decodes it.
+// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
+// no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -203,8 +203,9 @@ type MessageBody struct {
 	ExpiresAt    *int64          `json:"expires_at,omitempty"`
 	// Handoff false keeps the message from being handed to a stopped Legion agent's daemon (the
 	// listener's handOffToLegion): the daemon's own notices carry it, so a notice to a stopped
-	// agent is refused or kept as it would be with no hand-off. Absent and true are alike, so it is
-	// written only by a client that sets it.
+	// agent is refused or kept as it would be with no hand-off. Absent normally has the same
+	// behavior as true. A listener in old-daemon compatibility mode does not hand off an
+	// otherwise keepable role publish without a source session unless it explicitly sets true.
 	Handoff *bool `json:"handoff,omitempty"`
 }
 
@@ -231,13 +232,14 @@ type SendRequest struct {
 	Role string `json:"role,omitempty"`
 }
 
-// PublishRequest is the body of POST /v1/messages/publish: a message for a topic, a role's among
-// them. Keep false asks the listener to refuse a role nobody holds with its 404 rather than keep
-// the message for the role's next holder, which is what it does when Keep is absent. A role
-// message whose MessageBody names no SourceSession is refused with that 404 whatever Keep says,
-// since the dead letter of a kept copy that expires goes to the source session alone - unless it
-// is Dispatch's delivery of a post (DispatchPost), whose kept copy ends with a notice to Dispatch
-// instead.
+// PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
+// successful handoff, Keep false asks the listener to return 404 without keeping the message.
+// Keep defaults to true. With no live holder or successful handoff, an otherwise eligible
+// keep with no SourceSession and no DispatchPost returns 404 by default: no session can receive
+// a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1, the listener
+// can keep that publish and return 202.
+// DispatchPost can already be kept without a source session because Dispatch receives the expiry
+// notice.
 type PublishRequest struct {
 	MessageBody
 	Topic string `json:"topic,omitempty"`
@@ -575,12 +577,22 @@ type SessionSuccessors struct {
 
 // Interest is one session's persisted Envoy topic subscriptions, as the listener's interest bucket
 // stores it (internal/store) and its interest routes answer it (InterestRow).
+// A row is the session's subscriptions for the session's life, not for one of its processes.
 type Interest struct {
-	SessionID string   `json:"session_id"`
+	SessionID string `json:"session_id"`
+	// MachineID is the listener the session last registered through, which fans its topics out
+	// and owns its delivery. A stopped row names none, so no listener routes its topics and every
+	// listener answers for its inbox, as for a session with no row at all.
 	MachineID string   `json:"machine_id"`
 	Dir       string   `json:"dir"`
 	Topics    []string `json:"topics"`
 	UpdatedAt int64    `json:"updated_at"`
+	// Stopped says the row's session was gone when the interest reaper found the row past its
+	// grace. The row keeps the session's subscriptions for its next registration, which clears
+	// the mark, and its UpdatedAt is still the session's last write, which its life is counted
+	// from. A partial unsubscribe does not move that time. Left out of a row that is not
+	// stopped, so a live row encodes as it always has.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // InterestRow is one persisted interest as GET /v1/interests/ and GET /v1/interests/<session_id>
@@ -836,7 +848,7 @@ type LegionAgentEntry struct {
 	LegionProject string `json:"legion_project"`
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionagents.Roles) or a role the deployment defines
+	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
 	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
@@ -937,8 +949,9 @@ type LegionProject struct {
 // place: the topic the message was for (the agent's own, or its role's), the agent session it is
 // for (the session addressed, or the role's newest), that session's role token and Legion project
 // token, and the envelope exactly as it would have been delivered to the agent. It is
-// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which the daemon's
-// hand-off reader decodes (intake.Handoff in packages/daemon).
+// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which a daemon's hand-off
+// reader is to decode; no daemon reads it yet, and the daemon's own notices opt out of the
+// hand-off (MessageBody.Handoff), so they wait for a live holder instead.
 type LegionHandoff struct {
 	OriginalTopic string   `json:"original_topic"`
 	TargetSession string   `json:"target_session"`
@@ -949,10 +962,10 @@ type LegionHandoff struct {
 
 // LegionHandoffSubject is the subject the listener publishes a LegionHandoff for session on,
 // notifications.legion.<project>.agents.<session>, project being the Legion project token role
-// tokens carry (not the Dispatch project key). The notification stream retains it, and the
-// project's daemon reads every hand-off through one durable consumer filtered to
-// LegionHandoffSubject(project, ">") (intake.OpenHandoffs in packages/daemon). It is
-// legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
+// tokens carry (not the Dispatch project key). The notification stream retains it, for a
+// project's daemon to read through one durable consumer filtered to LegionHandoffSubject(project,
+// ">"); that consumer is not built yet.
+// It is legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }

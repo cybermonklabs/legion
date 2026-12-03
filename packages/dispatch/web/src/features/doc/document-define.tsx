@@ -103,6 +103,7 @@ export function defineKey(
   editor: () => EditorHandle | undefined
 ): KeyBinding {
   return {
+    effect: "moves nothing",
     id: "define-selection",
     keys: "d",
     label: "Define selected words",

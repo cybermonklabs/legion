@@ -92,30 +92,39 @@ const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
  */
 export function SplitButton({
   action,
+  actionBusy,
   actionDescribedBy,
-  actionRefused,
-  actionRefusedHoldingFocus = false,
-  actionTitle,
+  actionHeld = false,
+  actionRefusal = null,
+  actionRefusalShownBy,
   groups,
   menuOpen,
+  onActionRefusedPress,
   onMenuOpenChange,
 }: {
   action: string;
+  /** The label while a press is in flight, or while an upload holds it: `aria-disabled`, and a
+   *  press that does nothing (`RefusableButton`'s `busy`). */
+  actionBusy?: string;
   actionDescribedBy?: string;
-  /** The action cannot be pressed now (no pick yet, nothing typed, an upload out, and outside
-   *  `NoTooltips` a write out): it is `disabled`. */
-  actionRefused: boolean;
-  /** Inside `NoTooltips`, the card refuses the action while its write is out and until the ask
-   *  is read again after it: `aria-disabled`, not `disabled`, so the action keeps the focus. A
-   *  press of it still submits the form, which sends nothing then (`AskBody`). */
-  actionRefusedHoldingFocus?: boolean;
-  actionTitle?: string;
+  /** `aria-disabled`, with the focus and the button's own label kept: a press does not reach the
+   *  form's submit, while a press of a refused action still calls `onActionRefusedPress`
+   *  (`RefusableButton`'s `held`). */
+  actionHeld?: boolean;
+  /** Why the action cannot be pressed, or null while it can (`RefusableButton`'s `refusal`). */
+  actionRefusal?: string | null;
+  /** The id of the line on screen that already says `actionRefusal` (`AskAnswerArea`). */
+  actionRefusalShownBy?: string;
   groups: readonly (readonly SplitButtonItem[])[];
   menuOpen: boolean;
+  /** Told of a press the action's refusal swallowed, for a host whose line reads nothing until
+   *  then (`AskAnswerArea`). */
+  onActionRefusedPress?: () => void;
   onMenuOpenChange: (open: boolean) => void;
 }): ReactNode {
   const tooltips = useTooltips();
   const reasonId = useId();
+  const ownActionReasonId = useId();
   const groupRef = useRef<HTMLDivElement>(null);
   const chevronRef = useRef<HTMLButtonElement>(null);
   const shown = groups.filter((group) => group.length > 0);
@@ -134,9 +143,15 @@ export function SplitButton({
       .find((item) => item.getAttribute("aria-disabled") !== "true")
       ?.focus();
   }, [menuOpen]);
-  // Disabled or refused holding the focus, the action cannot be pressed, and the control is
-  // drawn as such.
-  const cannotPress = actionRefused || actionRefusedHoldingFocus;
+  // Refused, busy or held, the action stays focusable (`aria-disabled`), says why it refuses,
+  // and the control is drawn in its outline look while the chevron stays live.
+  const isBusy = actionBusy !== undefined;
+  const isRefused = actionRefusal !== null;
+  const cannotPress = isBusy || isRefused || actionHeld;
+  const actionReasonId = isRefused ? (actionRefusalShownBy ?? ownActionReasonId) : undefined;
+  const actionDescription = [actionReasonId, actionDescribedBy]
+    .filter((id) => id !== undefined)
+    .join(" ");
   const frameLook = tooltips
     ? cannotPress
       ? splitButtonRefusedFrame
@@ -172,18 +187,35 @@ export function SplitButton({
       ref={groupRef}
     >
       <button
-        // While nothing can be sent it is `disabled` alone, on both sides of `NoTooltips`.
-        aria-disabled={actionRefused || !actionRefusedHoldingFocus ? undefined : true}
-        aria-describedby={actionDescribedBy}
+        aria-describedby={actionDescription === "" ? undefined : actionDescription}
+        aria-disabled={cannotPress ? true : undefined}
         className={`${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold ${actionLook}`}
         data-ask-action=""
-        disabled={actionRefused}
-        onClick={close}
-        title={tooltips ? actionTitle : undefined}
+        onClick={(event) => {
+          close();
+          if (isBusy) {
+            event.preventDefault();
+            return;
+          }
+          if (isRefused) {
+            event.preventDefault();
+            onActionRefusedPress?.();
+            return;
+          }
+          if (actionHeld) {
+            event.preventDefault();
+          }
+        }}
+        title={tooltips ? (actionRefusal ?? undefined) : undefined}
         type="submit"
       >
-        {action}
+        {actionBusy ?? action}
       </button>
+      {!isRefused || actionRefusalShownBy !== undefined ? null : (
+        <span className="sr-only" id={ownActionReasonId}>
+          {actionRefusal}
+        </span>
+      )}
       <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
       <button
         aria-expanded={menuOpen}

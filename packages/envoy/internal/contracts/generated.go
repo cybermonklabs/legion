@@ -443,6 +443,7 @@ var DispatchEventTypes = []string{
 	"message.edited",
 	"priority.updated",
 	"project.access_changed",
+	"project.controller_changed",
 	"project.created",
 	"project.updated",
 	"result.recorded",

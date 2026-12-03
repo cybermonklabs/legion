@@ -238,15 +238,32 @@ test("Ask back is the split button's menu item, and a question-shaped answer off
   const view = draw(<Body ask={openAsk()} />);
   try {
     const body = within(bodyOf(view.container));
-    await user.click(await body.findByRole("button", { name: "More actions" }));
+    // With nothing to send, Answer refuses with its reason and is not disabled: a press keeps
+    // the focus and sends nothing.
+    const answer = await body.findByRole("button", { name: "Answer" });
+    expect(answer).toBeEnabled();
+    expect(answer).toHaveAttribute("aria-disabled", "true");
+    expect(answer).toHaveAccessibleDescription("Pick an option or write an answer.");
+    await user.click(answer);
+    expect(answer).toHaveFocus();
+    await user.click(body.getByRole("button", { name: "More actions" }));
     await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    // The action reads Ask back, with nothing to send yet, and the box takes the focus.
+    // The action reads Ask back, refusing with its reason while the box is empty, and the box
+    // takes the focus.
     const box = body.getByRole("textbox", { name: "Your answer" });
     expect(box).toHaveFocus();
     expect(box).toHaveAttribute("data-asking-back", "true");
-    expect(body.getByRole("button", { name: "Ask back" })).toBeDisabled();
+    const askBack = body.getByRole("button", { name: "Ask back" });
+    expect(askBack).toBeEnabled();
+    expect(askBack).toHaveAttribute("aria-disabled", "true");
+    expect(askBack).toHaveAccessibleDescription("Write something first.");
+    await user.click(askBack);
+    expect(askBack).toHaveFocus();
+    expect(body.queryByText(/^(Sending…|Answering…|Could not send)/)).toBe(null);
+    await user.click(box);
     await user.paste("Can we wait for the freeze?");
     expect(body.getByRole("button", { name: "Ask back" })).toBeEnabled();
+    expect(body.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
     // Escape in the box takes it back to answering, and the action reads Answer.
     await user.keyboard("{Escape}");
     expect(box).toHaveAttribute("data-asking-back", "false");
@@ -414,21 +431,22 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   }
 });
 
-test("the first line draws question, the author and the time at its right end", async () => {
+test("the first line draws the kind, the author and the time on a line of its own above the question", async () => {
   const card = draw(<Body ask={approvalAsk()} kindWords />);
   try {
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
     const kind = within(body).getByText("question", { exact: true });
-    const end = kind.parentElement;
+    // The line's end holds what leads it and who asked in a part of their own, beside the label
+    // and the copy control (`CardAskHeader`), so it is found by its own mark.
+    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
-    // The line's end heads the first line's right-hand column, and that column shares one row
-    // with the words, the words first.
-    const column = end.parentElement;
-    expect(column?.firstElementChild).toBe(end);
-    expect(column?.parentElement?.contains(words)).toBe(true);
-    expect(precedes(words, end)).toBe(true);
-    // At the end: the approval's mark beside the kind, then who asked, then when.
+    // The line's end and the words share one row, the end first, and the end holds none of the
+    // words: they have a line of their own under it.
+    expect(end.parentElement?.contains(words)).toBe(true);
+    expect(end.contains(words)).toBe(false);
+    expect(precedes(end, words)).toBe(true);
+    // On the line: the approval's mark beside the kind, then who asked, then when.
     const mark = within(end).getByText("Approval requested");
     const author = within(end).getByText("carol");
     const time = end.querySelector("time");
@@ -472,10 +490,11 @@ test("a rewrite's badge stands under the first line's end, outside it, so it tak
   try {
     const body = bodyOf(card.container);
     const badge = await within(body).findByRole("button", { name: "Rewritten" });
-    const end = within(body).getByText("question", { exact: true }).parentElement;
+    const end = within(body)
+      .getByText("question", { exact: true })
+      .closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
-    // Not in the line beside the words, whose width it would take, but under it in the line's
-    // own column.
+    // Not inside the header line, whose width it would take, but on its own row under it.
     expect(end.contains(badge)).toBe(false);
     expect(end.parentElement?.contains(badge)).toBe(true);
     expect(precedes(end, badge)).toBe(true);

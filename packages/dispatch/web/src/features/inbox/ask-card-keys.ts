@@ -60,6 +60,7 @@ export const ASKING_BACK_SELECTOR = '[data-ask-answer][data-asking-back="true"]'
 export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
   return [
     {
+      effect: "moves nothing",
       id: "option",
       keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
       label: "Pick an option",
@@ -73,6 +74,7 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
       // Off the Inbox, Enter belongs to the control holding the focus inside the card (an
       // option submits the form, a button presses), so the card's own Enter acts only with
       // the card itself in focus.
+      effect: "moves the reader",
       id: "answer",
       keys: "Enter",
       label: "Put the cursor in the answer box",
@@ -114,6 +116,7 @@ export function useAskCardKeys(
     ...lead,
     ...OPTION_PLACES.map(
       (place): KeyBinding => ({
+        effect: "moves nothing",
         id: `option-${place}`,
         keys: [],
         label: `Pick option ${place}`,
@@ -122,6 +125,7 @@ export function useAskCardKeys(
       })
     ),
     {
+      effect: "moves nothing",
       id: "rewrite",
       keys: "r",
       label: "Rewrite",
@@ -129,6 +133,7 @@ export function useAskCardKeys(
       when: () => actions()?.rewrite !== undefined,
     },
     {
+      effect: "moves the reader",
       id: "ask-back",
       keys: "b",
       label: "Ask back",
@@ -136,6 +141,7 @@ export function useAskCardKeys(
       when: () => actions()?.askBack !== undefined,
     },
     {
+      effect: "moves the reader",
       id: "hand-on",
       keys: "a",
       label: "Hand this question to…",
@@ -143,6 +149,7 @@ export function useAskCardKeys(
       when: () => actions()?.handOn !== undefined,
     },
     {
+      effect: "moves the reader",
       id: "decline",
       keys: "n",
       label: "Decline to answer",
@@ -150,6 +157,7 @@ export function useAskCardKeys(
       when: () => actions()?.decline !== undefined,
     },
     {
+      effect: "moves nothing",
       id: "define",
       keys: "d",
       label: "Define selected words",
@@ -164,6 +172,7 @@ export function useAskCardKeys(
       () => actions()?.hasSelection() === true
     ),
     {
+      effect: "moves nothing",
       id: "original",
       keys: "w",
       label: "Show or hide the original wording",
@@ -175,6 +184,7 @@ export function useAskCardKeys(
       // help says it, and it sends from anywhere else in the card too, but not from a box that
       // sends on this itself, such as the reply box of the card's thread: that box keeps the
       // press even while it sends nothing, so a reply waiting on its picture sends no answer.
+      effect: "moves nothing",
       id: "send",
       inEditable: true,
       keys: "$mod+Enter",
@@ -186,6 +196,7 @@ export function useAskCardKeys(
     {
       // A definition closes itself on Escape first (`DefinePopover`), and the Inbox's Escape back
       // to the row stands down while this one applies (`Inbox.tsx`).
+      effect: "moves nothing",
       id: "stop-asking-back",
       inEditable: true,
       keys: "Escape",

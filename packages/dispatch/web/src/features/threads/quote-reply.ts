@@ -275,6 +275,7 @@ export function quoteReplyKey(
   when: () => boolean = () => quotableSelection() !== null
 ): KeyBinding {
   return {
+    effect: "moves the reader",
     id: "quote-reply",
     keys: "q",
     label,
@@ -292,6 +293,7 @@ export function defineSelectionKey(
   when: () => boolean = () => quotableSelection()?.define !== undefined
 ): KeyBinding {
   return {
+    effect: "moves nothing",
     id: "define-selected-ask-words",
     keys: "d",
     label: "Define selected words of an ask",

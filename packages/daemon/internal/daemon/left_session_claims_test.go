@@ -123,7 +123,7 @@ func newLeftDispatch(t *testing.T) *leftDispatch {
 		gone: map[string]bool{}, statuses: map[string]string{}, refusedReads: map[string]error{}}
 }
 
-func (d *leftDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *leftDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.refusedReads[key]; err != nil {
@@ -400,7 +400,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: leftOperatorToken, Controller: st, Trees: st, Releaser: rt, Pool: pool, Record: records,
-		Handlers: handlers, RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Handlers: handlers, Log: quietLogger(),
 		State: &source{store: st, records: records, project: "LEGION", projectToken: "legion", runtime: "tmux", admissionCap: 4,
 			startedAt:  time.Now(),
 			deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },

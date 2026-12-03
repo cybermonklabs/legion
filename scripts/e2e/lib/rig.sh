@@ -51,12 +51,36 @@
 # then finds that HOME's mise config as a parent directory's config with no trust record and exits
 # with status 1. The daemon's boot reads that as a failed scrub of its private server's environment,
 # so boot refuses.
+# Where mise pins no NAME, as on a host whose mise pins none of these tools, such as a Legion issue
+# pod, DEST/NAME links to the first NAME on PATH that is the program itself (first_native,
+# lib/process-tree.sh). Such a host's real binaries are on PATH behind wrapper scripts of the same
+# name (a pod's /opt/legion/bin/gh and jj), and a script first on the daemon's PATH is what this
+# directory keeps from it: boot refuses a gh that is a script (RefuseScriptGH,
+# packages/daemon/internal/daemon/tools.go). mise pins no NAME where `mise which NAME` fails saying
+# "NAME is not a mise bin" and `mise ls --current --missing` names no pin mise has not installed:
+# mise (2026.8.12) says the same words for a pin it has not installed, which may be NAME's. Every
+# other failure of `mise which NAME`, as under a config mise does not trust or cannot read, stops
+# the run naming NAME and mise's own words, and so does a pin not installed, with no link made: a
+# host whose mise pins NAME never takes another NAME. mise's stderr goes to $work/real-bin-path.err,
+# never into a link, whose target is what mise prints on stdout. It fails, naming both reasons,
+# where mise pins no NAME and no NAME on PATH is the program itself.
 real_bin_path() {
-  local dest=$1 name target
+  local dest=$1 name target said missing
   shift
   mkdir -p "$dest"
   for name in "$@"; do
-    target=$(mise which "$name" 2>/dev/null) || fail "real_bin_path: mise which $name failed; is $name pinned in mise.toml?"
+    if ! target=$(mise which "$name" 2>"$work/real-bin-path.err"); then
+      said=$(<"$work/real-bin-path.err")
+      said=${said//$'\n'/; }
+      [[ $said == *"mise ERROR $name is not a mise bin."* ]] ||
+        fail "real_bin_path: mise which $name failed: ${said:-mise said nothing on stderr}"
+      missing=$(mise ls --current --missing 2>"$work/real-bin-path.err") ||
+        fail "real_bin_path: mise which $name failed ($said), and mise ls --current --missing, which names the pins mise has not installed, failed: $(<"$work/real-bin-path.err")"
+      [ -z "$missing" ] ||
+        fail "real_bin_path: mise which $name failed ($said), and mise pins tools it has not installed, any of which may be $name's (mise install installs them): ${missing//$'\n'/; }"
+      target=$(first_native "$name") ||
+        fail "real_bin_path: mise which $name failed, as mise pins no $name ($said), and $target"
+    fi
     ln -sfn "$target" "$dest/$name"
   done
   printf '%s\n' "$dest"
@@ -218,7 +242,7 @@ port_answers() {
 # (another user's process) or whose process ended during the walk is none of the answer; any other
 # complaint of the walk's (proc_walk_complaint) prints and fails with 2.
 listening_holders() {
-  local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback
+  local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback listing
   local -a holders=() entries=()
   [ -r /proc/net/tcp ] || {
     echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
@@ -254,12 +278,14 @@ listening_holders() {
     return 2
   }
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  # `|| exit "$?"` keeps find's status and keeps a caller's ERR trap (`set -E`) from firing inside the
-  # substitution for the unreadable entries every walk meets. It names the status, since inside an
-  # EXIT trap a bare `exit` exits with the status from before the trap (procs_naming,
-  # lib/process-tree.sh).
-  mapfile -t holders < <(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?")
-  wait "$!" || status=$?
+  # The holders are read through a command substitution, whose status bash gives as find's; a
+  # process substitution's status read with `wait "$!"` is not (procs_naming, lib/process-tree.sh).
+  # `|| exit "$?"` keeps a caller's ERR trap (`set -E`) from firing inside the substitution for the
+  # unreadable entries every walk meets. It names the status, since inside an EXIT trap a bare
+  # `exit` exits with the status from before the trap.
+  # Read the status on the left side of `||`, which runs no ERR trap of a caller's.
+  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
+  [ -z "$listing" ] || mapfile -t holders <<<"$listing"
   complaint=
   [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
   # GNU find exits 0 or 1 of its own accord; any other status is a find that a signal or the shell

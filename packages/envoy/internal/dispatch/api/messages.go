@@ -306,7 +306,7 @@ func (s *server) sendHeldMessageOn(ctx context.Context, message model.Message, d
 // which only a message an earlier release stored can be, since createStoredMessage writes attempt
 // 1 in the transaction that stores the message - or
 // the message's latest attempt when it is pending and its claim has lapsed, which Postgres judges
-// against the claimed_at it wrote (model.DeliveryClaimFreeSQL). A pending attempt whose claim is
+// against the claimed_at it wrote (messageClaimFreeSQL). A pending attempt whose claim is
 // live is in flight and left to its sender, and a latest attempt that settled owes nothing: an
 // earlier pending one a later retry from the agent card overtook is that retry's to answer. A
 // keyed send's repeat (sendHeldMessageOn) and a broadcast's (sendOwedBroadcastRecipients) both
@@ -320,7 +320,7 @@ func (s *server) owedMessageAttempts(ctx context.Context, messageIDs []string) (
 		select m.id::text, coalesce(latest.attempt, 1), coalesce(latest.owed, true)
 		from unnest($1::uuid[]) as m(id)
 		left join lateral (
-			select attempt, state = 'pending' and `+model.DeliveryClaimFreeSQL+` as owed
+			select attempt, state = 'pending' and `+s.messageClaimFreeSQL()+` as owed
 			from message_deliveries where message_id = m.id
 			order by attempt desc
 			limit 1
@@ -594,7 +594,7 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	s.publish(ctx, event)
-	s.storeDisplayTrees(ctx, message.ID, input.Body)
+	s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
 	if message.Target != nil {
 		// The send keeps the request's values (its transaction tracking) and drops its
 		// cancellation: a connection cut after the commit - a closed tab, a front door's pod

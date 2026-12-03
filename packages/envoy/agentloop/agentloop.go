@@ -116,6 +116,18 @@ type Bounds struct {
 	Calls, OutputTokens int
 }
 
+// Clock is the time a run reads and waits on: its Bounds.Time, the transport's one retry pause,
+// and the reading of a wait an endpoint names. It is the part of the module's clock
+// (internal/clock) a run needs, in the standard library's types alone, so the wall clock, the
+// module's fake (clocktest.Fake) and a caller's own clock outside the module all fit it.
+type Clock interface {
+	Now() time.Time
+	// After is a channel that receives the time once d has passed.
+	After(d time.Duration) <-chan time.Time
+	// WithTimeout is a context that ends with context.DeadlineExceeded once d has passed.
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+}
+
 // Role is whose turn a message is.
 type Role string
 
@@ -312,6 +324,11 @@ type Request struct {
 	// Log takes the run's warnings, such as a call whose Final schema could not be put back in
 	// Final's order (doc.go, "The structured reply"). A nil Log logs to slog.Default().
 	Log *slog.Logger
+	// Clock is the time the run's waits run on: Bounds.Time, the one retry's pause, and the
+	// wait a response names, read against Clock's now. The retry also holds its pause to the
+	// run's end on Clock, since a context a clock other than the wall clock made need not
+	// report its deadline (a clocktest.Fake's does not). A nil Clock is the wall clock.
+	Clock Clock
 }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.

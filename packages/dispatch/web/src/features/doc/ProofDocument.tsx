@@ -56,6 +56,7 @@ import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { keyTokens } from "../shell/ShortcutHelp";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -67,7 +68,7 @@ import { colorForLogin } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
-import type { EditorHandle, EditorOptions } from "./editor";
+import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { bindRemoteMarks } from "./editor";
 import type { Highlight } from "./highlight";
 import {
@@ -92,6 +93,19 @@ import { VersionView } from "./VersionView";
 /** Define's key in a document's edit view, where `d` types a letter: free in browsers, macOS and
  *  Dispatch (⌘⌥D is the Dock's); Y is Google Docs' Define key. */
 const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
+
+/**
+ * The mark the drawn document carries once its editor has built every one of its blocks, which
+ * the `<article>` below stamps.
+ *
+ * The build draws the document a batch of blocks at a time
+ * (`@legion/proof-editor`'s `progressive-build.ts`), so a document already holding blocks says
+ * nothing about a block it has not reached yet. A reader of the drawn document that has to tell
+ * a block this document does not hold from one the build is still on its way to - the Inbox's
+ * column, which falls back where the block it was opened at is not there
+ * (`inbox/PaneDocument.tsx`) - waits for this mark before it decides.
+ */
+export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
 /** The one block of `root` whose id starts with `prefix`, or undefined where none does or two
  *  or more do (`uniquePrefixMatch`). The editor's own rendered blocks are the answer, the same
@@ -221,11 +235,15 @@ export interface ProofDocumentProps {
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
   onAskAnswered?(askId: string): void;
-  /** Called with this document's live editor as the document makes it, and with `undefined` as
-   *  it tears that editor down: a host that acts on the editor's view itself - a row of an
-   *  issue's outline holds every edit of it to the row's own block (`issue-page/node-caret.ts`) -
-   *  takes it here, in the task the editor is made in, which has drawn the document by then
-   *  where the room already held it. */
+  /** Called with the editor's view as the document constructs it, before its build draws a
+   *  block: a host that acts on the view itself - a row of an issue's outline holds every edit
+   *  of it to the row's own block (`issue-page/node-caret.ts`) - takes it here, so its hold
+   *  stands from the first batch the build draws, which takes the reader's edits
+   *  (`@legion/proof-editor`'s `beforeBuild`). */
+  onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
+  /** Called with this document's live editor once its build has drawn the document into it -
+   *  the same view `onEditorConstructed` was given - and with `undefined` as it tears that
+   *  editor down. */
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   /** Called in `pane` only, with the server's reason, when the document cannot be opened: a tree
@@ -286,6 +304,7 @@ export function ProofDocument({
   isClosed,
   owner,
   onAskAnswered,
+  onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
   onUnavailable,
@@ -297,6 +316,9 @@ export function ProofDocument({
 }: ProofDocumentProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
+  // The editor effect's construction, for the close below: the editor from its construction on,
+  // built or still building.
+  const constructionRef = useRef<EditorConstruction | undefined>(undefined);
   // The handle this document's references are drawn through, beside the ref the callbacks reach
   // it by: the titles are a render of their own, so the surface that draws them re-renders with
   // the editor it draws into.
@@ -318,8 +340,10 @@ export function ProofDocument({
   const activeMarkId = anchoredThread?.markId ?? undefined;
   const activeMarkIdRef = useRef(activeMarkId);
   activeMarkIdRef.current = activeMarkId;
-  // The host's hold on the editor, read through a ref like the mark above, so a host that
+  // The host's holds on the editor, read through refs like the mark above, so a host that
   // re-renders reopens nothing.
+  const onEditorConstructedRef = useRef(onEditorConstructed);
+  onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -609,11 +633,12 @@ export function ProofDocument({
     [artifact.id, pendingWaiter]
   );
   // Every focus in the live editor - a block link, the margin's mark and block focus, a reader's
-  // click to a block - runs `focus` now and `refocus` once more after the drawing around its
-  // target has settled (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own
-  // blocks, whose hosted cards and pictures draw after it opened and push a target below them
-  // down. The editor's drawn root is what grows, so it is what is watched. One re-run waits at a
-  // time: a newer focus drops an older one's, and so does the editor unbinding.
+  // click to a block - runs `focus` now, and `refocus` again in the frame after each move of the
+  // drawing around its target, until the reader moves on or the limit passes
+  // (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own blocks, whose
+  // hosted cards and pictures draw after it opened and push a target below them down. The
+  // editor's drawn root is what grows, so it is what is watched. One watch runs at a time: a
+  // newer focus drops an older one's, and so does the editor unbinding.
   const focusInEditor = useCallback((focus: () => void, refocus: () => void = focus) => {
     disposeRefocusRef.current?.();
     focus();
@@ -707,6 +732,7 @@ export function ProofDocument({
     ...(page
       ? [
           {
+            effect: "moves the reader" as const,
             id: "comment-on-selection",
             inEditable: true,
             keys: "$mod+Alt+m",
@@ -719,6 +745,7 @@ export function ProofDocument({
     ...(page && definable
       ? [
           {
+            effect: "moves nothing" as const,
             id: "define-selection-in-editor",
             inEditable: true,
             keys: DEFINE_IN_EDITOR_KEYS,
@@ -782,6 +809,13 @@ export function ProofDocument({
     let mounted = true;
     let document: DocumentConnection | undefined;
     let editor: EditorHandle | undefined;
+    // The editor as it is constructed, before its build draws a block, until its teardown: the
+    // handle arrives only after the build's last batch, and the editor is on the screen and takes
+    // edits from its first, so the teardown and an admission reach the editor being built through
+    // this. Its `destroy` and `setAccess` are the bound handle's own.
+    let construction: EditorConstruction | undefined;
+    // Whether the host has this effect's editor: its view as it was constructed, or its handle.
+    let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
@@ -807,18 +841,33 @@ export function ProofDocument({
       setLoadError(error instanceof Error ? error.message : String(error));
     };
     const teardown = () => {
+      const tornDown = editor;
       disposeEditorBindings?.();
-      editor?.destroy();
+      // The construction is the editor, built or still building: destroying it tears a bound
+      // editor down and stops a build still running alike.
+      void construction?.destroy();
       document?.destroy();
-      if (editorRef.current === editor) {
+      if (editorRef.current === tornDown) {
         editorRef.current = undefined;
+      }
+      if (constructionRef.current === construction) {
+        constructionRef.current = undefined;
       }
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
       }
-      setEditorHandle((current) => (current === editor ? undefined : current));
-      if (editor !== undefined) onEditorHandleRef.current?.(undefined);
+      // Clear the drawn mark alongside destroying the editor so a sibling or parent effect
+      // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
+      // torn-down document as completely drawn.
+      if (tornDown !== undefined) {
+        parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+      }
+      // Capture `tornDown` before clearing `editor` below, since React invokes the updater later.
+      setEditorHandle((current) => (current === tornDown ? undefined : current));
+      if (handedOver) onEditorHandleRef.current?.(undefined);
+      handedOver = false;
       disposeEditorBindings = undefined;
+      construction = undefined;
       editor = undefined;
       document = undefined;
     };
@@ -985,7 +1034,7 @@ export function ProofDocument({
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
-              editor?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
+              construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
             onOutsideSchema: () => {
               if (!mounted) {
@@ -1021,13 +1070,15 @@ export function ProofDocument({
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
                 // yCursor's edge widget disrupts the mobile browser's post-update text selection.
-                // A pane publishes no presence at all: the reader is skimming a document from a
-                // list, not working in it, and the width rule would read the window rather than
-                // the column and send it.
+                // The rule follows the compact layout's own query, COMPACT_VIEWPORT_QUERY, not the
+                // window's pixels: that query is in rem, so the layout and the rule switch at one
+                // width at any default font size. A pane publishes no presence at all: the reader
+                // is skimming a document from a list, not working in it, and the width rule would
+                // read the window rather than the column and send it.
                 awareness:
                   !page ||
                   (globalThis.document.documentElement.clientWidth > 0 &&
-                    globalThis.document.documentElement.clientWidth < 1280)
+                    window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)
                     ? null
                     : connection.awareness,
                 askStateOf: (blockId) => askStates.current.get(blockId),
@@ -1098,6 +1149,29 @@ export function ProofDocument({
                 // of the document by it, so the editor refuses one to a block of a type the
                 // pointer's attribute does not allow.
                 documentRef,
+                // The host takes the editor as it is constructed, for this connection alone
+                // while mounted, as the construction and the handle below are.
+                beforeBuild: (view) => {
+                  if (mounted && document === connection) {
+                    handedOver = true;
+                    onEditorConstructedRef.current?.({ view });
+                  }
+                },
+                // A construction handed over for a connection a refusal has since torn down, or
+                // for an unmounted page, belongs to nothing, and its build stops here.
+                onConstructed: (built) => {
+                  if (!mounted || document !== connection) {
+                    void built.destroy();
+                    return;
+                  }
+                  construction = built;
+                  constructionRef.current = built;
+                  // An admission or a close that landed since `createEditor` was called, so the
+                  // editor has the access from its first batch.
+                  built.setAccess(
+                    editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
+                  );
+                },
                 ydoc: connection.doc,
               })
                 .then((handle) => {
@@ -1109,7 +1183,11 @@ export function ProofDocument({
                   }
                   editor = handle;
                   editorRef.current = handle;
+                  // `@legion/proof-editor` keeps the root hidden until a batch draws a block, so
+                  // an empty document stays hidden until the host reveals it.
+                  handle.reveal();
                   setEditorHandle(handle);
+                  handedOver = true;
                   onEditorHandleRef.current?.(handle);
                   disposeEditorBindings = bindEditor(handle, connection);
                 })
@@ -1164,7 +1242,7 @@ export function ProofDocument({
   // read-only admission it was given.
   useEffect(() => {
     setQuoteRefusal(undefined);
-    editorRef.current?.setAccess(editorAccess(page, isClosed, schemaReadOnlyRef.current));
+    constructionRef.current?.setAccess(editorAccess(page, isClosed, schemaReadOnlyRef.current));
     if (wasClosedRef.current && !isClosed) {
       readmit();
     }
@@ -1350,6 +1428,7 @@ export function ProofDocument({
       <article
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
+        {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}

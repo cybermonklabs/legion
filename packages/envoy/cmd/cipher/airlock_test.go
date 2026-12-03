@@ -8,6 +8,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -40,16 +41,30 @@ func testRelease(name string, hosts []string, slots map[string]string) *AirlockR
 	}
 }
 
-// prepareAirlock is prepareProxyFilesFor with one environment as both agent-secrets' own and the
-// command's, as a test that releases no value into the command's environment has.
+// prepareAirlock is prepareProxyTrustForCommand with one environment as both agent-secrets' own
+// and the command's, as a test that releases no value into the command's environment has, so the
+// release fills nothing, takes nothing away and clashes with no trust variable. Its lines about a
+// relative trust setting are left out.
 func prepareAirlock(environ []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
-	return prepareProxyFilesFor(environ, environ, release, grantID, expiresAt)
+	return prepareProxyTrustForCommand(environ, releasedEnv{}, release, grantID, expiresAt, io.Discard)
 }
 
-// childEnvMap is buildChildEnv's answer as a map, for a test that asks after single variables.
+// releasedOf is releasedVariables' answer for a run that names each released name with no
+// =VARIABLE, failing t on a refusal.
+func releasedOf(t *testing.T, environ []string, values map[string]string, release *AirlockRelease) releasedEnv {
+	t.Helper()
+	released, err := releasedVariables(environ, nil, values, release)
+	if err != nil {
+		t.Fatalf("releasedVariables: %v", err)
+	}
+	return released
+}
+
+// childEnvMap is buildChildEnv's answer as a map, for a test that asks after single variables,
+// for a run that names each released name with no =VARIABLE.
 func childEnvMap(t *testing.T, environ []string, values map[string]string, release *AirlockRelease, files airlockFiles) map[string]string {
 	t.Helper()
-	env, err := buildChildEnv(environ, values, release, files)
+	env, err := buildChildEnv(environ, releasedOf(t, environ, values, release), release, files)
 	if err != nil {
 		t.Fatalf("buildChildEnv: %v", err)
 	}
@@ -230,6 +245,7 @@ func TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy(t *testing.T) {
 // broker's own tailnet name, which the release does not bind, stays, and so does every other fixed
 // entry. A grant bound to a host outside the tailnet keeps `.ts.net`.
 func TestAFixedNoProxyEntryOverABoundHostIsDropped(t *testing.T) {
+	t.Parallel()
 	environ := []string{"AGENT_SECRETS_URL=https://secrets.example-tailnet.ts.net"}
 	entries := func(hosts ...string) []string {
 		return strings.Split(airlockNoProxy(environ, testRelease("DISPATCH_RESULTS_TOKEN", hosts, map[string]string{"value": testAirlockPlaceholder})), ",")
@@ -368,21 +384,19 @@ func TestAirlockAWSSlotsReachTheirOwnVariables(t *testing.T) {
 }
 
 // TestAirlockRefusesTwoAWSNames: one environment holds one AWS_ACCESS_KEY_ID, so a grant of two
-// AWS key pairs behind the airlock is refused rather than silently resolved.
+// AWS key pairs behind the airlock is refused rather than silently resolved. Each pair fills
+// AWS_ACCESS_KEY_ID from its slot, whatever variables the release names, so the run exits 2
+// after the release, the line naming both and the variable, and starts no command.
 func TestAirlockRefusesTwoAWSNames(t *testing.T) {
 	t.Parallel()
-	slots := map[string]string{"aws-access-key-id": testAirlockPlaceholder, "aws-secret-access-key": testAirlockPlaceholder}
-	release := testRelease("AWS_ONE", []string{"*.amazonaws.com"}, slots)
-	release.Names["AWS_TWO"] = AirlockName{Value: testAirlockPlaceholder, Slots: slots, Hosts: []string{"*.amazonaws.com"}}
-	_, err := buildChildEnv([]string{"AGENT_SECRETS_URL=https://broker.internal.example"}, nil, release, testAirlockFiles)
-	if err == nil {
-		t.Fatalf("buildChildEnv accepted two AWS names, want a refusal")
-	}
-	for _, want := range []string{"AWS_ONE", "AWS_TWO", "AWS_ACCESS_KEY_ID"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal %q does not name %s", err, want)
-		}
-	}
+	binary := buildAgentSecrets(t)
+	keyDir := newKeyDir(t)
+	s := newCipherStandIn(t)
+	s.answerRelease(t, "release-empty-variables.json", map[string]releaseEntry{
+		"AWS_ONE": {from: "AIRLOCK_AWS_KEY"},
+		"AWS_TWO": {from: "AIRLOCK_AWS_KEY", shift: 10},
+	})
+	requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, fillLine("AWS_ONE", "AWS_TWO", "AWS_ACCESS_KEY_ID"), "AWS_ONE", "AWS_TWO")
 }
 
 // TestAirlockProxyURLCarriesThePasswordAndParsesBack: the proxy reads the password of a Basic
@@ -789,7 +803,7 @@ func TestPrepareAirlockFallsBackToTheTemporaryDirectory(t *testing.T) {
 // that calls it is one internal/testtmp's placement check refuses, since that is how a test
 // comes to place a directory wherever it runs.
 func TestTheSharedTemporaryRootNamesThisUser(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at airlock_test.go:798).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of TMPDIR).
 	joined := func(environ []string) string {
 		base, elements := airlockRootParts(environ)
 		return filepath.Join(base, elements[0], elements[1])
@@ -878,7 +892,7 @@ func TestPrepareAirlockRefusesARootThatIsASymbolicLink(t *testing.T) {
 // A parent another user owns is the same hole and cannot be made here, since this test runs as
 // one unprivileged user; the mode is the shape of it this pod can stand up.
 func TestPrepareAirlockRefusesAParentOthersCanWriteIn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at airlock_test.go:897).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of TMPDIR).
 	for _, row := range []struct {
 		name   string
 		shared bool

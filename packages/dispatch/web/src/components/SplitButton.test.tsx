@@ -7,10 +7,10 @@ import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
 
 function SplitButton({
-  actionRefused = false,
+  actionRefusal = null,
   groups,
 }: {
-  actionRefused?: boolean;
+  actionRefusal?: string | null;
   groups: readonly (readonly SplitButtonItem[])[];
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -18,7 +18,7 @@ function SplitButton({
     <form onSubmit={(event) => event.preventDefault()}>
       <SharedSplitButton
         action="Answer"
-        actionRefused={actionRefused}
+        actionRefusal={actionRefusal}
         groups={groups}
         menuOpen={open}
         onMenuOpenChange={setOpen}
@@ -74,11 +74,19 @@ test("the chevron opens the card's other actions in their groups, each item show
   }
 });
 
-test("the chevron opens the menu while the action cannot be pressed", async () => {
+test("the chevron opens the menu while the action is refused", async () => {
   const user = userEvent.setup();
-  const view = render(<SplitButton actionRefused groups={[[item("ask-back", "Ask back", "b")]]} />);
+  const view = render(
+    <SplitButton
+      actionRefusal="Pick an option or write an answer."
+      groups={[[item("ask-back", "Ask back", "b")]]}
+    />
+  );
   try {
-    expect(screen.getByRole("button", { name: "Answer" })).toBeDisabled();
+    const action = screen.getByRole("button", { name: "Answer" });
+    expect(action).toBeEnabled();
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription("Pick an option or write an answer.");
     await user.click(screen.getByRole("button", { name: "More actions" }));
     expect(screen.getByRole("menuitem", { name: "Ask back" })).toBeTruthy();
   } finally {
