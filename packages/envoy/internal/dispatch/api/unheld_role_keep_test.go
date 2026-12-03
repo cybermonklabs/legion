@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -35,8 +36,11 @@ const (
 	causeOwnRoleClaimed     = "a role the deployment defines, with a claim of it recorded"
 	causePrivateUnseen      = "a role of a private project its writer does not see"
 	causePrivateSeen        = "a role of a private project its writer sees"
-	causeOtherProjectPart   = "a workflow role whose token's project part is not its issue's project"
+	causeOtherProjectPart   = "a workflow role whose token's project part is not its issue's daemon's project token"
 	causeRegistryDownHanded = "a workflow role whose registry read does not answer, handed to its newest agent at the publish"
+	causeDaemonTokenNotKey  = "a workflow role of a daemon whose project token is not its Dispatch project's key"
+	causeControllerOfToken  = "a controller of a daemon whose project token is not its Dispatch project's key"
+	causePrivateController  = "a controller of a private project its writer does not see"
 )
 
 var unheldRoleCauses = []string{
@@ -44,7 +48,8 @@ var unheldRoleCauses = []string{
 	causeRegistryDown, causeController, causeNoLegionRole, causeConnectedOnly, causeOperatorHold,
 	causeControllerHold, causeExitSuspended, causeHoldOfNoDaemon, causeMisspeltRole,
 	causeIssueNotHeld, causeProjectNotHeld, causeOwnRoleClaimed, causePrivateUnseen, causePrivateSeen,
-	causeOtherProjectPart, causeRegistryDownHanded,
+	causeOtherProjectPart, causeRegistryDownHanded, causeDaemonTokenNotKey, causeControllerOfToken,
+	causePrivateController,
 }
 
 // The outcomes of a role route no live session holds.
@@ -75,6 +80,15 @@ func heldClaimState(state, hold string) string {
 	return legionStateOf("TEST", `"TEST-1":{"key":"TEST-1","phase":"reviewing","workers":{"reviewer":{"claim":`+claim+`}}}`)
 }
 
+// legionStateNaming is a state document of TEST's daemon (legionStateOf) whose settings name
+// legionProject as the daemon's own project, the setting whose token the daemon spells each of its
+// role tokens with, and whose issue TEST-1 has a working reviewer.
+func legionStateNaming(legionProject string) string {
+	return fmt.Sprintf(`{"daemon":{"project":"TEST","stateSeq":1,"stateId":"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"},
+		"settings":{"dispatch_url":"http://dispatch.internal.example","project":%q},
+		"issues":{"TEST-1":{"key":"TEST-1","phase":"reviewing","workers":{"reviewer":{"claim":{"state":"working"}}}}}}`, legionProject)
+}
+
 // TestARoleMentionWithNoHolderIsKeptAndHandedToLegion is the inventory of what a comment's mention
 // and a targeted message do with a role no live session holds (unheldRoleTarget). A Legion
 // workflow role whose newest registry entry's project answers goes to that entry's session. Every
@@ -93,19 +107,23 @@ func heldClaimState(state, hold string) string {
 // A role of a private project the post's writer does not see keeps the listener's no-holder
 // answer before anything of the role is read: no registry read, no read of the claim's hold - the
 // project's daemon holds the claim at a person's request, so a read of it would fail the attempt
-// with that reason instead - and no publish. A writer who sees the project is kept as any other.
+// with that reason instead - and no publish. A role's project is its issue's, and a controller's
+// the project whose key its token spells where no daemon's settings name it. A writer who sees the
+// project is kept as any other.
 //
 // A keep is only for a role of Legion's that Dispatch holds (keptForRole). A misspelt role of an
-// issue Dispatch holds whose daemon recorded no claim of it, a token whose project part is not its
-// issue's project, a role of an issue Dispatch does not hold, and a controller of a project
-// Dispatch does not hold each fail at once with the listener's no-holder answer and publish
-// nothing; a role the deployment defines is kept once the daemon recorded a claim of it on the
-// issue. A keep reads who holds the role's claim from the daemon's state as Dispatch's whole read
-// records it (legion.ReadClaimRecord): a claim an operator or a controller holds fails with the
-// hold's reason and publishes nothing, since only that holder's resume starts its agent; a claim
-// whose hold was lifted and that its own exit suspended, and a hold an earlier daemon left in a
-// project that names no daemon now, are kept. A connected-only send asks for a running session,
-// which no keep gives, so it fails with the listener's no-holder answer and publishes nothing.
+// issue Dispatch holds whose daemon recorded no claim of it, a token whose project part is not the
+// project token of its issue's daemon, a role of an issue Dispatch does not hold, and a controller
+// of a project Dispatch does not hold each fail at once with the listener's no-holder answer and
+// publish nothing; a role the deployment defines is kept once the daemon recorded a claim of it on
+// the issue. A daemon spells its role tokens with the token of its own project setting, which need
+// not be its Dispatch project's key: a role and a controller whose token is that daemon's are kept.
+// A keep reads who holds the role's claim from the daemon's state as Dispatch's whole read records
+// it (legion.ReadClaimRecord): a claim an operator or a controller holds fails with the hold's
+// reason and publishes nothing, since only that holder's resume starts its agent; a claim whose
+// hold was lifted and that its own exit suspended, and a hold an earlier daemon left in a project
+// that names no daemon now, are kept. A connected-only send asks for a running session, which no
+// keep gives, so it fails with the listener's no-holder answer and publishes nothing.
 //
 // The stand-in listener (stoppedAgentListener) holds two stopped planner sessions of
 // legion-test-test-1-planner and no entry for legion-test-test-1-reviewer, and each row reads its
@@ -159,6 +177,13 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			for _, c := range claims {
 				daemon.read(t, database, heldClaimState(c.state, c.hold))
 			}
+		}
+	}
+	// naming names TEST's daemon and reads its state with settings that name legionProject as the
+	// daemon's own project (legionStateNaming), through a whole read.
+	naming := func(legionProject string) func(*testing.T, http.Handler, *store.Store) {
+		return func(t *testing.T, handler http.Handler, database *store.Store) {
+			newFakeLegionDaemon(t, handler, "TEST").read(t, database, legionStateNaming(legionProject))
 		}
 	}
 	rows := []row{
@@ -221,12 +246,18 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 		},
 		{cause: causePrivateSeen, role: privateRole, private: true, writer: "bob", want: keptForTheRole, readsRegistry: true},
 		{
-			cause: causeOtherProjectPart, role: "legion-tes-test-1-reviewer",
+			cause: causeOtherProjectPart, role: "legion-tes-test-1-reviewer", daemon: naming("test"),
 			want: failedAtTheRole, failure: "no holder for role legion-tes-test-1-reviewer", readsRegistry: true,
 		},
 		{
 			cause: causeRegistryDownHanded, role: registeredRole, registryDown: true, handsOff: true,
 			want: handedOffAtThePublish, readsRegistry: true,
+		},
+		{cause: causeDaemonTokenNotKey, role: "legion-e2elegion-test-1-reviewer", daemon: naming("e2e-legion"), want: keptForTheRole, readsRegistry: true},
+		{cause: causeControllerOfToken, role: "legion-e2elegion-controller", daemon: naming("e2e-legion"), want: keptForTheRole},
+		{
+			cause: causePrivateController, role: "legion-priv-controller", private: true,
+			want: failedAtTheRole, failure: "no holder for role legion-priv-controller",
 		},
 	}
 	for _, r := range rows {
