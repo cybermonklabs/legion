@@ -1,3 +1,6 @@
+/** Dispatch stores unread replies and read marks while the browser is open.
+ * The state check drives those writes from two visible panes and leaves a sleeping pane unread. */
+
 import {
   agentLink,
   composer,

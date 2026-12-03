@@ -1,3 +1,6 @@
+/** Dispatch supplies the session roster and keeps sidebar pins across tabs.
+ * The workspace checks change those pins and close sessions while the browser is open. */
+
 import {
   agentLink,
   composer,

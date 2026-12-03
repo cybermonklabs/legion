@@ -429,6 +429,7 @@ function shortPage(measured: number): NonNullable<LayoutRoute["minElements"]> {
 const additions: Readonly<
   Record<string, Pick<LayoutRoute, "minElements" | "requiredGroups" | "states">>
 > = {
+  "agent-workspace": { minElements: shortPage(7) },
   agents: {
     requiredGroups: ["roles"],
     states: [peekDrawer, allAgentsSelected, groupsExpanded],
