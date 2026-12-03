@@ -1,11 +1,26 @@
 [
-  {"name": "both halves", "selected": ["REST"], "text": "Ship it.", "line": "REST - Ship it."},
-  {"name": "labels only", "selected": ["REST"], "text": null, "line": "REST"},
-  {"name": "text only", "selected": [], "text": "Ship it.", "line": "Ship it."},
-  {"name": "neither", "selected": [], "text": null, "line": ""},
-  {"name": "two labels", "selected": ["REST", "gRPC"], "text": "Ship it.", "line": "REST, gRPC - Ship it."},
-  {"name": "a label holding a comma and a space", "selected": ["REST, then gRPC", "SOAP"], "text": "Ship it.", "line": "REST, then gRPC, SOAP - Ship it."},
-  {"name": "a null selected", "selected": null, "text": "Ship it.", "line": "Ship it."},
-  {"name": "an empty text", "selected": ["REST"], "text": "", "line": "REST"},
-  {"name": "a text of two lines", "selected": ["REST"], "text": "Ship it.\nThen tell me.", "line": "REST - Ship it.\nThen tell me."}
+  { "name": "both halves", "selected": ["REST"], "text": "Ship it.", "line": "REST - Ship it." },
+  { "name": "labels only", "selected": ["REST"], "text": null, "line": "REST" },
+  { "name": "text only", "selected": [], "text": "Ship it.", "line": "Ship it." },
+  { "name": "neither", "selected": [], "text": null, "line": "" },
+  {
+    "name": "two labels",
+    "selected": ["REST", "gRPC"],
+    "text": "Ship it.",
+    "line": "REST, gRPC - Ship it."
+  },
+  {
+    "name": "a label holding a comma and a space",
+    "selected": ["REST, then gRPC", "SOAP"],
+    "text": "Ship it.",
+    "line": "REST, then gRPC, SOAP - Ship it."
+  },
+  { "name": "a null selected", "selected": null, "text": "Ship it.", "line": "Ship it." },
+  { "name": "an empty text", "selected": ["REST"], "text": "", "line": "REST" },
+  {
+    "name": "a text of two lines",
+    "selected": ["REST"],
+    "text": "Ship it.\nThen tell me.",
+    "line": "REST - Ship it.\nThen tell me."
+  }
 ]
