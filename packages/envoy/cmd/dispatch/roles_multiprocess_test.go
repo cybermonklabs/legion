@@ -1915,10 +1915,9 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	if fields := roleLogFields(t, r.p, roleBootLog); fields["roles"] != "worker" {
 		t.Fatalf("started roles %q, want worker alone", fields["roles"])
 	}
-	started := time.Now()
 	r.instance = roleRegistryInstance(t, db, r.p)
 	t.Run(jobs[jobGitHubReadsCopy].name, func(t *testing.T) {
-		r := r.forRow(t, started, 0)
+		r := r.forRow(t, 0)
 		defer r.cancel()
 		defer architecture.releaseHeld()
 		r.checkGitHubReads()
@@ -1926,18 +1925,18 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	for _, row := range workerAloneWork {
 		if row.after != nil {
 			t.Run(jobs[row.job].name+" seed after boot", func(t *testing.T) {
-				r := r.forRow(t, started, row.wait)
+				r := r.forRow(t, row.wait)
 				defer r.cancel()
 				row.after(&r)
 			})
 		}
 	}
-	check := func(t *testing.T, row workerAloneRow, started time.Time) {
+	check := func(t *testing.T, row workerAloneRow) {
 		if len(row.unitTests) != 0 {
 			t.Logf("covered by %s", strings.Join(row.unitTests, ", "))
 			return
 		}
-		r := r.forRow(t, started, row.wait)
+		r := r.forRow(t, row.wait)
 		defer r.cancel()
 		row.check(&r)
 	}
@@ -1949,7 +1948,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 			}
 			t.Run(jobs[row.job].name, func(t *testing.T) {
 				t.Parallel()
-				check(t, row, started)
+				check(t, row)
 			})
 		}
 	})
@@ -1957,7 +1956,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	// Open the gap only after that pass, then read both cursors during an actual
 	// pass with the lower transaction still open.
 	t.Run("event cursor fence", func(t *testing.T) {
-		fence := r.forRow(t, time.Now(), 2*time.Minute)
+		fence := r.forRow(t, 2*time.Minute)
 		defer fence.cancel()
 		fence.waitSQL(`select event_id > 0 from suggestion_outcome_cursor`)
 		fence.openEventGap()
@@ -1966,12 +1965,11 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 			t.Fatalf("commit the lower event %d: %v", fence.low, err)
 		}
 		r.high = fence.high
-		released := time.Now()
 		for _, row := range workerAloneWork {
 			if usesEventGap(row.job) {
 				t.Run(jobs[row.job].name, func(t *testing.T) {
 					t.Parallel()
-					check(t, row, released)
+					check(t, row)
 				})
 			}
 		}
@@ -2005,9 +2003,11 @@ type workerAloneRig struct {
 	owed                                                               deliveryUnderTest
 }
 
-func (r workerAloneRig) forRow(t *testing.T, started time.Time, wait time.Duration) workerAloneRig {
+// forRow bounds one row's check from the moment it runs: a parallel subtest can wait for a free
+// slot of the test binary long after the worker booted, and its bound counts none of that wait.
+func (r workerAloneRig) forRow(t *testing.T, wait time.Duration) workerAloneRig {
 	r.t = t
-	r.ctx, r.cancel = context.WithDeadline(testwait.Context(t), started.Add(wait+30*time.Second))
+	r.ctx, r.cancel = context.WithTimeout(testwait.Context(t), wait+30*time.Second)
 	return r
 }
 
@@ -2569,17 +2569,23 @@ func (r *workerAloneRig) checkArchitecture() {
 func (r *workerAloneRig) checkRateReading() {
 	const marker = `"msg":"github_rate_reading"`
 	r.waitFor("the GitHub rate reading JSON line", func() bool { return r.p.logged(marker) })
+	// The boot reading comes first. The fake's core counter resets 62 seconds after its first read,
+	// so a check that runs past the minute before that reset also finds that minute's reading
+	// (before_reset), which the loop writes too (ratereading.go).
 	lines := r.p.logLines(marker)
-	if len(lines) != 1 {
-		r.t.Fatalf("GitHub rate reading logged %d lines, want one: %v", len(lines), lines)
-	}
-	var got struct {
-		ID            string `json:"installation_id"`
-		Installations int    `json:"installations"`
-		Error         string `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil || got.ID != "1" || got.Installations != 1 || got.Error != "" {
-		r.t.Fatalf("GitHub rate reading = %s (%v), want one successful installation reading", lines[0], err)
+	for i, line := range lines {
+		var got struct {
+			ID            string `json:"installation_id"`
+			Installations int    `json:"installations"`
+			Error         string `json:"error"`
+			BeforeReset   bool   `json:"before_reset"`
+		}
+		if err := json.Unmarshal([]byte(line), &got); err != nil || got.ID != "1" || got.Installations != 1 || got.Error != "" {
+			r.t.Fatalf("GitHub rate reading %d = %s (%v), want one successful installation reading", i, line, err)
+		}
+		if got.BeforeReset != (i > 0) {
+			r.t.Fatalf("GitHub rate reading %d has before_reset=%t, want the boot reading first and only pre-reset readings after it: %v", i, got.BeforeReset, lines)
+		}
 	}
 }
 
