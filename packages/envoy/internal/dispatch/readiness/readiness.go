@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,6 +20,8 @@ const (
 	PassProjectOwners      = "project-owners"
 	PassDashboardAssets    = "dashboard-assets"
 )
+
+var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
 
 // Build identifies the executable and dashboard and the passes their settings require.
 type Build struct {
@@ -92,7 +95,7 @@ func CheckAssets(ctx context.Context, q Queryer, dashboardBuild string, assets [
 
 // Check reads all prerequisites at the same snapshot, without taking write locks or writing rows.
 func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
-	migrations, err := store.EmbeddedVersions()
+	migrations, err := embeddedMigrations()
 	if err != nil {
 		return Report{}, fmt.Errorf("read embedded migrations: %w", err)
 	}

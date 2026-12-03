@@ -95,8 +95,8 @@ type configCheckCase struct {
 	also  map[string]string
 }
 
-// configCheckAt is the "@" of the URLs below that hold a user name, kept apart so that no line
-// holds a whole URL with a password, which the pre-push leak check refuses.
+// The DATABASE_URL case splits out "@" because the pre-push leak check refuses a whole
+// Postgres URL with a user name and password.
 const configCheckAt = "@"
 
 var configCheckCases = map[string]configCheckCase{

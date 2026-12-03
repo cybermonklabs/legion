@@ -2612,16 +2612,18 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_PARENT_STATUS_RULE": func(t *testing.T) {
-			// Its reader: R25's fix at boot (api.RunParentStatusFixAtBoot), whose answer is the rule
-			// main builds the server with (TestTheServerAnswersOnlyAfterTheParentStatusFix boots the
-			// binary with it). Unset or off, the fix answers the rule off and reads nothing, so it is
-			// given no database.
+			// RunParentStatusFix runs the repair; ReadParentStatusFix returns the rule main builds
+			// the server with (TestTheServerAnswersOnlyAfterTheParentStatusFix boots the binary).
+			// Unset or off, neither call needs a database and the rule is off.
 			for _, overrides := range []map[string]string{{}, {"DISPATCH_PARENT_STATUS_RULE": "off"}} {
 				boot := resolveWith(t, overrides)
 				if boot.ParentStatusRule {
 					t.Errorf("%v: ParentStatusRule true, want the rule off", overrides)
 				}
-				if rule, err := api.RunParentStatusFixAtBoot(t.Context(), api.Deps{}, nil, boot.ParentStatusRule); err != nil || rule.On() {
+				if err := api.RunParentStatusFix(t.Context(), api.Deps{}, nil, boot.ParentStatusRule); err != nil {
+					t.Fatalf("%v: run the fix with the rule off: %v", overrides, err)
+				}
+				if rule, err := api.ReadParentStatusFix(t.Context(), nil, boot.ParentStatusRule); err != nil || rule.On() {
 					t.Errorf("%v: the boot's fix answered the rule on=%t and %v, want the rule off and no error", overrides, rule.On(), err)
 				}
 			}
@@ -2632,7 +2634,10 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("DISPATCH_PARENT_STATUS_RULE=on: ParentStatusRule false, want the rule on")
 			}
 			database := storetest.Open(t)
-			rule, err := api.RunParentStatusFixAtBoot(t.Context(), api.Deps{Store: database}, storetest.Leases(t, database.Pool), boot.ParentStatusRule)
+			if err := api.RunParentStatusFix(t.Context(), api.Deps{Store: database}, storetest.Leases(t, database.Pool), boot.ParentStatusRule); err != nil {
+				t.Fatalf("DISPATCH_PARENT_STATUS_RULE=on: run the parent status fix: %v", err)
+			}
+			rule, err := api.ReadParentStatusFix(t.Context(), database.Pool, boot.ParentStatusRule)
 			if err != nil || !rule.On() {
 				t.Errorf("DISPATCH_PARENT_STATUS_RULE=on: the boot's fix answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 			}

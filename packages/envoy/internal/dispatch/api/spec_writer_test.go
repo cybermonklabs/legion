@@ -2136,9 +2136,9 @@ func TestSpecWriteChecksAWriteThatTakesAnIssueOutOfLegion(t *testing.T) {
 
 // TestSpecWriteLetsTheBootFixWrite: Dispatch's own system writer passes the check, so the check
 // never stops a boot. With #4631's rule turned on at boot, in the marked project P, where R is done
-// and its Legion-run child C open, the boot's fix (RunParentStatusFixAtBoot) unlinks C as
-// parentStatusFixWriter - a write that takes C out of Legion, which the check refuses a worker -
-// records that it ran, and answers the rule on with no error.
+// and its Legion-run child C open, RunParentStatusFix unlinks C as parentStatusFixWriter, a write
+// that takes C out of Legion and the check refuses a worker. The fix records that it ran, and
+// ReadParentStatusFix reads that record and answers the rule on with no error.
 func TestSpecWriteLetsTheBootFixWrite(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
@@ -2147,7 +2147,10 @@ func TestSpecWriteLetsTheBootFixWrite(t *testing.T) {
 		return rig.sendAs(t, specWriterPerson, http.MethodPatch, "/api/v1/issues/"+rig.r.key, map[string]any{"status": "done"})
 	})
 
-	rule, err := RunParentStatusFixAtBoot(t.Context(), rig.served.deps, storetest.Leases(t, rig.database.Pool), true)
+	if err := RunParentStatusFix(t.Context(), rig.served.deps, storetest.Leases(t, rig.database.Pool), true); err != nil {
+		t.Fatalf("run the parent status fix: %v", err)
+	}
+	rule, err := ReadParentStatusFix(t.Context(), rig.database.Pool, true)
 	if err != nil || !rule.On() {
 		t.Fatalf("the boot's fix answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 	}

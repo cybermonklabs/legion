@@ -159,16 +159,6 @@ func (s azureSignIn) refusePartial() error {
 	return fmt.Errorf("the keyless Azure sign-in needs %s: %s set, %s missing", azureKeylessNames, strings.Join(s.set, ", "), strings.Join(s.missing, ", "))
 }
 
-// resolveAzureEmbedder is resolveEmbedder for DISPATCH_EMBEDDER=azure.
-func resolveAzureEmbedder(env settingValues) (embedderConfig, error) {
-	problems := settingProblems{firstOnly: true}
-	cfg := collectAzureEmbedder(env, &problems)
-	if err := problems.first(); err != nil {
-		return embedderConfig{}, err
-	}
-	return cfg, nil
-}
-
 func collectAzureEmbedder(env settingValues, problems *settingProblems) embedderConfig {
 	const endpointSetting = "DISPATCH_AZURE_EMBED_ENDPOINT"
 	const quotaSetting = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"

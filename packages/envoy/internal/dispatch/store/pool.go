@@ -540,8 +540,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
 // (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
-// merge-window-reconcile) and R25's one-time fix of parents' statuses at boot
-// (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
+// merge-window-reconcile) and R25's one-time fix of parents' statuses
+// (api.RunParentStatusFix, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
 // at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
 // in a single pass of one to two hours and the search items fill writes the row of every

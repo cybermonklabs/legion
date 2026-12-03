@@ -255,7 +255,8 @@ if [ -n "$server_bin" ]; then
   fi
 fi
 
-# Set only for the candidate in a mixed-build run, after the older server is healthy.
+# The harness sets this for each server in a two-process run. Only the candidate in a mixed-build
+# run gets 1, after the earlier server is healthy.
 migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
 
 # The roots of The Spec, read before the sweep below: DISPATCH_E2E_SPEC_ROOTS names the issue
@@ -451,7 +452,7 @@ if [ -z "$server_bin" ]; then
 fi
 migrate_env=()
 if [ "$migrate_step" = "1" ]; then
-  if ! env -i "$server_bin" migrate --help; then
+  if ! env -i "$server_bin" migrate --help >/dev/null; then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi

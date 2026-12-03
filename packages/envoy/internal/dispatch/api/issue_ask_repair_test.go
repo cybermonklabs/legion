@@ -31,6 +31,13 @@ import (
 // latest closer, restored by its reopener, and, on a closed issue whose document another
 // process's room wrote, the close's final sweep.
 
+// RepairIssueAsks runs one pass without taking the lease or retrying issues from an earlier pass.
+func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
+	s := &server{deps: deps}
+	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
+	return repair, err
+}
+
 // repairFixture is a server the repair runs against, with the dependencies it is handed.
 type repairFixture struct {
 	handler   http.Handler
@@ -856,9 +863,9 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 }
 
 // The deploy of the block index: migration 0121 marks every document owed a block index, with no
-// block indexed, and the boot repairs the asks (RepairIssueAsks, bounded as the boot bounds it)
-// before the block-index loop starts (RunBlockIndexReconciliation), as cmd/dispatch's main runs
-// them. An issue an older release closed without withdrawing still holds an open ask block,
+// block indexed. This test runs one ask repair pass before starting the block-index loop
+// (RunBlockIndexReconciliation) to exercise that ordering.
+// An issue an older release closed without withdrawing still holds an open ask block,
 // which the repair withdraws, writing its state into the live document and no version - while
 // another build serves, for that build's pages (docs.WriteIssueAskStates), so the test registers
 // a process of each of two builds. That write leaves the document owing a settlement, which runs

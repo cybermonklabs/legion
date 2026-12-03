@@ -38,17 +38,6 @@ const (
 // fix's record exists.
 func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 
-// RunParentStatusFixAtBoot runs the fix, then reads its record for the server's rule.
-func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
-	if err := RunParentStatusFix(ctx, deps, leases, on); err != nil {
-		return ParentStatusRule{}, err
-	}
-	if !on {
-		return ReadParentStatusFix(ctx, nil, false)
-	}
-	return ReadParentStatusFix(ctx, deps.Store.Pool, true)
-}
-
 // RunParentStatusFix runs R25's fix once per database, before the server takes any write.
 // deps needs Store, Docs and Events, as RunIssueAskRepair's do, and leases is the lease pool's
 // connection that the boot reserved for the fix.
