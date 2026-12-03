@@ -735,3 +735,37 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer once each: %v", prompted, want)
 	}
 }
+
+// The new text of one of two running tasks reaches the retry of the failed claim of that task's
+// role: while a and b run at steps of different roles (twoRunning), a version changes only a's
+// text; the claim of the implementer, a's role, then fails, which holds a at its step and leaves b
+// running, and the operator's retry releases a and starts its implementer again, told the new text
+// and not the old.
+//
+// The fault it catches is a later start that reads the text of the version its task started with
+// (its control, ctl-text-retry.patch: the version keeping the stored text of a running task whose
+// text alone it changes, under which the retry is told "Do a.").
+func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsRolesFailedClaim(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	twoRunning(t, pool, engine, root)
+	retextA(t, pool, engine, root, 2)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaim(root.Key, claim.RoleImplementer)))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertHeld(t, tasks, "a", stepPlace(1), "")
+	assertRuns(t, tasks, "b", stepPlace(1))
+
+	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
+		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try a again"}))
+
+	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
+	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
+	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
+	if at < 0 {
+		t.Fatalf("the implementer's starts of %s in implementing = %+v, want the retry's", root.Key, starts)
+	}
+	holdsText(t, "retried implementer of a", starts[at].Task, aNow, aWas)
+}

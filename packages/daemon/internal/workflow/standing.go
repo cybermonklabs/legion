@@ -362,10 +362,11 @@ const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defau
 // (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
 // daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
 // after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
-// them; and the task of the owner's acceptance an owner-step notice carries as its Reason
-// (tellOwner), rewritten at the outbox's publish of the notice. A task that holds text already,
-// as a task composed after the version does, and a task that holds no owners part
-// (HoldsTaskText), are answered as they are, with no copy made.
+// them; the task of the owner's acceptance an owner-step notice carries as its Reason (tellOwner),
+// rewritten at the outbox's publish of the notice; and a task a send reads by its own plan task
+// (SentTask), which gives it the text of that task alone. A task that holds text already, as a
+// task composed after the version does, and a task that holds no owners part (HoldsTaskText), are
+// answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
 	before, held, after, ok := ownersPart(task)
 	if !ok {
