@@ -533,14 +533,12 @@ func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Rol
 	return l
 }
 
-// IssuePodRoles answers what the issue's live pod lacks of a launch. A runtime with no pods (tmux)
-// does not implement it. PodLacksRole is whether the pod was built without role, and that pod's
-// uid. PodLacks is what the pod was built without of a launch whose claim runs in slot on a step of
-// role (PodLacks, the package rule), and that pod's uid, all from one observation of the pod, so a
-// replacement between two reads cannot pair an old pod's missing names with another pod's uid: the
-// outbox's start waits on it, and the sweep reads the dates of the waits by it.
+// IssuePodRoles answers what the issue's live pod lacks of a launch, from one observation of the
+// pod: PodLacks is what the pod was built without of a launch whose claim runs in slot on a step
+// of role (PodLacks, the package rule), and that pod's uid, so a replacement between two reads
+// cannot pair an old pod's missing names with another pod's uid. A runtime with no pods (tmux)
+// does not implement it.
 type IssuePodRoles interface {
-	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 }
 

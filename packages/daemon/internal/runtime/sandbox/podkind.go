@@ -502,7 +502,7 @@ func templateRoles(s *sandbox) []claim.Role {
 // the order roles gives them. built is what builtRoles reads off the live pod's spec, the one
 // source every caller reads. A pod built from a template no launcher of this layout wrote names no
 // role and is judged by no role: it lacks none. drift, for rolesDrift and for the facets of each
-// role, PodLacksRole and relaunch's lacksRole read this.
+// role, and podLack (which PodLacks and the launch's refusal read), read this.
 func lackedRoles(built, roles []claim.Role) []claim.Role {
 	if len(built) == 0 {
 		return nil

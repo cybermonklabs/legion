@@ -871,34 +871,41 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(built) + ", without " + runtime.JoinRoles(lacking)}}
 }
 
-// livePodOf is the issue's live pod (livePod), nil where the issue has no Sandbox, no live pod, or
-// one livePod excludes (a suspended Sandbox among them, its pod on its way out). It is the one read
-// of the pod every answer of what the pod lacks is taken from, so each answers from one observation.
-func (r *Runtime) livePodOf(issue string) *corev1.Pod {
+// livePodOf is the issue's live pod (livePod, which also reads the runtime's clock),
+// and nil where the issue has no Sandbox, no live pod, or one livePod excludes (a suspended Sandbox
+// among them, its pod on its way out). It is the one read the by-issue answers of what the pod
+// lacks take, PodSlotsDrift and PodLacks, so each answers from one observation; the launch's
+// refusal reads the pod relaunch already holds, not this. An error naming the issue's Sandbox
+// (issueSandboxName) or decoding it (storedSandbox) is returned, so the by-issue answer carries it
+// rather than reading a failed read as no pod.
+func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	s, err := r.storedSandbox(name)
 	if err != nil || s == nil {
-		return nil
+		return nil, err
 	}
 	pod := r.storedPod(name)
 	if !r.livePod(s, pod) {
-		return nil
+		return nil, nil
 	}
-	return pod
+	return pod, nil
 }
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the issue's live pod drifts from the slots
 // its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents). It
-// reads the live pod's own spec once (livePodOf), as PodLacksRole does, so it and the launch's wait
+// reads the live pod's own spec once (livePodOf), as PodLacks does, so it and the launch's wait
 // judge one pod, and binds its answer to the pod the round reads: it answers nothing where the
 // issue has no live pod or where that pod's uid is not podUID, so a replacement between the round's
-// read and this one does not carry a gone pod's slots onto the new one. A read of the plan that
-// fails is returned, and the caller reads the pod as unread.
+// read and this one does not carry a gone pod's slots onto the new one. A read of the plan or of
+// the issue's Sandbox that fails is returned, and the caller reads the pod as unread.
 func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runtime.DriftReasons, error) {
-	pod := r.livePodOf(issue)
+	pod, err := r.livePodOf(issue)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: %w", issue, err)
+	}
 	if pod == nil || string(pod.UID) != podUID {
 		return nil, nil
 	}
@@ -912,7 +919,7 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
 // plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
 // (agentSlots), and the live pod was built without a slot of that name (builtRoles over
-// lackedRoles, the one source every reader of what the pod holds reads, PodLacksRole among them),
+// lackedRoles, the one source every reader of what the pod holds reads, PodLacks among them),
 // `slots <the pod's>, now <the slots a launch of the issue binds now>`, of the kind of a pod built
 // before a role of the deployment (runtime.DriftRoles), which drains and opens a round at once
 // (runtime.DriftKind.StartWaits): the pod's roles are its launchers, one for each slot. So the
@@ -938,31 +945,28 @@ func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod)
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}
 }
 
-// PodLacksRole satisfies runtime.IssuePodRoles: the uid of the issue's live pod (livePodOf) built
-// without role (lackedRoles over builtRoles of its spec), and true; "" and false where the issue
-// has no live pod or a pod that does not lack role. It reads the informers' stores alone and makes
-// no API call.
-func (r *Runtime) PodLacksRole(issue string, role claim.Role) (string, bool) {
-	pod := r.livePodOf(issue)
-	if pod == nil || len(lackedRoles(builtRoles(pod.Spec), []claim.Role{role})) == 0 {
-		return "", false
-	}
-	return string(pod.UID), true
-}
-
 // PodLacks satisfies runtime.IssuePodRoles: what the issue's live pod was built without of a launch
-// whose claim runs in slot on a step of role (runtime.PodLacks over builtRoles), and that pod's
-// uid, both from one observation of the pod (livePodOf), so no replacement between two reads pairs
-// one pod's missing names with another's uid. The uid is "" where the pod lacks neither name.
+// whose claim runs in slot on a step of role (podLack over builtRoles), and that pod's uid, both
+// from one observation of the pod (livePodOf), so no replacement between two reads pairs one pod's
+// missing names with another's uid. The uid is "" where the pod lacks neither name. A Sandbox that
+// cannot be read is no pod here, as it is of a launch; the by-issue PodSlotsDrift, not this,
+// carries the read's error to the round.
 func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
-	pod := r.livePodOf(issue)
+	pod, _ := r.livePodOf(issue)
 	if pod == nil {
 		return "", runtime.PodLack{}
 	}
-	built := builtRoles(pod.Spec)
-	lack := runtime.PodLacks(func(name claim.Role) bool { return len(lackedRoles(built, []claim.Role{name})) > 0 }, slot, role)
+	lack := podLack(pod, slot, role)
 	if !lack.Any() {
 		return "", lack
 	}
 	return string(pod.UID), lack
+}
+
+// podLack is what pod was built without of a launch whose claim runs in slot on a step of role
+// (runtime.PodLacks over builtRoles of the pod's own spec), the one rule the sweep's PodLacks and
+// the launch's refusal (relaunch) read.
+func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack {
+	built := builtRoles(pod.Spec)
+	return runtime.PodLacks(func(name claim.Role) bool { return len(lackedRoles(built, []claim.Role{name})) > 0 }, slot, role)
 }

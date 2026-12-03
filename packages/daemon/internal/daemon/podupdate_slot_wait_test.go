@@ -12,7 +12,7 @@ import (
 // Two persisted starts of one role, each naming a second agent of that role whose slot the pod was
 // built without (`…-implementer-2` and `…-implementer-3`), open the pod's update round through the
 // sweep, with a reason for each that names the slot it waits on: the sweep reads the waits by the
-// slot of each start's claim (startsWaitingForPod, waitingStartDrift over livePodLacking), not by
+// slot of each start's claim (startsWaitingForPod, waitingStartDrift over startPodLack), not by
 // the role, so the two are two reasons rather than one the text dedupe folds. The round is dated
 // from the waits, so it opens whatever its rows' age.
 func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *testing.T) {
@@ -35,9 +35,10 @@ func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *
 
 // A slot the issue's plan names that its pod was built without opens the pod's update round through
 // the sweep, with no waiting start, by the drift runtime.PlanSlotsDrift answers (planSlotsDrift in
-// groupDrift). A plan read that fails reads the pod as unread, so the sweep opens no round and ends
-// none over the outage. The fault the control catches: the sweep stops calling PodSlotsDrift, drops
-// its reason, or reads its error as an empty answer.
+// groupDrift). A plan read that fails reads the pod as unread, so the sweep opens no round, even
+// where a start of the checker waits on the pod and would open one: a failed plan read holds the
+// issue before any drift is added. The fault the control catches: the sweep stops calling
+// PodSlotsDrift, drops its reason, or reads its error as an empty answer.
 func TestThePlansSlotDriftOpensARoundThroughTheSweep(t *testing.T) {
 	t.Parallel()
 	reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}
@@ -51,8 +52,10 @@ func TestThePlansSlotDriftOpensARoundThroughTheSweep(t *testing.T) {
 
 	fail := errors.New("the database is not answering")
 	unread := newPodUpdateRigWith(t, podUpdateRigOptions{
+		podLacks:   map[claim.Role]string{checkerRole: podUpdatePod},
 		slotsDrift: func(string, string) (runtime.DriftReasons, error) { return nil, fail },
 	}, readyWorker(claim.RoleImplementer))
+	unread.startWaits(checkerRole, checkerWaits, true)
 	unread.sweepsSettled(3)
-	unread.wantNoRound("three sweeps over a pod whose plan read fails: a failed plan read reads the pod as unread")
+	unread.wantNoRound("three sweeps over a pod whose plan read fails, though a start of the checker waits on it: a failed plan read reads the pod as unread before the waiting start's own round can open")
 }
