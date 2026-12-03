@@ -337,17 +337,15 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. The test builds the store of
-// every embedded migration but this one and the three above it whose ways back run first, newest
-// first: 20261202160500_branch_refusals, 20261202072600_task_copies and
-// 20261201223438_merged_new_work. The fourth above it, 20261202072700_pull_requests_by_task,
-// touches only pull_requests and pull_request_settled_heads, so that store and the store the way
-// back leaves both hold it, and its way back is left out (runTheTaskCopiesWayBack). Of the three,
-// only 20261201223438_merged_new_work changes this migration's table of defects, and
-// 20261202072600_task_copies writes outbox_kind_check last. Block B puts back that store exactly:
-// each column, constraint, function, index and version recorded. So the check that store holds on
-// the outbox is 20261201022639's, project_controller_publish among its kinds, which block B puts
-// back whole, and a difference is what the block leaves of this migration, or what it takes of
-// that store.
+// every embedded migration but this one and the four above it whose ways back run first, newest
+// first: 20261203030000_merged_into_issue_base, 20261202160500_branch_refusals,
+// 20261202072600_task_copies and 20261201223438_merged_new_work. The remaining migration above it,
+// 20261202072700_pull_requests_by_task, touches only pull_requests and pull_request_settled_heads,
+// so both stores keep it. Only 20261201223438_merged_new_work changes this migration's table of
+// defects, and 20261202072600_task_copies writes outbox_kind_check last. Block B restores each
+// column, constraint, function, index and version recorded. That includes 20261201022639's
+// outbox check, with project_controller_publish among its kinds. A difference shows what the
+// block leaves of this migration or what it takes from the earlier store.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column, which the store it is compared with lacks.
@@ -357,6 +355,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheMergedIntoIssueBaseWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 	}
@@ -391,10 +390,10 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, branchRefusalsVersion)
+	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, branchRefusalsVersion, mergedIntoIssueBaseVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the store after the way back is not the store of every migration but 20261201223437, 20261201223438, 20261202072600 and 20261202160500:\nit holds besides: %q\nit lacks: %q", extra, missing)
+		t.Fatalf("the store after the way back is not the store of every migration but 20261201223437, 20261201223438, 20261202072600, 20261202160500 and 20261203030000:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 }
 
@@ -415,6 +414,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
+		runTheMergedIntoIssueBaseWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 		}
@@ -492,12 +492,12 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. This migration and the four above it (merged_new_work, task_copies,
-// pull_requests_by_task and branch_refusals) are the versions that database lacks, and all five
-// stand above every other embedded migration, so the upgrade applies them last, in version order,
-// as a fresh database does. Were one of them below another migration that writes one of the same
-// objects, the fresh database would end at that other migration's text and the upgraded one at its
-// own, and the two lines are what this test prints. A database of every migration below
+// version recorded. This migration and the five above it (merged_new_work, task_copies,
+// pull_requests_by_task, branch_refusals and merged_into_issue_base) are the versions that database
+// lacks, and all six stand above every other embedded migration, so the upgrade applies them last,
+// in version order, as a fresh database does. If one of them ran below another migration that
+// writes the same object, the fresh database would hold the later definition and the upgraded
+// database the earlier one. The test reports both. A database of every migration below
 // 20261202072600_task_copies is compared in migration_20261202072600_test.go, and
 // migration_20261202072700_test.go builds a database through the version below
 // 20261202072700_pull_requests_by_task and migrates it.
