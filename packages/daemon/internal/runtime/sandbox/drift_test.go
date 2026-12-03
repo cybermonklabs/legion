@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1537,5 +1538,28 @@ func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 	}
 	if reads := g.store.planReadCount() - before; reads != 0 {
 		t.Errorf("PodSlotsDrift of a pod under a suspended sandbox read the issue's plan %d times, want none", reads)
+	}
+}
+
+// PodSlotsDrift returns the error of a Sandbox it cannot decode (livePodOf over storedSandbox),
+// so the daemon's sweep reads the pod as unread rather than as no drift, which could end an open
+// plan-slot round or fail to open one. The control is livePodOf swallowing that error and
+// answering no pod, so PodSlotsDrift answers no drift and no error.
+func TestPodSlotsDriftReturnsADecodeErrorOfTheSandbox(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
+	name, err := issueSandboxName(g.r.project, testTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": name, "namespace": g.r.namespace},
+		"spec":     "not a sandbox spec",
+	}}
+	if err := g.r.sandboxes.GetStore().Add(bad); err != nil {
+		t.Fatalf("seed a Sandbox that cannot be decoded: %v", err)
+	}
+	if _, err := g.r.PodSlotsDrift(g.ctx, testTree, "any-uid"); err == nil {
+		t.Error("PodSlotsDrift of a Sandbox that cannot be decoded = nil, want the decode error so the caller reads the pod as unread")
 	}
 }

@@ -41,11 +41,6 @@ func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue, podUID string) 
 	return r.slotsDrift(issue, podUID)
 }
 
-func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
-	pod, lacks := r.lacks[role]
-	return pod, lacks
-}
-
 func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	var pod string
 	lack := runtime.PodLacks(func(name claim.Role) bool {
