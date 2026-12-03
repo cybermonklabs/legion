@@ -48,7 +48,8 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		{phase.Merging, claim.RoleMerger},
 	} {
 		member := record.IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
-		holder, held, err := phaseHolder(context.Background(), nil, noPhaseRows{}, "legion", member, claim.Agent(tc.role))
+		claims := &newsClaims{project: "legion"}
+		holder, held, err := phaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(phase.RoleFor(tc.phase)))
 		if err != nil {
 			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
 		}
@@ -60,6 +61,48 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 				t.Fatalf("the holder of a member in %s is %s, want %s", tc.phase, holder.token, want)
 			}
 		}
+	}
+}
+
+type countedPhaseReader struct {
+	reads int
+	rows  []record.PhaseRow
+}
+
+func (r *countedPhaseReader) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
+	r.reads++
+	return r.rows, nil
+}
+
+func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-801"
+	implementer := mustClaimToken(t, issue, claim.RoleImplementer)
+	reviewer := mustClaimToken(t, issue, claim.RoleReviewer)
+	member := record.Issue{Key: issue, Project: "LEGION", Running: []record.RunningStep{
+		{Agent: "first", Role: claim.RoleTester},
+		{Agent: "second", Role: claim.RoleReviewer},
+	}}
+	phases := &countedPhaseReader{rows: []record.PhaseRow{
+		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", Entry: 2},
+		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", Entry: 3},
+	}}
+	claims := newNewsClaims(member, nil)
+	for _, want := range []struct {
+		agent claim.Agent
+		token claim.Token
+		entry int64
+	}{{"first", implementer, 2}, {"second", reviewer, 3}} {
+		holder, held, err := phaseHolder(t.Context(), nil, claims, phases, member, want.agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held || holder.token != want.token || !holder.entryRead || holder.entry != want.entry {
+			t.Fatalf("holder of %s = %+v (held %t), want claim %s at entry %d", want.agent, holder, held, want.token, want.entry)
+		}
+	}
+	if phases.reads != 1 {
+		t.Fatalf("read %s's phases rows %d times, want once for both agents", issue, phases.reads)
 	}
 }
 
@@ -260,6 +303,51 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 	ownMachine.Wait()
 	if pending := ownMachine.Claim().Pending; pending != nil {
 		t.Fatalf("the tester's own claim holds %+v, want nothing: the keyed agent works the tester's step", pending)
+	}
+}
+
+func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	root := r.member(reconcileRoot, "", phase.Testing)
+	keyed := mustClaimToken(t, root.Key, claim.RoleImplementer)
+	start := record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleTester, Generation: root.Generation, Phase: phase.Testing, News: true}
+	queue := func(tx pgx.Tx, request record.SuperviseRequest) error {
+		row, err := record.NewOutboxRow(root.Key, request, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(r.ctx, tx, row)
+	}
+	r.inTx(func(tx pgx.Tx) error {
+		if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "t", Entry: 1}); err != nil {
+			return err
+		}
+		return queue(tx, start)
+	})
+
+	member := toldKey{root.Key, record.AudienceHolder, claim.Agent(claim.RoleTester)}
+	read := func() owedHolder {
+		var holder owedHolder
+		r.inTx(func(tx pgx.Tx) error {
+			holders, err := readOwedHolders(r.ctx, tx, r.records, newNewsClaims(root, nil), []toldKey{member})
+			holder = holders[member]
+			return err
+		})
+		if holder.token != keyed {
+			t.Fatalf("the tester's step is held by %q, want the keyed claim %s", holder.token, keyed)
+		}
+		return holder
+	}
+	if run := read().run; newsStartQueued(run) {
+		t.Fatalf("the keyed holder %s counts the role's own news start as its own: %+v", keyed, run.Queued)
+	}
+
+	named := start
+	named.Claim = keyed
+	r.inTx(func(tx pgx.Tx) error { return queue(tx, named) })
+	if run := read().run; !newsStartQueued(run) || len(run.Queued) != 1 || run.Queued[0].Request != named {
+		t.Fatalf("the keyed holder %s sees queued rows %+v, want only its named news start", keyed, run.Queued)
 	}
 }
 
