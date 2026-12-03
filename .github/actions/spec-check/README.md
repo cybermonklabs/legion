@@ -82,7 +82,9 @@ The command uses the rules in `packages/envoy/internal/dispatch/specgraph` and c
   `go doc ./internal/dispatch/specgraph Validate` in `packages/envoy` lists each rule.
 
 - **Model selectors.**
-  A `models` check's selector must name a model and property in the repository's `tests/models/manifest.json`.
+  A program check's `models` selector must name a model and property in the caller's `tests/models/manifest.json`.
+  `no-model-property` means the manifest does not list that model and property.
+  `model-manifest` means the command cannot locate or read the manifest.
 
 ## What it does not check
 

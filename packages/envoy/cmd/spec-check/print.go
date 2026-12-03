@@ -33,10 +33,10 @@ func (v *ids) Set(id string) error { *v = append(*v, id); return nil }
 // spec does not hold an id or removed it; when another run holds the lock after the wait; when
 // dir holds a file whose documents the reader cannot say for certain, Place refuses a node, or
 // the run would lose or change a node that it does not name, or would write a name that is no
-// spec file of dir, or when the judgment of tree finds a problem in the files that the run would
-// leave (planPrint); and for a file it cannot read or arguments it does not take. It changes the
-// files in one step (writeDir), so when it cannot write, or the system refuses that step, it
-// answers 2 with dir as it was. Else it changes the files, prints "wrote <id> to
+// spec file of dir, or when the files that the run would leave fail judgment or name a models
+// selector the caller's manifest does not hold (planPrint). It also refuses a file it cannot read
+// or arguments it does not take. It changes the files in one step (writeDir). If that step fails,
+// it answers 2 with dir as it was. Else it changes the files, prints "wrote <id> to
 // <dir>/<file>:<line>" for each node of the run, and answers 0, or 1 when it kept beside dir an
 // entry that another program made or changed there, or whose move back or removal the system
 // refused, which a person must compare with dir: in the old directory of this run (finishOld) or
@@ -155,7 +155,8 @@ func printApproved(stdout, stderr io.Writer, fsys fileSystem, path string, a spe
 // the name of an entry of another kind that set rejected), each node that the files held before
 // the run and that after does not hold as it was, apart from the nodes of the run, each node of
 // the run that after does not hold as the run writes it (keepsEachNode), and each problem that the
-// judgment of tree (judgeFiles) finds in after.
+// judgment of tree (judgeFiles) finds in after, and each models selector that the caller's
+// manifest does not hold (modelPropertyProblems).
 // planPrint changes no file: it places the nodes and judges the files in memory, and printApproved
 // writes after with writeDir only when refusals is empty.
 func planPrint(dir string, set notes.Set, a specgraph.Approved, named []string, limit int64) (after map[string][]byte, wrote, refusals []string) {
@@ -196,15 +197,13 @@ func planPrint(dir string, set notes.Set, a specgraph.Approved, named []string, 
 	if len(j.oversize) == 0 {
 		refusals = append(refusals, keepsEachNode(dir, before, run, j.tree)...)
 	}
+	j.problems = append(j.problems, modelPropertyProblems(dir, j.tree)...)
 	for _, p := range j.problems {
 		line := fmt.Sprintf("print would leave %s:%d: %s", filepath.Join(dir, p.Pos.File), p.Pos.Line, p.Text())
 		if p.Rule == "not-printed" {
 			line += wayOut(dir, p, run, j.tree)
 		}
 		refusals = append(refusals, line)
-	}
-	for _, line := range modelPropertyProblems(dir, j.tree) {
-		refusals = append(refusals, "print would leave "+line)
 	}
 	if len(refusals) > 0 {
 		return after, nil, refusals

@@ -54,7 +54,7 @@ func TestParseModelSelector(t *testing.T) {
 
 func TestModelCodeFindsOnlyTheNamedProperty(t *testing.T) {
 	t.Parallel()
-	code := RunnerCode{"models": &ModelCode{Dir: "testdata/models/repo"}, "go": citationsRepo()}
+	code := RunnerCode{"models": &ModelCode{Dir: "testdata/models/repo"}, "go": citationCode}
 	for _, row := range []struct {
 		runner, selector string
 		want             int

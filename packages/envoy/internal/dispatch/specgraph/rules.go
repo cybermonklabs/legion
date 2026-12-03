@@ -31,7 +31,8 @@ type Options struct {
 //   - a check: check-serves (a statement that the files do not hold), no-claim, no-procedure,
 //     no-failing-example (each a text with no letter or digit), bad-claim (a claim of more than one
 //     sentence), no-test and no-job (a program check whose runner, selector or job holds no letter
-//     or digit), bad-selector (a go selector that picks no one test);
+//     or digit), bad-selector (a go selector that picks no one test or a models selector that is
+//     not <model id> <property>);
 //   - a component: bad-component (a name or a purpose with no letter or digit, a purpose that is
 //     not one sentence, or a parent that is no component) and bad-interface (a joined node that is
 //     no component);
@@ -296,18 +297,17 @@ func (v *validator) check(c Check) {
 		v.problem(c.Pos, c.ID, ruleBadClaim)
 	}
 	if c.Procedure == ProcedureProgram && c.Test != nil {
-		test := c.Test
 		switch {
-		case missing(test.Runner) || missing(test.Selector):
+		case missing(c.Test.Runner) || missing(c.Test.Selector):
 			v.problem(c.Pos, c.ID, ruleNoTest)
-		case test.Selector == "":
+		case c.Test.Selector == "":
 			// An absent selector is the schema's problem.
-		case test.Runner == "go":
-			if _, _, err := ParseSelector(test.Selector); err != nil {
+		case c.Test.Runner == "go":
+			if _, _, err := ParseSelector(c.Test.Selector); err != nil {
 				v.problem(c.Pos, c.ID, ruleBadSelector, "go", "<import path> <TopLevelTestName>")
 			}
-		case test.Runner == "models":
-			if _, _, err := ParseModelSelector(test.Selector); err != nil {
+		case c.Test.Runner == "models":
+			if _, _, err := ParseModelSelector(c.Test.Selector); err != nil {
 				v.problem(c.Pos, c.ID, ruleBadSelector, "models", "<model id> <property>")
 			}
 		}

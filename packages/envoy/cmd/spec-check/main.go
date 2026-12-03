@@ -5,10 +5,11 @@
 // CI refuses at a commit, and lists the files that changed between two commits. It reads the
 // directory as the Dispatch server's importer reads .dispatch/architecture: notes.ReadSet takes
 // each specgraph.IsFile entry, a *.yaml file directly in it, within the size bound, and passes
-// over every other entry. Every rule of the spec files and of a scenario is specgraph's (Parse,
-// its schema, Validate, Compare, Layout.Place, ReadScenario, Derive, WaitCycle and Citations); the
-// command states none of its own. The rule of guard is the command's (cifiles.go), since it reads
-// CI files and no spec file.
+// over every other entry. Package specgraph defines the rules for spec files and scenarios
+// (Parse, its schema, Validate, Compare, Layout.Place, ReadScenario, Derive, WaitCycle and
+// Citations). One rule is the command's: tree and print check models selectors against the
+// caller's tests/models/manifest.json. The rule of guard is also the command's (cifiles.go),
+// since it reads CI files and no spec file.
 //
 // Usage:
 //
@@ -40,6 +41,8 @@
 // line that names --allow-empty. --retired names a file of the ids the approved spec removed, one
 // id a line, "#" lines and blank lines passed over; without it, a line on standard error says that
 // no id was checked against them.
+// tree reads the caller's tests/models/manifest.json for program checks with well-formed models
+// selectors. It refuses the tree if it cannot read the manifest or the manifest lists no match.
 //
 // changes prints one line for each statement that only one of the two directories holds, or whose
 // text, parent, relations or checks differ between them, "spec-check: <id>: text, checks", or
@@ -103,12 +106,13 @@
 // than one file, or a node that two places hold); when the run would write a name that is no spec
 // file of --dir, such as a directory of that name; when the files that the run would leave would
 // not hold a node as the files held it, or a node of the run as its approved document
-// ("spec-check: print would lose or change node …"); or when the judgment of tree finds a problem
-// in the files that the run would leave ("spec-check: print would leave <dir>/<file>:<line>:
-// <node>: <detail>", which for a not-printed node that the run does not name ends with each node
-// of that file to name, by its whole id). It exits 2 too when the approved spec does not hold an
-// id or removed it, and when the system refuses to exchange --dir with the new directory that it
-// builds beside it. Else it changes the files that change in one step, also for a kill, prints
+// ("spec-check: print would lose or change node …"); or when the files that the run would leave
+// fail the judgment of tree or name a models selector the caller's manifest does not hold
+// ("spec-check: print would leave <dir>/<file>:<line>: <node>: <detail>", which for a not-printed
+// node that the run does not name ends with each node of that file to name, by its whole id).
+// It exits 2 too when the approved spec does not hold an id or removed it, and when the system
+// refuses to exchange --dir with the new directory that it builds beside it. Else it changes
+// the files that change in one step, also for a kill, prints
 // "spec-check: wrote <id> to <dir>/<file>:<line>" for each node, and exits 0, or 1 when it kept
 // beside --dir an entry that another program made or changed there, or whose move back or removal
 // the system refused, with a line that names what it kept, where, and each cause.
@@ -403,8 +407,8 @@ func judge(stderr io.Writer, dir string, o specgraph.Options) (judged, error) {
 // judgeFiles is the judgment of tree over files in memory: notes.CheckSize of each file, then the
 // one reading of spec files that each of their readers shares, Parse and Validate with o, its
 // problems sorted (specgraph.Judge). A file above the bound is in oversize, and then no file is
-// parsed, as the importer refuses a set before it parses any. print and tree both use this
-// judgment and check the resulting tree's models selectors with modelPropertyProblems.
+// parsed, as the importer refuses a set before it parses any. print judges the files that a run
+// would leave with it, so print and tree judge by one rule.
 func judgeFiles(dir string, files map[string][]byte, o specgraph.Options) judged {
 	j := judged{dir: dir, files: len(files)}
 	for _, name := range slices.Sorted(maps.Keys(files)) {

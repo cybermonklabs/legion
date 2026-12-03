@@ -39,7 +39,7 @@ func MatchTests(t Test, ran []TestOutcome) ([]TestOutcome, error) {
 		path, name, err = ParseModelSelector(t.Selector)
 		path = "models:" + path
 	default:
-		return nil, fmt.Errorf("%w: runner %q", ErrSelector, Cut(t.Runner))
+		return nil, runnerSelectorError(t.Runner)
 	}
 	if err != nil {
 		return nil, err
@@ -51,6 +51,10 @@ func MatchTests(t Test, ran []TestOutcome) ([]TestOutcome, error) {
 		}
 	}
 	return matched, nil
+}
+
+func runnerSelectorError(runner string) error {
+	return fmt.Errorf("%w: runner %q", ErrSelector, Cut(runner))
 }
 
 func importPathForm(path string) bool {
