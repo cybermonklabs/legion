@@ -41,8 +41,9 @@
 #   - the stub's write of long log lines on a gate helper's output through /proc/<pid>/fd/1 is
 #     refused, since that pipe is the daemon's user's, and the claim's pane starts;
 #   - with the stub's own pi-legion manifest rewritten to a version of a MiB and a contract no
-#     daemon speaks, a launch fails with the gate's refusal, and the claim's start failure holds
-#     at most 4 KiB of that version and names the bytes cut; no line the daemon logged meanwhile
+#     daemon speaks, a launch fails with the gate's refusal; the claim's start failure holds at
+#     most 4 KiB of that version, and the daemon's line of the failed launch holds at most 4 KiB of
+#     it and names the bytes cut; no line the daemon logged meanwhile
 #     is longer than the bound on one line plus the record's own fields, and the daemon answers
 #     /healthz and a read of its claims; with the contract put back and the long version left,
 #     the launch's retry passes the gate and starts its pane, and the gate's line of that pass,
@@ -448,6 +449,58 @@ while end < len(text) and text[end] == "x":
 print(end - at)' "$1" "$pane_rig_long_version_mark"
 }
 
+# the_launch_failure_in_the_log OFFSET CLAIM prints each line the daemon logged from byte OFFSET
+# of its log on that is supervise's line of a failed launch of CLAIM and holds the long version
+# the hostile stub wrote: its length, how many bytes of the version its error holds, and the
+# bytes cut its error names. It fails, saying which, unless there is one, and each holds at most
+# LineKept bytes of the version, names at least the rest of the version's bytes cut
+# (`[<n> bytes cut]`, paneuser.CutError), and is no longer than LineKept and the record's fields.
+the_launch_failure_in_the_log() {
+  python3 -c '
+import json
+import re
+import sys
+
+path, offset, claim, mark = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+written, kept, fields = (int(value) for value in sys.argv[5:8])
+with open(path, "rb") as opened:
+    opened.seek(offset)
+    lines = opened.read().split(b"\n")
+found, wrong = 0, []
+for line in lines:
+    try:
+        record = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(record, dict) or record.get("claim") != claim or "launch failed" not in str(record.get("msg", "")):
+        continue
+    error = str(record.get("error", ""))
+    at = error.find(mark)
+    if at < 0:
+        continue
+    found += 1
+    end = at + len(mark)
+    while end < len(error) and error[end] == "x":
+        end += 1
+    held = end - at
+    named = re.search(r"\[([0-9]+) bytes cut\]", error)
+    cut = int(named.group(1)) if named else 0
+    shown = line[:200].decode(errors="replace")
+    print(f"      a line of {len(line)} bytes, whose error holds {held} bytes of the version and names {cut} bytes cut: {shown}")
+    if held > kept:
+        wrong.append(f"its error holds {held} bytes of the version, more than the {kept} the daemon keeps of what a helper answered")
+    if not named or cut < written - held:
+        wrong.append(f"its error names {cut} bytes cut, and the version is {written} bytes of which it holds {held}")
+    if len(line) > kept + fields:
+        wrong.append(f"the line is {len(line)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
+if not found:
+    wrong.append(f"no line of the daemon since the manifest was rewritten is the failed launch of {claim} holding the long version")
+for reason in wrong:
+    print("      " + reason)
+sys.exit(1 if wrong else 0)' "$evidence/logs/daemon.log" "$1" "$2" "$pane_rig_long_version_mark" \
+    "$pane_rig_long_version_bytes" "$line_kept" "$record_fields"
+}
+
 # the_gate_passed_with_the_version OFFSET prints each line the daemon logged from byte OFFSET of
 # its log on that is the boot gate's line of a pass (gate_passed), relayed from a helper of the
 # pane user's, and holds the long version the hostile stub wrote: its length, how many bytes of
@@ -778,13 +831,16 @@ the_run() {
   failure=$(pane_rig_at "$(pane_rig_claim "$manifest_claim")" lastStartFailure)
   printf '%s\n' "$failure" >"$evidence/answers/start-failure-$manifest_claim.txt"
   held=$(version_held "$failure") || fail "the start failure of $manifest_claim holds no part of the long version"
-  local cut_named='\[([0-9]+) bytes cut\]'
-  [[ $failure =~ $cut_named ]] ||
-    fail "the start failure of $manifest_claim holds $held bytes of the long version and names no bytes cut: $(head -c 600 <<<"$failure")"
-  cut=${BASH_REMATCH[1]}
-  { [ "$held" -le "$line_kept" ] && [ "$cut" -ge $((pane_rig_long_version_bytes - held)) ]; } ||
-    fail "the start failure of $manifest_claim holds $held bytes of the long version and names $cut bytes cut, and the daemon keeps at most $line_kept bytes of what a helper answered and names the rest of it cut"
-  observed "the launch of $manifest_claim failed with the gate's refusal: its start failure is ${#failure} bytes, holds $held bytes of the version and names $cut bytes cut: $(head -c 300 <<<"$failure") …"
+  # The claim's record keeps a far side's error to a bound of its own (storetext.FarSideError),
+  # which cuts it shorter than LineKept and ends it with "…", so the record says no count; the
+  # launch's line in the daemon's log carries the error as the act answered it, with its count.
+  [ "$held" -le "$line_kept" ] ||
+    fail "the start failure of $manifest_claim holds $held bytes of the long version, and the daemon keeps at most $line_kept bytes of what a helper answered"
+  observed "the launch of $manifest_claim failed with the gate's refusal: its start failure is ${#failure} bytes and holds $held bytes of the version: $(head -c 300 <<<"$failure") …"
+  lines=$(the_launch_failure_in_the_log "$manifest_offset" "$manifest_claim") ||
+    fail "the daemon's log does not hold the launch's failure of $manifest_claim cut, with the bytes cut named:"$'\n'"$lines"
+  observed "the daemon's log holds the launch's failure of $manifest_claim cut, with the bytes cut named:"
+  printf '%s\n' "$lines"
   longest=$(longest_logged_since "$manifest_offset")
   [ "${longest%% *}" -le $((line_kept + record_fields)) ] ||
     fail "a line the daemon logged since the manifest was rewritten is ${longest%% *} bytes, more than the $line_kept the daemon keeps of a line and $record_fields for the fields of the record itself: ${longest#* }"
