@@ -14,7 +14,7 @@ var (
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
-		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository,
+		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository, DriftTaskBranch,
 	}
 	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
 	// they break.

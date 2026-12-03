@@ -3533,6 +3533,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, payload.Role); err != nil {
 			return err
 		}
+		// So does a step of a task on a branch of its own where the live pod runs another image
+		// than the configured one, whose shim may not adopt a task's branch (waitForTaskBranchPod).
+		if err := r.waitForTaskBranchPod(issue.Key, payload); err != nil {
+			return err
+		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
 		// on a child its tree left mid-run — may still run a role of its old tree: one in a turn when
 		// the old tree's close held its suspension, which that close's row, and the stop the move

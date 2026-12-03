@@ -668,6 +668,15 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		return nil
 	}
 	drift := s.groupDrift(ctx, issue, group)
+	if drift.reading == podRead && s.supervisor != nil {
+		if waiting, ok := s.supervisor.branchWaits.Load(issue); ok {
+			if waiting == pod {
+				drift.reasons = drift.reasons.Union(runtime.DriftReason{Kind: runtime.DriftTaskBranch, Text: "a task's working copy needs the configured worker image"})
+			} else {
+				s.supervisor.branchWaits.CompareAndDelete(issue, waiting)
+			}
+		}
+	}
 	if drift.reading == podGone {
 		s.endRoundOverAGonePod(ctx, issue, group, open, pod)
 		return nil
