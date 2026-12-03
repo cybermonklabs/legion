@@ -10,6 +10,7 @@
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
+import type { LandingResponse } from "../web/src/api/types";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -53,7 +54,7 @@ import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
-import { isIssueLanding, LANDING_PATH } from "./landing";
+import { isIssueLanding, LANDING_PATH, watchLandings } from "./landing";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1230,10 +1231,11 @@ test("each surface sends main's reads and no other", async ({ context }) => {
     const page = await context.newPage();
     try {
       const traffic = watchApiRequests(page);
+      const landings = watchLandings(page);
       const card = await surface.open(page, data);
       await expect(card.locator(BODY), surface.name).toBeVisible();
       await expectLoadSettled(traffic);
-      expectReads(traffic, data, surface.name);
+      expectReads(traffic, data, surface.name, await landings());
     } finally {
       await page.close();
     }
@@ -1314,8 +1316,15 @@ test("today's Decisions tab and Spec margin read every statement's first line in
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
  *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never decisions.md on a surface that shows only a decision card. */
-function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
+ *  document actually drawn, never decisions.md on a surface that shows only a decision card.
+ *  `landings` are the answers the surface's page was given to its landing reads
+ *  (`watchLandings`), which say what a landing carried where the page sent no route for it. */
+function expectReads(
+  traffic: ApiRequests,
+  data: AskTodaySeed,
+  surface: string,
+  landings: readonly LandingResponse[] = []
+): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
@@ -1376,10 +1385,16 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     // The landing read of the page the surface opens, which a cold load sends in place of main's
     // `/auth/whoami` and of the shell's and that page's reads main sent on their own routes
     // (`web/src/api/queries.ts`, `readLanding`): an issue's page for a surface on the issue page,
-    // the Inbox's for any other address (`landingReadOf`). A landing of another page is no read
-    // main stood in for.
+    // the Inbox's for any other address (`landingReadOf`). The Inbox's landing names its page
+    // and, beside it, how the Inbox at that address opens: the row its `?item=` names, its
+    // `?assignee=` and whatever else the address narrows the list by, with the bands this
+    // browser keeps folded (`inboxLandingRead`), so that its answer can carry what the reading
+    // column reads of the row it opens. It is the one landing of the Inbox whichever of those
+    // names it carries. A landing of another page is no read main stood in for.
     if (sent.pathname === LANDING_PATH) {
-      return inbox || answers ? sent.search === "?page=inbox" : isIssueLanding(sent, data.key);
+      return inbox || answers
+        ? sent.searchParams.get("page") === "inbox"
+        : isIssueLanding(sent, data.key);
     }
     if (sent.pathname === `${api}/me/replies`) {
       return (
@@ -1449,7 +1464,20 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   for (const batch of batches) {
     expect(batch, `${surface} read some statements' lines apart from the rest`).toEqual(statements);
   }
-  if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
+  // The thread's ask is read on its own route, or by the Inbox's landing. At the address this
+  // surface opens, the reading column opens the list's first row by itself, and the landing's
+  // answer carries what the column reads of that row (`page.inbox.opened_reads`): where the row
+  // is this thread, its ask, seeded under the key the pane reads it by (`web/src/api/queries.ts`,
+  // `seedInboxOpenedReads`), so the pane asks that route nothing.
+  if (surface === "ThreadBody") {
+    const landed = landings.some(
+      (answer) => answer.page.inbox?.opened_reads?.ask_thread?.ask.id === data.records.thread
+    );
+    expect(
+      landed || paths.includes(askRead(data.records.thread)),
+      `${surface} read its thread's ask neither on its own route nor in the Inbox's landing`
+    ).toBe(true);
+  }
   if (answers) expect(paths).toContain(askRead(data.records.changed));
   // The decisions are read on their own route, or by the landing of the issue's page, whose answer
   // carries them and seeds them under that route's key (`web/src/api/queries.ts`,

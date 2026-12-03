@@ -1,5 +1,5 @@
 import { createAsk, createComment, createIssue, createMessage, createProject } from "./api";
-import { LANDING_PATH } from "./landing";
+import { issueLandingWithout, LANDING_PATH } from "./landing";
 import { boxesApart } from "./layout";
 import { type BrowserContext, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -115,12 +115,16 @@ async function expectNewestInView(page: Page, card: Locator, label: string): Pro
   expect(apart, `${label}: the newest card shares a point with the composer: ${where}`).toBe(true);
 }
 
-/** The reads the Conversation's list waits on that the tab sends for itself: the issue's asks
- *  with each ask's thread, and its phase handoffs. `ConversationTab` holds the list back until
- *  every read it waits on has answered (`loading`, `features/conversation/ConversationTab.tsx`),
- *  so each of these can be the one that answers last. The other two it waits on, the issue's
- *  comments and its messages, are not among them: the landing the page signs in with carries
- *  them, and `openWithReadLast` holds every open to that. */
+/** The reads the Conversation's list waits on that the tab sends for itself where its landing
+ *  carries neither: the issue's asks with each ask's thread, and its phase handoffs.
+ *  `ConversationTab` holds the list back until every read it waits on has answered (`loading`,
+ *  `features/conversation/ConversationTab.tsx`), so each of these can be the one that answers
+ *  last. A landing at the Conversation carries both and seeds each under the key the tab reads
+ *  it by (`web/src/api/queries.ts`, `landingReadOf`, `seedIssuePage`), and a tab given them
+ *  sends neither request, so every open here is given a landing without them
+ *  (`landWithoutConversationReads`). The other two the list waits on, the issue's comments and
+ *  its messages, are not among them: the landing the page signs in with carries them, and
+ *  `openWithReadLast` holds every open to that. */
 const READS = ["asks", "handoffs"] as const;
 
 /** Matches the Conversation's read `read` for `issueKey`. */
@@ -130,9 +134,19 @@ function conversationRead(issueKey: string, read: (typeof READS)[number]): (url:
     : (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
 }
 
-/** Opens the Conversation on a fresh page with `last` held until the other two reads have
- *  answered and the page has had time to place itself on what they brought, then lets `last`
- *  answer: the open the reader gets when that read is the one that answers last. */
+/** Answers `page`'s landing with neither of `READS`, as a Dispatch that could not read them
+ *  answers, so the tab reads each on its own route (`issueAskThreadsQuery` and `handoffsQuery`,
+ *  `web/src/api/queries.ts`): the open in which one of them can answer last, fail, or still be
+ *  out when the reader leaves. Every other part of the landing is the server's own, the comments
+ *  and the messages among them. */
+async function landWithoutConversationReads(page: Page): Promise<void> {
+  await issueLandingWithout(page, "ask_threads", "handoffs");
+}
+
+/** Opens the Conversation on a fresh page whose landing carries neither of `READS`
+ *  (`landWithoutConversationReads`), with `last` held until the other has answered and the page
+ *  has had time to place itself on what it brought, then lets `last` answer: the open the reader
+ *  gets when that read is the one that answers last. */
 async function openWithReadLast(
   context: BrowserContext,
   issueKey: string,
@@ -140,6 +154,7 @@ async function openWithReadLast(
   label: string
 ): Promise<Page> {
   const page = await openPhonePage(context);
+  await landWithoutConversationReads(page);
   // A new page has no history entry to restore a scroll position from: it starts at the top.
   expect(
     await page.evaluate(() => ({ history: history.length, scrollY: window.scrollY })),
@@ -212,11 +227,13 @@ async function openWithReadLast(
 // the newest turn must not be spent while one of them is still pending: a newest message known
 // from the messages read before the asks read answers otherwise lands the reader at the top of
 // the page, the newest message under the docked composer, and the asks answering later changes
-// nothing that brings them back. Two of the four are requests the tab sends, and each is held
-// last in turn, which is the title's claim and strictly more than a loop of opens hoping to meet
-// each order. The other two, the comments and the messages, ride the landing and are in the
-// cache before the tab mounts, so no open can leave either answering last, and the newest
-// message is known before the asks answer in every open; each open checks that both still do.
+// nothing that brings them back. Two of the four, the asks and the handoffs, are requests the
+// tab sends where its landing carries neither, which is the landing every open here is given
+// (`landWithoutConversationReads`), and each is held last in turn, which is the title's claim
+// and strictly more than a loop of opens hoping to meet each order. The other two, the comments
+// and the messages, ride the landing and are in the cache before the tab mounts, so no open can
+// leave either answering last, and the newest message is known before the asks answer in every
+// open; each open checks that both still do.
 // SLOW(>=2s): two opens, each a fresh page because only a page with no history entry is a
 // first open (`history.length` 1 above), each holding the 300 ms margin the partial-data state
 // has no in-page signal for, plus the top-of-page control the fixture needs to stay honest.
@@ -270,6 +287,9 @@ test("on a phone, a Conversation whose read failed opens on its newest message o
 
   try {
     const page = await openPhonePage(alice);
+    // The asks read this row fails is a request of the tab's only where its landing carries no
+    // asks with their threads.
+    await landWithoutConversationReads(page);
     const asksRead = asksThreadRead(issue.key);
     let failing = true;
     let failed = 0;
@@ -321,6 +341,9 @@ test("on a phone, a reader who leaves the Conversation while it loads lands on i
 
   try {
     const page = await openPhonePage(alice);
+    // The asks read this row holds is a request of the tab's only where its landing carries no
+    // asks with their threads.
+    await landWithoutConversationReads(page);
     const asksRead = asksThreadRead(issue.key);
     const held: Route[] = [];
     await page.route(asksRead, (route) => {

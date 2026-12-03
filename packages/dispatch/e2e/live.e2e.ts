@@ -704,21 +704,15 @@ test("live: a fresh page load opens the socket at the current head and stays wit
   // its tab is opened.
   const firstLoad = [
     // The one read the page makes for its viewer, which carries the shell every page draws and
-    // the issue this address names (`web/src/api/queries.ts`, `readLanding`). The sidebar's
-    // Inbox, Pinned and Projects, the viewer's state, the issue's detail, its comments, its
-    // message threads, the margin's own ask list, its subscribers, the agent registry, the
-    // project's architecture sources, the Agents badge's state and the Inbox badge's reply count
-    // each ride this one answer and are seeded under the key that read's own reader holds
-    // (`seedShell`, `seedIssuePage`), so the page asks none of their routes at all and none is
-    // below. The header's repository control shares the Projects list for the project's default
-    // repository, so it asks no route of its own either.
-    `${LANDING_PATH}?page=issue&key=${issue.key}`,
-    // The Conversation's own ask list, which asks the same route for each ask's thread
-    // (`?thread=1`) and so is a request of its own, not the margin's shared.
-    `/api/v1/issues/${issue.key}/asks?state=all&thread=1`,
-    // The Conversation's list of the issue's phase handoffs, which it shows beside the
-    // messages.
-    `/api/v1/issues/${issue.key}/handoffs`,
+    // the issue this address names, at the tab it names (`web/src/api/queries.ts`, `readLanding`,
+    // `landingReadOf`). The sidebar's Inbox, Pinned and Projects, the viewer's state, the issue's
+    // detail, its comments, its message threads, the margin's own ask list, its subscribers, the
+    // agent registry, the project's architecture sources, the Agents badge's state and the Inbox
+    // badge's reply count each ride this one answer and are seeded under the key that read's own
+    // reader holds (`seedShell`, `seedIssuePage`), so the page asks none of their routes at all
+    // and none is below. The header's repository control shares the Projects list for the
+    // project's default repository, so it asks no route of its own either.
+    `${LANDING_PATH}?page=issue&key=${issue.key}&tab=conversation`,
     // The one-row event reads the unread mark needs. The issue's head is read once. The first
     // event past the reader's watermark is read at each watermark this load has: `after=0`,
     // since alice has never read this issue, and then `after=6` - the issue's six events, which
@@ -732,6 +726,12 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     // the viewer's state read again once that write lands.
     `/api/v1/me/issues/${issue.key}/state`,
     "/api/v1/me/state",
+    // The Conversation's own ask list, which carries each ask's thread
+    // (`/api/v1/issues/<KEY>/asks?state=all&thread=1`), and its list of the issue's phase
+    // handoffs (`/api/v1/issues/<KEY>/handoffs`) are NOT in this set. The landing names the
+    // Conversation, so its answer carries both and seeds each under the key the tab reads it by
+    // (`seedIssuePage`, `issueAskThreadsQuery`, `handoffsQuery`), where the client's 30,000 ms
+    // `staleTime` leaves them fresh, so the tab asks neither route on this load.
     // The block schema is NOT in this set, and not because the landing carries it: the page's
     // own build carries it (`web/src/features/doc/schema.ts`, `compiledBlockSchema`), so no
     // document surface asks `/api/v1/schema/blocks` for it at all.

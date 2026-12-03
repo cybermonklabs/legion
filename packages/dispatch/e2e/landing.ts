@@ -3,10 +3,11 @@
  *  address names, each part seeded under the key the route it stands in for already uses
  *  (`web/src/api/queries.ts`, `readLanding`).
  *
- *  The route's path, the tests a row matches its requests by, and the one way a row rewrites its
- *  answer are written here once, so no row spells the route or the answer's shape again. Every
- *  test here reads a URL and every rewrite answers a request the page already sent: nothing here
- *  changes what the page asks for. */
+ *  The route's path, the tests a row matches its requests by, the one way a row reads the answer
+ *  the page was given and the one way it rewrites that answer are written here once, so no row
+ *  spells the route or the answer's shape again. Every test here reads a URL, the watch reads
+ *  answers the page was given and every rewrite answers a request the page already sent: nothing
+ *  here changes what the page asks for. */
 import type { Page } from "@playwright/test";
 
 import type {
@@ -43,6 +44,23 @@ export function isIssueLanding(url: URL, key: string): boolean {
  *  both, since the page reads whichever of them it is given. */
 export function isViewerRead(url: URL): boolean {
   return isLanding(url) || url.pathname === "/auth/whoami";
+}
+
+/** Every answer `page` is given to a landing read from here on, in the order the answers arrive:
+ *  the server's own, or what a rewrite made of it (`rewriteLanding`). A row reads from it what a
+ *  landing carried, which no request of the page shows: a part the landing carries is a read the
+ *  page sends no route for (`web/src/api/queries.ts`, `readLanding`). The call this returns
+ *  resolves once the body of every answer given so far has been read, so a row that has seen the
+ *  page draw from a landing finds that landing's answer in it. A refused landing, whose body is no
+ *  answer, is left out, and so is one whose page closed before its body was read. */
+export function watchLandings(page: Page): () => Promise<LandingResponse[]> {
+  const answers: Promise<LandingResponse | undefined>[] = [];
+  page.on("response", (response) => {
+    if (!isLanding(new URL(response.url())) || !response.ok()) return;
+    answers.push(response.json().catch(() => undefined));
+  });
+  return async () =>
+    (await Promise.all(answers)).flatMap((answer) => (answer === undefined ? [] : [answer]));
 }
 
 /** Answers every landing `page` reads with the server's own answer as `edit` changes it: each

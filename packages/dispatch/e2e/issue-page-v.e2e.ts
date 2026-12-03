@@ -1118,12 +1118,15 @@ test("the Verification view says nothing of a check's statements before the Veri
     // that serves it, and no check is drawn apart from a statement.
     const { ids, truth } = await openSettledView(page, seeded);
     expect(truth.loose, "the settled view draws a check that serves no statement").toEqual([]);
-    // From here the landing answers the results and the blocks of the plan, Verification and
-    // decisions documents null, as a Dispatch that could not read them answers, so the page reads
-    // each on its own route (`seedIssuePage`, `web/src/api/queries.ts`; `issueLandingWithout`,
-    // `e2e/landing.ts`): the results read is the one `readsAnswered` waits on, and the
-    // Verification document's blocks read is the one held and then refused below.
-    await issueLandingWithout(page, "results", "document_blocks");
+    // From here the landing answers three parts null, as a Dispatch that could not read them
+    // answers: the results; the document of the tab the landing names (`tab_document`), which
+    // at this view is the Verification document with its text and its blocks; and the blocks of
+    // the plan, Verification and decisions documents (`document_blocks`), which carry each of
+    // those documents that is not the tab's. So the page reads each on its own route
+    // (`seedIssuePage`, `web/src/api/queries.ts`; `issueLandingWithout`, `e2e/landing.ts`): the
+    // results read is the one `readsAnswered` waits on, and the Verification document's blocks
+    // read is the one held and then refused below.
+    await issueLandingWithout(page, "results", "document_blocks", "tab_document");
 
     const blocksRoute = `**/api/v1/artifacts/${seeded.verificationArtifactId}/blocks`;
     const answered = (path: string) =>
@@ -1322,13 +1325,15 @@ test("the Verification view keeps the focus in the view when Retry is pressed by
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
-    // A cold load reads the Verification document's blocks inside its issue's landing, which
+    // A cold load reads the Verification document's blocks inside its issue's landing: with the
+    // document of the tab the landing names (`tab_document`), which at this view is the
+    // Verification document, and among the blocks of the plan, Verification and decisions
+    // documents (`document_blocks`) at a landing that names another tab or none. The landing
     // seeds them under the key the view reads (`seedIssuePage`, `web/src/api/queries.ts`), and
-    // would send the refused read nothing. So the landing answers the blocks of the plan,
-    // Verification and decisions documents null, as a Dispatch that could not read them answers,
-    // and the page reads each on its own route, the refused one among them
-    // (`issueLandingWithout`, `e2e/landing.ts`).
-    await issueLandingWithout(page, "document_blocks");
+    // would send the refused read nothing. So the landing answers both parts null, as a Dispatch
+    // that could not read them answers, and the page reads each document's blocks on its own
+    // route, the refused one among them (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "document_blocks", "tab_document");
     const blocksRead = await refuseBlocksRead(page, seeded.verificationArtifactId);
     // no opening focus: the view's take (`slots/stage.tsx`) focuses the refused read's Retry, not
     // a row, as the Retry is drawn, which the count below waits for; it gives that focus once more

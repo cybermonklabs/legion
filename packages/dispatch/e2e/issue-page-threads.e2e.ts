@@ -123,7 +123,7 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
-import { isIssueLanding } from "./landing";
+import { isIssueLanding, isLanding } from "./landing";
 import { refPicker } from "./ref-picker";
 import { expect, test } from "./test";
 import { type ApiRequest, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -2137,6 +2137,18 @@ function readKey(sent: ApiRequest): string {
   return `${sent.method} ${url.pathname}${query === "" ? "" : `?${query}`}`;
 }
 
+/** `readKey` of a request as the cold loads of two pages of one issue compare it. Each page sends
+ *  its issue's one landing, which names the tab its address opens where the landing carries that
+ *  tab's reads (`web/src/api/queries.ts`, `landingReadOf`), so the landings of two pages of one
+ *  issue differ in `tab` alone and are each that page's one read of the issue's page. A landing
+ *  is keyed without its `tab`, and every other request as `readKey` keys it. */
+function pageReadKey(sent: ApiRequest): string {
+  const url = new URL(sent.path, "http://dispatch");
+  if (!isLanding(url)) return readKey(sent);
+  url.searchParams.delete("tab");
+  return readKey({ ...sent, path: `${url.pathname}${url.search}` });
+}
+
 // SLOW(>=2s): the whole seed, then a cold load of /plan and one of /threads, each read until it
 // settles, and two rows opened, each read until its read mark is answered.
 test("opening Threads sends six reads and none for each row", async ({ browser }) => {
@@ -2150,7 +2162,7 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     await gotoIssue(plan, presetPath(key, "plan"));
     await expectLoadSettled(planReads);
     const planKeys = new Set(
-      planReads.requests.filter((sent) => sent.method === "GET").map(readKey)
+      planReads.requests.filter((sent) => sent.method === "GET").map(pageReadKey)
     );
     await plan.close();
 
@@ -2168,12 +2180,14 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       ).toBe(1);
     }
     // Each read the Plan view does not send, named by the read of R15 it is, else by its path.
+    // The landing each of the two pages sends is one read of the issue's page (`pageReadKey`),
+    // so the landing of /threads is none of them.
     const named = (sent: ApiRequest) => {
       const url = new URL(sent.path, "http://dispatch");
       const read = Object.entries(SIX_READS).find(([, matches]) => matches(url, key));
       return read?.[0] ?? `${url.pathname}${url.search}`;
     };
-    const extra = gets.filter((sent) => !planKeys.has(readKey(sent))).map(named);
+    const extra = gets.filter((sent) => !planKeys.has(pageReadKey(sent))).map(named);
     expect(
       [...new Set(extra)].sort(),
       "a cold load of /threads sends other reads than All's three pages and the events read"
