@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -185,23 +183,10 @@ func (e *Engine) recordBesidePush(ctx context.Context, tx pgx.Tx, fact intake.Ba
 	return nil
 }
 
-// besideBranchFix is the issue, the generation and the fix's number a branch beside a fix names
-// in its first, second and fourth parts (claim.BesideBranch's form), the parts a match reads its
-// task by (claim.MatchBesideBranch), and false for a branch of another form.
+// besideBranchFix is the issue, the generation and the fix's number of a branch beside a fix
+// (claim.ParseBesideBranch), the parts a match reads its task by (claim.MatchBesideBranch), and
+// false for a branch of another form.
 func besideBranchFix(branch string) (issue string, generation uint64, fix int, ok bool) {
-	if !claim.IsBesideBranch(branch) {
-		return "", 0, 0, false
-	}
-	parts := strings.Split(branch, "/")
-	if len(parts) != 6 || !strings.HasPrefix(parts[4], "fix-") {
-		return "", 0, 0, false
-	}
-	generation, err := strconv.ParseUint(parts[2], 10, 64)
-	if err != nil {
-		return "", 0, 0, false
-	}
-	if fix, err = strconv.Atoi(strings.TrimPrefix(parts[4], "fix-")); err != nil {
-		return "", 0, 0, false
-	}
-	return parts[1], generation, fix, true
+	issue, generation, _, fix, _, err := claim.ParseBesideBranch(branch)
+	return issue, generation, fix, err == nil
 }
