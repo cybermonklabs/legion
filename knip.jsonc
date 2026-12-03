@@ -209,7 +209,14 @@
         "decode.ts",
         "edit-blocks.ts",
         "entity-names.ts",
-        "differential.ts"
+        "differential.ts",
+        // differential.sh --generated runs the six generators of its table.
+        "delimiter-corpus.ts",
+        "exhaustive-corpus.ts",
+        "indented-code-corpus.ts",
+        "leaf-marks-corpus.ts",
+        "reference-corpus.ts",
+        "url-corpus.ts"
       ]
     }
   }
