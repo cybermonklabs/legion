@@ -2371,9 +2371,9 @@ def by_name_job(path: Path) -> str:
 # server loads that module only at its start, and every Postgres service starts on the one command
 # line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7), which
 # preloads nothing, so the job's service cannot be that server. So that step runs these tests in a
-# go test of their own on PG_STAT_STATEMENTS_URL, the Postgres that PG_STAT_STATEMENTS_STEP starts
-# and routes to localhost, and any other row of their package it holds on the service.
-# They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
+# go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that the
+# job's step before it starts so (PG_STAT_STATEMENTS_STEP), and any other row of their package it
+# holds on the service. They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
 # named here that does not carry the tag, or whose tests are not exactly the names here, is refused
 # (race_impossible_tests_of), and so is a row whose file the lane's walk never reads
 # (race_impossible_tests).
@@ -2544,7 +2544,7 @@ def race_impossible_script(packages, preloaded=None) -> str:
 # allocation count, the priorities read's tests (PG_STAT_STATEMENTS_TESTS), the API's two counts
 # of the work of the walks of the list of terms (spec_form_terms_work_test.go) and the documents
 # package's memory bounds and render storms, measure no time and run in envoy-go-race-impossible,
-# those priorities read tests on the Postgres that PG_STAT_STATEMENTS_STEP starts and routes.
+# those on the Postgres that job's step before this one starts (PG_STAT_STATEMENTS_STEP).
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
 RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"

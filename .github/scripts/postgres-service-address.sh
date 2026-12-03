@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The address of a Postgres service container on the runner's Docker network.
-# ci-job-dispatch-memory.yaml connects to it directly; postgres-service-loopback.sh forwards
-# the runner's loopback port to it through the kernel.
+# The address of a Postgres service container on the runner's docker network, for a job whose
+# tests reach it there rather than at localhost through a published port.
 #
 #   .github/scripts/postgres-service-address.sh <container id>
 #

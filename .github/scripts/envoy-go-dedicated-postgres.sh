@@ -46,11 +46,10 @@ image=$(docker inspect --format '{{.Config.Image}}' "$2")
 settings=$(bash "$scripts/postgres-service-settings.sh" --command)
 read -r -a command <<< "$settings"
 # Start all containers before waiting so their entrypoints initialize at the same time.
-for container in "${containers[@]}"; do
-  docker run --rm -d --name "$container" --shm-size=1g -e POSTGRES_PASSWORD=ci "$image" "${command[@]}"
-done
 for i in "${!containers[@]}"; do
-  container=${containers[i]}
+  docker run --rm -d --name "${containers[i]}" --shm-size=1g -e POSTGRES_PASSWORD=ci -p "${ports[i]}:5432" "$image" "${command[@]}"
+done
+for container in "${containers[@]}"; do
   for ((attempt = 1; ; attempt++)); do
     # TCP sees the final server, not the entrypoint's temporary Unix-socket server.
     if docker exec "$container" pg_isready -q -U postgres -h 127.0.0.1; then break; fi
@@ -62,6 +61,5 @@ for i in "${!containers[@]}"; do
   done
   bash "$scripts/postgres-service-settings.sh" "$container" "$container"
   bash "$scripts/pg-connection-ceiling.sh" "$container"
-  bash "$scripts/postgres-service-loopback.sh" "$container" "${ports[i]}"
 done
 printf 'containers=%s\n' "${containers[*]}" >> "$GITHUB_OUTPUT"
