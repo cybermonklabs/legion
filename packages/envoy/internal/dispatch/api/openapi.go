@@ -570,12 +570,13 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 //
 // Nullability is Go's own marshalling semantics throughout: a field the marshaller leaves out
 // when it is empty — `,omitempty`, and `,omitzero` beside it, which omits a zero value of any
-// type — is optional and never null. Required is Go's semantics for a response, where a field
-// carrying neither is one the marshaller always writes and a reader therefore always
-// gets. It is not for a request body (openAPIRequestBodyTypes), where what a caller must send is
-// the handler's own refusals and no json tag states it: there a property is required only when
-// its Go field carries `required:"true"`, which jsonschema-go has read into the parent's required
-// before this runs. A field rawFieldSchemas names is left out of required by its json tag alone —
+// type — is optional and never null. A response field carrying neither is required unless it
+// has `required:"false"` to accept answers from older servers that omit the field. This tag
+// changes neither nullability nor Go's JSON encoding. For a request body (openAPIRequestBodyTypes),
+// what a caller must send is the handler's own refusals and no json tag states it: a property is
+// required only when its Go field carries `required:"true"`, which jsonschema-go has read into
+// the parent's required before this runs.
+// A field rawFieldSchemas names is left out of required by its json tag alone —
 // absent is one of its three states — and carries the schema that table gives it.
 //
 // A name is added to required once however often it is reflected. A shaped read shadows a field
@@ -616,7 +617,8 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		// (writeAdvice's *documentBlocks). The /api/v1 document keeps the reading it was
 		// published with.
 		throughPointer := e.version == apiV2 && openAPIThroughPointer(parent, p.Field)
-		if !e.requestBodies[parent] && !throughPointer && !slices.Contains(p.ParentSchema.Required, p.Name) {
+		if !e.requestBodies[parent] && !throughPointer && p.Field.Tag.Get("required") != "false" &&
+			!slices.Contains(p.ParentSchema.Required, p.Name) {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)

@@ -15,4 +15,8 @@ The row and read shapes the API and the document service share (`model`, a searc
 `model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
 `model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.
 
-`model.MessageDelivery.WithdrawnAt` is the nullable `withdrawn_at` timestamp of a stop that removed a message from that attempt's session queue. It does not overwrite the delivery state or acceptance fields. `model.MessageWithdrawnEventPayload` carries the message ID, attempt, session ID, original target and stopped turn ID, but no message text.
+`model.MessageDelivery.WithdrawnAt` records when a stop removed a message from that attempt's session queue.
+Older servers omit `withdrawn_at`.
+This server writes `null` before withdrawal and a timestamp after withdrawal.
+The withdrawal does not overwrite the delivery state or acceptance fields.
+`model.MessageWithdrawnEventPayload` carries the message ID, attempt, session ID, original target and stopped turn ID, but no message text.

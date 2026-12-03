@@ -4247,7 +4247,8 @@ type MessageDelivery struct {
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
-	WithdrawnAt *time.Time `json:"withdrawn_at"`
+	// Older servers omit the field, so the OpenAPI contract does not require it.
+	WithdrawnAt *time.Time `json:"withdrawn_at" required:"false"`
 }
 
 // connectedOnlyMark is the one value message_deliveries.connected_only holds beside null

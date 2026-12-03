@@ -23244,7 +23244,6 @@
           "requested_by",
           "accepted_at",
           "accepted_as",
-          "withdrawn_at",
           "body"
         ],
         "type": "object"
@@ -36738,8 +36737,7 @@
           "created_at",
           "requested_by",
           "accepted_at",
-          "accepted_as",
-          "withdrawn_at"
+          "accepted_as"
         ],
         "type": "object"
       },

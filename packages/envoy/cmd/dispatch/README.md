@@ -2594,7 +2594,8 @@ The pre-deploy census ("Pre-deploy census" below) is unchanged by that rule and 
 it is taken before any migration of the release applies, and a census that refuses fails the deploy before the service moves.
 The rule in brief is `internal/dispatch/store/README.md`, beside the migrations directory rather than in it, since the loader below refuses a set holding a file named anything else.
 
-Migration `20261203072649_message_delivery_withdrawal` adds nullable `message_deliveries.withdrawn_at` without rewriting rows. Previous builds name their delivery columns and keep reading and writing them during a roll.
+Migration `20261203072649_message_delivery_withdrawal` adds nullable `message_deliveries.withdrawn_at` without rewriting rows.
+Previous builds name their delivery columns and keep reading and writing them during a roll.
 
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
@@ -6057,7 +6058,11 @@ Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
 
-**Stopping an agent turn.** `POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route. They require a session UUID and `{turn_id}` from the live view. Dispatch sends a request for that turn on the session's core NATS control subject. It waits up to 5 seconds for a reply on a subject scoped to that session.
+**Stopping an agent turn.**
+`POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route.
+They require a session UUID and `{turn_id}` from the live view.
+Dispatch sends a request for that turn on the session's core NATS control subject.
+It waits up to 5 seconds for a reply on a subject scoped to that session.
 
 `200` echoes `turn_id` and the session's outcome.
 `stopped` always includes `withdrawn`, even when empty.
@@ -6068,7 +6073,10 @@ Dispatch commits these writes before replying, even if an unkeyed client disconn
 The receipt reaches the browser feed but is not sent to Envoy.
 A previously marked attempt still appears in the answer but receives no new write.
 
-`nothing_to_stop` changes nothing. `cannot_stop` includes the session's reason. No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry. An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
+`nothing_to_stop` changes nothing.
+`cannot_stop` includes the session's reason.
+No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
+An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
 
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.
 Each item below names a rule, then what a caller meets.
