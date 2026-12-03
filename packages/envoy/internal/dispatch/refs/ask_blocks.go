@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The type of each part of an ask, its ask_blocks.type and the salt of its identity hash
-// (AskParts).
 const (
 	AskQuestionPart = "question"
 	AskOptionPart   = "option"
@@ -64,7 +62,6 @@ func AskPartsAt(ask model.Ask) time.Time {
 	return time.Now().UTC()
 }
 
-// askPart is one part of an ask, its identity hash salted with its type.
 func askPart(partType, partText string) itemblocks.Block {
 	return itemblocks.Block{Type: partType, Text: partText, Hash: itemblocks.Hash(partType + "\n" + partText)}
 }
@@ -79,8 +76,6 @@ func askAnswerPart(answer model.AskAnswer) itemblocks.Block {
 	return part
 }
 
-// askOptionText is an option's part text: its label and its description, or its label alone when
-// it has no description.
 func askOptionText(option model.AskOption) string {
 	if option.Description == "" {
 		return option.Label
@@ -325,8 +320,6 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 // indexes reads of that text (AskIndexedText).
 const askPartColumns = `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id`
 
-// scanAskForParts decodes one askPartColumns row as the ask AskParts reads; extra receives, in
-// order, any columns the query selects after them.
 func scanAskForParts(row pgx.Row, askID string, extra ...any) (model.Ask, time.Time, error) {
 	ask := model.Ask{ID: askID}
 	var options, answer []byte
@@ -348,9 +341,6 @@ func scanAskForParts(row pgx.Row, askID string, extra ...any) (model.Ask, time.T
 	return ask, writtenAt, nil
 }
 
-// askForParts reads the ask as its parts are read from it — its question, its options and its
-// answer — with the time its row was last written (coalesce(edited_at, created_at)); found is
-// false when the ask is gone.
 func askForParts(ctx context.Context, q Queryer, askID string) (model.Ask, time.Time, bool, error) {
 	ask, writtenAt, err := scanAskForParts(q.QueryRow(ctx, `
 		select `+askPartColumns+` from asks a where a.id = $1::uuid
@@ -531,8 +521,6 @@ func askPartIDsOf(asks []*model.Ask, stored map[string]storedAskParts, ids []Ask
 		if !found {
 			continue
 		}
-		// AskParts' order: the question, then the options in the ask's order, then the answer
-		// while the ask holds one.
 		parts := indexed.idsOf(AskParts(*ask))
 		ids[index].Revision = indexed.revision
 		copy(ids[index].Options, parts[1:])

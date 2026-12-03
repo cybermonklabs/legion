@@ -303,9 +303,6 @@ func questionRef(questions map[string]Ref, id string) (Ref, bool) {
 	return Ref{}, false
 }
 
-// questionPrefix is the ask of the one question block whose id value is a short id of, compared
-// without case; a value that is no short id (IsIDPrefix), that no block id starts with, or that
-// two block ids or more start with, names nothing.
 func questionPrefix(questions map[string]Ref, value string) (Ref, bool) {
 	if !IsIDPrefix(value) {
 		return Ref{}, false
@@ -335,11 +332,6 @@ func keyAt(body string, start int) (end int, ok bool) {
 	return end, keyEnds(body, end)
 }
 
-// keyEnds reports whether a key that runs up to end stands alone on its right: at the end of the
-// text, or before a character that is not a letter, a digit, `-`, `/`, `#` or `@`. Sentence
-// punctuation and the emphasis and strikethrough delimiters (`.` `,` `:` `;` `_` `*` `~`) end it
-// only when no letter or digit follows them, so `CORE-1's` and `_CORE-1_.` read CORE-1, and
-// `CORE-1.5`, `CORE-1_x`, `CORE-1/spec` and `CORE-1#q1` read nothing.
 func keyEnds(body string, end int) bool {
 	if end == len(body) {
 		return true
@@ -413,8 +405,6 @@ func isDigitByte(c byte) bool {
 	return c >= '0' && c <= '9'
 }
 
-// IsBlockIDByte reports whether c is a character of a question block's id, as the `:::ask{#id}`
-// line declares it; refs reads a declaration's id and attribute names by the same set.
 func IsBlockIDByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || isDigitByte(c) || c == '_' || c == '-'
 }
