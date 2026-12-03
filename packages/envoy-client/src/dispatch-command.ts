@@ -22,7 +22,9 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * A field's kind decides its flags:
  * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-`, `/dev/stdin`,
  *   `/dev/fd/0` and `/proc/self/fd/0` each read stdin, and one flag of a call may read it);
- *   `--<field> -` is refused, except `dispatch artifact --path`, whose value names a local file;
+ *   `--<field> -` is refused, except `dispatch artifact --path`, whose value names a local file
+ *   (`--path -` names the local file `-`, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0`
+ *   count as the call's one stdin reader);
  * - integer or number: `--<field> <n>`;
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
@@ -168,8 +170,9 @@ export interface CommandFlagRow {
 
 const STDIN = "-";
 /** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
- *  reads it: `-`, which `readFileText` reads from file descriptor 0, and `/dev/stdin`,
- *  `/dev/fd/0` and `/proc/self/fd/0`, which it opens as files. */
+ *  reads it: `-` for `-file` flags (`readFileText` reads file descriptor 0), and `/dev/stdin`,
+ *  `/dev/fd/0` and `/proc/self/fd/0`, which `-file` flags and `dispatch artifact --path` open as
+ *  files. */
 const STDIN_PATHS: ReadonlySet<string> = new Set([
   STDIN,
   "/dev/stdin",
@@ -185,8 +188,9 @@ const OPTION_SEPARATOR = ": ";
 
 /**
  * The one text field whose value names a local file, so `--path -` names a file and is not
- * refused: `artifactCommand` in `packages/envoy-client/src/dispatch-commands/documents.ts`
- * uploads the file `--path` names.
+ * refused, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` count as the call's stdin
+ * reader: `artifactCommand` in `packages/envoy-client/src/dispatch-commands/documents.ts` uploads
+ * the file `--path` names.
  */
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
 
@@ -502,23 +506,25 @@ export function parseCommand(
   const bareDashes = new Set<string>();
   let help = false;
   let dryRun = false;
-  // The first flag that read stdin, and the path it named stdin by.
+  // The first flag that reads stdin, and the path it named stdin by.
   let stdinReader: { readonly flag: string; readonly path: string } | undefined;
   // The field and the bytes of the first file or stdin a flag read whose bytes are not UTF-8.
   let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
 
-  const read = (flag: string, field: string, path: string): string | undefined => {
-    // A second read of stdin from a pipe gets nothing, since the first took all of it, so the
-    // second flag is refused and not read.
-    if (STDIN_PATHS.has(path)) {
-      if (stdinReader !== undefined) {
-        problems.push(
-          `${stdinReader.flag} ${stdinReader.path} and ${flag} ${path} both read stdin; only one flag can`
-        );
-        return undefined;
-      }
-      stdinReader = { flag, path };
+  // A second read of stdin from a pipe gets nothing, since the first took all of it, so the
+  // second flag is refused and not read.
+  const takesStdin = (flag: string, path: string): boolean => {
+    if (stdinReader !== undefined) {
+      problems.push(
+        `${stdinReader.flag} ${stdinReader.path} and ${flag} ${path} both read stdin; only one flag can`
+      );
+      return false;
     }
+    stdinReader = { flag, path };
+    return true;
+  };
+  const read = (flag: string, field: string, path: string): string | undefined => {
+    if (STDIN_PATHS.has(path) && !takesStdin(flag, path)) return undefined;
     try {
       return io.readText(path);
     } catch (error) {
@@ -638,15 +644,14 @@ export function parseCommand(
         const claimed = claim(field, flag, false);
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
+        const isLocalFile = tool === LOCAL_FILE_FIELD.tool && field === LOCAL_FILE_FIELD.field;
+        if (claimed && isLocalFile && value !== STDIN && STDIN_PATHS.has(value)) {
+          takesStdin(flag, value);
+        }
         // A bare `-` meant as stdin would go out as the one character, so it is refused, naming
         // the `-file` twin that reads stdin. It is still claimed and stored above, so a later
         // bare issue key reads `--issue is already -`.
-        if (
-          info.kind === "string" &&
-          value === STDIN &&
-          !(tool === LOCAL_FILE_FIELD.tool && field === LOCAL_FILE_FIELD.field) &&
-          !bareDashes.has(flag)
-        ) {
+        if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
           bareDashes.add(flag);
           problems.push(
             `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
