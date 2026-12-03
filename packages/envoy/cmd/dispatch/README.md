@@ -4521,7 +4521,7 @@ The transaction gives `session_authorization`, `role` and `search_path` the valu
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
-  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, `create policy … on`, a foreign key's `references`, and the view `alter view` names, whose size the census does not read, since a view holds no row), read as Postgres's lexer reads the migration:
+  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, `create policy … on`, `alter policy … on`, `drop policy … on`, a foreign key's `references`, and the view `alter view` names, whose size the census does not read, since a view holds no row), read as Postgres's lexer reads the migration:
   not in its comments, its string literals or the body of a function it defines, and in a `DO` block's body, which it runs;
 
 - the table behind each index it drops or alters;
