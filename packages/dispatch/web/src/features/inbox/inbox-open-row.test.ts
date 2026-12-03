@@ -143,9 +143,9 @@ test("the shared Inbox open-row table has entries", () => {
 
 test.each(INBOX_OPEN_ROWS.map((entry) => [entry.name, entry] as const))("%s", (_name, entry) => {
   const store = storeOf(entry.folds);
-  // The landing read the page sends from the address and the folds this browser keeps.
-  expect(landingReadOf("/", entry.search, store)).toEqual(entry.query);
-  // And the row the page's reading column selects as it lands there, with those folds.
+  // The landing read the page sends from the address and the folds this browser keeps, with the
+  // reading column shown (`columns: true` in `landedSelection`).
+  expect(landingReadOf("/", entry.search, store, true)).toEqual(entry.query);
   const folded = foldedBands(
     storedFoldsByLogin(store).get(entry.viewer) ?? {},
     parseInboxSearch(entry.search).group ?? "priority"

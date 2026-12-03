@@ -128,7 +128,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	// alone: the shell's inbox carries the ask's thread too, and would stand in for a part that
 	// lost it.
 	openedReads := func(item string) func(*testing.T, int) *httptest.ResponseRecorder {
-		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "item": {item}}.Encode()
+		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "item": {item}, "column": {"1"}}.Encode()
 		return func(t *testing.T, pass int) *httptest.ResponseRecorder {
 			t.Helper()
 			response := get(target)(t, pass)

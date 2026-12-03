@@ -77,8 +77,12 @@ const (
 	landingTabConversation = "conversation"
 )
 
-// landingTabList is those three as a LANDING_INPUT refusal names them, in that order.
-var landingTabList = strings.Join([]string{landingTabPlan, landingTabVerification, landingTabConversation}, ", ")
+// landingTabs are those three in the order a LANDING_INPUT refusal names them, and landingTabList
+// is that list joined for those refusals.
+var (
+	landingTabs    = []string{landingTabPlan, landingTabVerification, landingTabConversation}
+	landingTabList = strings.Join(landingTabs, ", ")
+)
 
 // landingServiceBound is how long the landing waits on a service outside the database - the Envoy
 // listener behind the agents, the subscribers and the route roster, the secrets broker behind the
@@ -322,17 +326,23 @@ type landingBoardPage struct {
 type landingInboxPage struct {
 	// Threads is GET /api/v1/me/replies?kind=reply,agent&state=inbox.
 	Threads *model.MyRepliesResponse `json:"threads"`
+	// Dismissed is the first page of GET /api/v1/me/replies?kind=reply,agent&state=dismissed
+	// when the Inbox's address asks for show=dismissed (unless narrowed to asks alone by agent or
+	// section=needs-you), and null otherwise or when that read failed.
+	Dismissed *model.MyRepliesResponse `json:"dismissed"`
 	// Opened is the id of the row the Inbox opens in its reading column at the address the query
-	// names, for this reader (inboxOpenRow): an ask's id, or reply:<thread id> or
-	// agent:<thread id>. It is null where the Inbox opens none there, and where the landing could
-	// not read the rows the Inbox draws that row from.
-	Opened *string `json:"opened" description:"The id of the row the Inbox opens in its reading column at the address this query names, for this reader: an ask's id, or reply:<thread id> or agent:<thread id>, the value of that address's ?item=. Null where the Inbox opens none there, and where the landing could not read the rows it draws: the shell's inbox, or the reader's threads of the list the address shows."`
+	// names, for this reader (inboxOpenRow), when the query asks for column=1: an ask's id, or
+	// reply:<thread id> or agent:<thread id>. It is null where column=1 is absent, where the
+	// Inbox opens none there, and where the landing could not read the rows the Inbox draws that
+	// row from.
+	Opened *string `json:"opened" description:"The id of the row the Inbox opens in its reading column at the address this query names, for this reader, when column=1 is sent: an ask's id, or reply:<thread id> or agent:<thread id>, the value of that address's ?item=. Null where column=1 is absent, where the Inbox opens none there, and where the landing could not read the rows it draws: the shell's inbox, or the reader's threads of the list the address shows."`
 	// OpenedReads is what the reading column reads of the row Opened names as it draws it
-	// (landingInboxOpenedReads). It is null where the Inbox opens no row, and for a row the column
-	// draws from the row alone: a question in no document. An approval request is no row of this
-	// part either: its column reads the document's latest version and what changed since its last
-	// approval (ApprovalBody in web/src/features/inbox/ReadingPane.tsx), reads this part does not
-	// carry, so the page reads them for itself.
+	// (landingInboxOpenedReads). It is null where column=1 is absent, where the Inbox opens no
+	// row, and for a row the column draws from the row alone: a question in no document. An
+	// approval request is no row of this part either: its column reads the document's latest
+	// version and what changed since its last approval (ApprovalBody in
+	// web/src/features/inbox/ReadingPane.tsx), reads this part does not carry, so the page reads
+	// them for itself.
 	OpenedReads *landingInboxOpenedReads `json:"opened_reads"`
 }
 
@@ -431,9 +441,31 @@ type landingRequest struct {
 	inbox inboxNarrowing
 }
 
-// landingInboxNames are the query names of the Inbox's address as a landing carries it
-// (landingQuery's Item to Fold), which page=inbox alone takes.
-var landingInboxNames = []string{"item", "assignee", "agent", "section", "show", "word", "sort", "group", "filter", "fold"}
+// landingInboxNames are the query names of the Inbox's address and reading-column flag as a
+// landing carries them (landingQuery's Item to Column), which page=inbox alone takes.
+var landingInboxNames = []string{"item", "assignee", "agent", "section", "show", "word", "sort", "group", "filter", "fold", "column"}
+
+// inboxFilterUsage describes the filter words parseLandingInbox accepts, built from
+// inboxFilterValues so the refusal cannot drift from the accepted values.
+var inboxFilterUsage = fmt.Sprintf(
+	"priority %s, urgency %s, type %s, or project a project's key or %s",
+	joinOr(inboxFilterValues["priority"]),
+	joinOr(inboxFilterValues["urgency"]),
+	joinOr(inboxFilterValues["type"]),
+	inboxNoValue,
+)
+
+// joinOr joins words as prose ("a, b or c").
+func joinOr(words []string) string {
+	switch len(words) {
+	case 0:
+		return ""
+	case 1:
+		return words[0]
+	default:
+		return strings.Join(words[:len(words)-1], ", ") + " or " + words[len(words)-1]
+	}
+}
 
 // parseLandingRequest reads ?page=, the parameters that page needs, the issue page's ?tab= and
 // the Inbox's address, and writes the refusal itself when it cannot. Every refusal is 400
@@ -484,19 +516,19 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 				fmt.Sprintf("tab names a tab of page=issue, the one page with tabs, not of page=%s", read.page))
 			return landingRequest{}, false
 		}
-		if !slices.Contains([]string{landingTabPlan, landingTabVerification, landingTabConversation}, read.tab) {
+		if !slices.Contains(landingTabs, read.tab) {
 			writeError(w, r, apicode.LandingInput,
 				fmt.Sprintf("tab %q is no tab whose reads the landing carries: it is %s", read.tab, landingTabList))
 			return landingRequest{}, false
 		}
 	}
 	if read.page != landingPageInbox {
-		// The Inbox's address answers nothing of another page, and a caller that sent it would
-		// read an answer that left it out without saying so.
+		// The Inbox's address and reading-column flag answer nothing of another page, and a caller
+		// that sent them would read an answer that left them out without saying so.
 		for _, name := range landingInboxNames {
 			if query.Has(name) {
 				writeError(w, r, apicode.LandingInput,
-					fmt.Sprintf("%s names the Inbox's address, which page=inbox alone takes, not page=%s", name, read.page))
+					fmt.Sprintf("%s names the Inbox's address or reading column, which page=inbox alone takes, not page=%s", name, read.page))
 				return landingRequest{}, false
 			}
 		}
@@ -511,11 +543,11 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 	return read, true
 }
 
-// parseLandingInbox reads the Inbox's address off a landing's query (landingQuery's Item to Fold)
-// and answers the refusal of the first value that is none of its name's words, "" where every
-// one reads. The values are the page's own reading of its address, so each is taken as it is
-// sent: a name the address leaves at its default is not sent at all, and one sent empty is
-// refused, since no row, person, session or word is the empty one.
+// parseLandingInbox reads the Inbox's address and reading-column flag off a landing's query
+// (landingQuery's Item to Column) and answers the refusal of the first value that is none of its
+// name's words, "" where every one reads. The values are the page's own reading of its address,
+// so each is taken as it is sent: a name the address leaves at its default is not sent at all,
+// and one sent empty is refused, since no row, person, session or word is the empty one.
 func parseLandingInbox(query url.Values) (inboxNarrowing, string) {
 	var narrowing inboxNarrowing
 	if query.Has("item") {
@@ -532,7 +564,7 @@ func parseLandingInbox(query url.Values) (inboxNarrowing, string) {
 			switch assignee {
 			case "":
 				return inboxNarrowing{}, "assignee is a person's login, unassigned, or everyone for every person"
-			case "everyone":
+			case inboxEveryone:
 			default:
 				narrowing.assignees = append(narrowing.assignees, assignee)
 			}
@@ -576,9 +608,7 @@ func parseLandingInbox(query url.Values) (inboxNarrowing, string) {
 		at := slices.Index(inboxFilterFields[:], field)
 		values, closed := inboxFilterValues[field]
 		if at < 0 || value == "" || (closed && !slices.Contains(values, value)) {
-			return inboxNarrowing{}, fmt.Sprintf("filter %q is no filter of the Inbox: it is <field>:<value>, "+
-				"priority P0, P1, P2, P3 or none, urgency low, med, high, blocking or none, "+
-				"type question, decision, approval, reply or agent, or project a project's key or none", chosen)
+			return inboxNarrowing{}, fmt.Sprintf("filter %q is no filter of the Inbox: it is <field>:<value>, %s", chosen, inboxFilterUsage)
 		}
 		narrowing.filters[at] = append(narrowing.filters[at], value)
 	}
@@ -598,6 +628,12 @@ func parseLandingInbox(query url.Values) (inboxNarrowing, string) {
 			bands = []string{}
 		}
 		narrowing.folds[login] = bands
+	}
+	if query.Has("column") {
+		if column := query.Get("column"); column != "1" {
+			return inboxNarrowing{}, fmt.Sprintf("column %q is no value of column: it is 1", column)
+		}
+		narrowing.column = true
 	}
 	return narrowing, ""
 }
@@ -812,10 +848,26 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key, 
 	reader := s.readDisplayTrees(ctx, trees)
 	page.Comments = shapedComments(landingPart(ctx, "issue.comments", comments, err), reader)
 
-	// With no thread, as the reader the page seeds this part for asks for it: the list is
-	// unpaged, so a thread read here is read for every ask of the issue and drawn by no one.
-	asks, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "all", false, trees)
-	page.Asks = landingPart(ctx, "issue.asks", asks, err)
+	if tab == landingTabConversation {
+		// Read once with threads, as the Conversation asks for them, and derive Asks as threadless
+		// copies rather than reading the issue's asks a second time: Thread is omitempty, so each
+		// copy answers as GET /api/v1/issues/{key}/asks?state=all does.
+		askThreads, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "all", true, trees)
+		page.AskThreads = landingPart(ctx, "issue.ask_threads", askThreads, err)
+		if page.AskThreads != nil {
+			asks := make([]issueAskRow, len(page.AskThreads))
+			for index, row := range page.AskThreads {
+				row.Thread = nil
+				asks[index] = row
+			}
+			page.Asks = asks
+		}
+	} else {
+		// With no thread, as the reader the page seeds this part for asks for it: the list is
+		// unpaged, so a thread read here is read for every ask of the issue and drawn by no one.
+		asks, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "all", false, trees)
+		page.Asks = landingPart(ctx, "issue.asks", asks, err)
+	}
 
 	// As GET /api/v1/issues/{key}/asks?state=open reads them, with no thread, for the caller.
 	open, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "open", false, trees)
@@ -835,14 +887,10 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key, 
 	decisions, err := s.loadIssueDecisions(ctx, caller, key, trees)
 	page.Decisions = landingPart(ctx, "issue.decisions", &decisions, err)
 
-	// The Conversation draws none of its list until these two reads have answered, so its cards'
-	// own reads - the names their words cite, the caller's unread threads - start only once they
-	// have: read here, those wait on no other answer.
+	// The Conversation draws none of its list until its asks and its handoffs have answered, so
+	// its cards' own reads - the names their words cite, the caller's unread threads - start only
+	// once they have: read here, those wait on no other answer.
 	if tab == landingTabConversation {
-		// With the thread, as the Conversation asks for it, which draws each ask's thread.
-		askThreads, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "all", true, trees)
-		page.AskThreads = landingPart(ctx, "issue.ask_threads", askThreads, err)
-
 		handoffs, err := s.loadHandoffs(ctx, key)
 		page.Handoffs = landingPart(ctx, "issue.handoffs", handoffs, err)
 	}
@@ -1020,17 +1068,29 @@ func (s *server) landingBoardPage(ctx context.Context, caller model.Actor, proje
 
 // landingInboxPage reads what the Inbox page draws: every thread of its two kinds, unpaged, as
 // the page itself asks for them, each row carrying its subject's tree where the request asked for
-// trees, as the route's rows do; the row the Inbox at narrowing opens, which it picks from inbox,
-// the shell's inbox the page lists its asks from (nil where that part was left out), and those
-// threads; and what the reading column reads of that row, in the form and with the trees the
-// request asked for (kept and trees, getLanding).
+// trees, as the route's rows do; under show=dismissed (unless narrowed to asks alone), the first
+// page of the caller's dismissed threads, read with the same kinds, page size and trees as the
+// page's own first dismissed read; and when narrowing.column is set, the row the Inbox at
+// narrowing opens, picked from inbox (the shell's inbox, nil where that part was left out) and
+// those threads, together with what the reading column reads of that row, in the form and with
+// the trees the request asked for (kept and trees, getLanding).
 func (s *server) landingInboxPage(ctx context.Context, caller model.Actor, inbox []inboxAsk, narrowing inboxNarrowing, kept, trees bool) *landingInboxPage {
 	threads, err := s.readMyReplies(ctx, caller, myRepliesRead{
 		reply: true, agent: true, state: myRepliesStateInbox, trees: trees,
 	})
 	page := &landingInboxPage{}
 	page.Threads = landingPart(ctx, "inbox.threads", &threads, err)
-	if opened := s.landingInboxOpened(ctx, caller, inbox, page.Threads, narrowing); opened.id != "" {
+	if narrowing.dismissed && !narrowing.asksOnly() {
+		limit := myRepliesDismissedPage
+		dismissed, err := s.readMyReplies(ctx, caller, myRepliesRead{
+			reply: true, agent: true, state: myRepliesStateDismissed, limit: &limit, trees: trees,
+		})
+		page.Dismissed = landingPart(ctx, "inbox.dismissed", &dismissed, err)
+	}
+	if !narrowing.column {
+		return page
+	}
+	if opened := s.landingInboxOpened(caller.ID, inbox, page.Threads, page.Dismissed, narrowing); opened.id != "" {
 		page.Opened = &opened.id
 		page.OpenedReads = s.landingInboxOpenedReads(ctx, caller, opened, kept, trees)
 	}
@@ -1038,24 +1098,19 @@ func (s *server) landingInboxPage(ctx context.Context, caller model.Actor, inbox
 }
 
 // landingInboxOpened is the row the Inbox at narrowing opens (inboxOpenRow), picked from the rows
-// the page draws it from. The page lists the asks of the shell's inbox, and the threads of the
-// list narrowing shows: none for a list of asks alone, the first page of the dismissed threads
-// under show=dismissed, read as the page reads it, with no tree, since nothing of it is answered,
-// and else the Inbox's own threads. It is no row, its id "", where one of those reads was left
-// out: the page reads that part for itself, and what it lists then is no read the landing made.
-func (s *server) landingInboxOpened(ctx context.Context, caller model.Actor, inbox []inboxAsk, threads *model.MyRepliesResponse, narrowing inboxNarrowing) inboxPickRow {
+// the page draws it from: the asks of the shell's inbox, and the threads of the list narrowing
+// shows (none for a list of asks alone, dismissed under show=dismissed, and else threads). It is
+// no row, its id "", where one of those reads was left out: the page reads that part for itself,
+// and what it lists then is no read the landing made.
+func (s *server) landingInboxOpened(viewer string, inbox []inboxAsk, threads, dismissed *model.MyRepliesResponse, narrowing inboxNarrowing) inboxPickRow {
 	if inbox == nil {
 		return inboxPickRow{}
 	}
 	var rows []model.MyReplyRow
 	switch {
-	case narrowing.agent != "" || narrowing.needsYou:
+	case narrowing.asksOnly():
 	case narrowing.dismissed:
-		page := myRepliesDismissedPage
-		dismissed, err := s.readMyReplies(ctx, caller, myRepliesRead{
-			reply: true, agent: true, state: myRepliesStateDismissed, limit: &page,
-		})
-		if landingPart(ctx, "inbox.opened", &dismissed, err) == nil {
+		if dismissed == nil {
 			return inboxPickRow{}
 		}
 		rows = dismissed.Rows
@@ -1064,7 +1119,7 @@ func (s *server) landingInboxOpened(ctx context.Context, caller model.Actor, inb
 	default:
 		rows = threads.Rows
 	}
-	return inboxOpenRow(caller.ID, s.clock().Now(), inbox, rows, narrowing)
+	return inboxOpenRow(viewer, s.clock().Now(), inbox, rows, narrowing)
 }
 
 // landingInboxOpenedReads reads what the reading column reads of row as it draws it (the type
@@ -1089,11 +1144,11 @@ func (s *server) landingInboxOpenedReads(ctx context.Context, caller model.Actor
 		// one whatever block it names, and a question that names no block, or no document for
 		// its block, is the card it draws from the row.
 		ask := row.ask
-		if ask.Kind == "approval" && ask.Approval != nil || ask.BlockID == nil || ask.BlockArtifact == nil {
+		if (ask.Kind == "approval" && ask.Approval != nil) || !isDecisionBlock(&ask.Ask) {
 			return nil
 		}
 		reads.IssueKey, opens = ask.IssueKey, ask.BlockArtifact.ID
-	case thread.Kind == "agent":
+	case thread.Kind == myReplyKindAgent:
 		if thread.Session == nil {
 			return nil
 		}
@@ -1113,7 +1168,7 @@ func (s *server) landingInboxOpenedReads(ctx context.Context, caller model.Actor
 		// An ask written as a decision block opens the document holding it, as the question does
 		// (AskThreadPane in ThreadPane.tsx). The column learns that from this read, so a read
 		// that failed opens no document here either.
-		if reads.AskThread != nil && read.Ask.BlockID != nil && read.Ask.BlockArtifact != nil {
+		if reads.AskThread != nil && isDecisionBlock(&read.Ask.Ask) {
 			reads.IssueKey, opens = read.Ask.IssueKey, read.Ask.BlockArtifact.ID
 		}
 	case thread.Kind == "comment":

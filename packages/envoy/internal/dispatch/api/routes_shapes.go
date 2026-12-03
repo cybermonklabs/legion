@@ -415,7 +415,8 @@ type inboxQuery struct {
 
 // landingQuery is GET /api/v1/landing's query: which page is being landed on, what that page
 // needs to be read, the issue page's tab whose own reads the landing carries, and the Inbox's
-// address, from which the landing names the row the Inbox opens (page.inbox.opened).
+// address and reading-column flag, from which the landing names the row the Inbox opens
+// (page.inbox.opened) and reads what its column reads of it (page.inbox.opened_reads).
 type landingQuery struct {
 	// Page is the page the answer's `page` carries; any other value is 400 LANDING_INPUT.
 	Page string `query:"page" enum:"issue,board,inbox,document"`
@@ -461,6 +462,11 @@ type landingQuery struct {
 	// repeated, or <login>: alone for a login that folded none. The caller's own are read; a
 	// caller with none named reads the default, Later alone.
 	Fold []string `query:"fold"`
+	// Column, 1, says the Inbox page draws its reading column beside the list or opens the row
+	// Item names in a reading view, so the landing picks page.inbox.opened and reads
+	// page.inbox.opened_reads. Absent, both are null and the landing runs no pick. Taken with
+	// page=inbox alone; any other value, or named on another page, is 400 LANDING_INPUT.
+	Column string `query:"column" enum:"1"`
 }
 
 // myAnswersQuery is the offset page GET /api/v1/me/answers and

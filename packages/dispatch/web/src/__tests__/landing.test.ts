@@ -20,8 +20,11 @@
  */
 
 import { expect, spyOn, test } from "bun:test";
-import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
-import { CancelledError, QueryClient } from "@tanstack/react-query";
+import {
+  INBOX_THREAD_KINDS,
+  NO_ROUTE_MESSAGE_PREFIX,
+} from "@legion/contracts/dispatch-api-constants";
+import { CancelledError, InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 
 import { ApiError, api } from "../api/client";
 import { dispatchOrigins } from "../api/origins";
@@ -32,6 +35,7 @@ import {
   askThreadQuery,
   dashboardRepliesQuery,
   decisionChangesQuery,
+  dismissedThreadsQuery,
   documentReadQuery,
   handoffsQuery,
   inboxQuery,
@@ -42,6 +46,7 @@ import {
   issueMessagesQuery,
   issueQuery,
   issueResultsQuery,
+  landingReadOf,
   liveTextQueryOptions,
   myRepliesCountQuery,
   openAsksQuery,
@@ -88,6 +93,7 @@ import { askRecord } from "../features/issue-page/composer-fixture";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
 import { agentsQuery } from "../features/refs/agent-registry";
 import { referenceRouteFromHref } from "../features/refs/routes";
+import { READING_PANE_QUERY } from "../features/shell/useDialog";
 import { replyRow } from "../features/threads/replies-fixture";
 import { settle } from "./fake-clock";
 import { graphNode, graphNodeFields } from "./graph-fixture";
@@ -722,7 +728,7 @@ test("a board landing seeds the project's open issues, its asks, its sources and
 
 test("an inbox landing seeds the threads the Inbox lists", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-    landing({ inbox: { opened: null, opened_reads: null, threads } })
+    landing({ inbox: { dismissed: null, opened: null, opened_reads: null, threads } })
   );
   const reads = readsBehindTheLanding();
   const client = dashboardClient();
@@ -734,7 +740,66 @@ test("an inbox landing seeds the threads the Inbox lists", async () => {
 
     expect(getLanding).toHaveBeenCalledWith({ page: "inbox" }, { signal: undefined });
     expect(await client.fetchQuery(inboxThreadsQuery())).toEqual(threads);
+    expect(client.getQueryData(dismissedThreadsQuery().queryKey)).toBeUndefined();
     expect(reads.whatWentOut()).toEqual([]);
+  } finally {
+    getLanding.mockRestore();
+    reads.restore();
+    client.clear();
+  }
+});
+
+test("an inbox landing under show=dismissed seeds dismissedThreadsQuery as its first page", async () => {
+  const nextCursor = "2026-12-03T10:00:00Z,dismissed-1";
+  const dismissed: MyRepliesResponse = {
+    as_of: "2026-12-03T10:05:00Z",
+    limit: 200,
+    next_cursor: nextCursor,
+    offset: 0,
+    rows: [replyRow("dismissed-1")],
+    total: 1,
+  };
+  const secondPage: MyRepliesResponse = {
+    as_of: "2026-12-03T10:05:00Z",
+    limit: 200,
+    offset: 0,
+    rows: [replyRow("dismissed-2")],
+    total: 1,
+  };
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({ inbox: { dismissed, opened: null, opened_reads: null, threads } })
+  );
+  const reads = readsBehindTheLanding();
+  reads.listMyReplies.mockResolvedValue(secondPage);
+  const client = dashboardClient();
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/", "?show=dismissed"),
+    });
+
+    expect(getLanding).toHaveBeenCalledWith(
+      { page: "inbox", show: "dismissed" },
+      { signal: undefined }
+    );
+    const first = await client.fetchInfiniteQuery(dismissedThreadsQuery());
+    expect(first).toEqual({ pageParams: [undefined], pages: [dismissed] });
+    expect(reads.whatWentOut()).toEqual([]);
+
+    // Requesting the next page ("Show more") reads from the seeded first page's next_cursor.
+    const options = dismissedThreadsQuery();
+    const observer = new InfiniteQueryObserver(client, options);
+    expect(observer.getCurrentResult().hasNextPage).toBe(true);
+    const next = await observer.fetchNextPage();
+    expect(next.data).toEqual({
+      pageParams: [undefined, nextCursor],
+      pages: [dismissed, secondPage],
+    });
+    expect(reads.listMyReplies).toHaveBeenCalledWith({
+      cursor: nextCursor,
+      kind: INBOX_THREAD_KINDS,
+      state: "dismissed",
+    });
   } finally {
     getLanding.mockRestore();
     reads.restore();
@@ -772,7 +837,7 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
   const clients: QueryClient[] = [];
   const landed = async (opened: string, part: LandingInboxOpenedReads): Promise<QueryClient> => {
     const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-      landing({ inbox: { opened, opened_reads: part, threads } })
+      landing({ inbox: { dismissed: null, opened, opened_reads: part, threads } })
     );
     const client = dashboardClient();
     clients.push(client);
@@ -882,6 +947,7 @@ test("an inbox landing carries the address's narrowing, and another page's searc
   try {
     await readLanding(client, "/", "?sort=urgency&q=Canary+Rollout&item=ask-1");
     expect(getLanding.mock.calls[0]?.[0]).toEqual({
+      column: "1",
       item: "ask-1",
       page: "inbox",
       sort: "urgency",
@@ -893,6 +959,84 @@ test("an inbox landing carries the address's narrowing, and another page's searc
   } finally {
     getLanding.mockRestore();
     client.clear();
+  }
+});
+
+test("landingReadOf sends column=1 only on the Inbox when the reading column shows or ?item= is named", () => {
+  // Inbox at wide width: column=1 with or without ?item=.
+  expect(landingReadOf("/", "", undefined, true)).toEqual({ column: "1", page: "inbox" });
+  expect(landingReadOf("/", "?item=ask-1", undefined, true)).toEqual({
+    column: "1",
+    item: "ask-1",
+    page: "inbox",
+  });
+  // Inbox below reading-column width: column=1 only when ?item= opens a reading view.
+  expect(landingReadOf("/", "", undefined, false)).toEqual({ page: "inbox" });
+  expect(landingReadOf("/", "?show=dismissed", undefined, false)).toEqual({
+    page: "inbox",
+    show: "dismissed",
+  });
+  expect(landingReadOf("/", "?item=ask-1", undefined, false)).toEqual({
+    column: "1",
+    item: "ask-1",
+    page: "inbox",
+  });
+  // Non-Inbox routes that ask for page=inbox never send column=1, even at wide width or with ?item=.
+  for (const pathname of [
+    "/agents",
+    "/settings",
+    "/delivery",
+    "/machines",
+    "/priorities",
+    "/people/alice",
+  ]) {
+    expect(landingReadOf(pathname, "?item=ask-1", undefined, true)).toEqual({ page: "inbox" });
+  }
+  // Non-Inbox landing arms never carry column=1.
+  expect(landingReadOf("/issues/CORE-1", "", undefined, true)).toEqual({
+    key: "CORE-1",
+    page: "issue",
+  });
+  expect(landingReadOf("/projects/CORE", "", undefined, true)).toEqual({
+    page: "board",
+    project: "CORE",
+  });
+  expect(landingReadOf("/projects/CORE/documents/rollout-md", "", undefined, true)).toEqual({
+    page: "document",
+    project: "CORE",
+    slug: "rollout-md",
+  });
+
+  // Default readingColumn reads window.matchMedia(READING_PANE_QUERY).matches and guards an absent matchMedia.
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  const setMatchMedia = (value: unknown) =>
+    Object.defineProperty(window, "matchMedia", { configurable: true, value, writable: true });
+  try {
+    setMatchMedia((query: string) => ({ matches: query === READING_PANE_QUERY }));
+    expect(landingReadOf("/")).toEqual({ column: "1", page: "inbox" });
+    expect(landingReadOf("/agents")).toEqual({ page: "inbox" });
+
+    setMatchMedia(() => ({ matches: false }));
+    expect(landingReadOf("/")).toEqual({ page: "inbox" });
+    expect(landingReadOf("/", "?item=ask-1")).toEqual({
+      column: "1",
+      item: "ask-1",
+      page: "inbox",
+    });
+
+    setMatchMedia(undefined);
+    expect(landingReadOf("/")).toEqual({ page: "inbox" });
+    expect(landingReadOf("/", "?item=ask-1")).toEqual({
+      column: "1",
+      item: "ask-1",
+      page: "inbox",
+    });
+  } finally {
+    if (originalMatchMedia !== undefined) {
+      Object.defineProperty(window, "matchMedia", originalMatchMedia);
+    } else {
+      Reflect.deleteProperty(window, "matchMedia");
+    }
   }
 });
 

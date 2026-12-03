@@ -91,7 +91,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox" },
+    "query": { "page": "inbox", "column": "1" },
     "opened": "ask-02"
   },
   {
@@ -186,7 +186,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox" },
+    "query": { "page": "inbox", "column": "1" },
     "opened": "ask-02"
   },
   {
@@ -281,7 +281,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "item": "ask-03" },
+    "query": { "page": "inbox", "item": "ask-03", "column": "1" },
     "opened": "ask-03"
   },
   {
@@ -376,7 +376,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "item": "reply:t-01" },
+    "query": { "page": "inbox", "item": "reply:t-01", "column": "1" },
     "opened": "reply:t-01"
   },
   {
@@ -426,7 +426,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "item": "ask-06" },
+    "query": { "page": "inbox", "item": "ask-06", "column": "1" },
     "opened": "ask-06"
   },
   {
@@ -521,7 +521,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "item": "ask-02", "fold": ["ana@example.com:P0"] },
+    "query": { "page": "inbox", "item": "ask-02", "fold": ["ana@example.com:P0"], "column": "1" },
     "opened": "reply:t-01"
   },
   {
@@ -596,7 +596,8 @@
     "query": {
       "page": "inbox",
       "item": "ask-02",
-      "fold": ["ana@example.com:P0", "ana@example.com:P1", "ana@example.com:later"]
+      "fold": ["ana@example.com:P0", "ana@example.com:P1", "ana@example.com:later"],
+      "column": "1"
     },
     "opened": "ask-06"
   },
@@ -647,7 +648,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "item": "ask-04" },
+    "query": { "page": "inbox", "item": "ask-04", "column": "1" },
     "opened": "ask-02"
   },
   {
@@ -784,7 +785,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "group": "none" },
+    "query": { "page": "inbox", "group": "none", "column": "1" },
     "opened": "ask-03"
   },
   {
@@ -921,7 +922,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "sort": "priority", "group": "none" },
+    "query": { "page": "inbox", "sort": "priority", "group": "none", "column": "1" },
     "opened": "ask-02"
   },
   {
@@ -1058,7 +1059,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "sort": "urgency", "group": "none" },
+    "query": { "page": "inbox", "sort": "urgency", "group": "none", "column": "1" },
     "opened": "ask-01"
   },
   {
@@ -1195,7 +1196,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "sort": "type", "group": "none" },
+    "query": { "page": "inbox", "sort": "type", "group": "none", "column": "1" },
     "opened": "ask-05"
   },
   {
@@ -1332,7 +1333,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "sort": "project", "group": "none" },
+    "query": { "page": "inbox", "sort": "project", "group": "none", "column": "1" },
     "opened": "reply:t-01"
   },
   {
@@ -1385,7 +1386,8 @@
       "page": "inbox",
       "assignee": ["bo@example.com", "unassigned"],
       "sort": "assignee",
-      "group": "none"
+      "group": "none",
+      "column": "1"
     },
     "opened": "ask-04"
   },
@@ -1523,7 +1525,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "group": "urgency" },
+    "query": { "page": "inbox", "group": "urgency", "column": "1" },
     "opened": "ask-01"
   },
   {
@@ -1660,7 +1662,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "group": "type" },
+    "query": { "page": "inbox", "group": "type", "column": "1" },
     "opened": "ask-05"
   },
   {
@@ -1797,7 +1799,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "group": "project" },
+    "query": { "page": "inbox", "group": "project", "column": "1" },
     "opened": "reply:t-01"
   },
   {
@@ -1872,7 +1874,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "group": "waiting-on" },
+    "query": { "page": "inbox", "group": "waiting-on", "column": "1" },
     "opened": "ask-05"
   },
   {
@@ -1925,7 +1927,8 @@
     "query": {
       "page": "inbox",
       "assignee": ["bo@example.com", "carl@example.com"],
-      "group": "assignee"
+      "group": "assignee",
+      "column": "1"
     },
     "opened": "ask-04"
   },
@@ -1978,7 +1981,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "group": "none" },
+    "query": { "page": "inbox", "group": "none", "column": "1" },
     "opened": "ask-03"
   },
   {
@@ -2028,7 +2031,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "word": ["freeze"] },
+    "query": { "page": "inbox", "word": ["freeze"], "column": "1" },
     "opened": null
   },
   {
@@ -2078,7 +2081,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "word": ["freeze"], "fold": ["ana@example.com:"] },
+    "query": { "page": "inbox", "word": ["freeze"], "fold": ["ana@example.com:"], "column": "1" },
     "opened": "ask-06"
   },
   {
@@ -2173,7 +2176,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "fold": ["ana@example.com:P0"] },
+    "query": { "page": "inbox", "fold": ["ana@example.com:P0"], "column": "1" },
     "opened": "reply:t-01"
   },
   {
@@ -2271,7 +2274,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "fold": ["bo@example.com:P0"] },
+    "query": { "page": "inbox", "fold": ["bo@example.com:P0"], "column": "1" },
     "opened": "ask-02"
   },
   {
@@ -2366,7 +2369,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "group": "project", "fold": ["ana@example.com:CORE"] },
+    "query": { "page": "inbox", "group": "project", "fold": ["ana@example.com:CORE"], "column": "1" },
     "opened": "ask-03"
   },
   {
@@ -2417,7 +2420,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "assignee": ["everyone"], "group": "none" },
+    "query": { "page": "inbox", "assignee": ["everyone"], "group": "none", "column": "1" },
     "opened": "ask-07"
   },
   {
@@ -2487,7 +2490,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "assignee": ["unassigned"] },
+    "query": { "page": "inbox", "assignee": ["unassigned"], "column": "1" },
     "opened": "ask-07"
   },
   {
@@ -2556,7 +2559,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "assignee": ["bo@example.com", "carl@example.com"] },
+    "query": { "page": "inbox", "assignee": ["bo@example.com", "carl@example.com"], "column": "1" },
     "opened": "ask-08"
   },
   {
@@ -2651,7 +2654,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "agent": "ses-a" },
+    "query": { "page": "inbox", "agent": "ses-a", "column": "1" },
     "opened": "ask-01"
   },
   {
@@ -2766,7 +2769,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "section": "needs-you", "group": "none" },
+    "query": { "page": "inbox", "section": "needs-you", "group": "none", "column": "1" },
     "opened": "ask-05"
   },
   {
@@ -2842,7 +2845,7 @@
         "dismissed_at": "2026-12-02T07:00:00Z"
       }
     ],
-    "query": { "page": "inbox", "show": "dismissed" },
+    "query": { "page": "inbox", "show": "dismissed", "column": "1" },
     "opened": "reply:t-11"
   },
   {
@@ -2914,7 +2917,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "word": ["roadmap"] },
+    "query": { "page": "inbox", "word": ["roadmap"], "column": "1" },
     "opened": "ask-05"
   },
   {
@@ -2988,7 +2991,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "word": ["rollout", "window"] },
+    "query": { "page": "inbox", "word": ["rollout", "window"], "column": "1" },
     "opened": "reply:t-01"
   },
   {
@@ -3083,7 +3086,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "filter": ["priority:P2"] },
+    "query": { "page": "inbox", "filter": ["priority:P2"], "column": "1" },
     "opened": "ask-03"
   },
   {
@@ -3155,7 +3158,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "filter": ["urgency:med"] },
+    "query": { "page": "inbox", "filter": ["urgency:med"], "column": "1" },
     "opened": "ask-05"
   },
   {
@@ -3250,7 +3253,7 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "filter": ["type:decision", "type:reply"] },
+    "query": { "page": "inbox", "filter": ["type:decision", "type:reply"], "column": "1" },
     "opened": "reply:t-01"
   },
   {
@@ -3325,7 +3328,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox", "filter": ["project:DOCS"] },
+    "query": { "page": "inbox", "filter": ["project:DOCS"], "column": "1" },
     "opened": "ask-03"
   },
   {
@@ -3375,7 +3378,7 @@
       }
     ],
     "threads": [],
-    "query": { "page": "inbox" },
+    "query": { "page": "inbox", "column": "1" },
     "opened": "ask-10"
   },
   {
@@ -3452,7 +3455,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "filter": ["priority:none"] },
+    "query": { "page": "inbox", "filter": ["priority:none"], "column": "1" },
     "opened": "agent:t-02"
   },
   {
@@ -3526,7 +3529,7 @@
         "session": { "id": "ses-z", "name": "deploy watcher" }
       }
     ],
-    "query": { "page": "inbox", "filter": ["priority:none", "type:question"] },
+    "query": { "page": "inbox", "filter": ["priority:none", "type:question"], "column": "1" },
     "opened": "ask-05"
   },
   {
@@ -3537,7 +3540,7 @@
     "folds": {},
     "asks": [],
     "threads": [],
-    "query": { "page": "inbox" },
+    "query": { "page": "inbox", "column": "1" },
     "opened": null
   }
 ]

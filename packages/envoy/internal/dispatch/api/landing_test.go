@@ -309,6 +309,8 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Fatalf("GET /api/v1/issues/%s/asks?state=all&thread=1 answered %s, want the one ask with its thread", issue.Key, askThreads)
 	}
 	assertSameJSON(t, "page.issue.ask_threads", conversation["ask_threads"], askThreads)
+	assertSameJSON(t, "page.issue.asks (tab=conversation)", conversation["asks"],
+		getBody(t, handler, "/api/v1/issues/"+issue.Key+"/asks?state=all"))
 	handoffs := getBody(t, handler, "/api/v1/issues/"+issue.Key+"/handoffs")
 	var listedHandoffs []json.RawMessage
 	if err := json.Unmarshal(handoffs, &listedHandoffs); err != nil || len(listedHandoffs) == 0 {
@@ -415,7 +417,7 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 			map[string]string{"session_id": "ses-1"},
 			map[string]string{"agent_messages": "/api/v1/agents/ses-1/messages"}},
 	} {
-		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "assignee": {"everyone"}, "item": {opened.item}}.Encode()
+		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "assignee": {"everyone"}, "item": {opened.item}, "column": {"1"}}.Encode()
 		inbox := readLanding(t, handler, target).partOf(t, "inbox")
 		if want := strconv.Quote(opened.item); string(inbox["opened"]) != want {
 			t.Fatalf("GET %s: page.inbox.opened = %s, want %s, %s", target, inbox["opened"], want, opened.name)
@@ -443,9 +445,17 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 			}
 		}
 	}
-	plain := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "assignee": {"everyone"}, "item": {question}}.Encode()
+	plain := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "assignee": {"everyone"}, "item": {question}, "column": {"1"}}.Encode()
 	if reads := readLanding(t, handler, plain).partOf(t, "inbox")["opened_reads"]; string(reads) != "null" {
 		t.Errorf("GET %s: page.inbox.opened_reads = %s, want null: the column draws a question in no document from its row", plain, reads)
+	}
+	// Without column=1 the same decision-block address runs no pick and leaves both opened and
+	// opened_reads null.
+	noColumn := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "assignee": {"everyone"}, "item": {decision}}.Encode()
+	noColumnInbox := readLanding(t, handler, noColumn).partOf(t, "inbox")
+	if string(noColumnInbox["opened"]) != "null" || string(noColumnInbox["opened_reads"]) != "null" {
+		t.Errorf("GET %s: opened=%s opened_reads=%s, want both null without column=1",
+			noColumn, noColumnInbox["opened"], noColumnInbox["opened_reads"])
 	}
 }
 
@@ -504,7 +514,11 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 	// a different moment on the two reads by design (listMyReplies).
 	assertSameJSONExcept(t, "page.inbox.threads", inbox["threads"],
 		getBody(t, handler, "/api/v1/me/replies?kind=reply,agent&state=inbox"), "as_of")
-
+	for _, member := range []string{"dismissed", "opened", "opened_reads"} {
+		if string(inbox[member]) != "null" {
+			t.Errorf("GET /api/v1/landing?page=inbox: page.inbox.%s = %s, want null", member, inbox[member])
+		}
+	}
 	page := pageOf("/api/v1/landing?page=document&project=LAND&slug="+document.Slug, "document")
 	for _, part := range []struct {
 		part  string
@@ -535,6 +549,79 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 	}) {
 		t.Errorf("page.document.references = %s, want the document %s and notes.md's mention of it with its excerpt",
 			page["references"], document.ID)
+	}
+}
+
+// Under show=dismissed, the Inbox's landing carries the first page of the caller's dismissed
+// threads (page.inbox.dismissed), read with the same kinds, page size and display trees as
+// GET /api/v1/me/replies?kind=reply,agent&state=dismissed, and picks page.inbox.opened from it
+// when column=1 is sent. Without column=1, the dismissed page is still carried while opened and
+// opened_reads stay null; without show=dismissed, or under a narrowing that lists asks alone,
+// dismissed is null.
+func TestLandingInboxDismissedPageMatchesRepliesRoute(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createTestProject(t, handler, "LAND")
+	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nDismissed thread landing.\n")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Check the dismissed landing."}, "alice")
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "Dismissing this thread.", "reply_to": root.ID}, "bob")
+	rowID := "reply:" + root.ID
+	if n := dismissRows(t, handler, database, "alice", rowID); n != 1 {
+		t.Fatalf("dismiss %s = %d, want 1", rowID, n)
+	}
+
+	const repliesRoute = "/api/v1/me/replies?kind=reply,agent&state=dismissed"
+	const withColumn = "/api/v1/landing?page=inbox&show=dismissed&column=1"
+	const withoutColumn = "/api/v1/landing?page=inbox&show=dismissed"
+
+	for _, withTrees := range []bool{false, true} {
+		label := "without trees"
+		if withTrees {
+			label = "with trees"
+		}
+		t.Run(label, func(t *testing.T) {
+			inbox := landingFrom(t, withColumn, treesRequest(t, handler, withColumn, withTrees)).partOf(t, "inbox")
+			route := treesRequest(t, handler, repliesRoute, withTrees).Body.Bytes()
+			assertSameJSONExcept(t, "page.inbox.dismissed ("+label+")", inbox["dismissed"], route, "as_of")
+			var decoded struct {
+				Rows []struct {
+					ThreadID    string          `json:"thread_id"`
+					SubjectTree json.RawMessage `json:"subject_tree"`
+				} `json:"rows"`
+			}
+			if err := json.Unmarshal(inbox["dismissed"], &decoded); err != nil {
+				t.Fatalf("decode page.inbox.dismissed: %v", err)
+			}
+			if len(decoded.Rows) != 1 || decoded.Rows[0].ThreadID != root.ID {
+				t.Fatalf("page.inbox.dismissed rows = %+v, want the dismissed thread %s", decoded.Rows, root.ID)
+			}
+			if withTrees && (len(decoded.Rows[0].SubjectTree) == 0 || string(decoded.Rows[0].SubjectTree) == "null") {
+				t.Errorf("page.inbox.dismissed row has no subject_tree under Dispatch-Trees: 1")
+			}
+			if want := strconv.Quote(rowID); string(inbox["opened"]) != want {
+				t.Errorf("GET %s: page.inbox.opened = %s, want %s", withColumn, inbox["opened"], want)
+			}
+			if string(inbox["opened_reads"]) == "null" {
+				t.Errorf("GET %s: page.inbox.opened_reads is null, want the dismissed comment thread's reads", withColumn)
+			}
+
+			narrow := landingFrom(t, withoutColumn, treesRequest(t, handler, withoutColumn, withTrees)).partOf(t, "inbox")
+			assertSameJSONExcept(t, "page.inbox.dismissed without column ("+label+")", narrow["dismissed"], route, "as_of")
+			if string(narrow["opened"]) != "null" || string(narrow["opened_reads"]) != "null" {
+				t.Errorf("GET %s: opened=%s opened_reads=%s, want both null without column=1",
+					withoutColumn, narrow["opened"], narrow["opened_reads"])
+			}
+		})
+	}
+
+	for _, target := range []string{
+		"/api/v1/landing?page=inbox",
+		"/api/v1/landing?page=inbox&column=1",
+		"/api/v1/landing?page=inbox&show=dismissed&section=needs-you&column=1",
+	} {
+		if dismissed := readLanding(t, handler, target).partOf(t, "inbox")["dismissed"]; string(dismissed) != "null" {
+			t.Errorf("GET %s: page.inbox.dismissed = %s, want null", target, dismissed)
+		}
 	}
 }
 
@@ -679,6 +766,10 @@ func TestLandingRefusesAPageItDoesNotKnow(t *testing.T) {
 		{"a filter with no value", "/api/v1/landing?page=inbox&filter=project:", "a project's key"},
 		{"a fold with no login", "/api/v1/landing?page=inbox&fold=:later", "<login>:<band key>"},
 		{"a fold with no colon after its login", "/api/v1/landing?page=inbox&fold=alice", "<login>:"},
+		{"the Inbox's reading-column flag on another page", "/api/v1/landing?page=board&project=LAND&column=1", "page=inbox"},
+		{"a reading-column flag with no value", "/api/v1/landing?page=inbox&column=", "column"},
+		{"a reading-column flag with another value", "/api/v1/landing?page=inbox&column=0", "1"},
+		{"a reading-column flag spelled true", "/api/v1/landing?page=inbox&column=true", "1"},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, refused.target, nil, "alice")
@@ -1151,7 +1242,7 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 			t.Fatalf("point the anchor at a gone document: %v", err)
 		}
 		mark := len(records.Records())
-		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "item": {"reply:" + root.ID}}.Encode()
+		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "item": {"reply:" + root.ID}, "column": {"1"}}.Encode()
 		inbox := readLanding(t, handler, target).partOf(t, "inbox")
 		reads := membersOf(t, "page.inbox.opened_reads", inbox["opened_reads"])
 		if string(reads["artifact_id"]) != strconv.Quote(gone) {

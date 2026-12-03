@@ -15,13 +15,15 @@ import (
 )
 
 // The Inbox's words, as its address and its bands spell them: the value a field holds for a row
-// it says nothing about, the one an assignee holds for a row nobody holds, the band every snoozed
-// ask folds into and the one band of a list grouped by nothing (NO_FILTER_VALUE,
-// UNASSIGNED_FILTER_VALUE, LATER_GROUP_KEY and ALL_GROUP_KEY in the dashboard's
-// features/refs/routes.ts, features/inbox/sections.ts and features/inbox/grouping.ts).
+// it says nothing about, the one an assignee holds for a row nobody holds, the one an assignee
+// filter holds for every person, the band every snoozed ask folds into and the one band of a list
+// grouped by nothing (NO_FILTER_VALUE, UNASSIGNED_FILTER_VALUE, EVERYONE_FILTER_VALUE,
+// LATER_GROUP_KEY and ALL_GROUP_KEY in the dashboard's features/refs/routes.ts,
+// features/inbox/sections.ts and features/inbox/grouping.ts).
 const (
 	inboxNoValue    = "none"
 	inboxUnassigned = "unassigned"
+	inboxEveryone   = "everyone"
 	inboxLaterBand  = "later"
 	inboxAllBand    = "all"
 )
@@ -37,6 +39,16 @@ var (
 	inboxGroupBys = []string{"priority", "urgency", "type", "project", "assignee", "waiting-on", "none"}
 )
 
+// inboxUrgencies are an ask's urgencies, lowest first (ASK_URGENCIES_ASCENDING,
+// features/inbox/ask-urgency.ts); inboxRowTypes the kinds of row, in the order a Type band and a
+// type sort put them (INBOX_ROW_TYPES, features/inbox/list-row.ts); and inboxTurnBands the
+// Waiting on bands, top to bottom (INBOX_SECTIONS, features/inbox/sections.ts).
+var (
+	inboxUrgencies = []string{"low", "med", "high", "blocking"}
+	inboxRowTypes  = []string{"question", "decision", "approval", myReplyKindReply, myReplyKindAgent}
+	inboxTurnBands = []string{"human", "agent", inboxLaterBand}
+)
+
 // inboxFilterFields are the four fields the Inbox filters by, and inboxFilterValues the words
 // each takes (INBOX_FILTER_FIELDS and INBOX_FILTER_VOCABULARY): project takes a project's key,
 // which is whatever somebody created, so it has no list.
@@ -44,19 +56,9 @@ var (
 	inboxFilterFields = [...]string{"priority", "urgency", "type", "project"}
 	inboxFilterValues = map[string][]string{
 		"priority": {"P0", "P1", "P2", "P3", inboxNoValue},
-		"urgency":  {"low", "med", "high", "blocking", inboxNoValue},
+		"urgency":  slices.Concat(inboxUrgencies, []string{inboxNoValue}),
 		"type":     inboxRowTypes,
 	}
-)
-
-// inboxUrgencies are an ask's urgencies, lowest first (ASK_URGENCIES_ASCENDING,
-// features/inbox/ask-urgency.ts); inboxRowTypes the kinds of row, in the order a Type band and a
-// type sort put them (INBOX_ROW_TYPES, features/inbox/list-row.ts); and inboxTurnBands the
-// Waiting on bands, top to bottom (INBOX_SECTIONS, features/inbox/sections.ts).
-var (
-	inboxUrgencies = []string{"low", "med", "high", "blocking"}
-	inboxRowTypes  = []string{"question", "decision", "approval", "reply", "agent"}
-	inboxTurnBands = []string{"human", "agent", inboxLaterBand}
 )
 
 // inboxNarrowing is the Inbox's address as GET /api/v1/landing's query names it
@@ -85,6 +87,20 @@ type inboxNarrowing struct {
 	// folds are the bands each login folded shut under group, by login; a login present with no
 	// band folded none.
 	folds map[string][]string
+	// column says the Inbox page draws a reading column or a reading view for the row it opens,
+	// so the landing picks page.inbox.opened and reads page.inbox.opened_reads.
+	column bool
+}
+
+// asksOnly reports whether the narrowing lists asks alone and no threads: one session's asks, or
+// the asks whose turn is a person's.
+func (n inboxNarrowing) asksOnly() bool {
+	return n.agent != "" || n.needsYou
+}
+
+// isDecisionBlock reports whether ask was written as a decision block of a document.
+func isDecisionBlock(ask *model.Ask) bool {
+	return ask.BlockID != nil && ask.BlockArtifact != nil
 }
 
 // inboxPickRow is one row of the Inbox's list as the pick reads it: an open ask of the shell's
@@ -185,7 +201,7 @@ func inboxCandidateRows(asks []inboxAsk, threads []model.MyReplyRow, narrowing i
 			rows = append(rows, row)
 		}
 	}
-	if narrowing.agent != "" || narrowing.needsYou {
+	if narrowing.asksOnly() {
 		return rows
 	}
 	for index := range threads {
@@ -258,7 +274,7 @@ func inboxRowText(row *inboxPickRow) string {
 		thread := row.thread
 		author = &thread.Reply.Author
 		switch {
-		case thread.Kind == "agent":
+		case thread.Kind == myReplyKindAgent:
 			if thread.Session != nil {
 				parts = append(parts, thread.Session.ID, thread.Session.Name)
 			}
@@ -303,7 +319,7 @@ func inboxRowValue(row *inboxPickRow, field, viewer string) string {
 		own, resolved := (*int)(nil), (*int)(nil)
 		if row.ask != nil {
 			own, resolved = row.ask.Priority, row.ask.ResolvedPriority
-		} else if row.thread.Kind != "agent" {
+		} else if row.thread.Kind != myReplyKindAgent {
 			own, resolved = row.thread.Priority, row.thread.ResolvedPriority
 		}
 		// The issue's own priority where it sets one Dispatch writes, else the one it resolves
@@ -327,7 +343,7 @@ func inboxRowValue(row *inboxPickRow, field, viewer string) string {
 		return inboxRowType(row)
 	case "project":
 		if row.thread != nil {
-			if row.thread.Kind == "agent" || row.thread.Project == nil {
+			if row.thread.Kind == myReplyKindAgent || row.thread.Project == nil {
 				return inboxNoValue
 			}
 			return *row.thread.Project
@@ -361,12 +377,12 @@ func inboxRowValue(row *inboxPickRow, field, viewer string) string {
 // and a question otherwise.
 func inboxRowType(row *inboxPickRow) string {
 	if row.thread != nil {
-		if row.thread.Kind == "agent" {
-			return "agent"
+		if row.thread.Kind == myReplyKindAgent {
+			return myReplyKindAgent
 		}
-		return "reply"
+		return myReplyKindReply
 	}
-	if row.ask.BlockID != nil && row.ask.BlockArtifact != nil {
+	if isDecisionBlock(&row.ask.Ask) {
 		return "decision"
 	}
 	if row.ask.Kind == "approval" {

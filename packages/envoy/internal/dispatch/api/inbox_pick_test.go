@@ -69,6 +69,9 @@ func TestInboxOpenRowMatchesTheSharedTable(t *testing.T) {
 			if read.page != landingPageInbox {
 				t.Fatalf("GET %s read page %q, want %q", target, read.page, landingPageInbox)
 			}
+			if !read.inbox.column {
+				t.Fatalf("GET %s did not set column=1", target)
+			}
 			want := ""
 			if entry.Opened != nil {
 				want = *entry.Opened
@@ -107,22 +110,28 @@ func TestLandingNamesTheRowTheInboxOpens(t *testing.T) {
 		query  url.Values
 		opened *string
 	}{
-		{"every person's asks open the newest", url.Values{"assignee": {"everyone"}}, &newer},
-		{"the address's item opens the row it names", url.Values{"assignee": {"everyone"}, "item": {older}}, &older},
-		{"an agent's asks open the newest of them", url.Values{"assignee": {"everyone"}, "agent": {session}}, &newer},
-		{"another agent's asks open none", url.Values{"assignee": {"everyone"}, "agent": {"session-fedcba9876543210"}}, nil},
-		{"the Dismissed view of a reader who dismissed nothing opens none", url.Values{"assignee": {"everyone"}, "show": {"dismissed"}}, nil},
+		{"every person's asks open the newest", url.Values{"assignee": {"everyone"}, "column": {"1"}}, &newer},
+		{"the address's item opens the row it names", url.Values{"assignee": {"everyone"}, "item": {older}, "column": {"1"}}, &older},
+		{"an agent's asks open the newest of them", url.Values{"assignee": {"everyone"}, "agent": {session}, "column": {"1"}}, &newer},
+		{"another agent's asks open none", url.Values{"assignee": {"everyone"}, "agent": {"session-fedcba9876543210"}, "column": {"1"}}, nil},
+		{"the Dismissed view of a reader who dismissed nothing opens none", url.Values{"assignee": {"everyone"}, "show": {"dismissed"}, "column": {"1"}}, nil},
+		{"without column=1 the landing runs no pick", url.Values{"assignee": {"everyone"}}, nil},
+		{"without column=1 even an address with item opens nothing", url.Values{"assignee": {"everyone"}, "item": {older}}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.query.Set("page", landingPageInbox)
 			target := "/api/v1/landing?" + row.query.Encode()
-			opened := membersOf(t, "page.inbox", readLanding(t, handler, target).Page["inbox"])["opened"]
+			inbox := membersOf(t, "page.inbox", readLanding(t, handler, target).Page["inbox"])
+			opened := inbox["opened"]
 			want, err := json.Marshal(row.opened)
 			if err != nil {
 				t.Fatalf("encode the row %v: %v", row.opened, err)
 			}
 			if string(opened) != string(want) {
 				t.Errorf("GET %s: page.inbox.opened = %s, want %s", target, opened, want)
+			}
+			if row.opened == nil && string(inbox["opened_reads"]) != "null" {
+				t.Errorf("GET %s: page.inbox.opened_reads = %s, want null", target, inbox["opened_reads"])
 			}
 		})
 	}

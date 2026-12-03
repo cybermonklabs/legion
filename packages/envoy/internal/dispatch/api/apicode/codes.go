@@ -795,8 +795,10 @@ var (
 	// (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until that route lands.
 	//
 	// LandingInput refuses a landing with no page, a page the dashboard has no landing of, a
-	// page without the parameters it needs, and a tab the landing carries no reads of or named on
-	// a page other than the issue's.
+	// page without the parameters it needs, a tab the landing carries no reads of or named on a
+	// page other than the issue's, and any Inbox parameter (item, assignee, agent, section, show,
+	// word, sort, group, filter, fold, column) sent on a page other than page=inbox or with a
+	// value outside its words.
 	LandingInput = v1Only("LANDING_INPUT", http.StatusBadRequest)
 	// EventHeadUnavailable and EventHeadReadFailed are the two refusals GET /auth/whoami answers
 	// for an event head it cannot give (the router writes them there, under these names and

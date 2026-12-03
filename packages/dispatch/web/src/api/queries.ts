@@ -25,6 +25,7 @@ import {
   routeIsInbox,
 } from "../features/refs/page-routes";
 import { buildDispatchReference, documentRoute, parseInboxSearch } from "../features/refs/routes";
+import { READING_PANE_QUERY } from "../features/shell/useDialog";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
@@ -998,16 +999,21 @@ const LANDING_TABS = ["plan", "verification", "conversation"] as const;
  * names, which this address alone cannot say, and neither is a tab the landing carries, so no
  * document is passed.
  *
- * Any other address - the Inbox at `/`, and the Agents, Settings, Delivery and machine pages
- * too - asks for the Inbox. The route needs a page, and the Inbox is the only arm that needs no
- * name from the address, so it is the only one such an address can ask for at all. It costs
- * those pages nothing they cannot use: the threads it carries are the rows the Inbox drawer
- * draws, and that drawer is mounted on every page of the shell (`app.tsx`,
- * `features/inbox/InboxDrawer.tsx`), so a reader who opens it there has them already. Where the
- * address is the Inbox page's own (`routeIsInbox`), `search` and the folds `store` keeps name
- * what that page lists and folds (`inboxLandingRead`); every other page's search is its own.
+ * Any other address - the Inbox at `/`, and the Agents, Settings, Delivery, Machines, Priorities
+ * and person pages too - asks for the Inbox. The route needs a page, and the Inbox is the only
+ * arm that needs no name from the address, so it is the only one such an address can ask for at
+ * all. Only the Inbox's own address (`routeIsInbox`) carries the address's narrowing, its folds
+ * (`inboxLandingRead`), and `column=1` when the reading column is shown or `?item=` opens a
+ * row's reading view; every other page sends `page=inbox` alone, so the server reads only the
+ * threads the shell's Inbox drawer draws (`app.tsx`, `features/inbox/InboxDrawer.tsx`) and skips
+ * picking a row or reading `opened_reads`.
  */
-export function landingReadOf(pathname: string, search = "", store?: FoldStore): LandingRead {
+export function landingReadOf(
+  pathname: string,
+  search = "",
+  store?: FoldStore,
+  readingColumn: boolean = windowHasReadingColumn()
+): LandingRead {
   const issue = parseIssuePath(pathname);
   if (issue !== undefined) {
     const opened = issueTabForRoute(issue, undefined);
@@ -1022,12 +1028,26 @@ export function landingReadOf(pathname: string, search = "", store?: FoldStore):
       ? { page: "document", project: project.project, slug: project.slug }
       : { page: "board", project: project.project };
   }
-  return routeIsInbox(pathname) ? inboxLandingRead(search, store) : { page: "inbox" };
+  return routeIsInbox(pathname)
+    ? inboxLandingRead(search, store, readingColumn)
+    : { page: "inbox" };
+}
+
+/** Whether the window is at least the Inbox reading column's width (`READING_PANE_QUERY`),
+ *  guarded for environments without `window.matchMedia`. */
+function windowHasReadingColumn(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia(READING_PANE_QUERY).matches
+  );
 }
 
 /**
- * The Inbox's landing, asked for the narrowing its address names and the folds this browser
- * keeps, so that the answer can name the row the Inbox opens there (`page.inbox.opened`).
+ * The Inbox's landing, asked for the narrowing its address names, the folds this browser keeps,
+ * and `column=1` when the page draws a reading column or opens `?item=` in a reading view, so
+ * that the answer picks the opened row (`page.inbox.opened`) and reads what the column reads of
+ * it (`page.inbox.opened_reads`) only when the page will draw one.
  *
  * The narrowing is the page's own parse of its address (`parseInboxSearch`), sent under names of
  * the landing's own, none of which the other pages' `project`, `key` and `slug` can collide
@@ -1035,7 +1055,8 @@ export function landingReadOf(pathname: string, search = "", store?: FoldStore):
  * `assignee` repeated, a login, `unassigned`, or `everyone` for the cleared filter; `word`
  * repeated, the words the search box narrows by, already split and lowercased (`inboxWords`);
  * and `filter` repeated, `<field>:<value>` for each chosen value. Nothing the address leaves at
- * its default is sent, so the Inbox as it opens asks for `page=inbox` alone.
+ * its default is sent; `column=1` is sent only when `readingColumn` holds or `route.item` is
+ * named, so a narrow Inbox with no `?item=` sends `page=inbox` alone and runs no pick.
  *
  * The folds are kept per login, and this read is made before the browser knows who is signed in.
  * So each login's folds of the grouping the address names are sent, `fold=<login>:<band key>`
@@ -1043,7 +1064,11 @@ export function landingReadOf(pathname: string, search = "", store?: FoldStore):
  * nothing for that grouping sends nothing and is read at the default fold. The server takes the
  * caller's.
  */
-function inboxLandingRead(search: string, store: FoldStore | undefined): LandingRead {
+function inboxLandingRead(
+  search: string,
+  store: FoldStore | undefined,
+  readingColumn: boolean
+): LandingRead {
   const route = parseInboxSearch(search);
   const read: LandingRead = { page: "inbox" };
   if (route.item !== undefined) read.item = route.item;
@@ -1070,6 +1095,7 @@ function inboxLandingRead(search: string, store: FoldStore | undefined): Landing
     for (const key of keys) fold.push(`${login}:${key}`);
   }
   if (fold.length > 0) read.fold = fold;
+  if (readingColumn || route.item !== undefined) read.column = "1";
   return read;
 }
 
@@ -1332,10 +1358,18 @@ function seedBoardPage(client: QueryClient, project: string, page: LandingBoardP
   }
 }
 
-/** The Inbox page: the threads it lists, and what its reading column reads of the row it opens. */
+/** The Inbox page: the threads it lists, the first page of dismissed threads under
+ *  `show=dismissed`, and what its reading column reads of the row it opens. */
 function seedInboxPage(client: QueryClient, page: LandingInboxPage): void {
   if (page.threads !== null) client.setQueryData(inboxThreadsQuery().queryKey, page.threads);
-  // A Dispatch from before this part leaves it out, which reads here as null.
+  // A Dispatch from before these parts leaves them out, which reads here as null.
+  const dismissed = page.dismissed ?? null;
+  if (dismissed !== null) {
+    client.setQueryData(dismissedThreadsQuery().queryKey, {
+      pageParams: [undefined],
+      pages: [dismissed],
+    });
+  }
   const opened = page.opened_reads ?? null;
   if (opened !== null) seedInboxOpenedReads(client, opened);
 }
