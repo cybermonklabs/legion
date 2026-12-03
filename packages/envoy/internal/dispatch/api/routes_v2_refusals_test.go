@@ -160,9 +160,9 @@ func TestV2Refusals(t *testing.T) {
 // names (a plan write names its whole identity, so no plan is missing to it), a mark's {kind}, and
 // the {key} of a raise of the Legion fence (routeRow.RaisesFence), which answers no caller a 404:
 // a missing project is the project check's 403 PROJECT_SCOPE to the daemon's token, which names
-// one project, and the raise's caller check's 403 FENCE_WRITER to every other caller (R2 of
-// dispatch://INFRA-7307), as the subtest "a raise of a missing project's fence is 403 to every
-// caller" holds. The {id} of a deploy run names a run Dispatch mirrors from the deployment's
+// one project, and the raise's caller check's 403 FENCE_WRITER to every other caller, as the
+// subtest "a raise of a missing project's fence is 403 to every caller" holds. The {id} of a
+// deploy run names a run Dispatch mirrors from the deployment's
 // deploy repository, which answers DEPLOY_RUN_NOT_FOUND where Dispatch holds none (R7).
 func namesAStoredObject(route apiRoute, wildcard string) bool {
 	switch {

@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The Legion fence (dispatch://INFRA-7307, migration 20261202165325_legion_fences): each Legion
-// daemon project has one, the highest epoch a daemon leader of the project raised it to, 0 until
-// a raise sets it. A write of the project's daemon names its epoch (Legion-Epoch), and Dispatch
+// The Legion fence (migration 20261202165325_legion_fences): each Legion daemon project has one,
+// the highest epoch a daemon leader of the project raised it to, 0 until a raise sets it. A write
+// of the project's daemon names its epoch (Legion-Epoch), and Dispatch
 // refuses an epoch below the fence (409 STALE_EPOCH) before the write has any effect, and again
 // before each transaction of the write that wrote commits (TransactionStep). A new leader raises
 // the fence before its first write (RaiseFence), and the raise returns only once no transaction

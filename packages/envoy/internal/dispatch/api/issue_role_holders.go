@@ -77,8 +77,7 @@ import (
 // 20261202231036_issue_role_holder_revisions). A write may name expected_revision, the revision of
 // the set it replaces: a stored set at another revision answers 409 ROLE_HOLDERS_CHANGED and
 // changes nothing (putIssueRoleHoldersFrom). So a writer that reads the set, decides, and writes
-// loses no write made between its read and its write. The daemon names none yet
-// (dispatch://INFRA-7062).
+// loses no write made between its read and its write. The daemon names none.
 //
 // Each write that changes the set appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the set before the write and

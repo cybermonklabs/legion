@@ -2,10 +2,10 @@
 -- what each server process registers of it, and the trigger that keeps a build that does not check
 -- it from starting once a fence stands.
 --
--- dispatch://INFRA-7307: a write of a Legion daemon names its epoch (Legion-Epoch), and Dispatch
--- refuses an epoch below the fence of the daemon's project with 409 STALE_EPOCH, before the write
--- has any effect and again before each transaction of it commits (internal/dispatch/legion/fence.go,
--- TransactionStep). A new daemon leader raises the fence to its epoch (legion.RaiseFence).
+-- A write of a Legion daemon names its epoch (Legion-Epoch), and Dispatch refuses an epoch below
+-- the fence of the daemon's project with 409 STALE_EPOCH, before the write has any effect and again
+-- before each transaction of it commits (internal/dispatch/legion/fence.go, TransactionStep). A new
+-- daemon leader raises the fence to its epoch (legion.RaiseFence).
 --
 -- legion_fences is one row for each project whose fence a raise set, and legion.RaiseFence is its
 -- only writer: the epoch the fence stands at (from 1), when the raise that set it committed its

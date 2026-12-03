@@ -1023,7 +1023,7 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 //
 // A raise of the Legion fence (routeRow.RaisesFence, fenceRaiseRoutes) checks its caller before
 // the keyed layer, so that no caller but the project's own daemon is answered from a key the
-// daemon's raise holds (refuseFenceRaiseByAnother, R2 of dispatch://INFRA-7307). The person's
+// daemon's raise holds (refuseFenceRaiseByAnother). The person's
 // write is answered 403 FENCE_WRITER there, its key never judged; the walk then sends the same key
 // as the caller that may raise, the daemon of a project the server holds (fenceDaemonToken), whose
 // project check passes, with an epoch the raise's body check passes (refuseFenceInput), and that

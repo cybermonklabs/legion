@@ -1,6 +1,6 @@
 # Legion fence
 
-[`fence.qnt`](fence.qnt) models the Legion fence of one Dispatch project (dispatch://INFRA-7307): the step that each transaction of a daemon write takes before its `COMMIT`, and the raise of the fence.
+[`fence.qnt`](fence.qnt) models the Legion fence of one Dispatch project: the step that each transaction of a daemon write takes before its `COMMIT`, and the raise of the fence.
 It follows `TransactionStep` and `RaiseFence` in [`legion/fence.go`](../../../packages/envoy/internal/dispatch/legion/fence.go) and `fenceDaemonWrites` and `putLegionFence` in [`api/legion_fence.go`](../../../packages/envoy/internal/dispatch/api/legion_fence.go).
 
 The state is the project's committed fence, one daemon write at each epoch from 1 to 3, and one raise to each epoch from 1 to 3.

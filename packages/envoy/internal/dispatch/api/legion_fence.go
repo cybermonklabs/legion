@@ -1,6 +1,6 @@
 package api
 
-// legion_fence.go is the API side of the Legion fence (dispatch://INFRA-7307). Each Legion daemon
+// legion_fence.go is the API side of the Legion fence. Each Legion daemon
 // project has one fence, the highest epoch a daemon leader of the project raised it to, 0 until a
 // raise sets it; its record, its gate, the step each transaction of a daemon's write takes before
 // its COMMIT and the raise are internal/dispatch/legion's (fence.go). Here are:
@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The counters of the fence (plan C12). An absent series reads as 0: a series is written once it
+// The counters of the fence. An absent series reads as 0: a series is written once it
 // moves.
 const (
 	// legionFenceChecksMetric counts each check by check and outcome: check="request" once for
@@ -112,9 +112,9 @@ func (s *server) judgedRaise(project, outcome string, attrs ...any) {
 // no leading zero, at most 19 digits, of which strconv.ParseInt then refuses those past int64.
 var legionEpochNumber = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
-// parseLegionEpoch reads the Legion-Epoch of a write of project's daemon (plan C3): no field line
-// is a write that names no epoch (named false), and exactly one field line whose value, as
-// net/http's trim of it leaves it, is <project>/<epoch> is that epoch: project in the project-key
+// parseLegionEpoch reads the Legion-Epoch of a write of project's daemon: no field line is a write
+// that names no epoch (named false), and exactly one field line whose value, as net/http's trim of
+// it leaves it, is <project>/<epoch> is that epoch: project in the project-key
 // form (contracts.ProjectKeyPattern) and the daemon's own, epoch a whole number from 1 that int64
 // holds. Anything else is 400 EPOCH_INPUT: an empty value, two field lines, a comma list, a sign, a
 // leading zero, 0, an inner space, a lower-case or over-long project, a missing or second /, an
@@ -148,7 +148,7 @@ func parseLegionEpoch(header http.Header, project string) (epoch int64, named bo
 }
 
 // legionDaemonProject is the project P whose Legion daemon r's credential proves the session of,
-// legion-daemon:<P>, and whether it proves one (plan C2). Only a broker-issued token proves a
+// legion-daemon:<P>, and whether it proves one. Only a broker-issued token proves a
 // session (credentialProvesSession), and decideBrokerToken has decided it before any layer reads
 // it, so this resolves nothing of its own: a request that presents no such token answers false
 // at once, the bearer of a daemon's token file among them.
@@ -172,9 +172,9 @@ func daemonSessionProject(actor model.Actor) (string, bool) {
 }
 
 // fenceDaemonWrites is the fence's first check, which routeHandler mounts on every write route
-// just inside the project check (plans C1 and C2), so on a request it runs after the login,
-// sign-in, session and project checks, whose codes come first, and before the body's decoder,
-// the authority gate, the closed-issue check, an upload's spool, the keyed layer and the handler:
+// just inside the project check, so on a request it runs after the login, sign-in, session and
+// project checks, whose codes come first, and before the body's decoder, the authority gate, the
+// closed-issue check, an upload's spool, the keyed layer and the handler:
 // a refusal has no effect at all, no key claimed, no body read or spooled, no handler run.
 //
 // A write whose credential proves no daemon's session (legionDaemonProject) is passed on as it
@@ -302,7 +302,7 @@ func (s *server) refuseFenceRaiseByAnother(handler http.HandlerFunc) http.Handle
 
 // refuseFenceInput is the raise's check of its body, a layer of the raise rows that routeHandler
 // mounts just outside the keyed layer, as gateApproveOnlyAskAnswer sits, and inside the body's
-// decoder (plan C7): an epoch that is no whole number from 1 is 400 FENCE_INPUT before a key is
+// decoder: an epoch that is no whole number from 1 is 400 FENCE_INPUT before a key is
 // looked up or claimed, and at /api/v1, where no PUT is keyed, before anything of the handler.
 // The decoder has read the body by then, so a body that is no JSON, sent under another content
 // type or past the bound keeps the decoder's own code.

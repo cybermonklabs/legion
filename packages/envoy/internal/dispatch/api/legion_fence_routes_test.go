@@ -2,10 +2,9 @@ package api
 
 //ci:reads packages/daemon/internal/dispatch/client.go daemonClientWriteRoutes (TestEveryWriteRouteIsBehindTheFence) parses the Legion daemon's client, runtime-relative to the repository root (repositoryRoot), for each write route it calls
 
-// legion_fence_routes_test.go holds the Legion fence's first check over its class (R1 of
-// dispatch://INFRA-7307, plan C1, C2, C13): every write route both versions mount runs behind the
-// wrapper (fenceDaemonWrites), and every write route the Legion daemon's client calls is among
-// the routes the wrapper fences.
+// legion_fence_routes_test.go holds the Legion fence's first check over its class: every write
+// route both versions mount runs behind the wrapper (fenceDaemonWrites), and every write route the
+// Legion daemon's client calls is among the routes the wrapper fences.
 
 import (
 	"context"
@@ -33,8 +32,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// fenceTestProject is the project whose Legion daemon the fence's tests write as (the plan's P),
-// and fenceTestDaemon the session that daemon proves.
+// fenceTestProject is the project whose Legion daemon the fence's tests write as, and
+// fenceTestDaemon the session that daemon proves.
 const (
 	fenceTestProject = "FENCEA"
 	fenceTestDaemon  = legionDaemonSessionPrefix + fenceTestProject
@@ -302,7 +301,7 @@ type daemonClientWriteRoute struct {
 // matched by: `{}` stands for any wildcard.
 var wildcardSegment = regexp.MustCompile(`\{[^}]*\}`)
 
-// daemonClientWriteRoutes is every write route the Legion daemon's client calls (plan C13), read
+// daemonClientWriteRoutes is every write route the Legion daemon's client calls, read
 // from its source (daemonClientSource) with go/parser rather than written out here: each call
 // c.request(ctx, http.Method<X>, <path>, …) whose X is not Get, its pattern built from the path's
 // string literals, each other operand of the path standing for one wildcard ({}), and a query

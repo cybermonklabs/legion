@@ -1,7 +1,7 @@
 package api
 
 // legion_fence_test.go holds the Legion fence's request check and its raise and read routes
-// (dispatch://INFRA-7307, legion_fence.go) to what the spec's R1 and R2 say of them.
+// (legion_fence.go) to their contract.
 
 import (
 	"bufio"
@@ -39,7 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheLegionEpochHeaderParses holds parseLegionEpoch to the header's grammar (plan C3), one row
+// TestTheLegionEpochHeaderParses holds parseLegionEpoch to the header's grammar, one row
 // each, on a write of the FENCEA daemon: each request is read off the wire by net/http
 // (http.ReadRequest), so a value is what net/http's own trim of a field line leaves. FENCEA/1,
 // FENCEA/2 with a space before and after it, and FENCEA/9223372036854775807 take; no field line is
@@ -104,9 +104,8 @@ func TestTheLegionEpochHeaderParses(t *testing.T) {
 	}
 }
 
-// The projects of the raise's tests beside fenceTestProject (the plan's P): fenceOtherProject, the
-// plan's Q, which has a daemon of its own, and fencePrivateProject, which a test makes private,
-// owned by brokerTestPerson.
+// The projects of the raise's tests beside fenceTestProject: fenceOtherProject, which has a daemon
+// of its own, and fencePrivateProject, which a test makes private, owned by brokerTestPerson.
 const (
 	fenceOtherProject   = "FENCEB"
 	fencePrivateProject = "FENCEP"
@@ -115,7 +114,7 @@ const (
 // fenceVersions are the two mounts of the raise and the read.
 var fenceVersions = [...]string{"v1", "v2"}
 
-// fenceOutcomes are the outcomes legionFenceRaisesMetric counts (plan C12).
+// fenceOutcomes are the outcomes legionFenceRaisesMetric counts.
 var fenceOutcomes = []string{raiseOutcomeRaised, raiseOutcomeUnchanged, raiseOutcomeBusy, raiseOutcomeNotChecked, raiseOutcomeRefused, raiseOutcomeInput}
 
 // raiseGateLike is the raise's statement that takes its project's gate exclusively
@@ -327,7 +326,7 @@ func (rig *fenceRig) raiseCounts(t *testing.T) map[string]int64 {
 }
 
 // requireRaisesCounted fails unless legionFenceRaisesMetric moved from before by moved, outcome by
-// outcome (row 21): by one for each raise the raise rows judged, and by nothing for a keyed repeat,
+// outcome: by one for each raise the raise rows judged, and by nothing for a keyed repeat,
 // a caller an outer layer refused, or a read.
 func (rig *fenceRig) requireRaisesCounted(t *testing.T, before, moved map[string]int64) {
 	t.Helper()
@@ -461,7 +460,7 @@ func (rig *fenceRig) ageHeartbeat(t *testing.T, instance string, age time.Durati
 	}
 }
 
-// TestOnlyTheProjectsDaemonRaisesItsFence (c-raise, row 8): with FENCEA's fence at 2, raised by its
+// TestOnlyTheProjectsDaemonRaisesItsFence: with FENCEA's fence at 2, raised by its
 // daemon at /api/v2 under a key, each of these callers is refused 403 FENCE_WRITER at both
 // versions and the fence stays as it was: a person at a browser, the session of FENCEB's daemon,
 // and FENCEA's daemon's session on a token that holds no legion-status. The daemon's own login
@@ -553,7 +552,7 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"refused": refused})
 }
 
-// TestARaiseInputIsAWholeNumber (c-raise, row 9): an epoch of 0, -1, 1.5 or "x" is 400 FENCE_INPUT
+// TestARaiseInputIsAWholeNumber: an epoch of 0, -1, 1.5 or "x" is 400 FENCE_INPUT
 // at both versions and leaves the fence at 0; at /api/v2, under an Idempotency-Key, it stores no
 // request_keys row, since the body's check runs before the keyed layer. The control: a raise to 1
 // under a key of its own is taken and its key's row stored.
@@ -598,7 +597,7 @@ func TestARaiseInputIsAWholeNumber(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"input": 2 * int64(len(inputs)), "raised": 1})
 }
 
-// TestARaiseAtOrBelowTheFenceAnswersAtOnce (c-raise, row 10): a raise to the fence's own epoch and
+// TestARaiseAtOrBelowTheFenceAnswersAtOnce: a raise to the fence's own epoch and
 // one below it each answer 200 with the fence as it stands, change nothing and count unchanged, at
 // both versions, in two states. First while an epoch-2 transaction of FENCEA's daemon holds the
 // gate, held at afterFenceGate: each raise answers while that transaction still holds it, so it
@@ -650,19 +649,19 @@ func TestARaiseAtOrBelowTheFenceAnswersAtOnce(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"unchanged": 8})
 }
 
-// TestARaiseWaitsForATransactionThatHoldsTheGate (c-raise, rows 11 and 13), at both versions. Row
-// 11: a transaction of FENCEA's daemon's write at the fence's epoch, held at afterFenceGate once its
-// step holds the gate shared, makes a raise to the next epoch wait on the gate (the raise's gate
-// statement waits on a lock while the transaction is held, and the raise has not answered); once
-// released, the transaction commits, and only then does the raise answer 200 at the new epoch: the
-// write's tester is stored when the raise answers. Row 13: the same, with the held transaction
+// TestARaiseWaitsForATransactionThatHoldsTheGate checks both commit and rollback at both versions.
+// First, a transaction of FENCEA's daemon's write at the fence's epoch, held at afterFenceGate once
+// its step holds the gate shared, makes a raise to the next epoch wait on the gate (the raise's
+// gate statement waits on a lock while the transaction is held, and the raise has not answered);
+// once released, the transaction commits, and only then does the raise answer 200 at the new epoch:
+// the write's tester is stored when the raise answers. Second, the same, with the held transaction
 // rolled back after its step by a fault the rig injects: while it is held, a repeat's take-over of
 // its Idempotency-Key is written as the keyed layer writes one (request_keys' attempt moved on, its
 // lease renewed), so the commit mark, which the transaction takes after the fence's step, finds the
 // key no longer its own and rolls the transaction back before its COMMIT (errRequestKeyTakenOver,
 // 409 KEY_IN_FLIGHT). The raise answers once that rollback is done, and nothing of the write is
-// stored. The negative control (c-raise): with the raise's gate taken out of legion.RaiseFence, the
-// raise answers while the transaction holds the gate, and the wait for its lock wait fails.
+// stored. The negative control: with the raise's gate taken out of legion.RaiseFence, the raise
+// answers while the transaction holds the gate, and the wait for its lock wait fails.
 func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -721,7 +720,7 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"raised": 4})
 }
 
-// TestARaiseGivesUpAfterFiveSeconds (c-raise, row 12): an epoch-2 transaction of FENCEA's daemon
+// TestARaiseGivesUpAfterFiveSeconds: an epoch-2 transaction of FENCEA's daemon
 // held at afterFenceGate past the raise's bound makes a raise to 3 wait on the gate and then answer
 // 503 FENCE_BUSY with Retry-After: 1, no sooner than legion.RaiseLockTimeout after it was sent, at
 // both versions; the fence stays at 2, and the held write commits once released.
@@ -753,7 +752,7 @@ func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"busy": 2})
 }
 
-// TestARaiseWaitsForEveryProcessToCheckTheFence (c-raise, row 14): while server_processes holds a
+// TestARaiseWaitsForEveryProcessToCheckTheFence: while server_processes holds a
 // row of a build that does not check the fence (fence_protocol 0), live, lapsed past the live
 // window, and silent past the prune age but not yet pruned, a raise to a higher epoch answers 503
 // FENCE_NOT_CHECKED with Retry-After: 30, naming the process's instance and build, at both versions,
@@ -794,20 +793,21 @@ func TestARaiseWaitsForEveryProcessToCheckTheFence(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"not_checked": 6, "raised": 2})
 }
 
-// TestNoEarlierBuildRegistersOnceAFenceStands (c-raise, rows 15 and 16) holds the migration's
-// trigger on server_processes (legion_fence_activation), which judges a row of a build that does
-// not check the fence (fence_protocol 0) as that build registers it (earlierBuildAdmit).
+// TestNoEarlierBuildRegistersOnceAFenceStands holds the migration's trigger on server_processes
+// (legion_fence_activation), which judges a row of a build that does not check the fence
+// (fence_protocol 0) as that build registers it (earlierBuildAdmit).
 //
-// Row 15: with no fence, such a registration at REPEATABLE READ is refused LF001 whatever the
-// fences, and at READ COMMITTED it is admitted. With FENCEA's fence at 1, a new process's
-// registration is refused LF002, its message naming the fence, and so are the re-admission of the
-// pruned instance and that of a lapsed row still in the registry through the same insert … on
-// conflict do update; the lapsed row is left as it was. This build's registration (fence_protocol 1)
-// beside the fence is admitted.
+// With no fence, such a registration at REPEATABLE READ is refused LF001 whatever the fences, and
+// at READ COMMITTED it is admitted. With FENCEA's fence at 1, a new process's registration is
+// refused LF002, its message naming the fence, and so are the re-admission of the pruned instance
+// and that of a lapsed row still in the registry through the same insert … on conflict do update;
+// the lapsed row is left as it was. This build's registration (fence_protocol 1) beside the fence
+// is admitted.
 //
-// Row 16, both orders, at both versions, each from a fence of 0. The registration first: its
-// transaction, open after its insert, holds the activation lock exclusively, so the raise to 1,
-// which takes it shared, queues behind it, and once the registration commits it answers 503
+// Next, concurrent registration and raise in both orders, at both versions, each from a fence of 0.
+// The registration first: its transaction, open after its insert, holds the activation lock
+// exclusively, so the raise to 1, which takes it shared, queues behind it, and once the
+// registration commits it answers 503
 // FENCE_NOT_CHECKED naming the process. The raise first: held at afterRaiseGate, past the
 // activation lock it holds shared until it commits, it makes the registration's trigger wait for
 // that lock; released, the raise answers 200 at 1 and the registration is refused LF002. Never both
@@ -913,13 +913,13 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"raised": 3, "not_checked": 2})
 }
 
-// TestARaiseOfOneProjectLeavesAnother (c-raise, rows 17 and 18), at both versions. Row 17: while a
-// raise of FENCEA's fence is held at afterRaiseGate, holding FENCEA's gate exclusively and the
-// activation lock shared, a raise of FENCEB's fence and a write of FENCEB's daemon at its new epoch
-// both finish, and FENCEA's fence stays as it was until its own raise is released. Row 18: a raise
-// of FENCEA's fence held at afterRaiseGate, and a raise to a lower epoch above the fence queued
-// behind it on the gate: released, the fence is the held raise's, with its raised_at and raised_by,
-// and the queued raise answers that fence, counted unchanged.
+// TestARaiseOfOneProjectLeavesAnother tests independent projects and overlapping raises, at both
+// versions. First, while a raise of FENCEA's fence is held at afterRaiseGate, holding FENCEA's gate
+// exclusively and the activation lock shared, a raise of FENCEB's fence and a write of FENCEB's
+// daemon at its new epoch both finish, and FENCEA's fence stays as it was until its own raise is
+// released. Second, a raise of FENCEA's fence held at afterRaiseGate, and a raise to a lower epoch
+// above the fence queued behind it on the gate: released, the fence is the held raise's, with its
+// raised_at and raised_by, and the queued raise answers that fence, counted unchanged.
 func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -973,7 +973,7 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"raised": 6, "unchanged": 2})
 }
 
-// TestTheFenceRead (c-raise, row 19): GET /projects/{key}/legion/fence at both versions answers
+// TestTheFenceRead: GET /projects/{key}/legion/fence at both versions answers
 // epoch 0 with raised_at and raised_by null before any raise, and the raised fence after. A raise to
 // 2 under a key at /api/v2, then a raise to 3: a repeat under that key answers the first call's
 // answer, epoch 2, as a replay that counts nothing, and the GET answers 3. A read counts nothing of
@@ -1124,7 +1124,7 @@ func (rig *fenceRig) checkCounts(t *testing.T) map[string]int64 {
 }
 
 // requireChecksCounted fails unless legionFenceChecksMetric moved from before by moved, series by
-// series (row 21): check="request" by one for each daemon write the first check judged, and
+// series: check="request" by one for each daemon write the first check judged, and
 // check="transaction" by one for each transaction of a daemon write that wrote, under its outcome,
 // and every other series by nothing.
 func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, moved map[string]int64) {
@@ -1159,7 +1159,7 @@ type fenceRouteWrite struct {
 	file []byte
 }
 
-// TestARaiseRefusesEachDaemonRouteBeforeItCommits (c-transaction, row 1): for each route the Legion
+// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each route the Legion
 // daemon's client calls (daemonClientWriteRoutes, which the table here is held to), a write of
 // FENCEA's daemon at FENCEA/2 that would store something passes the first check under fence 2 and
 // is held there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is
@@ -1287,7 +1287,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	}
 }
 
-// TestAWriteQueuedBehindARaiseReadsTheRaisedFence (c-transaction, row 2): a raise of FENCEA's fence
+// TestAWriteQueuedBehindARaiseReadsTheRaisedFence: a raise of FENCEA's fence
 // from 2 to 3, held at afterRaiseGate once it holds the gate exclusively and before it commits; an
 // epoch-2 write of FENCEA's daemon passes the first check, which reads the fence at 2, and its
 // transaction's step queues on the gate. Released, the raise commits 3, and the write's step,
@@ -1318,8 +1318,7 @@ func TestAWriteQueuedBehindARaiseReadsTheRaisedFence(t *testing.T) {
 // passes the first check at fence 2 and is held there (afterFenceCheck); FENCEA's fence is raised
 // to 3, and released, the write's transaction is refused at its step. That refusal writes one line
 // of legionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
-// check="transaction", as the first check's refusal names its own (the spec's Design, "The
-// counters"): before, only the access line showed it.
+// check="transaction", as the first check's refusal names its own.
 func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newFenceRig(t)
@@ -1353,7 +1352,7 @@ func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
 	}
 }
 
-// TestARaiseBetweenTwoTransactionsKeepsTheFirst (c-transaction, row 3): a close of an issue whose
+// TestARaiseBetweenTwoTransactionsKeepsTheFirst: a close of an issue whose
 // spec owes a settlement (an ask block; the settle delay is an hour, so only the close settles it),
 // sent by FENCEA's daemon at FENCEA/2, settles the spec in a transaction of its own
 // (settleIssueBeforeClose), which passes its step and commits: the block's ask opened, and the spec
@@ -1420,8 +1419,7 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	rig.requireChecksCounted(t, "the close", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
 }
 
-// TestTheFenceStepOutlivesWithoutBeforeCommit (c-transaction, row 4, as Verification v5 has it
-// while INFRA-7304's pull request is not merged): the two transactions that a write opens with the
+// TestTheFenceStepOutlivesWithoutBeforeCommit: the two transactions that a write opens with the
 // commit mark taken off (store.WithoutBeforeCommit) still run the fence's step.
 //
 //   - admitConditionalEdit's (docs' AcquireConditionalEdit), the first transaction of a document
@@ -1514,7 +1512,7 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
 }
 
-// TestAKeyedDaemonWriteKeepsItsCommitMark (c-transaction, row 5): with FENCEA's fence at 2, a keyed
+// TestAKeyedDaemonWriteKeepsItsCommitMark: with FENCEA's fence at 2, a keyed
 // write of FENCEA's daemon at FENCEA/2 at /api/v2 is stored, and its key is marked committed in its
 // own transaction (markRequestKeyCommitted, the commit mark the transaction takes after the fence's
 // step) with its answer kept; a repeat under the key is answered that answer, a replay, and runs no
@@ -1545,7 +1543,7 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 	rig.requireChecksCounted(t, "the keyed write and its repeat", checks, map[string]int64{"request/passed": 2, "transaction/passed": 1})
 }
 
-// TestTheFenceStepRefusesAnotherIsolationLevel (c-transaction, row 6): on a database whose default
+// TestTheFenceStepRefusesAnotherIsolationLevel: on a database whose default
 // level is REPEATABLE READ (set on the test's own database, and read by every connection the
 // server's pool opens after it), with FENCEA's fence at 2 and every write at FENCEA/2:
 //
@@ -1599,7 +1597,7 @@ func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 	rig.requireChecksCounted(t, "the write at READ COMMITTED", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1})
 }
 
-// TestARefusedDocumentWriteLeavesItsRoom (c-transaction, row 7): a document of FENCEA's issue whose
+// TestARefusedDocumentWriteLeavesItsRoom: a document of FENCEA's issue whose
 // room is live, with a browser connected to it (connectBrowserPeer) whose typed paragraph the room
 // has stored and no settlement has versioned (the settle delay is an hour). An upload of the
 // document by FENCEA's daemon at FENCEA/2 passes the first check and is held there

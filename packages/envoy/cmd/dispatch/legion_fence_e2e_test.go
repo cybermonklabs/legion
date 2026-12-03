@@ -1,8 +1,8 @@
 package main
 
-// legion_fence_e2e_test.go holds the Legion fence of dispatch://INFRA-7307 to the served binary: the
-// served half of its Verification checks c-check (TestTheServedFenceRefusesADeposedDaemonsWrites)
-// and c-role-holders (TestTheServedRoleHolderSetIsRevised). Each test starts envoy-dispatch as
+// legion_fence_e2e_test.go holds the Legion fence and role-holder revisions to the served binary
+// (TestTheServedFenceRefusesADeposedDaemonsWrites and TestTheServedRoleHolderSetIsRevised). Each
+// test starts envoy-dispatch as
 // cmdtest.Build makes it (startDispatchProcessWith) on a Postgres database of its own, with the
 // secrets broker's introspection stood in by ciphertokentest's stub, which answers each project's
 // daemon token as the broker mints one (session legion-daemon:<project>, the scope legion-status,
@@ -38,9 +38,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The fixture projects of the plan's "Tests named first": servedFenceA, the checks' P, whose
-// daemon writes; servedFenceB, Q, a project whose issue that daemon writes too; servedFenceC, R, a
-// project with no fence.
+// The fixture projects: servedFenceA, whose daemon writes; servedFenceB, a project whose issue
+// that daemon writes too; servedFenceC, a project with no fence.
 const (
 	servedFenceA = "FENCEA"
 	servedFenceB = "FENCEB"
@@ -67,7 +66,7 @@ const servedFenceBucket = "example-fence-files"
 // issue_facts_cursor, event_horizon), which follow what committed before a request and so move
 // between two reads of a refused one; each is derived from a row this list holds. dpop_proofs,
 // where each request's spent proof is recorded before any refusal, is the caller's own
-// bookkeeping and not the write's (spec, "The first check: the request").
+// bookkeeping and not the write's.
 var servedFenceWriteTables = []string{
 	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
 	"events", "issue_role_holder_revisions", "issue_role_holders", "issues", "legion_fences", "message_block_state",
@@ -218,7 +217,7 @@ func (s *servedFence) fenceChecks(t *testing.T) map[string]int64 {
 }
 
 // requireChecksMoved fails unless each series of the checks counter moved from before by moved,
-// and every other series by nothing (plan row 21): check="request" by one for the request under
+// and every other series by nothing: check="request" by one for the request under
 // its outcome, and check="transaction" by one for each transaction of a passed daemon write that
 // wrote.
 func (s *servedFence) requireChecksMoved(t *testing.T, what string, before, moved map[string]int64) {
@@ -311,8 +310,8 @@ func (s *servedFence) count(t *testing.T, query string, args ...any) int {
 }
 
 // servedFenceRefusal is one Legion-Epoch a write of FENCEA's daemon is refused at once FENCEA's
-// fence stands at 2 (R1): its value ("" sends no header), the answer, and the outcome the request
-// check counts it under.
+// fence stands at 2: its value ("" sends no header), the answer, and the outcome the request check
+// counts it under.
 type servedFenceRefusal struct {
 	epoch   string
 	status  int
@@ -320,7 +319,7 @@ type servedFenceRefusal struct {
 	outcome string
 }
 
-// servedFenceRefusals are the refusals c-check names: an epoch below the fence and no header,
+// servedFenceRefusals are the refused Legion-Epoch cases: an epoch below the fence and no header,
 // STALE_EPOCH; an epoch above it, EPOCH_NOT_RAISED; and another project's epoch, 0, a sign, no
 // number and no slash, EPOCH_INPUT.
 var servedFenceRefusals = []servedFenceRefusal{
@@ -361,9 +360,9 @@ type servedDaemonWrite struct {
 	stored func(t *testing.T, answer httpAnswer)
 }
 
-// TestTheServedFenceRefusesADeposedDaemonsWrites is c-check's served part (plan rows 1 to 9 and 20):
-// FENCEA's daemon raises its fence to 2, and then each of its writes that c-check names, a
-// role-holder set, a status PATCH, a close PATCH of an issue whose spec holds a person's live edit
+// TestTheServedFenceRefusesADeposedDaemonsWrites tests the served binary's fence enforcement:
+// FENCEA's daemon raises its fence to 2, and then each of its writes, a role-holder set, a status
+// PATCH, a close PATCH of an issue whose spec holds a person's live edit
 // that only a settlement versions, a keyed message POST at /api/v2, an upload of a file, a
 // gated-steps PUT that changes nothing and a status PATCH of an issue of FENCEB, whose fence stands
 // at 5, is sent at FENCEA/1 and with no header (409 STALE_EPOCH), at FENCEA/3 (409
@@ -639,7 +638,8 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	})
 }
 
-// TestTheServedRoleHolderSetIsRevised is c-role-holders' served part, at /api/v1 and at /api/v2,
+// TestTheServedRoleHolderSetIsRevised checks role-holder revisions on the served binary, at
+// /api/v1 and at /api/v2,
 // each on an issue of its own, written by FENCEA's daemon on its own broker token: a set never
 // written reads revision 0; a PUT of new pairs that names no revision is stored with a higher one,
 // and the revision it answers is the one a read gives; a PUT of the stored pairs leaves it; a PUT

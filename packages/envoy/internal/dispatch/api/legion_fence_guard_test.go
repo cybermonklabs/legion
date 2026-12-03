@@ -17,8 +17,8 @@ import (
 	"testing"
 )
 
-// The one writer of legion_fences (dispatch://INFRA-7307, R2: only the raise moves a fence): the
-// function legion.RaiseFence, in the file that declares it.
+// The one writer of legion_fences (only the raise moves a fence): the function legion.RaiseFence,
+// in the file that declares it.
 const (
 	fenceWriterFile     = "internal/dispatch/legion/fence.go"
 	fenceWriterPackage  = "legion"
@@ -29,9 +29,9 @@ const (
 // schema, or quoted.
 var fenceTable = regexp.MustCompile(`\blegion_fences\b`)
 
-// TestOnlyTheRaiseWritesTheFence (plan, Inventories: only the raise writes a fence) reads every
-// statement of the module as the other static guards read one (sqlStatementsByFunction over the
-// module's non-test Go files, moduleSources, its constants in place), and every statement that
+// TestOnlyTheRaiseWritesTheFence reads every statement of the module as the other static guards
+// read one (sqlStatementsByFunction over the module's non-test Go files, moduleSources, its
+// constants in place), and every statement that
 // writeStatement matches and that names legion_fences must be in legion.RaiseFence: in its own
 // body, or a package-level value of fence.go that its body names (its raiseWrite). Every one found
 // is logged with where it is. A test writes the fence directly on purpose, to seed a state, so test
@@ -129,17 +129,16 @@ var fenceGuardStops = map[string]string{
 	// Resolving the caller writes the credential's and the person's own bookkeeping (a personal
 	// token's last use, a sign-in's person and session rows). A daemon's broker token is resolved
 	// before the fence's first check reads it (decideBrokerToken, legionDaemonProject), and what
-	// the resolution writes is the caller's, not the write's (spec, "The first check: the
-	// request": the caller's own bookkeeping, such as a spent proof of a broker token, is not the
-	// write's).
+	// the resolution writes is the caller's, not the write's (the caller's own bookkeeping, such as
+	// a spent proof of a broker token, is not the write's).
 	"api.server.optionalActor": "the caller's own bookkeeping, resolved before the fence's first check",
 }
 
 // fenceGuardAllowed are the bare writes of the store's pool a daemon route may make outside a
 // transaction, each with the reason it is no change of the write's own that a raise must order
-// (spec, "The guarantee": what can follow a raise is not the write's own change, and the statements
-// a handler sends outside a transaction to complete a write that committed are named there: the
-// display and version trees of a document version, a read mark).
+// (what can follow a raise is not the write's own change: the display and version trees of a
+// document version, and a read mark, sent outside a transaction to complete a write that
+// committed).
 var fenceGuardAllowed = map[string]string{
 	// A read mark: the head rows of the pull requests whose links a committed issue write changed,
 	// left unread for the delivery reconcile's next pass (api's leaveRelinkedHeadsUnread), after
@@ -154,9 +153,9 @@ var fenceGuardAllowed = map[string]string{
 	"texttrees.Table.StoreModeTrees": "the display and version trees of a text a committed write stored, after its fenced commit",
 }
 
-// TestNoDaemonRouteWritesOutsideAFencedTransaction (plan, Inventories: every daemon route's write
-// commits in a fenced transaction) holds what the fence's second check rests on: the Legion fence's
-// step runs in each transaction the shared pool opens for a daemon's write (store.WithFenceStep),
+// TestNoDaemonRouteWritesOutsideAFencedTransaction holds what the fence's second check rests on:
+// the Legion fence's step runs in each transaction the shared pool opens for a daemon's write
+// (store.WithFenceStep),
 // and a statement a handler sends on the pool outside a transaction commits on its own and runs no
 // step, so a deposed daemon's write could commit it after a raise returned. It walks the handler of
 // each route the daemon's client calls (daemonClientWriteRoutes), keyed or not, with the keyed

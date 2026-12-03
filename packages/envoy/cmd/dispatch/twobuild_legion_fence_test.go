@@ -2,8 +2,8 @@
 
 package main
 
-// The Legion fence beside an earlier build (dispatch://INFRA-7307, Verification c-two-builds;
-// cmd/dispatch/README.md, "Two builds at once"). Each process of this tree registers fence_protocol
+// The Legion fence beside an earlier build (cmd/dispatch/README.md, "Two builds at once"). Each
+// process of this tree registers fence_protocol
 // 1 (processes.FenceProtocol) in server_processes, and a row of a build before the fence reads the
 // column's default, 0. A raise of a fence to a higher epoch answers 503 FENCE_NOT_CHECKED while any
 // row reads 0, and the trigger server_processes_legion_fence_activation refuses a new row at 0 once

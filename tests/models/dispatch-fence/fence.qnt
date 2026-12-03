@@ -1,5 +1,5 @@
-// The Legion fence of one Dispatch project (dispatch://INFRA-7307): the step that each transaction
-// of a daemon write takes before its COMMIT, and the raise of the fence, as
+// The Legion fence of one Dispatch project: the step that each transaction of a daemon write takes
+// before its COMMIT, and the raise of the fence, as
 // packages/envoy/internal/dispatch/legion/fence.go (TransactionStep, RaiseFence) and
 // packages/envoy/internal/dispatch/api/legion_fence.go (fenceDaemonWrites, putLegionFence) run them.
 module fence {
