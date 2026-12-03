@@ -138,49 +138,38 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					var reading sync.WaitGroup
 					if reader.read != nil {
 						reading.Go(func() {
-							// The reader's tick is the benchmark's load cadence, not a wait for a
-							// fact: the ticker is reset once each read returns, so each read is
-							// followed by a gap of its period. Back to back, it reads again as soon
-							// as a read returns.
-							var ticker *time.Ticker
-							if every > 0 {
-								ticker = time.NewTicker(every)
-								defer ticker.Stop()
-							}
+							// Back to back it reads again as soon as a read returns; a closed stop ends
+							// it before its next read.
 							for {
 								select {
 								case <-stop:
 									return
 								default:
 								}
-								if ticker != nil {
+								if every > 0 {
+									testwait.Span(b, every, "the span is the benchmark's load, a reader's pause of the row's period between reads, "+
+										"not a wait for a fact; no state, synctest.Wait or later action stands in for it, "+
+										"because the latencies the benchmark reports are the real clock's")
 									select {
 									case <-stop:
 										return
-									case <-ticker.C:
+									default:
 									}
 								}
 								reader.read(service)
-								if ticker != nil {
-									ticker.Reset(every)
-								}
 							}
 						})
 					}
-					// The keystrokes' tick is the benchmark's load cadence, not a wait for a fact:
-					// the ticker is reset once each keystroke is observed, so each keystroke is
-					// followed by a gap of its period.
-					writes := time.NewTicker(20 * time.Millisecond)
 					latencies := make([]time.Duration, 0, 120)
 					for range 120 {
-						<-writes.C
+						testwait.Span(b, 20*time.Millisecond, "the span is the benchmark's load, a typist's 20 ms between keystrokes, "+
+							"not a wait for a fact; no state, synctest.Wait or later action stands in for it, "+
+							"because the latencies the benchmark reports are the real clock's")
 						start := time.Now()
 						live.Transact(func(txn *crdt.Transaction) { texts[0].Insert(txn, 0, "y", nil) })
 						replica.observe("bench")
 						latencies = append(latencies, time.Since(start))
-						writes.Reset(20 * time.Millisecond)
 					}
-					writes.Stop()
 					close(stop)
 					testwait.Returns(b, "the reader beside the keystrokes to stop", reading.Wait)
 					slices.Sort(latencies)
