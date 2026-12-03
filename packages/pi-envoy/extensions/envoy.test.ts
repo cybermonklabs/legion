@@ -1915,6 +1915,80 @@ describe("envoy OMP extension", () => {
     });
   }
 
+  // Pi is killed (SIGKILL) while a person's confirmed `!` command runs. The transcript then holds
+  // the handled attempt and the command's receipt, spent just before it started, and no reply;
+  // the command's process group dies with Pi. The resumed session must not run the command again,
+  // and the person must get one reply that says what happened: a returned frame settled in
+  // silence leaves an accepted command with no answer at all.
+  test("answers once, and runs nothing, when Pi was killed while a confirmed shell Send ran", async () => {
+    const cwd = makeCommandDirectory();
+    const slug = "confirmed-shell-killed-running";
+    const body = "!printf 'again\\n' >> runs";
+    const output = join(cwd, "runs");
+    const {
+      session: original,
+      answers,
+      frame,
+      inbox,
+      release,
+    } = await queueConfirmedCommand(slug, body, cwd);
+    let resumed = original;
+    try {
+      // The file as the killed process left it: Pi writes the spent receipt, then starts the
+      // command, and nothing after that reached the transcript.
+      const entries = JSON.parse(JSON.stringify(original.fixture.entries)) as {
+        readonly customType?: string;
+        readonly data?: { readonly state?: string };
+      }[];
+      const pending = entries.find(
+        ({ customType, data }) =>
+          customType === "envoy-dispatch-command-receipt" && data?.state === "pending"
+      )?.data as { session_id: string; message_id: string; attempt: number } | undefined;
+      if (pending === undefined) throw new Error("no pending receipt");
+      entries.push({
+        type: "custom",
+        customType: "envoy-dispatch-command-receipt",
+        data: {
+          session_id: pending.session_id,
+          message_id: pending.message_id,
+          attempt: pending.attempt,
+          state: "spent",
+        },
+      } as (typeof entries)[number]);
+      await original.fixture.handlers.get("session_shutdown")?.({}, original.context);
+      release();
+      resumed = await bootDirectSession(`${slug}-resumed`, {
+        accept: () => ({ status: 409, code: "ACCEPT_ALREADY_ACCEPTED" }),
+        entries,
+        branch: [],
+        cwd,
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+      const agent = natsState.controls.get("notifications.agent.ses_delivery");
+      if (agent === undefined || agent === original.agent) throw new Error("no resumed relay");
+
+      agent.push(frame(), `${inbox}.returned`);
+      await until("the returned command frame to be answered", () =>
+        answers(`${inbox}.returned`).some((answer) => answer === "done" || answer === "nak")
+      );
+      await span(250, "a reply is posted off the relay's queue (offWorker)");
+
+      expect(existsSync(output)).toBe(false);
+      expect(resumed.inputs).toEqual([]);
+      expect(resumed.fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual(
+        []
+      );
+      // One reply, and not one that says the command never ran: it started before the kill.
+      expect(resumed.replies).toHaveLength(1);
+      expect(JSON.stringify(resumed.replies[0]?.body)).not.toMatch(
+        /was not run|was not sent|before the command ran/
+      );
+    } finally {
+      release();
+      await resumed.fixture.handlers.get("session_shutdown")?.({}, resumed.context);
+    }
+  });
+
   test("refuses a confirmed queued slash Send once after a session move without showing it", async () => {
     const body = "/unknown-queued-command";
     const {
