@@ -32,20 +32,22 @@ func sessionDirectGetDenied(deny ...string) string {
 // out. The harness's session cache follows nothing, so every delivery reads the record from the
 // bucket. Its handler reads the record on the fake it returns, which the row moves past each read
 // that does not answer (endUnansweredReads) and no further, so the one attempt of the wake report
-// that follows (storeAgentWake) never ends on it, and its client bounds the stream's
-// acknowledgement of a stored publish on a clock nothing moves (unmovedClock): a row reads the
-// report the stream stored however late the stream acknowledges it. The hand-off's read contexts
-// and its window (legionHandoff.clock, listenerDeliveryHandlerConfig.handoffGiveUpClock) run on
-// clocks nothing moves too, and the registry store opens with handoffRegistryOptions: its
-// listings' scan idle bound on a clock nothing moves, and the time left to the shared give-up as
-// the JetStream MaxWait of each get and put it makes. The client's JetStream requests and its
-// start's hang guard wait to the shared give-up too (answeredRequests, startGuardAtGiveUp), and it
-// keeps its own clock.
+// that follows (storeAgentWake) never ends on it. Its client's own timers (bus.WithClock) and its
+// bound on the stream's acknowledgement of a stored publish run on clocks held to the give-up
+// (heldToTheGiveUp): the bound of each bucket read the bus arms itself and of a publish that names
+// no deadline among them, and a row reads the report the stream stored however late the stream
+// acknowledges it. The hand-off's read contexts and its window (legionHandoff.clock,
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up too, and the
+// registry store opens with handoffRegistryOptions: its listings' scan idle bound on such a clock,
+// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
+// The client's JetStream requests and its start's hang guard wait to the shared give-up too
+// (answeredRequests, startGuardAtGiveUp). So a call the server never answers ends at the give-up,
+// where the row fails by name.
 func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string) (*bus.Client, listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(unmovedClock()))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -65,9 +67,9 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	harness.config.handoff = &legionHandoff{
 		client: harness.config.client, registry: harness.config.registry, sessions: harness.config.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
-		clock: unmovedClock(),
+		clock: heldToTheGiveUp(t),
 	}
-	harness.config.handoffGiveUpClock = unmovedClock()
+	harness.config.handoffGiveUpClock = heldToTheGiveUp(t)
 	if err := server.Reload(t, sessionDirectGetDenied(deny...)); err != nil {
 		t.Fatalf("leave the session bucket's direct gets out of the grant: %v", err)
 	}

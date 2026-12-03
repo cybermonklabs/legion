@@ -136,9 +136,7 @@ func agentWakeProbe(t *testing.T, harness listenerDeliveryHarness) *natsgo.Subsc
 func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 	t.Parallel()
 	const target = "ses_cold_cache_delivery_target"
-	// The harness client's own timers are held to the give-up (bus.WithClock), so no bucket call or
-	// publish the row needs answered ends at a bound of the bus's on the machine's clock.
-	harness := unplaceableHarness(t, bus.WithClock(heldToTheGiveUp(t)))
+	harness := unplaceableHarness(t)
 
 	// trailingListeners' arrangement (api_test.go), applied to the delivery harness: the
 	// delivering listener's cache is warmed and its watcher stopped, and the target is registered
@@ -205,9 +203,7 @@ func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
 		gone       = "ses_delivery_warn_gone"
 		unread     = "ses_delivery_warn_unread"
 	)
-	// The harness client's own timers are held to the give-up (bus.WithClock), so no bucket call or
-	// publish the row needs answered ends at a bound of the bus's on the machine's clock.
-	harness := unplaceableHarness(t, bus.WithClock(heldToTheGiveUp(t)))
+	harness := unplaceableHarness(t)
 	if err := harness.sessions.Put(cached, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + cached}); err != nil {
 		t.Fatalf("register %s: %v", cached, err)
 	}
@@ -286,21 +282,21 @@ type unplaceableDeliveryRun struct {
 	seq uint64
 }
 
-// unplaceableHarness is the listener the runs below drive. Its client bounds the stream's
-// acknowledgement of a stored publish on a clock held to the give-up (heldToTheGiveUp), and its
-// handler configuration and handler read the session's record and bound a wake report
-// (storeAgentWake) on such a clock too, so a record read answers however long the bucket takes and
-// a wake report or marker (requireNoWake) is answered once the stream acknowledges it, however
-// late. Every other publish of a row here is acknowledged, or refused before anything is sent. The
-// client's start's hang guard is startGuardAtGiveUp's, and options are added to the client's own:
-// the rows of this file pass bus.WithClock(heldToTheGiveUp(t)), so the client's own timers are held
-// to the give-up too, its hang guard, the RequestTimeout of its registries' bucket calls and the
-// bound of a publish that names no deadline (a run's control exception,
-// startEnvelopeDeliveryThrough) among them. A caller that passes none keeps the client's own
-// clock, on which the hang guard ends at the shared give-up.
-func unplaceableHarness(t *testing.T, options ...bus.ConnectOption) listenerDeliveryHarness {
+// unplaceableHarness is the listener the runs below and the Legion hand-off rows drive. Its
+// client's own timers (bus.WithClock) and its bound on the stream's acknowledgement of a stored
+// publish run on clocks held to the give-up (heldToTheGiveUp): the start's hang guard, the bound of
+// each bucket read the bus arms itself (RequestTimeout) and the bound of a publish that names no
+// deadline (publishBound: a run's control exception, startEnvelopeDeliveryThrough) among them, so
+// none of them ends a call a row needs answered, and one the server never answers ends at the
+// shared give-up, where the row fails by name. Its handler configuration and handler read the
+// session's record and bound a wake report (storeAgentWake) on such a clock too, so a record read
+// answers however long the bucket takes and a wake report or marker (requireNoWake) is answered
+// once the stream acknowledges it, however late. Every other publish of a row here is
+// acknowledged, or refused before anything is sent. The client's start's hang guard is
+// startGuardAtGiveUp's.
+func unplaceableHarness(t *testing.T) listenerDeliveryHarness {
 	t.Helper()
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, append([]bus.ConnectOption{startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))}, options...)...))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))))
 	harness.config.clock = heldToTheGiveUp(t)
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	harness.handler = durableTestHandler(t, harness.config)
@@ -419,10 +415,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 	// a watch of the handler's answers to the server, both made before anything is delivered.
 	start := func(t *testing.T, target string, entry *session.SessionEntry) (unplaceableDeliveryRun, *natsgo.Subscription, *ackWatch) {
 		t.Helper()
-		// The harness client's own timers are held to the give-up (bus.WithClock), so no bucket call,
-		// leader read or publish the row needs answered ends at a bound of the bus's on the machine's
-		// clock.
-		harness := unplaceableHarness(t, bus.WithClock(heldToTheGiveUp(t)))
+		harness := unplaceableHarness(t)
 		interest := store.Interest{SessionID: target, MachineID: harness.config.machineID}
 		if _, err := harness.registry.Upsert(interest, []string{contracts.LegacyAgentSubject(target)}); err != nil {
 			t.Fatalf("register %s's interest naming this listener: %v", target, err)
@@ -549,9 +542,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 	// delivery, so the series settled requires none of is the one a failed delivery writes.
 	t.Run("control: a followed topic of a session with no record counts one failed delivery", func(t *testing.T) {
 		t.Parallel()
-		// The harness client's own timers are held to the give-up (bus.WithClock), as the rows'
-		// above are.
-		harness := unplaceableHarness(t, bus.WithClock(heldToTheGiveUp(t)))
+		harness := unplaceableHarness(t)
 		const target = "ses_interest_no_record_followed"
 		item := listenerTestEnvelope("notifications.github.owner.repo.issue.1", "no-record-followed-topic")
 		if _, err := harness.registry.Upsert(store.Interest{SessionID: target, MachineID: harness.config.machineID}, []string{item.Topic}); err != nil {
@@ -599,9 +590,7 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 	// handler's answers to the server, both made before anything is delivered.
 	start := func(t *testing.T, target string, preload int) (unplaceableDeliveryRun, *unplaceableDeferrals, *natsgo.Subscription, *ackWatch) {
 		t.Helper()
-		// The harness client's own timers are held to the give-up (bus.WithClock), so no bucket call
-		// or publish the row needs answered ends at a bound of the bus's on the machine's clock.
-		harness := unplaceableHarness(t, bus.WithClock(heldToTheGiveUp(t)))
+		harness := unplaceableHarness(t)
 		cfg := harness.config
 		cfg.unplaceableRetryWindow = capWait
 		held := newUnplaceableDeferrals(capWait)
@@ -689,9 +678,7 @@ func TestARedeliveryGivesItsDeferralSlotBack(t *testing.T) {
 	// server and the NAK that began the wait, which the row ends with ackWatch.redeliverNow.
 	start := func(t *testing.T, target string) (unplaceableDeliveryRun, *unplaceableDeferrals, *ackWatch, ackRecord) {
 		t.Helper()
-		// The harness client's own timers are held to the give-up (bus.WithClock), so no bucket call
-		// or publish the row needs answered ends at a bound of the bus's on the machine's clock.
-		harness := unplaceableHarness(t, bus.WithClock(heldToTheGiveUp(t)))
+		harness := unplaceableHarness(t)
 		cfg := harness.config
 		cfg.unplaceableRetryWindow = capWait
 		held := newUnplaceableDeferrals(capWait)
@@ -779,9 +766,7 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 	// answers to the server, made before anything is delivered.
 	start := func(t *testing.T, target string, preload int) (unplaceableDeliveryRun, *unplaceableDeferrals, *ackWatch) {
 		t.Helper()
-		// The harness client's own timers are held to the give-up (bus.WithClock), so no bucket call
-		// or publish the row needs answered ends at a bound of the bus's on the machine's clock.
-		harness := unplaceableHarness(t, bus.WithClock(heldToTheGiveUp(t)))
+		harness := unplaceableHarness(t)
 		cfg := harness.config
 		// A wait no subtest waits out, so a redelivery that waited would never report.
 		cfg.unplaceableRetryWindow = capWait

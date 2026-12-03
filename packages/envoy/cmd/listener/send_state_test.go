@@ -911,11 +911,14 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 // (bus.WithPublishAcknowledgementClock), are held to the give-up on one clock (heldToTheGiveUp),
 // so a report is one attempt that ends when the stream answers it, however late: the stream stores
 // it once, and a row that reads it and then forbids another of the same name (awaitWake, then
-// requireNoWake) reads no second copy of it. The rig's own client keeps the bus's bound, which the
-// rows that freeze, cut or restart its server read. requireNoWake publishes its marker over the
-// reporter's client, so the reports and the marker go out on one connection. The reporter's
-// lifetime, and with it every report still in flight, ends with t. The client's JetStream requests
-// wait to the shared give-up (answeredRequests).
+// requireNoWake) reads no second copy of it. The rig's own client is its caller's, with the clocks
+// its caller gives it: the rows of sender_limit_test.go and send_state_test.go hold its bound on
+// the stream's acknowledgement (heldToTheGiveUp, or the reconnect row's own fake) and, all but
+// the reconnect row, whose client must reconnect, its own timers (bus.WithClock); a rig built with
+// neither keeps the bus's bounds. requireNoWake publishes its marker over the reporter's client,
+// so the reports and the marker go out on one connection. The reporter's lifetime, and with it
+// every report still in flight, ends with t. The client's JetStream requests wait to the shared
+// give-up (answeredRequests).
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
 	held := heldToTheGiveUp(t)

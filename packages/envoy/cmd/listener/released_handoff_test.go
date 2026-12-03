@@ -221,10 +221,11 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 // place of its wake. The control, a session the registry does not name in the same shape, reports
 // its wake (`listener agent wake reported`) and, as every message on an agent subject, publishes
 // no delivery exception. The hand-off's read contexts and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
-// store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the time left to the shared give-up as the JetStream MaxWait of the bucket's open and of
-// each get and put it makes.
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
+// (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
+// idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
+// of the bucket's open and of each get and put it makes. The handler runs on the test goroutine,
+// so a hand-off read the server never answers ends at the give-up, where the row fails by name.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -240,9 +241,9 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
-		clock: unmovedClock(),
+		clock: heldToTheGiveUp(t),
 	}
-	cfg.handoffGiveUpClock = unmovedClock()
+	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
 	reply := func(sessionID string) (contracts.Envelope, *natsgo.Subscription) {

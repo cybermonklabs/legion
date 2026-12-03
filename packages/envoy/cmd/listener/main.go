@@ -259,12 +259,12 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // (sessionDelivery.registrationCallBudget), the two bounds budgetsUntilTheDeadline sets in a test's
 // own process. Through storeRequestWaitOr it is also the bound of each other read, forward and
 // consumer call of the listener's own that waits for the NATS server's answers on a path the rows
-// need answered, a kept lane's holder and walk windows, the healthz budget, and the HTTP server's
-// header read, body read and answer write (newHTTPServer). Two kinds of bound take other test-build
-// variables: a wake report's attempt takes publishAckWaitBuild's wait (publishAckWait), and its
-// whole budget and the Legion hand-off's window are at least that wait; the bounds inside a route
-// scale with the route's budget (sendRequestBound, sendRequestBudgetBuild). The rigs that run the
-// listener's binary set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s"
+// need answered, a kept lane's holder window and head read, the healthz budget, and the HTTP
+// server's header read, body read and answer write (newHTTPServer). Two kinds of bound take other
+// test-build variables: a wake report's attempt takes publishAckWaitBuild's wait (publishAckWait),
+// and its whole budget and the Legion hand-off's window are at least that wait; the bounds inside a
+// route scale with the route's budget (sendRequestBound, sendRequestBudgetBuild). The rigs that run
+// the listener's binary set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s"
 // (agent_subject_wake_test.go's aloneListenerBinary, which new_durable_replay_test.go's rig builds
 // too, and send_state_test.go's secondListenerBinary). No shared test give-up reaches a child
 // process, so those rigs set a value past every guard that runs their rows: envoy-go-race's
