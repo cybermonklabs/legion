@@ -85,6 +85,10 @@ per commit on main is never cancelled, so every recipe main merges gets its imag
 that change the recipe in quick succession each publish the image of their own recipe. The default
 queue replaces a waiting run of the same group, and no other run shares a commit's group.
 
+If a temporary mirror failure stops publication, rerun the failed jobs of the original publisher
+run after the mirror recovers.
+A push to `main` that does not match the publisher's path filter does not restart that run.
+
 ## Why the attestation is made here
 
 The `attest` job is a job of this workflow, not of the build it calls: the Sigstore certificate of
