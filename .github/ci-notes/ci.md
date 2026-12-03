@@ -2582,12 +2582,15 @@ a release main holds no entry of (one tagged minutes ago, or an older one a pull
 base still names) builds it. Each row's NATS runs in its own test process (internal/testnats), so the job
 needs no container runtime of its own. Then the browser half
 (packages/dispatch/e2e/cross-build.multiprocess.e2e.ts), which runs twice: the browser suite's
-two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, then
+two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, and
 from the first-rollout build's, and each direction's page served by one build against the other
-build's server. Playwright installs as it does for dispatch-browser-multiprocess, and the rows
-get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
-job also runs the Go suite with this tree's own build as the previous build, beside this job and
-not after it, on the runs its own `if:` admits (that job's comment says why).
+build's server. The two runs are two targets the browser unit runs at once, so each writes under
+a directory of its own beneath e2e/test-results, which a run empties when it starts
+(packages/dispatch/BUILD.bazel). Playwright installs as it does for dispatch-browser-multiprocess,
+and the rows get a database of their own, since they truncate it. The called file's
+dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
+build, beside this job and not after it, on the runs its own `if:` admits (that job's comment
+says why).
 
 ## Why the two-builds jobs restore go-envoy-test
 
