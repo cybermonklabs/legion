@@ -133,6 +133,8 @@ var processBuild = sync.OnceValue(func() string {
 
 type bootConfig struct {
 	DatabaseURL string
+	// MigrateStep makes the server wait for release work instead of running it at boot.
+	MigrateStep bool
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one.
 	AgentTokens *auth.SharedAgentTokens
@@ -140,9 +142,8 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
-	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
-	// parent's status out of line with its children's. Unset or off is false.
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: the server refuses writes that
+	// leave a parent's status out of line with its children's. Unset or off is false.
 	ParentStatusRule bool
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
@@ -480,13 +481,49 @@ func main() {
 		slog.Warn("dispatch: dev sign-in mounted: any email signs in at /auth/_dev/signin without the sign-in issuer; "+cookies, "origin", serverURL)
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, cancel := context.WithCancel(signals)
 	defer cancel()
 	// The profiler binds first, before NATS, migrations and the rest of boot, so a slow or hung
 	// boot can be profiled and a port clash refuses the boot before anything connects.
 	if _, err := startPprof(ctx, boot.PprofAddr); err != nil {
 		slog.Error("dispatch: pprof", "error", err)
 		os.Exit(1)
+	}
+
+	met := metrics.New()
+	var server *http.Server
+	var listener net.Listener
+	var serveErr <-chan error
+	var gate *readinessGate
+	stopEarlyHTTP := func() {
+		if gate != nil && gate.served.Load() == nil {
+			drain, stop := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
+			defer stop()
+			_ = server.Shutdown(drain)
+			_ = listener.Close()
+		}
+	}
+	exitBoot := func() {
+		cancel()
+		stopEarlyHTTP()
+		if gate != nil && signals.Err() != nil {
+			slog.Info("dispatch: stopped before opening application routes")
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
+	if boot.MigrateStep {
+		listener, err = listenDispatch(boot)
+		if err != nil {
+			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
+			os.Exit(1)
+		}
+		gate = newReadinessGate(met.Handler())
+		server = newHTTPServer(gate, time.Now)
+		serveErr = startServing(cancel, server, listener)
+		defer stopEarlyHTTP()
 	}
 
 	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
@@ -500,7 +537,7 @@ func main() {
 		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		defer natsClient.Close()
 	}
@@ -521,7 +558,7 @@ func main() {
 		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		defer streamConn.Close()
 		agentStream = agentstream.NewNATS(streamConn)
@@ -544,14 +581,41 @@ func main() {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 
-	database, err := store.Open(ctx, boot.DatabaseURL)
-	if err != nil {
-		slog.Error("dispatch: open database", "error", err)
-		os.Exit(1)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-		os.Exit(1)
+	var database *store.Store
+	var webDistDir string
+	var dashboardBuild dashboard.Published
+	if gate != nil {
+		database = openStepDatabase(ctx, boot.DatabaseURL)
+		if database == nil {
+			exitBoot()
+		}
+		webDistDir, err = defaultWebDistDir(boot.WebDist)
+		if err != nil {
+			slog.Error("dispatch: resolve web dist dir", "error", err)
+			exitBoot()
+		}
+		build, entry, err := readinessBuildForDist(boot, webDistDir)
+		if err != nil {
+			slog.Error("dispatch: identify release prerequisites", "error", err)
+			exitBoot()
+		}
+		dashboardBuild.Build, dashboardBuild.Entry = build.DashboardBuild, entry
+		go gate.poll(ctx, database.Pool, build)
+		select {
+		case <-gate.prerequisites:
+		case <-ctx.Done():
+			exitBoot()
+		}
+	} else {
+		database, err = store.Open(ctx, boot.DatabaseURL)
+		if err != nil {
+			slog.Error("dispatch: open database", "error", err)
+			os.Exit(1)
+		}
+		if err := database.Migrate(ctx); err != nil {
+			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+			os.Exit(1)
+		}
 	}
 
 	// A test process told to creates the elements its manifest stages for the next version. The
@@ -570,7 +634,7 @@ func main() {
 	// each marks its context for the pool's nested-acquire guard (store.WithTransactionTracking).
 	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 
 	// The change rows a Legion write recorded in the change log's outbox and never moved into
@@ -602,96 +666,58 @@ func main() {
 	renames := refs.NewRenames(renamePairs)
 	attributor := delivery.NewAttributor(renames)
 
-	// document_search (migration 20261101182447) holds each document's latest search vector,
-	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
-	// documents stored before that. It runs here, in committed batches, rather than as migration
-	// 20261101182501: one transaction over artifact_versions measured 35.5 s on a
-	// production-shaped database, and 20261101182454's trigger makes every concurrent version
-	// write to a document the pass has already written wait that whole transaction out
-	// (20261101182501's comment holds the measurement).
-	//
-	// A failure stops the boot, unlike the count below: this release's search reads
-	// document_search alone, so a process that served with the table unfilled would answer a
-	// search with documents missing. The rolling deploy keeps that correct - the release
-	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
-		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled document_search for the documents stored before this release", "rows", filled)
-	}
-
-	// session_titles (migration 20261117100008) holds each session's newest stamped title,
-	// 20261117100015's trigger keeps it in step from the deploy on, and this fills it for the
-	// events stored before that, in committed batches, for document_search's reason above
-	// (20261117100016's comment). Production runs two replicas under `strategy: RollingUpdate`.
-	// This pod listens only after the fill, so the old pods serve while it migrates and fills.
-	// The old build reads titles from events, and the trigger stores the titles the old pods write.
-	// A failed fill exits this pod, stops the rollout and leaves the old pods serving: with the
-	// table unfilled, delivery.ResolveSessionTitles would name every earlier session by its id.
-	if filled, err := database.FillSessionTitles(ctx); err != nil {
-		slog.Error("dispatch: fill session_titles for the events stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
-	}
-
-	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
-	// release before wrote is stated on its ask's node and marked, in committed batches, before
-	// this process serves, as document_search is filled above. A reading's check of its ask takes
-	// the answer from the node, which reads an ask the backfill has not stated as open, so a
-	// failure stops the boot, and the release before keeps serving in a roll until this process
-	// can. The process waits here for the step's lock only while the first phase owes a row, so a
-	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up and its later passes run on its own tick once the server listens, below: the boot
-	// reads only what the first phase reads, so a table it does not need, held by another
-	// transaction, keeps no process from serving.
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
-	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
-		if err := decisionStep.Boot(ctx); err != nil {
-			slog.Error("dispatch: the decisions step's backfill", "error", err)
+	releaseEnv := releasePassEnv{Database: database, HoldDecisionsStep: boot.HoldDecisionsStep,
+		DecisionStep: decisionStep, DashboardPublished: &dashboardBuild, DashboardTimeout: dashboardPublishTimeout}
+	if !boot.MigrateStep {
+		if !boot.HoldDecisionsStep {
+			releaseEnv.Build, err = releaseBuild()
+			if err != nil {
+				slog.Error("dispatch: identify this release build", "error", err)
+				os.Exit(1)
+			}
+		}
+		// Fill the two reader tables and finish decisions phase 1 before serving. Each pass
+		// commits its batches separately, so a process killed here leaves progress for the next.
+		for _, pass := range [...]struct {
+			index   int
+			failure string
+		}{
+			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
+			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
+		} {
+			if err := releasePasses[pass.index].Run(ctx, releaseEnv); err != nil {
+				slog.Error(pass.failure, "error", err)
+				os.Exit(1)
+			}
+		}
+
+		// Migration 0148 indexes only lower-case document ids in anchors. Report the rows
+		// an older release left outside that index, but keep serving if the count fails.
+		if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
+			slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
+		} else if outside > 0 {
+			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
+		}
+		webDistDir, err = defaultWebDistDir(boot.WebDist)
+		if err != nil {
+			slog.Error("dispatch: resolve web dist dir", "error", err)
 			os.Exit(1)
 		}
-	}
-
-	// asks_anchor_artifact_id (migration 0148) indexes the anchors whose artifact_id is a
-	// lower-case document id, the form every server-written anchor carries. A row an earlier
-	// release stored with another spelling is left out, and settlement records no mark for it:
-	// the migration refuses no such row, so the log is where its count is visible. A count that
-	// fails is a log line too, never a boot that stops: the server serves without it.
-	if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
-		slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
-	} else if outside > 0 {
-		slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
-	}
-
-	webDistDir, err := defaultWebDistDir(boot.WebDist)
-	if err != nil {
-		slog.Error("dispatch: resolve web dist dir", "error", err)
-		os.Exit(1)
-	}
-	// The build's assets are in the database before the process serves, before it binds its port
-	// or adopts the socket DISPATCH_LISTEN_FD names, so a page of this build that another process
-	// serves, during a rolling update or a rollback, finds its chunks here, and this process
-	// answers another build's from there (dashboard.Store below). A process that cannot publish
-	// exits before it is ready, and a rolling update keeps the processes it would have replaced.
-	// The build is what the process registers below as the build it serves, and its entry chunk
-	// what GET /api/v1/dashboard/builds answers as this process's and GET /api/v2/dashboard-builds
-	// marks as serving.
-	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
-	if err != nil {
-		slog.Error("dispatch: publish dashboard assets", "error", err)
-		os.Exit(1)
+		releaseEnv.WebDistDir = webDistDir
+		if err := releasePasses[dashboardReleasePass].Run(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: publish dashboard assets", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	// The store's construction reads no network: credentials come with the first request.
 	fileStore, err := openFileStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: configure the file store", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	if fileStore != nil {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
@@ -710,9 +736,11 @@ func main() {
 	people, signingKey, err := openPeople(boot, dataDir, database.Pool, signIn)
 	if err != nil {
 		slog.Error("dispatch: load signing key", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
-	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
+	if !boot.MigrateStep {
+		retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
+	}
 	sessions := store.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
@@ -737,12 +765,14 @@ func main() {
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	publishRoomFigures(documentService)
-	restoreDecidedWordings(ctx, documentService, decidedWordingRestoreTimeout)
-	fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
-	renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout)
+	if !boot.MigrateStep {
+		restoreDecidedWordings(ctx, documentService, decidedWordingRestoreTimeout)
+		fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
+		renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout)
+	}
 
 	serviceTokens := serviceTokenVerifier(boot)
 	if serviceTokens != nil {
@@ -762,7 +792,7 @@ func main() {
 		client, err := newEmbedder(ctx, boot.Embedder)
 		if err != nil {
 			slog.Error("dispatch: build the embedder", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		embedder = client
 	}
@@ -773,7 +803,7 @@ func main() {
 	answerer, err := newAnswerer(boot.Answerer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
 	// kind, which the two GitHub clients of the process that call with an installation token
@@ -825,14 +855,10 @@ func main() {
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {
 		slog.Error("dispatch: build the broker access-token verifier", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
-	// the probe answers from the moment the server does, and a process with no bus simply leaves
-	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
-	met := metrics.New()
+	// The same registry serves /metrics on the starting and full handlers.
 	built.Metrics = met
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
@@ -954,7 +980,7 @@ func main() {
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// reserve takes the lease pool's connection for one caller, by a name that says which caller
 	// it is, and ends the process if that name has reserved one already. Every caller reserves
@@ -971,7 +997,7 @@ func main() {
 		leases, err := leaseCallers.For(name)
 		if err != nil {
 			slog.Error("dispatch: reserve a connection of the lease pool", "caller", name, "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		return leases
 	}
@@ -1018,9 +1044,8 @@ func main() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	textTreeFillLeases := reserve("text tree fill")
-	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, below): it
-	// takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is reserved here so that this
-	// process's count is the same with the setting off.
+	// The step-off parent status fix takes this lease only when the rule is on. Reserve
+	// it in both modes so every configuration has the same lease pool size.
 	parentStatusFixLeases := reserve("parent status fix")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
@@ -1030,60 +1055,65 @@ func main() {
 	intakeLeases, err := delivery.ReserveIntakeLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
 	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
 	legionIntakeLeases, err := legion.ReserveLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch: reserve the lease pool for the Legion state intake", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// The keyword fill's two callers - its own goroutine's hold statements, batches and reads, and
 	// its hold's renewal (textversions.ReserveLeases).
 	textVersionsLeases, err := textversions.ReserveLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this
 	// process's real one: a caller short of a connection would wait for one for as long as the
 	// longest pass - minutes, for the compaction - with an intake's hold reported lost
 	// meanwhile, and a connection short of a caller is one the process opens and nothing uses.
-	// Either is a wiring mistake, so the process refuses to serve rather than run short. Nothing
-	// has started yet - no loop, no intake, no listener - so this exit has nothing to stop.
+	// Either is a wiring mistake, so the process refuses to serve rather than run short.
 	if err := leaseCallers.Complete(); err != nil {
 		slog.Error("dispatch: the lease pool's callers are not its connections", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 
-	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
-	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
-	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
-	// A process that finds the lease held waits for that record. The fix runs here, before the
-	// outbox, every loop and the listen, so the server takes no write and no loop writes until it is
-	// over. With the setting off it reads and writes nothing. A stop during the wait is a clean stop,
-	// as one during the registry's admission wait below is; a step that fails ends the boot with no
-	// record, and the next boot plans again from what stands.
-	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
-		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
+	if !boot.MigrateStep {
+		// Finish the status fix before assigning owners and before the server can write.
+		releaseEnv.ParentStatusRule = boot.ParentStatusRule
+		releaseEnv.ParentStatusDeps = api.Deps{Store: database, Docs: documentService, Events: broker}
+		releaseEnv.ParentStatusLeases = parentStatusFixLeases
+		if err := releasePasses[parentStatusReleasePass].Run(ctx, releaseEnv); err != nil {
+			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+				slog.Info("dispatch: stopped while waiting for the parent status fix")
+				return
+			}
+			slog.Error("dispatch: run the parent status fix", "error", err)
+			os.Exit(1)
+		}
+	}
+	parentStatusRule, err := api.ReadParentStatusFix(ctx, database.Pool, boot.ParentStatusRule)
 	if err != nil {
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		if !boot.MigrateStep && ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("dispatch: stopped while waiting for the parent status fix")
 			return
 		}
-		slog.Error("dispatch: run the parent status fix", "error", err)
-		os.Exit(1)
+		failure := "dispatch: read the parent status fix"
+		if !boot.MigrateStep {
+			failure = "dispatch: run the parent status fix"
+		}
+		slog.Error(failure, "error", err)
+		exitBoot()
 	}
-	// Every project has an owner: a project the access migration left with none is given to
-	// DISPATCH_PROJECT_OWNER_FALLBACK's full member, recorded as an operator's grant is
-	// (giveOwnerlessProject), and while one still has none the boot refuses, naming each and both
-	// repairs. The grant appends events, so it runs after every step of the boot that takes the copy
-	// lock (restoreDecidedWordings above, the parent status fix just before it), and before the
-	// outbox, every loop and the listen, so the server serves no project without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
-		slog.Error("dispatch: give every project an owner", "error", err)
-		os.Exit(1)
+	if !boot.MigrateStep {
+		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
+		if err := releasePasses[projectOwnersReleasePass].Run(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: give every project an owner", "error", err)
+			os.Exit(1)
+		}
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
@@ -1091,7 +1121,7 @@ func main() {
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	// The asks a close or a reopen by a release older than the withdrawal left: at boot, then on an
 	// interval below. The pass restores an approval request as a reopen does, so it runs on the
@@ -1099,7 +1129,9 @@ func main() {
 	// here beside them that could leave a field out. It appends events and takes no copy lock, so
 	// it runs after restoreDecidedWordings, which takes the copy lock (see above), and after the
 	// parent status fix, before which nothing writes.
-	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
+	if !boot.MigrateStep {
+		repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
+	}
 
 	// The outbox runs only with NATS, so a process with NATS disabled never publishes
 	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
@@ -1127,7 +1159,7 @@ func main() {
 		outboxPool, err := database.Pool.Outbox()
 		if err != nil {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		// One reader of the role and session buckets serves both: a role route's holder is read
 		// straight from the buckets on the bus client's connection, with no watcher, and judged
@@ -1353,7 +1385,7 @@ func main() {
 	// release before wrote stands unmarked, and the catch-up of what a process of another build
 	// writes while one lives.
 	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
+	if !boot.MigrateStep && !boot.HoldDecisionsStep {
 		go decisionStep.Run(ctx)
 	}
 	// The reference forms drain: each comment, ask, issue message and document a build that
@@ -1363,9 +1395,11 @@ func main() {
 	// would otherwise drain none of it, and a document's row is settled only by this build's own
 	// index of the document.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
-	// The asks a process older than the withdrawal leaves on an issue it closes or
-	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
-	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	// The inline boot repair and the old interval loop share step-off's path. Step-on
+	// does not start repairs here, before the serving gate opens.
+	if !boot.MigrateStep {
+		go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	}
 
 	// Each of the four loops below that reads GitHub under a lease records its newest attempt in
 	// the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass ends, and
@@ -1387,7 +1421,7 @@ func main() {
 	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	redeliveryInterval := redeliver.Interval
 	if boot.RedeliveryInterval > 0 {
@@ -1428,7 +1462,7 @@ func main() {
 	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		os.Exit(1)
+		exitBoot()
 	}
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
@@ -1528,7 +1562,7 @@ func main() {
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
-			os.Exit(1)
+			exitBoot()
 		}
 		// dispatch://INFRA-3931: each project whose legion_settings row names a Legion daemon has
 		// its observations written from the state events that daemon publishes, which the Legion
@@ -1542,7 +1576,7 @@ func main() {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
 			stopIntakes()
-			os.Exit(1)
+			exitBoot()
 		}
 		waitIntakes = func() {
 			stopIntakes()
@@ -1647,15 +1681,14 @@ func main() {
 	}()
 	waitCounts := func() { <-countsStopped }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	// loop and will not serve: it cancels ctx and waits for all three to stop, which releases
+	// the intakes' holds. The deferred stop (stopIntakesOnExit) does not run on os.Exit.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
-		os.Exit(1)
+		exitBoot()
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
@@ -1706,19 +1739,13 @@ func main() {
 		}}
 	}
 	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	server := newHTTPServer(handler, time.Now)
-	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
-	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
-	// the process with 1: a supervisor must not read a port clash as a clean stop.
-	var listener net.Listener
-	if boot.ListenSocket != nil {
-		listener, err = listenfd.Adopt(*boot.ListenSocket)
-	} else {
-		listener, err = net.Listen("tcp", boot.ListenAddr)
-	}
-	if err != nil {
-		slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
-		exitAfterIntakes()
+	if gate == nil {
+		server = newHTTPServer(handler, time.Now)
+		listener, err = listenDispatch(boot)
+		if err != nil {
+			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
+			exitAfterIntakes()
+		}
 	}
 	// The registry row carries the document schema numbers this build reads and creates,
 	// which every process's document socket admission reads; the identity of its embedder, "" with
@@ -1743,7 +1770,8 @@ func main() {
 		// A deploy that stops this process while the registration waits for a refusing peer's
 		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
 		// a process that has served nothing: a clean stop, not a failed start.
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		if signals.Err() != nil && (gate != nil || errors.Is(err, context.Canceled)) {
+			stopEarlyHTTP()
 			waitIntakes()
 			waitFill()
 			waitCounts()
@@ -1761,6 +1789,17 @@ func main() {
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
+	if gate != nil {
+		if !gate.openAfterRegistration(ctx, handler) {
+			stopEarlyHTTP()
+			deregisterAfterDrain(registration)()
+			exitAfterIntakes()
+		}
+		// kept for one release: decisions-step
+		if !boot.HoldDecisionsStep {
+			go decisionStep.Run(ctx)
+		}
+	}
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop start (above).
 	close(serving)
@@ -1779,7 +1818,10 @@ func main() {
 	if boot.HTTPDrain > 0 {
 		httpDrain = boot.HTTPDrain
 	}
-	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
+	if gate == nil {
+		serveErr = startServing(cancel, server, listener)
+	}
+	if err := serveUntilStopped(ctx, cancel, server, serveErr, documentService, database.Pool, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
@@ -2117,6 +2159,15 @@ func collectBootConfig(env settingValues, problems *settingProblems) bootConfig 
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 	} {
 		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
+	}
+	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
+		switch step {
+		case "off":
+		case "on":
+			boot.MigrateStep = true
+		default:
+			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
+		}
 	}
 	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
 	case "", "off":
@@ -2468,43 +2519,12 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 // restart on a stored build writes nothing.
 const dashboardPublishTimeout = 60 * time.Second
 
-// publishDashboard stores the dashboard build at webDistDir in the database
-// (dashboard.Publish, stamped with buildCommit) and then prunes the builds no process needs any
-// more (dashboard.Prune), both within timeout, and returns what it published: the build's id
-// (routes.DashboardBuild's) and entry chunk among it. A dist with no index.html (the Go test
-// rigs serve an empty directory) publishes nothing, logs that it did not, and returns the zero
-// Published, whose empty build and entry say this process serves no dashboard. A failed publish
-// is the error returned, and refuses the boot; a failed prune is logged and the start goes on,
-// since it leaves only builds the next boot's prune deletes.
-func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, timeout time.Duration) (dashboard.Published, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	published, err := dashboard.Publish(ctx, pool, webDistDir, buildCommit)
-	switch {
-	case errors.Is(err, dashboard.ErrNoBuild):
-		slog.Info("dispatch: no dashboard build to publish: the web dist holds no index.html", "dir", webDistDir)
-	case err != nil:
-		return dashboard.Published{}, err
-	default:
-		slog.Info("dispatch: published dashboard assets", "build", published.Build, "entry", published.Entry,
-			"assets", published.Assets, "written", published.Written)
+// listenDispatch adopts the socket passed by the supervisor or binds the configured address.
+func listenDispatch(boot bootConfig) (net.Listener, error) {
+	if boot.ListenSocket != nil {
+		return listenfd.Adopt(*boot.ListenSocket)
 	}
-	// The prune keeps every build a live server process serves (processes.Live, read here at boot)
-	// beside the newest dashboard.KeepNewest. This process registers only once it listens, after
-	// this, so it is not among them yet; the publish above has just renewed its build's
-	// last_started_at, which puts it among the newest.
-	liveBuilds, err := api.LiveDashboardBuilds(ctx, pool)
-	if err != nil {
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return published, nil
-	}
-	pruned, err := dashboard.Prune(ctx, pool, liveBuilds)
-	if err != nil {
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return published, nil
-	}
-	slog.Info("dispatch: pruned dashboard builds", "builds", pruned.Builds, "assets", pruned.Assets)
-	return published, nil
+	return net.Listen("tcp", boot.ListenAddr)
 }
 
 // decidedWordingRestoreTimeout bounds the boot's restoration of decided asks' wordings. On the
@@ -2883,7 +2903,8 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
-	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("GET /readyz", readyzHandler(database))
+	mux.HandleFunc("GET /livez", livez)
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
 	return refuseContentSniffing(mux)

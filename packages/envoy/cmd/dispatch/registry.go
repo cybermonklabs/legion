@@ -49,19 +49,18 @@ const deregisterTimeout = 5 * time.Second
 const bootProbeTimeout = 30 * time.Second
 
 // joinRegistry enters this process into the registry of live server processes (INFRA-555) as
-// instance, once it holds its listener (bound, or inherited as DISPATCH_LISTEN_FD) and before it
-// serves its first request, after one probe the database answers within bootProbeTimeout, and
-// starts the loops that run once it is registered. The kernel queues the connections that arrive
-// meanwhile on the listener, and none is served until the registration admits this process. The
-// registration refuses a key set a live peer does not share (processes.Register): a cookie this
+// instance once it holds its listener (bound, or inherited as DISPATCH_LISTEN_FD), after one
+// database probe within bootProbeTimeout. It starts the loops that run once it is registered.
+// Until admission, step-off leaves requests queued on the listener and step-on serves only its
+// starting handler; neither serves application requests.
+// Registration refuses a key set a live peer does not share (processes.Register): a cookie this
 // process minted would not verify there, or the reverse, and the people it signed in would be
 // signed out on the next request the load balancer sends to the other. A refusal stands only once
 // the refusing process has kept heartbeating for a live window and a heartbeat after it
 // (Register's wait), so a process restarted after a kill starts once the dead process's row
-// lapses; a refusal that stands ends the process with 1 in main, before anything is served, so a
-// roll stalls on the new pod while the old ones keep serving, and a signal during the wait ends it
-// with 0, logged at INFO, since a process stopped before it served anything has not failed. The
-// registration's heartbeat runs until shutdown deregisters it, after the HTTP drain (shutdown), so
+// lapses. A refusal that stands ends the process with 1 before it serves application requests.
+// The new pod stalls while the old ones keep serving. A signal during the wait ends it with 0.
+// The registration's heartbeat runs until shutdown deregisters it, after the HTTP drain, so
 // a draining process counts as live until its last request is answered. A heartbeat that lapsed
 // (the process frozen, or cut from the database) or whose row was pruned checks the keys again
 // before the process counts as live once more; beside a live process whose keys it does not share

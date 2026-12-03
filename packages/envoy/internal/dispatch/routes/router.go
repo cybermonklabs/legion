@@ -1259,8 +1259,7 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-// The router's own refusal codes, for the /auth routes and the dashboard's files. They
-// are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
+// These refusals are outside the versioned API, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
 	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
@@ -1291,11 +1290,18 @@ const (
 	codeAssetStoreUnavailable = "ASSET_STORE_UNAVAILABLE"
 	// codeAssetStoreBusy is a retained asset refused at the memory cap or past its fetch bound.
 	codeAssetStoreBusy = "ASSET_STORE_BUSY"
+	// codeNotReady is a request refused while the server is still starting.
+	codeNotReady = "NOT_READY"
 )
 
 // apiV2Roots is the path root of /api/v2, whose refusals the router writes under that version's
 // names (writeAPIRefusal) and whose unknown paths answer NO_ROUTE.
 var apiV2Roots = []string{"/api/v2"}
+
+// RefuseWhileStarting answers an application request before the server opens its routes.
+func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
+	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
+}
 
 func writeCodeError(w http.ResponseWriter, status int, message, code string) {
 	api.WriteJSON(w, status, map[string]string{"error": message, "code": code})

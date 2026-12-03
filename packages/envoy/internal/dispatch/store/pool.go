@@ -423,6 +423,18 @@ func (p *Pool) HealthyWithin(ctx context.Context, bound time.Duration) (int, err
 	return readSchemaVersion(ctx, health)
 }
 
+// PingHealthWithin checks database reachability on the health pool without reading the schema.
+func (p *Pool) PingHealthWithin(ctx context.Context, bound time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	health, err := p.healthPool()
+	if err != nil {
+		return err
+	}
+	_, err = health.Exec(ctx, "select 1")
+	return err
+}
+
 // readSchemaVersion is the health probe's read on health, under the bound ctx carries: the highest
 // schema migration Postgres has applied.
 func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {

@@ -2511,6 +2511,20 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": "yes"}, `DISPATCH_LEGION_STATUS_SCOPE="yes"`)
 		},
+		"DISPATCH_MIGRATE_STEP": func(t *testing.T) {
+			for _, row := range []struct {
+				env  map[string]string
+				want bool
+			}{
+				{nil, false},
+				{map[string]string{"DISPATCH_MIGRATE_STEP": "off"}, false},
+				{map[string]string{"DISPATCH_MIGRATE_STEP": "on"}, true},
+			} {
+				if got := resolveWith(t, row.env).MigrateStep; got != row.want {
+					t.Errorf("%v: MigrateStep = %t, want %t", row.env, got, row.want)
+				}
+			}
+		},
 		"DISPATCH_PARENT_STATUS_RULE": func(t *testing.T) {
 			// Its reader: R25's fix at boot (api.RunParentStatusFixAtBoot), whose answer is the rule
 			// main builds the server with (TestTheServerAnswersOnlyAfterTheParentStatusFix boots the
@@ -2874,4 +2888,18 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 			}
 		})
 	}
+}
+
+func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
+	requireConfigCheck(t, nil, 0, "OK")
+	for _, value := range []string{"on", "off"} {
+		t.Run(value, func(t *testing.T) {
+			requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 0, "OK")
+		})
+	}
+	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": ""}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	t.Run("invalid", func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, "DISPATCH_MIGRATE_STEP")
+		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	})
 }

@@ -10,26 +10,33 @@ import (
 
 // readinessBuild identifies the prerequisites of a server with this executable and boot config.
 func readinessBuild(boot bootConfig) (readiness.Build, error) {
-	build := readiness.Build{ParentStatusRule: boot.ParentStatusRule, HoldDecisionsStep: boot.HoldDecisionsStep}
-	var err error
-	build.ReleaseBuild, err = releaseBuild()
-	if err != nil {
-		return readiness.Build{}, err
-	}
 	dist, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {
 		return readiness.Build{}, fmt.Errorf("resolve dashboard directory: %w", err)
 	}
-	build.DashboardBuild, _, err = dashboard.BuildID(dist)
+	build, _, err := readinessBuildForDist(boot, dist)
+	return build, err
+}
+
+// readinessBuildForDist also returns the entry chunk the serving process gives its router.
+func readinessBuildForDist(boot bootConfig, dist string) (readiness.Build, string, error) {
+	build := readiness.Build{ParentStatusRule: boot.ParentStatusRule, HoldDecisionsStep: boot.HoldDecisionsStep}
+	var err error
+	build.ReleaseBuild, err = releaseBuild()
+	if err != nil {
+		return readiness.Build{}, "", err
+	}
+	var entry string
+	build.DashboardBuild, entry, err = dashboard.BuildID(dist)
 	if errors.Is(err, dashboard.ErrNoBuild) {
-		return build, nil
+		return build, "", nil
 	}
 	if err != nil {
-		return readiness.Build{}, fmt.Errorf("read dashboard build: %w", err)
+		return readiness.Build{}, "", fmt.Errorf("read dashboard build: %w", err)
 	}
 	build.DashboardAssets, err = dashboard.ListAssets(dist)
 	if err != nil {
-		return readiness.Build{}, fmt.Errorf("list dashboard assets: %w", err)
+		return readiness.Build{}, "", fmt.Errorf("list dashboard assets: %w", err)
 	}
-	return build, nil
+	return build, entry, nil
 }

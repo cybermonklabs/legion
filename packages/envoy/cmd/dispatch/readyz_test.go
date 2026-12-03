@@ -1,0 +1,373 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type readyzObservation struct {
+	Status  int
+	Ready   bool
+	Missing []string
+	Err     error
+}
+
+func readReadyz(t *testing.T, baseURL string, bound time.Duration) readyzObservation {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/readyz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return readyzObservation{Err: err}
+	}
+	defer res.Body.Close()
+	var got readyzObservation
+	got.Status = res.StatusCode
+	got.Err = json.NewDecoder(res.Body).Decode(&got)
+	return got
+}
+
+func (got readyzObservation) matches(missing []string) bool {
+	ready := len(missing) == 0
+	status := http.StatusServiceUnavailable
+	if ready {
+		status = http.StatusOK
+	}
+	return got.Err == nil && got.Status == status && got.Ready == ready && got.Missing != nil && slices.Equal(got.Missing, missing)
+}
+
+func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ...string) {
+	t.Helper()
+	if got := readReadyz(t, baseURL, bound); !got.matches(missing) {
+		t.Fatalf("/readyz = %+v, want missing %v", got, missing)
+	}
+}
+
+func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
+	t.Helper()
+	p.WaitForOutput(t, p.listeningLine())
+	testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
+		select {
+		case <-p.Exited:
+			t.Fatalf("Dispatch exited while waiting for /readyz to report %v:\n%s", missing, p.Output)
+		default:
+		}
+		got := readReadyz(t, p.url(""), 2*time.Second)
+		return readWith(got, p.Output), got.matches(missing)
+	})
+}
+
+const releaseAssetPath = "/assets/main.js"
+
+func requireStartingRoutes(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	if body := p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent); len(body) != 0 {
+		t.Fatalf("/livez body = %q, want no content", body)
+	}
+	body := p.call(t, http.MethodGet, releaseAssetPath, "", http.StatusServiceUnavailable)
+	var refusal struct{ Code string }
+	if err := json.Unmarshal(body, &refusal); err != nil || refusal.Code != "NOT_READY" {
+		t.Fatalf("starting response = %s (%v), want code NOT_READY", body, err)
+	}
+}
+
+func stepProcess(t *testing.T, db *store.Store, env map[string]string) *dispatchProcess {
+	t.Helper()
+	return startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{
+		WebDist: env["DISPATCH_WEB_DIST"], Env: env,
+	})
+}
+
+func stepEnvironment(t *testing.T, db *store.Store) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"DISPATCH_WEB_DIST": migrateDashboard(t), "DISPATCH_MIGRATE_STEP": "on",
+		"DATABASE_URL": db.Pool.Config().ConnString(),
+	}
+}
+
+func stepPostgresProxy(t *testing.T, env map[string]string, blocked *atomic.Bool) {
+	t.Helper()
+	dsn, err := url.Parse(env["DATABASE_URL"])
+	if err != nil {
+		t.Fatal("the test database URL does not parse")
+	}
+	dsn.Host = blackholePostgres(t, dsn.Host, blocked)
+	// Bound the black-holed connection attempt itself, not just the call to pgxpool.Acquire.
+	// The pool closes after a failed Open and waits for such attempts to finish.
+	env["DATABASE_URL"] = releaseDSN(t, dsn.String(), "connect_timeout", "2")
+	t.Cleanup(func() { blocked.Store(false) })
+}
+
+func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	var blocked atomic.Bool
+	blocked.Store(true)
+	stepPostgresProxy(t, env, &blocked)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "database")
+	requireStartingRoutes(t, p)
+	p.WaitForOutput(t, `msg="dispatch: open database; retrying"`)
+	blocked.Store(false)
+	waitReadyz(t, p)
+	p.waitHealthy(t)
+}
+
+func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	missing := removeMiddleMigration(t, db)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, missing)
+	requireStartingRoutes(t, p)
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
+}
+
+func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
+	for _, pass := range []string{"document-search-fill", "dashboard-assets"} {
+		t.Run(pass, func(t *testing.T) {
+			db := storetest.Open(t)
+			env := stepEnvironment(t, db)
+			releaseResult(t, env, 0, "", "migrate")
+			row := undoneReleasePass[pass]
+			migrateSQL(t, db, row.change)
+			p := stepProcess(t, db, env)
+			waitReadyz(t, p, row.missing)
+			requireStartingRoutes(t, p)
+			releaseResult(t, env, 0, "", "migrate")
+			waitReadyz(t, p)
+		})
+	}
+}
+
+func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	releaseResult(t, env, 0, "", "migrate")
+	missing := []string{removeMiddleMigration(t, db)}
+	for _, pass := range releasePasses {
+		row := undoneReleasePass[pass.Name]
+		migrateSQL(t, db, row.change)
+		missing = append(missing, row.missing)
+	}
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, missing...)
+	requireStartingRoutes(t, p)
+}
+
+func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	unlock := holdServingRegistry(t, db)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "registry")
+	requireStartingRoutes(t, p)
+	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+	requireReadyz(t, p.url(""), time.Second, "registry")
+	unlock()
+	waitReadyz(t, p)
+}
+
+func TestReadyzNamesThisBuildsAssetsPrunedWhileItWaitsToRegister(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	unlock := holdServingRegistry(t, db)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "registry")
+	migrateSQL(t, db, `delete from dashboard_builds`)
+	waitReadyz(t, p, "registry", "assets")
+	requireStartingRoutes(t, p)
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p, "registry")
+	unlock()
+	waitReadyz(t, p)
+}
+
+func TestReadyzAnswersWithinASecondWhileTheFileStoreProbeIsHeld(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	var calls atomic.Int64
+	started := make(chan struct{})
+	bucket := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(bucket.Close)
+	env["DISPATCH_FILE_STORE_BUCKET"] = "test-probe"
+	env["AWS_ENDPOINT_URL_S3"] = bucket.URL
+	env["AWS_REGION"] = "us-east-1"
+	env["AWS_ACCESS_KEY_ID"] = "test-access-key"
+	env["AWS_SECRET_ACCESS_KEY"] = "test-secret-key"
+	env["AWS_EC2_METADATA_DISABLED"] = "true"
+	env["DISPATCH_TEST_EMBEDDER_OFF"] = "1"
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("/readyz made %d bucket calls before /healthz", n)
+	}
+	type healthResult struct {
+		Status int
+		Body   map[string]any
+		Err    error
+	}
+	health := make(chan healthResult, 1)
+	go func() {
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Get(p.url("/healthz"))
+		if err != nil {
+			health <- healthResult{Err: err}
+			return
+		}
+		defer res.Body.Close()
+		var body map[string]any
+		err = json.NewDecoder(res.Body).Decode(&body)
+		health <- healthResult{res.StatusCode, body, err}
+	}()
+	testwait.Receive(t, "the file-store probe to reach HeadBucket", started)
+	requireReadyz(t, p.url(""), time.Second)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("bucket calls = %d, want only the outstanding /healthz call", n)
+	}
+	if got := testwait.Receive(t, "the held health probe to answer", health); got.Err != nil || got.Status != http.StatusOK || got.Body["files"] != false || got.Body["db"] != true {
+		t.Fatalf("/healthz with a stalled bucket = %+v, want 200 with files false and db true", got)
+	}
+}
+
+// /readyz answers while every connection of the shared pool is held, as /healthz does
+// (TestHealthzAnswersWhileEveryPooledConnectionIsHeld): writers queued on one row's lock can
+// legitimately hold every shared connection, and a readiness probe queued behind them would take
+// a serving pod out of its Service. The ready handler reads `select 1` on the health pool alone.
+// The shared pool here holds four connections, for the reason the /healthz test gives.
+func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	config := storetest.Open(t).Pool.Config().Copy()
+	config.MaxConns = 4
+	shared, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a four-connection shared pool: %v", err)
+	}
+	database := &store.Store{Pool: store.NewPool(shared)}
+	t.Cleanup(database.Pool.Close)
+	for held := int32(0); held < database.Pool.Config().MaxConns; held++ {
+		connection, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("hold pooled connection %d: %v", held, err)
+		}
+		defer connection.Release()
+	}
+
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, issuers{}, nil))
+	defer server.Close()
+	requireReadyz(t, server.URL, time.Second)
+}
+
+func TestReadyzIsReadyOverADatabaseANewerBuildMigratedFurther(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `insert into schema_migrations (version) select max(version) + 1 from schema_migrations`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	requireServedAsset(t, p)
+}
+
+func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	var blocked atomic.Bool
+	stepPostgresProxy(t, env, &blocked)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	checkReadyzDatabaseLoss(t, p, &blocked)
+}
+
+func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *atomic.Bool) {
+	t.Helper()
+	blocked.Store(true)
+	// Allow transport overhead beyond the server's one-second statement deadline.
+	requireReadyz(t, p.url(""), 1200*time.Millisecond, "database")
+	blocked.Store(false)
+	waitReadyz(t, p)
+}
+
+func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
+	db := storetest.Open(t)
+	p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{WebDist: migrateDashboard(t)})
+	waitReadyz(t, p)
+	requireServedAsset(t, p)
+	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
+}
+
+func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	releaseResult(t, env, 0, "", "migrate")
+	var blocked atomic.Bool
+	stepPostgresProxy(t, env, &blocked)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+
+	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "dashboard_build_assets", "parent_status_fix"}
+	readScans := func() map[string]int64 {
+		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
+	}
+	// Only the Dispatch backend can force its own flush. Give its idle connections time
+	// to publish their boot reads before taking the baseline. This window also spans at
+	// least three two-second poll periods.
+	waitForPostgresStats(t)
+	before := readScans()
+	for _, table := range tables {
+		if before[table] == 0 {
+			t.Fatalf("%s: no scans recorded for prerequisite read", table)
+		}
+	}
+	for range 20 {
+		requireReadyz(t, p.url(""), time.Second)
+	}
+	testwait.Receive(t, "three readiness poll periods to elapse", time.After(6*time.Second))
+	checkReadyzDatabaseLoss(t, p, &blocked)
+	waitForPostgresStats(t)
+	after := readScans()
+	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
+	assertTableStatsUnchanged(t, before, after)
+}
+
+func requireServedAsset(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	if body := p.call(t, http.MethodGet, releaseAssetPath, "", http.StatusOK); string(body) != "console.log('release');" {
+		t.Fatalf("served asset = %q", body)
+	}
+}

@@ -1702,6 +1702,10 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 		}
 		read, err := src.Read(buffer)
 		if read > 0 {
+			// The link may have been cut while Read was waiting for these bytes.
+			for blackholed.Load() {
+				time.Sleep(20 * time.Millisecond)
+			}
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}
