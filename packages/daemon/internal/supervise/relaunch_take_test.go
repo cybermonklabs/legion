@@ -228,7 +228,7 @@ func TestARelaunchSentenceIsToldAgainWhenATakeWhoseTurnHasNotStartedIsCutOff(t *
 		// cut lets the process go.
 		cut func(h *takeHarness)
 	}{
-		{name: "the process dies", cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+		{name: "the process dies", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			cut: func(h *takeHarness) { h.observe(runtime.Gone) }},
 		{name: "a stale address replaces the process", cause: endRepointed, takesBackFirst: true,
 			cut: func(h *takeHarness) { h.observe(runtime.StaleAddress) }},

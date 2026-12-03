@@ -143,13 +143,12 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 		obs.Displaced = true
 		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s to launch another role there", loc.Sandbox.PodUID)
 	}
-	// What ended the pod the process ran in, as the informer saw that end (captureEndReading), read
-	// here for every claim of the pod and for every kind of pod, since the reading is of the cause
-	// of the end and not of the kind of pod. The supervisor reads neither field; the reading reaches
-	// a claim only as the words added to its detail. An end of the pod's own memory or disk use
-	// carries its cause beside it (endReading.death), read there because the kubelet's message it
-	// comes from leaves with the pod; a cause the verdict read off the container itself
-	// (markOutOfMemory) is the nearer one and stands.
+	// What ended the pod the process ran in, as the informer saw that end (captureEndReading): the
+	// one value the supervisor decides the end on, read here for every claim of the pod and for
+	// every kind of pod, since the reading is of the cause of the end and not of the kind of pod.
+	// An end of the pod's own memory or disk use carries its cause beside it (endReading.death),
+	// read there because the kubelet's message it comes from leaves with the pod; a cause the
+	// verdict read off the container itself (markOutOfMemory) is the nearer one and stands.
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
 			if end.reading != "" {
@@ -181,8 +180,8 @@ func (r *Runtime) readSandbox(ctx context.Context, name string) (*sandbox, error
 
 // observation is one verdict of the mapping: the runtime.Observation the caller receives, beside
 // the classifications only this package acts on. No runtime consumer reads them — the supervisor
-// reads Kind, Displaced, OutOfMemory and PodEnd beside the detail — so they stay here rather than
-// on the cross-runtime contract.
+// reads Kind, Displaced, OutOfMemory, EndReading, Cause and PodEnd beside the detail — so they
+// stay here rather than on the cross-runtime contract.
 type observation struct {
 	runtime.Observation
 	// initFailed is a Gone whose process never started because an init container of its pod ended

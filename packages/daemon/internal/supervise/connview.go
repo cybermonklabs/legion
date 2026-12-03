@@ -670,7 +670,7 @@ func (m *Machine) retireNeverReconnected(ctx context.Context) error {
 			"launchFailure", m.claim.Budgets.LaunchFailures+1, "limit", m.deps.Limits.LaunchFailures)
 		m.sessionEnded("its shim never reconnected")
 		if fails {
-			m.recordEnd(ctx, endNeverReady(never))
+			m.recordEnd(ctx, endNeverReady(never), "", false, false, false)
 			_, err := m.chargeRelaunch(ctx, o)
 			return err
 		}

@@ -33,9 +33,12 @@ func TestARelaunchRecordsNoTaskTurnForADeathBetweenATakesTurnEndAndItsReport(t *
 			name  string
 			end   func(h *takeHarness)
 			cause string
+			// died and displaced are the record's type, which died and displaced give it
+			// (EndedWork.Died, EndedWork.Displaced).
+			died, displaced bool
 		}{
 			{name: "a death", end: func(h *takeHarness) { h.observe(runtime.Gone) },
-				cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))},
+				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
 			{name: "a repoint", end: func(h *takeHarness) { h.observe(runtime.StaleAddress) }, cause: endRepointed},
 			{name: "a stale-plugin relaunch", end: func(h *takeHarness) {
 				// The harness's register() walk records h.deps's contract, so the relaunched
@@ -43,7 +46,7 @@ func TestARelaunchRecordsNoTaskTurnForADeathBetweenATakesTurnEndAndItsReport(t *
 				h.deps.PluginContract, h.m.deps.PluginContract = testTakeContract+1, testTakeContract+1
 				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 			}, cause: endStalePlugin},
-			{name: "a displacement", end: func(h *takeHarness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced},
+			{name: "a displacement", end: func(h *takeHarness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
 		} {
 			t.Run(tc.name+": "+report.name, func(t *testing.T) {
 				h, number := overATakesEndedTurn(t, queuedClaim())
@@ -57,13 +60,19 @@ func TestARelaunchRecordsNoTaskTurnForADeathBetweenATakesTurnEndAndItsReport(t *
 				h.wantFinishedTask(number)
 				sent := len(h.prompts())
 				if len(report.kinds) == 0 {
-					h.wantNoEnded()
+					if tc.displaced {
+						// The judgement stands for a later report of the same launch, told
+						// already since it ended nothing to tell (markDisplaced).
+						h.wantEnded(EndedWork{At: at, Cause: tc.cause, Displaced: true, Generation: cutOff, Told: true})
+					} else {
+						h.wantNoEnded()
+					}
 					h.relaunched()
 					h.m.Wait()
 					h.wantPrompts(sent)
 					return
 				}
-				h.wantEnded(EndedWork{At: at, Cause: tc.cause, Generation: cutOff,
+				h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Displaced: tc.displaced, Generation: cutOff,
 					Background: true, Kinds: report.kinds, Reported: true})
 				h.wantEndedLine(tc.cause)
 				h.relaunched()
@@ -81,9 +90,10 @@ func TestALetGoDuringACompactionAfterATakesTurnEndedFinishesItsTask(t *testing.T
 		name  string
 		end   func(h *takeHarness)
 		cause string
+		died  bool
 	}{
 		{name: "a death", end: func(h *takeHarness) { h.observe(runtime.Gone) },
-			cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))},
+			cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
 		{name: "a stale-plugin relaunch", end: func(h *takeHarness) {
 			// The harness's register() walk records h.deps's contract, so the relaunched
 			// process comes up on the contract this daemon now speaks.
@@ -109,7 +119,7 @@ func TestALetGoDuringACompactionAfterATakesTurnEndedFinishesItsTask(t *testing.T
 			tc.end(h)
 
 			h.wantState(StateLaunching)
-			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Generation: letGo,
+			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Generation: letGo,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantFinishedTask(number)
 			release()
