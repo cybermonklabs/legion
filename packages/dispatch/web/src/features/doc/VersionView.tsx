@@ -9,10 +9,12 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
+import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
+import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
@@ -41,7 +43,7 @@ export interface VersionViewProps {
    *  document. */
   issueKey: string | null;
   /** The project document shown, for block asks with no issue to be referenced under. */
-  owner: { project: string; slug: string } | undefined;
+  owner: DocumentOwner | undefined;
   /** The server's read of the ask the block `blockId` shows (`ServedAsk`), which a block of a
    *  version whose own attributes do not record its answer (`recordsAnswerState`: no state, or an
    *  answered state without the options or the words, as this build writes it) is read from, as
@@ -187,6 +189,10 @@ export function VersionView({
       } else if (tree !== undefined) {
         editor.setDocumentJSON(tree);
       }
+      // The editor's root is hidden from the moment it is created until this
+      // (`@legion/proof-editor`'s `reveal`), so a version is drawn once, with its text in it,
+      // rather than as an empty editor that fills a task later.
+      editor.reveal();
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
       // Once the version's text is in: its references are drawn over what it reads now.
       setEditorHandle(editor);
@@ -249,9 +255,7 @@ export function VersionView({
           </span>
         )}
       </h2>
-      {highlightMissing ? (
-        <p role="status">Text changed. The selected range no longer exists in this document.</p>
-      ) : null}
+      {highlightMissing ? <p role="status">{CHANGED_TEXT_SENTENCE}</p> : null}
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>
       )}

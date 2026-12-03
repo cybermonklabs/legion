@@ -1,17 +1,30 @@
 import {
   createAsk,
   createIssue,
+  createIssueArtifact,
   createProject,
+  editArtifact,
   getArtifact,
   getAsk,
   getInbox,
   getIssue,
   patchIssue,
+  requestApproval,
   resolveAsk,
+  reviewArtifact,
+  withOpenedAsk,
 } from "./api";
 import { documentEditor } from "./editor";
 import { handTo } from "./hand-on";
-import { headControls, inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import {
+  askControls,
+  headControls,
+  inboxList,
+  inboxPane,
+  readingView,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -37,7 +50,7 @@ import {
   session,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
-import { answerTo, pendingWrites } from "./keyed-writes";
+import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -46,8 +59,9 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
+import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -797,6 +811,683 @@ test("on a phone the reading view answers a decision block, steps and approves a
       .toBe("bob");
     await assertPageFits(page);
   } finally {
+    await alice.close();
+  }
+});
+
+/** The opened item's box under the request's question and its replies, which holds the request's
+ *  state and the document (`FloorHeld`, `[data-approval-held]`), outside More's controls. */
+function approvalItem(page: Page): Locator {
+  return readingView(page).locator("[data-approval-held]");
+}
+
+/** Reads drawn text, excluding text hidden whole. Only the strip may ellipsize a label. */
+function readDrawnText(
+  element: Element,
+  { allowEllipsis, width }: { allowEllipsis: boolean; width: number }
+): { text: string; cutText: string | null; right: number } {
+  const edge = element.getBoundingClientRect().right;
+  const drawn: string[] = [];
+  let canvas: CanvasRenderingContext2D | null = null;
+  const range = document.createRange();
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const text = node.textContent?.trim() ?? "";
+    const holder = node.parentElement;
+    if (text === "" || holder === null || holder.closest(".sr-only") !== null) continue;
+    const holderStyle = getComputedStyle(holder);
+    if (holderStyle.visibility !== "visible") continue;
+    const holderBounds = holder.getBoundingClientRect();
+
+    let left = 0;
+    let right = width;
+    let top = Number.NEGATIVE_INFINITY;
+    let bottom = Number.POSITIVE_INFINITY;
+    for (let box = holder.parentElement; box !== null; box = box.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(box);
+      if (overflowX !== "visible" || overflowY !== "visible") {
+        const bounds = box.getBoundingClientRect();
+        if (overflowX !== "visible") {
+          left = Math.max(left, bounds.left);
+          right = Math.min(right, bounds.right);
+        }
+        if (overflowY !== "visible") {
+          top = Math.max(top, bounds.top);
+          bottom = Math.min(bottom, bounds.bottom);
+        }
+      }
+    }
+
+    // A line outside the clipping box draws nothing even if its holder has room horizontally.
+    range.selectNodeContents(node);
+    const clipsX = holderStyle.overflowX !== "visible";
+    const clipsY = holderStyle.overflowY !== "visible";
+    const rects = [...range.getClientRects()].map((rect) => ({
+      left: clipsX ? Math.max(rect.left, holderBounds.left) : rect.left,
+      right: clipsX ? Math.min(rect.right, holderBounds.right) : rect.right,
+      top: clipsY ? Math.max(rect.top, holderBounds.top) : rect.top,
+      bottom: clipsY ? Math.min(rect.bottom, holderBounds.bottom) : rect.bottom,
+    }));
+    const visible = rects.filter(
+      (rect) =>
+        Math.min(rect.right, right) - Math.max(rect.left, left) > 0.5 &&
+        Math.min(rect.bottom, bottom) - Math.max(rect.top, top) > 0.5
+    );
+    if (visible.length === 0) continue;
+
+    const cut = { text: drawn.join(" "), cutText: text, right: edge };
+    if (
+      visible.length !== rects.length ||
+      visible.some(
+        (rect) =>
+          rect.left < left - 0.5 ||
+          rect.right > right + 0.5 ||
+          rect.top < top - 0.5 ||
+          rect.bottom > bottom + 0.5
+      ) ||
+      (clipsY && holder.scrollHeight > holder.clientHeight + 0.5)
+    ) {
+      return cut;
+    }
+    if (clipsX && holder.scrollWidth > holder.clientWidth + 0.5) {
+      if (!allowEllipsis || holderStyle.textOverflow !== "ellipsis") return cut;
+      canvas ??= document.createElement("canvas").getContext("2d");
+      if (canvas === null) throw new Error("could not measure the strip's text");
+      canvas.font = holderStyle.font;
+      const [firstLetter] = text;
+      if (holder.clientWidth < canvas.measureText(`${firstLetter}…`).width) return cut;
+    } else {
+      drawn.push(text);
+    }
+  }
+  return { text: drawn.join(" "), cutText: null, right: edge };
+}
+
+/** Reads whether the strip shows the key's first three characters and an ellipsis if it truncates. */
+function readStripKey(bar: Element): { headCut: boolean; ellipsisFits: boolean } {
+  const title = bar.querySelector("[data-inbox-reading-title]");
+  if (title === null) throw new Error("the strip lost its title");
+  const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
+  const holder = key?.parentElement;
+  if (key === null || holder == null) throw new Error("the strip's title draws no key");
+
+  let clipRight = Number.POSITIVE_INFINITY;
+  for (let box: Element | null = holder; box !== null && box !== bar; box = box.parentElement) {
+    if (getComputedStyle(box).overflowX !== "visible") {
+      clipRight = Math.min(clipRight, box.getBoundingClientRect().right);
+    }
+  }
+  const range = document.createRange();
+  range.setStart(key, 0);
+  range.setEnd(key, 3);
+  const head = range.getBoundingClientRect();
+  const style = getComputedStyle(holder);
+  const headCut =
+    head.width === 0 || head.right > clipRight + 0.5 || style.visibility !== "visible";
+  if (holder.scrollWidth <= holder.clientWidth + 0.5) return { headCut, ellipsisFits: true };
+  if (style.textOverflow !== "ellipsis") return { headCut, ellipsisFits: false };
+
+  const canvas = document.createElement("canvas").getContext("2d");
+  if (canvas === null) throw new Error("could not measure the key's ellipsis");
+  canvas.font = style.font;
+  return {
+    headCut,
+    ellipsisFits: holder.clientWidth - head.width >= canvas.measureText("…").width,
+  };
+}
+
+// The chip sits under the question and opens the document's reviews. At 320 px the strip fits
+// More and keeps the key's first three characters and an ellipsis without cutting a letter.
+// SLOW(>=2s): a project, its issue with a spec, and one approval request are seeded.
+test("on a phone an approval of one document draws its chip in the item, which opens the document's reviews @phone @phone-only", async ({
+  browser,
+}) => {
+  const project = "SOLODOCS";
+  await createProject({ key: project, name: "Single-document approval" });
+  const issue = await createIssue({
+    project,
+    spec: "# Spec\n\nOne document to approve.\n",
+    title: "One document under one request",
+  });
+  expect(issue.key, "the seeded key is not ten characters long").toHaveLength(10);
+  const spec = issue.primary_artifact_id;
+  const askId = withOpenedAsk(await requestApproval(spec, {}, session)).ask.id;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 664, width: 390 });
+    await page.goto(INBOX);
+    await selectRow(page, askId);
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    const chip = approvalItem(page).locator('button[aria-haspopup="dialog"]');
+    await expect(chip, "at 390 px the item has no approval chip under the question").toBeVisible();
+    await expect(chip, "at 390 px the item's chip does not read Awaiting approval").toHaveText(
+      "Awaiting approval"
+    );
+    await expect(
+      strip.locator('button[aria-haspopup="dialog"]'),
+      "at 390 px the strip holds an approval chip"
+    ).toHaveCount(0);
+    await expect(
+      strip.locator("[data-request-awaits]"),
+      "at 390 px the strip shows a waiting document"
+    ).toHaveCount(0);
+
+    await page.setViewportSize({ height: 664, width: 320 });
+    const more = strip.locator("[data-inbox-more]");
+    await expect(more, "at 320 px More is not visible in the strip").toBeVisible();
+    const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
+    expect
+      .soft(moreRight, "at 320 px the strip's More ends past the screen")
+      .toBeLessThanOrEqual(320 + 0.5);
+    const label = await strip.evaluate(readDrawnText, { allowEllipsis: true, width: 320 });
+    expect
+      .soft(label.cutText, `at 320 px the strip draws a cut letter: ${label.cutText}`)
+      .toBeNull();
+    const keyFit = await strip.evaluate(readStripKey);
+    expect
+      .soft(keyFit.headCut, "at 320 px the strip cuts the key's first three characters")
+      .toBe(false);
+    expect
+      .soft(keyFit.ellipsisFits, "at 320 px the strip cuts the key without its ellipsis")
+      .toBe(true);
+    await chip.click();
+    await expect(
+      page.getByRole("dialog", { name: "Reviews" }),
+      "the item's approval chip does not open the Reviews dialog"
+    ).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// Either the spec or its Verification document can take a new version while the request is
+// open. The Inbox draws each document with the version the request names and its own state,
+// and Approve while either waits on the reader. Approve answers the request, as Dashboard's
+// card does, at the revision drawn.
+
+const PAIR_PROJECT = "PAIR";
+const PAIR_SPEC = "# Paired spec\n\nThe spec text.\n";
+const PAIR_VERIFICATION = "# Verification\n\nOne check.\n";
+
+interface PairedRequest {
+  readonly askId: string;
+  readonly spec: string;
+  readonly verification: string;
+}
+
+/** A new version of `artifactId`, written by the agent that asked: `find` becomes `with`. */
+async function newVersion(artifactId: string, find: string, replacement: string): Promise<void> {
+  await editArtifact(
+    artifactId,
+    { ops: [{ find, op: "replace", with: replacement }], summary: `${find} changed` },
+    session
+  );
+}
+
+/** An issue with a spec and a Verification document, and one request of both, opened by the
+ *  agent at version 1 of each. With `changed` "verification", alice approved the spec before the
+ *  request, and the Verification document then took version 2; with "spec", nobody approved
+ *  anything, and the spec took version 2. The request has moved to the new version once this
+ *  returns. */
+async function seedPairedRequest(changed: "spec" | "verification"): Promise<PairedRequest> {
+  await createProject({ key: PAIR_PROJECT, name: "Paired approval" });
+  const issue = await createIssue({
+    project: PAIR_PROJECT,
+    spec: PAIR_SPEC,
+    title: "Two documents under one request",
+  });
+  const spec = issue.primary_artifact_id;
+  const verification = (
+    await createIssueArtifact(issue.key, { content: PAIR_VERIFICATION, name: "verification.md" })
+  ).artifact.id;
+  if (changed === "verification") {
+    await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
+  }
+  const opened = withOpenedAsk(
+    await requestApproval(spec, { include_verification: true }, session)
+  );
+  if (changed === "verification") {
+    await newVersion(verification, "One check.", "One check, and a second.");
+  } else {
+    await newVersion(spec, "The spec text.", "The spec text, changed.");
+  }
+  const moved = changed === "spec" ? spec : verification;
+  await expect
+    .poll(async () =>
+      (await getAsk(opened.ask.id, { login: "alice" })).ask.approval?.documents?.map(
+        (document) => `${document.artifact_id === moved ? "moved" : "kept"} v${document.version}`
+      )
+    )
+    .toEqual(changed === "spec" ? ["moved v2", "kept v1"] : ["kept v1", "moved v2"]);
+  return { askId: opened.ask.id, spec, verification };
+}
+
+/** The head of the request's row: the column's at 1440 px, the reading view's More on a phone. */
+async function pairedHead(page: Page, askId: string): Promise<Locator> {
+  if (!isPhone(page)) {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(inboxAt(askId));
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", askId);
+    return headControls(page);
+  }
+  await page.goto(INBOX);
+  return askControls(page, askId);
+}
+
+/** The documents the head lists for the request, each as its line reads. */
+function requestDocuments(head: Locator): Locator {
+  return head.getByRole("list", { name: "Documents of this request" }).getByRole("listitem");
+}
+
+// The phone item names the waiting Verification under the question, while the strip fits More.
+// The request can still be approved when its spec is already approved.
+// SLOW(>=2s): a request of two documents seeded through five writes, then read and approved.
+test("an approval whose Verification changed since its request is approved from the Inbox @phone", async ({
+  browser,
+}) => {
+  const seed = await seedPairedRequest("verification");
+  // The state the fault needs, read from the server before the page: the request open, its spec
+  // approved, and its Verification document alone waiting, at its new version.
+  const before = (await getAsk(seed.askId, { login: "alice" })).ask;
+  expect(before.state).toBe("open");
+  expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
+    state: "approved",
+    version: 1,
+  });
+  expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
+    latest_version: 2,
+    state: "awaiting",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const head = await pairedHead(page, seed.askId);
+    // Approve is available even though the spec is already approved.
+    const approve = head.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approve).toBeVisible();
+    await expect(requestDocuments(head)).toHaveText([
+      "spec.md v1 · Approved",
+      "verification.md v2 · Awaiting approval",
+    ]);
+    if (isPhone(page)) {
+      const awaits = approvalItem(page).locator("[data-request-awaits]");
+      await expect(
+        awaits,
+        "the phone item under the question does not name what awaits review"
+      ).toHaveText("Verification v2 awaits you");
+      await expect(awaits, "the waiting state has the wrong title").toHaveAttribute(
+        "title",
+        "Verification v2 awaits you"
+      );
+      const state = awaits.locator("xpath=..");
+      await expect(state, "the phone item reads the request as approved").not.toContainText(
+        "Approved"
+      );
+      const width = page.viewportSize()?.width;
+      if (width === undefined) throw new Error("the phone row has no preset viewport width");
+      const stateRight = await state.evaluate((box) => box.getBoundingClientRect().right);
+      expect(
+        stateRight,
+        "the phone item's approval state ends past the screen"
+      ).toBeLessThanOrEqual(width + 0.5);
+
+      const strip = readingView(page).locator("[data-inbox-reading-bar]");
+      await expect(
+        strip.locator("[data-request-awaits]"),
+        "the strip shows a waiting document"
+      ).toHaveCount(0);
+      await expect(
+        strip.locator('button[aria-haspopup="dialog"]'),
+        "the strip holds an approval chip"
+      ).toHaveCount(0);
+      await expect(strip, "the strip reads the request as approved").not.toContainText("Approved");
+      const more = strip.locator("[data-inbox-more]");
+      await expect(more, "the strip's More is not visible").toBeVisible();
+      const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
+      expect(moreRight, "the strip's More ends past the screen").toBeLessThanOrEqual(width + 0.5);
+
+      const specChip = head.locator('button[aria-haspopup="dialog"]');
+      await expect(specChip, "More does not show the approved spec's chip").toHaveText(
+        "Approved v1"
+      );
+      await specChip.click();
+      const reviews = page.getByRole("dialog", { name: "Reviews" });
+      await expect(reviews, "More's spec chip does not open the Reviews dialog").toBeVisible();
+      await reviews.getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(reviews, "the Reviews dialog stays open after Close").toHaveCount(0);
+    }
+    await approve.click();
+    await expect
+      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
+      .toBe("answered");
+    // One answer, at the revision the head drew, and a review of each document at the version
+    // the head showed.
+    expect(sent.map(({ input }) => input)).toEqual([
+      { expected_edited_at: before.edited_at, selected: ["Approve"] },
+    ]);
+    expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
+      ask_id: seed.askId,
+      state: "approved",
+      version: 1,
+    });
+    expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
+      ask_id: seed.askId,
+      state: "approved",
+      version: 2,
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+const LONG_KEY_PROJECT = "INFRAXYZ";
+// COMMS has the widest three-character prefix with an ellipsis among the project keys.
+// "COM…" is 50.1 px wide in 600-weight 14 px Inter.
+const WIDEST_REAL_KEY_PROJECT = "COMMS";
+const WIDE_KEY_PROJECT = "WWWWWWWW";
+
+const LONG_KEY_TITLE = "A key as long as the owner's";
+// The second request's issue: another title, since Dispatch refuses a near-duplicate issue (409).
+const SECOND_LONG_KEY_TITLE = "Ledger rotation under a second key";
+
+/** Seeds a request whose spec is approved and whose Verification advances to the given version. */
+async function seedLongKeyRequest(project: string, finalVersion: number, title: string) {
+  const issue = await createIssue({
+    project,
+    spec: PAIR_SPEC,
+    title,
+  });
+  const spec = issue.primary_artifact_id;
+  const verification = (
+    await createIssueArtifact(issue.key, { content: PAIR_VERIFICATION, name: "verification.md" })
+  ).artifact.id;
+  await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
+  const askId = withOpenedAsk(await requestApproval(spec, { include_verification: true }, session))
+    .ask.id;
+  let check = "One check.";
+  for (let version = 2; version <= finalVersion; version += 1) {
+    const next = `One check, round ${version}.`;
+    await newVersion(verification, check, next);
+    check = next;
+  }
+  await expect
+    .poll(async () =>
+      (await getAsk(askId, { login: "alice" })).ask.approval?.documents?.map(
+        (document) => document.version
+      )
+    )
+    .toEqual([1, finalVersion]);
+  return { askId, key: issue.key, title, version: finalVersion };
+}
+
+// The item draws the waiting document's full name and version. The strip carries no approval
+// state and keeps its controls on screen and its key readable and accessible, even at 320 px.
+// SLOW(>=2s): four requests across three projects are seeded and each is read at three widths.
+test("on a phone the item names a two-digit version whole and the strip keeps a key's first three characters @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: LONG_KEY_PROJECT, name: "Long keys" });
+  const v12 = await seedLongKeyRequest(LONG_KEY_PROJECT, 12, LONG_KEY_TITLE);
+  const v2 = await seedLongKeyRequest(LONG_KEY_PROJECT, 2, SECOND_LONG_KEY_TITLE);
+  expect(v12.key, "the version 12 request has the wrong ten-character key").toBe("INFRAXYZ-1");
+  expect(v2.key, "the version 2 request has the wrong ten-character key").toBe("INFRAXYZ-2");
+
+  await createProject({ key: WIDEST_REAL_KEY_PROJECT, name: "Communications" });
+  const real = await seedLongKeyRequest(WIDEST_REAL_KEY_PROJECT, 12, "Review the release notice");
+  expect(real.key, "the widest real project key is not COMMS-1").toBe("COMMS-1");
+
+  await createProject({ key: WIDE_KEY_PROJECT, name: "Wide keys" });
+  // Distinct titles let both plain issues be created before the request on the third issue.
+  await createIssue({ project: WIDE_KEY_PROJECT, title: "Replace the build runner" });
+  await createIssue({ project: WIDE_KEY_PROJECT, title: "Audit invoice totals" });
+  const wide = await seedLongKeyRequest(WIDE_KEY_PROJECT, 12, "Check the retention policy");
+  expect(wide.key, "the synthetic wide key is not WWWWWWWW-3").toBe("WWWWWWWW-3");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const { askId, key, title, version } of [v12, v2, real, wide]) {
+      for (const width of [390, 360, 320]) {
+        const caseLabel = `${key} at ${width} px with Verification v${version}`;
+        await test.step(caseLabel, async () => {
+          await page.setViewportSize({ height: 664, width });
+          await page.goto(INBOX);
+          await selectRow(page, askId);
+
+          const awaits = approvalItem(page).locator("[data-request-awaits]");
+          const shownText = `Verification v${version}`;
+          const awaitsText = `${shownText} awaits you`;
+          await expect(
+            awaits,
+            `${caseLabel}: the item names the wrong waiting document`
+          ).toHaveText(awaitsText);
+          await expect(
+            awaits,
+            `${caseLabel}: the waiting state has the wrong title`
+          ).toHaveAttribute("title", awaitsText);
+          const label = await awaits.evaluate(readDrawnText, { allowEllipsis: false, width });
+          expect
+            .soft(
+              label.text,
+              `${caseLabel}: the item does not draw the waiting name and version whole`
+            )
+            .toBe(shownText);
+          expect
+            .soft(label.right, `${caseLabel}: the waiting label ends past the screen`)
+            .toBeLessThanOrEqual(width + 0.5);
+
+          const strip = readingView(page).locator("[data-inbox-reading-bar]");
+          await expect(
+            strip.locator("[data-request-awaits]"),
+            `${caseLabel}: the strip shows a waiting document`
+          ).toHaveCount(0);
+          await expect(
+            strip.locator('button[aria-haspopup="dialog"]'),
+            `${caseLabel}: the strip holds an approval chip`
+          ).toHaveCount(0);
+          await expect(
+            strip,
+            `${caseLabel}: the strip reads the request as approved`
+          ).not.toContainText("Approved");
+          const owner = strip.locator("[data-inbox-reading-title] a");
+          await expect(
+            owner,
+            `${caseLabel}: the owner link title loses the whole key or title`
+          ).toHaveAttribute("title", `${key} ${title}`);
+          await expect(
+            owner,
+            `${caseLabel}: the owner link's accessible name loses the whole key or title`
+          ).toHaveAccessibleName(new RegExp(`^${key}\\s?${title}$`));
+
+          const fit = await strip.evaluate((bar, screen) => {
+            const titleBox = bar.querySelector("[data-inbox-reading-title]");
+            const previous = bar.querySelector("[data-inbox-previous]");
+            if (titleBox === null || previous === null) {
+              throw new Error("the strip lost its title or Previous control");
+            }
+            const controls = ["Back", "Previous", "Next", "More"].map((name) => {
+              const control = bar.querySelector(`[data-inbox-${name.toLowerCase()}]`);
+              if (control === null) throw new Error(`the strip lost its ${name} control`);
+              const { left, right, width: controlWidth, height } = control.getBoundingClientRect();
+              return {
+                name,
+                onScreen: controlWidth > 0 && height > 0 && left >= 0 && right <= screen + 0.5,
+              };
+            });
+            let edge = 0;
+            let overlap = false;
+            for (const part of bar.children) {
+              const rect = part.getBoundingClientRect();
+              if (rect.width === 0 || rect.height === 0) continue;
+              if (rect.left < edge - 0.5) overlap = true;
+              edge = rect.right;
+            }
+            return {
+              controls,
+              overlap,
+              titleRight: titleBox.getBoundingClientRect().right,
+              previousLeft: previous.getBoundingClientRect().left,
+            };
+          }, width);
+          fit.controls.forEach(({ name, onScreen }) => {
+            expect
+              .soft(onScreen, `${caseLabel}: the strip's ${name} is not inside the screen`)
+              .toBe(true);
+          });
+          expect
+            .soft(fit.titleRight, `${caseLabel}: the strip's title covers Previous`)
+            .toBeLessThanOrEqual(fit.previousLeft + 0.5);
+          expect.soft(fit.overlap, `${caseLabel}: parts of the strip overlap`).toBe(false);
+
+          const stripText = await strip.evaluate(readDrawnText, { allowEllipsis: true, width });
+          expect
+            .soft(
+              stripText.cutText,
+              `${caseLabel}: the strip draws a cut letter: ${stripText.cutText}`
+            )
+            .toBeNull();
+          const keyFit = await strip.evaluate(readStripKey);
+          expect
+            .soft(keyFit.headCut, `${caseLabel}: the strip cuts the key's first three characters`)
+            .toBe(false);
+          expect
+            .soft(keyFit.ellipsisFits, `${caseLabel}: the strip cuts the key without its ellipsis`)
+            .toBe(true);
+        });
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a request of two documents seeded through four writes, then read and approved.
+test("an approval whose spec changed since its request is approved from the Inbox @phone", async ({
+  browser,
+}) => {
+  const seed = await seedPairedRequest("spec");
+  const before = (await getAsk(seed.askId, { login: "alice" })).ask;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const head = await pairedHead(page, seed.askId);
+    await expect(requestDocuments(head)).toHaveText([
+      "spec.md v2 · Awaiting approval",
+      "verification.md v1 · Awaiting approval",
+    ]);
+    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    await expect
+      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
+      .toBe("answered");
+    expect(sent.map(({ input }) => input)).toEqual([
+      { expected_edited_at: before.edited_at, selected: ["Approve"] },
+    ]);
+    expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
+      ask_id: seed.askId,
+      state: "approved",
+      version: 2,
+    });
+    expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
+      ask_id: seed.askId,
+      state: "approved",
+      version: 1,
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a request of two documents seeded through five writes, and an answer refused.
+test("a refused approval in the Inbox writes nothing more @phone", async ({ browser }) => {
+  const seed = await seedPairedRequest("verification");
+  const refusal = "Only the issue's assignee may approve this request.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
+      route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
+    );
+    const head = await pairedHead(page, seed.askId);
+    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
+    // The refusal stays the one write: nothing tries the answer again on its own.
+    await page.waitForTimeout(1000);
+    expect(sent).toHaveLength(1);
+    expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
+    expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
+      state: "awaiting",
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a request seeded through five writes, a sixth while the page holds its refresh,
+// and the refresh released.
+test("an approval whose document changed after the Inbox drew it stores no review @phone", async ({
+  browser,
+}) => {
+  const seed = await seedPairedRequest("verification");
+  const alice = await asUser(browser, "alice");
+  const release = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
+    const head = await pairedHead(page, seed.askId);
+    await expect(requestDocuments(head)).toHaveText([
+      "spec.md v1 · Approved",
+      "verification.md v2 · Awaiting approval",
+    ]);
+    // From here every read of the Inbox waits, so the head keeps the revision it drew while the
+    // Verification document takes version 3 and the request moves to it.
+    let held = 0;
+    await page.route("**/api/v1/inbox", async (route) => {
+      held += 1;
+      await release.promise;
+      await route.continue();
+    });
+    await newVersion(seed.verification, "a second.", "a second and a third.");
+    await expect
+      .poll(async () =>
+        (await getAsk(seed.askId, { login: "alice" })).ask.approval?.documents?.map(
+          (document) => document.version
+        )
+      )
+      .toEqual([1, 3]);
+    const answered = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === `/api/v1/asks/${seed.askId}/answer`
+    );
+    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    const response = await answered;
+    expect(response.status()).toBe(409);
+    const refused: unknown = await response.json();
+    expect(refused).toMatchObject({ code: "ASK_EDITED" });
+    await expect(
+      page.getByRole("alert").filter({ hasText: "a document of this request changed" })
+    ).toBeVisible();
+    expect(held).toBeGreaterThan(0);
+    expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
+    expect((await getArtifact(seed.spec, { login: "alice" })).approval?.ask_id).not.toBe(
+      seed.askId
+    );
+    expect((await getArtifact(seed.verification, { login: "alice" })).approval?.state).toBe(
+      "awaiting"
+    );
+
+    // The Inbox read again holds the request at version 3, which the head offers anew.
+    release.resolve();
+    const again = isPhone(page) ? await headControls(page) : head;
+    await expect(requestDocuments(again)).toHaveText([
+      "spec.md v1 · Approved",
+      "verification.md v3 · Awaiting approval",
+    ]);
+    await expect(again.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
+    expect(sent).toHaveLength(1);
+  } finally {
+    release.resolve();
     await alice.close();
   }
 });

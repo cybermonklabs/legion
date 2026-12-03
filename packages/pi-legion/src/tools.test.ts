@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { type LegionRole, roleToken } from "@legion/contracts";
+import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
@@ -76,7 +76,7 @@ const noControllerGrant = async (sessionId: string): Promise<never> => {
 };
 
 /** The handoff report of a tool that must never complete a phase. */
-const noHandoffReport = async (phase: LegionPhase, role: LegionRole): Promise<never> => {
+const noHandoffReport = async (phase: LegionPhase, role: LegionStepRole): Promise<never> => {
   throw new Error(`no handoff report expected for the ${role} at ${phase}`);
 };
 
@@ -329,6 +329,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     round: { type: "string" },
     status: { type: "string", enum: ["todo", "backlog", "icebox"] },
+    sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     phase: { type: "string", enum: [...LEGION_PHASES] },
     settings: { type: "boolean" },
     role: {
@@ -365,6 +366,13 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "replay_give_up",
     "rerun_child",
     "issue",
+  ],
+  sequence: [
+    "set_status",
+    "last_seq",
+    "legion",
+    "dispatch api --path /api/v1/issues/<KEY>",
+    "dispatch api --path '/api/v1/issues?project=<PROJECT>'",
   ],
   giveUp: ["replay_give_up", "discard_give_up", "consumer", "throughSeq"],
   consumer: ["replay_give_up", "discard_give_up", "read_state", "throughSeq"],
@@ -605,7 +613,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       ],
     });
     await expect(
-      run(session, { op: "set_status", issue: "LEGION-208", status: "todo" })
+      run(session, { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10 })
     ).resolves.toMatchObject({ isError: true });
     await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
@@ -2913,14 +2921,18 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(calls).toEqual([["state", undefined]]);
   expect(minted).toEqual([]);
 
-  await expect(run({ op: "set_status", issue: "LEGION-208", status: "backlog" })).resolves.toEqual({
+  // The status write names the last_seq of the reading it was decided on, which the request
+  // carries as expectedSequence: the daemon writes the status at that sequence.
+  await expect(
+    run({ op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 })
+  ).resolves.toEqual({
     content: [{ type: "text", text: "{}" }],
     details: {},
   });
   expect(minted).toEqual(["ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog" },
+    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
   ]);
 
   // fresh_session names the claim by its issue and role, and mints the controller's grant as
@@ -2948,12 +2960,20 @@ test("the controller reads the state without a grant and sets an issue's status 
     "compact",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
   ]);
-  // Refused before any mint: a status the board does not have, a missing issue, a role no claim
-  // is on — the controller's own among them — and every operation of a claim.
+  // Refused before any mint: a status the board does not have, a missing issue, a missing
+  // sequence or one below 1, a role no claim is on — the controller's own among them — and every
+  // operation of a claim.
   const before = calls.length;
+  const noSequence =
+    "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
-    [{ op: "set_status", issue: "LEGION-208", status: "done" }, "todo, backlog, icebox"],
-    [{ op: "set_status", status: "todo" }, "set_status requires issue"],
+    [
+      { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
+      "todo, backlog, icebox",
+    ],
+    [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
     [{ op: "fresh_session", issue: "LEGION-209" }, "fresh_session requires role architect"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "controller" },
@@ -4060,9 +4080,9 @@ test("read_state's summary names the live trees and each held issue with its rea
 
   const golden = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
   expect(admissionLines(golden)).toEqual([
-    "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220",
+    "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220 LEGION-240 LEGION-241",
     "waiting LEGION-212 LEGION-211 LEGION-216",
-    "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219",
+    "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219 LEGION-240 LEGION-241",
     "blocked LEGION-209 on LEGION-210 LEGION-213",
     "blocked LEGION-216 on LEGION-210",
     "held LEGION-209 dispatch_blocker by LEGION-210 LEGION-213",

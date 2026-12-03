@@ -16,6 +16,7 @@ import (
 var recordedAccountTables = []string{
 	"replaced_person_subjects", "person_replacement_generations",
 	"person_signins", "launcher_credentials", "browser_sessions", "oauth_access_tokens", "oauth_refresh_tokens",
+	"person_signin_approve_requests",
 }
 
 // tablesSchema is the schema the broker's tables are in: the current schema of st's connections,
