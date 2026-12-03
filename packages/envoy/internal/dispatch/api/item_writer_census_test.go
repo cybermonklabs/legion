@@ -273,10 +273,10 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the eighteen entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the fifteen entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
-// a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
-// on the census with the lock it takes.
+// a `delete from comments` added tomorrow reds here until its function is on the census with the
+// lock it takes.
 //
 // What it catches is a missing name, in either direction: a writer the scan finds that no entry
 // names, and an entry whose function no longer exists. What it does not catch is the lock. The
