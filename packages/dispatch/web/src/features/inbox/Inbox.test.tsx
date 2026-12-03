@@ -10079,7 +10079,7 @@ const REVIEWED_ROWS: readonly InboxRow[] = [
   inboxIssue("ask-h", "CORE-8", "Eighth question?"),
 ];
 
-/** `spec.md` awaiting its approval, at version 4: the version Approve approves. */
+/** `spec.md` awaiting review at version 4. */
 const REVIEWED_DOCUMENT: Artifact = {
   ...SPEC_DOCUMENT,
   approval: { latest_version: 4, state: "awaiting" },
@@ -10094,7 +10094,7 @@ const REVIEWED_DOCUMENT: Artifact = {
   ],
 };
 
-/** Dispatch's record of the reader's approval of `REVIEWED_DOCUMENT`. */
+/** Dispatch's record of the reader's change request on `REVIEWED_DOCUMENT`. */
 const REVIEW: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
@@ -10104,14 +10104,14 @@ const REVIEW: ArtifactReview = {
   created_at: "2026-09-11T00:00:00Z",
   id: "review-1",
   kind: "person",
-  reason: null,
-  state: "approved",
+  reason: "Clarify the rollout.",
+  state: "changes_requested",
   version: 4,
 };
 
 /** Every read the column makes while it draws `REVIEWED_ROWS` but the Inbox's own, and the one
  *  restore that puts them back. The version is never answered, so the column draws its skeleton
- *  under the request's question: the head, with its Approve, is what a case reads. */
+ *  under the request's question: the head's chip is what the cases read. */
 function mockReviewColumnReads(): () => void {
   const mocks = [
     mockAskReads(REVIEWED_ROWS),
@@ -10184,6 +10184,14 @@ function catchListAnchor(): { named: (id: string) => boolean; restore: () => voi
   };
 }
 
+async function requestChangesFromHead(user: UserEvent, pane: HTMLElement): Promise<void> {
+  await user.click(await within(pane).findByRole("button", { name: "Request changes" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+  await user.click(dialog.getByLabelText("Reason"));
+  await user.paste("Clarify the rollout.");
+  await user.click(dialog.getByRole("button", { name: "Request changes" }));
+}
+
 // An approval reviewed from the reading column's head, above the row nearest the list column's
 // centre, which the list's anchor holds while the reader's hand is in the column. A review takes
 // nothing out of the Inbox's read: Dispatch answers the request as it records the review, and the
@@ -10192,7 +10200,7 @@ function catchListAnchor(): { named: (id: string) => boolean; restore: () => voi
 // after it move up into its place and the column does not scroll for its going. Unnamed, the
 // anchor made up for the row's going and scrolled the column back by the row's height, in
 // Chromium, Firefox and WebKit.
-test("an approval reviewed from the column's head is named leaving from the press until its row goes, so the rows after it move up and the list column does not scroll", async () => {
+test("a change request from the column's chip is named leaving from the press until its row goes, so the rows after it move up and the list column does not scroll", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   let served: readonly InboxRow[] = REVIEWED_ROWS;
@@ -10211,7 +10219,6 @@ test("an approval reviewed from the column's head is named leaving from the pres
   try {
     await waitFor(() => expect(rowIds()).toEqual(REVIEWED_ROWS.map((row) => row.id)));
     const pane = await screen.findByTestId("inbox-pane");
-    const approve = await within(pane).findByRole("button", { name: "Approve" });
     const list = screen.getByTestId("inbox-list");
     act(() => {
       list.scrollTop = LIST_SCROLLED_PX;
@@ -10220,7 +10227,7 @@ test("an approval reviewed from the column's head is named leaving from the pres
     const place = centre.getBoundingClientRect().top;
     expect(anchor.named("ask-c")).toBe(false);
 
-    await user.click(approve);
+    await requestChangesFromHead(user, pane);
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
     // Named from the press, while the review is out.
     expect(anchor.named("ask-c")).toBe(true);
@@ -10265,7 +10272,7 @@ test("an approval reviewed from the column's head is named leaving from the pres
 // The same review refused: the name ends at the refusal, and the row, which the review never took
 // out of the Inbox's read, stays where the reader saw it, with the column's scroll and the
 // selection where they were.
-test("an approval review from the column's head that Dispatch refuses ends its row's name at the refusal, and the row stays where it is", async () => {
+test("a change request from the column's chip that Dispatch refuses ends its row's name at the refusal, and the row stays where it is", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([...REVIEWED_ROWS]);
@@ -10279,7 +10286,6 @@ test("an approval review from the column's head that Dispatch refuses ends its r
   try {
     await waitFor(() => expect(rowIds()).toEqual(REVIEWED_ROWS.map((row) => row.id)));
     const pane = await screen.findByTestId("inbox-pane");
-    const approve = await within(pane).findByRole("button", { name: "Approve" });
     const list = screen.getByTestId("inbox-list");
     act(() => {
       list.scrollTop = LIST_SCROLLED_PX;
@@ -10289,7 +10295,7 @@ test("an approval review from the column's head that Dispatch refuses ends its r
     const centre = shortRow("ask-f");
     const place = centre.getBoundingClientRect().top;
 
-    await user.click(approve);
+    await requestChangesFromHead(user, pane);
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
     expect(anchor.named("ask-c")).toBe(true);
 

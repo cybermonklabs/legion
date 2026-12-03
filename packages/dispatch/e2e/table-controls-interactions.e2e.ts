@@ -7132,7 +7132,9 @@ test("a date the reader gives the search bar's Updated since is their press, so 
   for (const how of ["typed", "set"] as const) {
     if (how === "typed" && browserName === "webkit") continue;
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+    // The Inbox heading can draw before KeymapProvider binds window keydown in a passive
+    // effect. This seed has no Inbox rows, so wait for the empty state after the Inbox reads.
+    await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
     await page.keyboard.press(`${await modKey(page)}+k`);
     const bar = page.getByRole("dialog", { name: "Search" });
     await expect(bar).toBeVisible();

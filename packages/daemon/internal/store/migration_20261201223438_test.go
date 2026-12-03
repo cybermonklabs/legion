@@ -36,13 +36,14 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. The ways back of three of the four
-// migrations above it run before it, newest first: the stacked merge record, the branch refusals
-// and the task copies. The task copies' writes outbox_kind_check last, over the seeded merge read,
-// which its list keeps. The remaining migration, 20261202072700_pull_requests_by_task, touches only
-// pull_requests and pull_request_settled_heads, so both stores keep it. The store is then exactly
-// the store the release before migrated: every embedded migration except this one and the three
-// rolled back before it.
+// the merge-unread notices, and keeps every other notice. The ways back of the five migrations
+// above it run before it, newest first: the outbox kinds', which writes outbox_kind_check again
+// from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the branch
+// refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
+// copies', which writes the check again last, over the seeded merge read, which both lists keep.
+// The store is migrated through the outbox kinds' 20261203030347 and no migration above it, whose
+// own way back would run before theirs, so it is then exactly the store the release before
+// migrated, every migration below this one, which is the store that release boots on.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -88,7 +89,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, mergedNewWorkVersion, migrations.TaskCopies, branchRefusalsVersion, mergedIntoIssueBaseVersion)
+	migrateThrough(t, released, mergedNewWorkVersion-1)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
@@ -111,13 +112,18 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 		}, lists: [3]string{"[]", "[]", `["ACME-2"]`}},
 	} {
 		t.Run("its way back of "+tc.name, func(t *testing.T) {
-			store := migratedStore(t)
+			store := emptyStore(t)
+			migrateThrough(t, store, migrations.OutboxKinds)
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
+			runTheOutboxKindsWayBack(t, conn)
 			runTheMergedIntoIssueBaseWayBack(t, conn)
 			if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 				t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+			}
+			if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
+				t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
 			}
 			runTheTaskCopiesWayBack(t, conn)
 			notices, err := conn.run(t, block, "")
@@ -151,24 +157,30 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // leaves neither version row, rather than failing on the defects table block B dropped and
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run. The ways back of
-// three of the four migrations above this one run first, newest first: the stacked merge record,
-// the branch refusals and the task copies. Both stores keep 20261202072700_pull_requests_by_task,
-// which changes neither rollback's tables or checks. The database before done-by-checks holds
-// every migration except done-by-checks, this one, the task copies, the branch refusals and the
-// stacked merge record.
+// unconditional deletes, the column drop and the version-row delete still run. The store is
+// migrated through the outbox kinds' 20261203030347, and the ways back of the five migrations
+// above this one run first, newest first, as a rollback runs them: the outbox kinds', the stacked
+// merge record's 20261203030000_merged_into_issue_base, the branch refusals',
+// 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no migration
+// above 20261203030347, whose own way back would run before theirs. So the release before
+// done-by-checks is the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
 func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	t.Parallel()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, migrations.OutboxKinds)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheOutboxKindsWayBack(t, conn)
 	runTheMergedIntoIssueBaseWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
 	}
 	runTheTaskCopiesWayBack(t, conn)
 	if _, err := conn.run(t, blockA, "ACME"); err != nil {
@@ -183,7 +195,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, branchRefusalsVersion, mergedIntoIssueBaseVersion)
+	migrateThrough(t, released, doneByChecksVersion-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

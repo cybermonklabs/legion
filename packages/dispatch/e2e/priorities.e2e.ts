@@ -2044,7 +2044,8 @@ test("on a phone the priorities tab keeps each place and title together as wide 
   browser,
 }) => {
   const seed = await seedPriorities();
-  const context = await asUser(browser, "alice");
+  // With touch on, as on a phone: below 1280 px the 44 px floor holds only for a coarse pointer.
+  const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
     await page.setViewportSize(PHONE);
@@ -2806,6 +2807,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
     await context.close();
   }
 
+  // Use a phone touch context: a narrow mouse viewport does not enable the 44 px floor.
   const phoneContext = await asUser(browser, "alice", devices["iPhone 13"]);
   try {
     const page = await phoneContext.newPage();

@@ -1470,10 +1470,10 @@ function InboxBody({
   const declinesOut = useInboxWrites(AskDeclineWritesContext).out;
   const clarificationsOut = useInboxWrites(AskClarificationWritesContext).out;
   const repliesOut = useInboxWrites(AskReplyWritesContext).out;
-  /** The approval requests the reader reviewed from the reading column's head (`ReadingPaneHead`,
-   *  through `HeadReviewsContext`), by ask: `out` from the press of Approve or of the change
-   *  request's submit until Dispatch decides the review, then `landed` until the page no longer
-   *  draws the request's row. The chip makes the review with a write of its own, which takes
+  /** The Request changes reviews from the reading column's chip (`HeadReviewsContext`), by
+   *  ask: `out` from submit until Dispatch decides the review, then `landed` until the page no
+   *  longer draws the request's row. Approve is tracked as an answer (`answersOut`).
+   *  The chip makes the review with a write of its own, which takes
    *  nothing out of the Inbox's read: Dispatch answers the request as it records the review, and
    *  the read the chip asks for once the review lands drops the row. So the row is named to the
    *  list's anchor as leaving from the press until it has gone, and the rows after it move up into

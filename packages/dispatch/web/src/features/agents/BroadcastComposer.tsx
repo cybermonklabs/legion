@@ -66,12 +66,12 @@ const COMPACT_RECIPIENTS_SHOWN = 1;
  * Notice and Send on one line. A short screen (a phone in landscape) folds that into three rows -
  * heading beside the recipients, then the message beside the mode and Send, then the Notice
  * alone, one line high - with the message held at two rows. `min-h-16` is important because
- * styles.css's unlayered below-1280 touch floor (`min-height: 44px`) would otherwise override it
- * and shrink the message box on its first character. Elsewhere none of these classes apply, and
- * the recipients show the first ten, wrapping, then "+N". Opening "+N" is the reader's, and the
- * page keeps it (`chosenOpen`), so a composer that an empty agent list takes away comes back as
- * the reader left it: the recipients then wrap onto as many lines as they need, and the composer
- * scrolls up and down inside its half of the screen.
+ * the unlayered 44 px floor in `styles.css` would otherwise override it below 1280 px when
+ * any pointer is coarse and shrink the box on its first character. Elsewhere these classes
+ * do not apply, and the recipients show the first ten, wrapping, then "+N". The page keeps
+ * whether the reader opened "+N" (`chosenOpen`), even if the composer goes away. When it is
+ * open, the recipients wrap onto as many lines as they need, and the composer scrolls inside
+ * its half of the screen.
  *
  * One definition for the Agents page and the Inbox's compose dialog. The dialog holds its Send
  * (`held`) while its own send is out; the Agents page holds nothing here, since its Send hands

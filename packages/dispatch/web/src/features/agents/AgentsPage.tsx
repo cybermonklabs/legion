@@ -555,8 +555,8 @@ function lastPathSegment(dir: string): string {
 
 /** A row's machine name, the one link in its directory line. It sits inside that line's
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
- *  the 44 px touch floor every other link below 1280 px takes, which would make every row on a
- *  phone a line taller; its padding reaches the hit size instead. */
+ *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
+ *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
 const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
@@ -1170,9 +1170,8 @@ function SelectionHeader({
     () => null
   );
   return (
-    // As tall as Clear selection below 1280 px, where every button keeps its 44 px touch floor
-    // (`styles.css`): the button appears with the first ticked row, and a lower header would grow
-    // under it and move every row of the list (R4).
+    // Reserve the height of Clear selection on touch below 1280 px, so the first tick does
+    // not grow the header and move the list (R4).
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
       className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] xl:min-h-8"
