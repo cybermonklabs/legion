@@ -5,8 +5,10 @@
 
 Each ${NAME} of job.yaml is the variable NAME. job.yaml's header names them and says what each
 means. A variable it marks optional drops the line that names it when it is unset or empty; every
-other variable is required, and the render refuses when one is missing. The render also computes
-what follows from the sizes: the driver container's CPU (the pod's CPU less the server's and
+other variable is required, and the render refuses when one is missing. It refuses a PG_MEMORY
+under 16Gi: job.sh starts Postgres on production's settings but shared_buffers, which is 12GB by
+default, and Postgres's container needs at least 16Gi for it. The render also computes what
+follows from the sizes: the driver container's CPU (the pod's CPU less the server's and
 Postgres's), and the CPU-hours and memory GiB-hours of the Job's cost annotations (one attempt is
 at most four hours, the pod's deadline). It names no compute class, runtime class or machine size,
 and no name, owner or branch of the Job: the deployment that renders the Job chooses them.
@@ -22,6 +24,8 @@ REQUIRED = (
 )
 OPTIONAL = ("RUNTIME_CLASS", "GATING_CLASS", "PAINT_RUNS")
 ATTEMPT_HOURS = 4
+# The least PG_MEMORY, in Gi, that holds job.sh's default shared_buffers of 12GB.
+PG_MEMORY_LEAST_GIB = 16
 
 
 def count(name, value, unit="CPUs"):
@@ -48,7 +52,11 @@ def main():
     server, pg, pod = count("SERVER_CPU", values["SERVER_CPU"]), count("PG_CPU", values["PG_CPU"]), count("POD_CPU", values["POD_CPU"])
     if pod <= server + pg:
         sys.exit(f"render-job.py: POD_CPU {pod} leaves the driver no CPU beside the server's {server} and Postgres's {pg}")
-    memory = gib("SERVER_MEMORY", values["SERVER_MEMORY"]) + gib("PG_MEMORY", values["PG_MEMORY"]) + gib("DRIVER_MEMORY", values["DRIVER_MEMORY"])
+    pg_memory = gib("PG_MEMORY", values["PG_MEMORY"])
+    if pg_memory < PG_MEMORY_LEAST_GIB:
+        sys.exit(f"render-job.py: PG_MEMORY is at least {PG_MEMORY_LEAST_GIB}Gi, not {values['PG_MEMORY']!r}: job.sh's default "
+                 f"shared_buffers is 12GB, and Postgres's container needs at least {PG_MEMORY_LEAST_GIB}Gi for it")
+    memory = gib("SERVER_MEMORY", values["SERVER_MEMORY"]) + pg_memory + gib("DRIVER_MEMORY", values["DRIVER_MEMORY"])
     gib("SCRATCH", values["SCRATCH"])
     if values["PAINT_RUNS"]:
         count("PAINT_RUNS", values["PAINT_RUNS"], "runs")

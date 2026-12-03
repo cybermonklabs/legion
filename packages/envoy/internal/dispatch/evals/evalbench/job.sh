@@ -20,7 +20,9 @@
 # its limits, 9 CPU and 21Gi (EVALBENCH_PODINFO); and at every start of the server its own cgroup
 # read cpu.max "900000 100000" and memory.max 22548578304 and its Go runtime chose GOMAXPROCS 9
 # (run.sh's SERVER_START lines and server-starts.tsv; the trace count per run is recorded beside
-# them).
+# them), and where Postgres runs production Dispatch's settings, shared_buffers at 12GB (the
+# Postgres comment below), as pg_settings reads them at each SHAPE line, which the RESULT
+# pg_settings line before it prints beside production's.
 # Otherwise it reads record, with each reading that failed in its reasons. The node's machine type
 # is the node's label (node.kubernetes.io/instance-type), which the pod has no API access to read,
 # so the line prints instance_type=unread and the node, and the launcher records the label beside
@@ -97,8 +99,10 @@
 #   EVALBENCH_FAILURE_DAY (7; 0 adds none), EVALBENCH_FAILURE_DAY_RUNS (36),
 #   EVALBENCH_FAILURE_DAY_JOBS (45): the generator's -failure-day, -failure-day-runs and
 #                          -failure-day-jobs, at head and at the base
-#   EVALBENCH_PGPORT (55432), EVALBENCH_SHARED_BUFFERS (1GB), PGBIN (the newest
-#                          /usr/lib/postgresql/*/bin)
+#   EVALBENCH_PGPORT (55432), EVALBENCH_SHARED_BUFFERS (12GB), EVALBENCH_EFFECTIVE_CACHE_SIZE
+#                          (21384792kB), PGBIN (the newest /usr/lib/postgresql/*/bin): Postgres's
+#                          port, its shared_buffers and effective_cache_size, either of which at
+#                          another value reads record (the Postgres comment below), and its binaries
 #   EVALBENCH_NODE         the node the run is on (job.yaml sets it from the pod's spec.nodeName),
 #                          printed with the machine's CPUs and memory and in the SHAPE line
 #   EVALBENCH_CONTROL      the supervisors' directory (supervise.sh) where the pod runs them in
@@ -168,6 +172,16 @@ export EVALBENCH_CONTROL=$control
 # as the GOMAXPROCS a Go runtime takes from that CPU limit.
 ruled_cpu_m=9000 ruled_memory_mi=21504 ruled_cpu_max="900000 100000" ruled_memory_max=22548578304 ruled_gomaxprocs=9
 
+# The Postgres a timed run measures on (the Postgres comment below says why): production
+# Dispatch's settings as its pg_settings read them on 2026-12-03T11:28:10Z
+# (dispatch://INFRA-6238/comment/e686e2b6-cc7a-4e2a-b6d4-7713be75108c), each its setting times its
+# unit where it has one, but shared_buffers, which runs at 12GB (ruled_shared_buffers, 1572864 8kB
+# pages), the most Postgres's 16Gi container holds, below production's 2227456 (about 17.0 GiB).
+production_pg_settings=(effective_cache_size=2673099x8kB fsync=on full_page_writes=on jit=on
+  max_parallel_workers_per_gather=2 random_page_cost=4 shared_buffers=2227456x8kB
+  synchronous_commit=on wal_level=replica work_mem=4096xkB)
+ruled_shared_buffers=1572864x8kB
+
 # tally prints the associative array named $1, each value it counts with its count, as
 # [value:count,...] in the values' order.
 tally() {
@@ -179,9 +193,33 @@ tally() {
   echo "[${out#,}]"
 }
 
+# judge_pg_settings <reasons> reads pg_settings' rows on stdin, name|setting|unit as psql -At prints
+# them, and prints the settings production_pg_settings names on a RESULT pg_settings line, each as
+# the bench's value beside production's, its setting times its unit (unread where no row names
+# it). It appends to the array named $1 a reason naming each setting whose value is not the one a
+# timed run measures on: production's, but ruled_shared_buffers for shared_buffers.
+judge_pg_settings() {
+  local -n differ=$1
+  local name setting unit entry got want line=""
+  local -A bench=()
+  while IFS='|' read -r name setting unit; do
+    [ -z "$name" ] || bench[$name]=$setting${unit:+x$unit}
+  done
+  for entry in "${production_pg_settings[@]}"; do
+    name=${entry%%=*} want=${entry#*=}
+    got=${bench[$name]:-unread}
+    line+=" $name=$got/$want"
+    [ "$name" != shared_buffers ] || want=$ruled_shared_buffers
+    [ "$got" = "$want" ] || differ+=("Postgres's $name is $got, not $want")
+  done
+  echo "RESULT pg_settings values=bench/production$line ruled_shared_buffers=$ruled_shared_buffers"
+}
+
 # shape prints the run's SHAPE line (the header says what it holds and when it reads gating), from
 # the readings each start and stop of the server appended to server-starts.tsv (run.sh), the
-# head's or the base's arm's in run/ and head mode's main arm's in main/.
+# head's or the base's arm's in run/ and head mode's main arm's in main/, and from Postgres's
+# settings, which it reads from the running Postgres each time and prints before it
+# (judge_pg_settings).
 shape() {
   local reasons=() resources="" container field value kind first second third word=gating starts=0 stops=0 readings
   local -A got=() gomaxprocs=() cpu_max=() memory_max=() traces=()
@@ -246,6 +284,8 @@ shape() {
     [ "$value" -ge 1 ] 2>/dev/null || reasons+=("${traces[$value]} of $stops runs of the server printed $value scheduler traces, want at least 1")
   done
   [ "$stops" -eq "$starts" ] || reasons+=("$((starts - stops)) of $starts server starts were read to no stop")
+  judge_pg_settings reasons < <(psql "postgres://postgres@127.0.0.1:$port/postgres" -At -c \
+    "select name, setting, unit from pg_settings where name = any (string_to_array('${production_pg_settings[*]%%=*}', ' '))")
   [ "${#reasons[@]}" -eq 0 ] || word=record
   echo "SHAPE $word instance_type=unread node=${EVALBENCH_NODE:-unnamed} compute_class=${EVALBENCH_COMPUTE_CLASS:-none}" \
     "gating_class=${EVALBENCH_GATING_CLASS:-none} runtime_class=${EVALBENCH_RUNTIME_CLASS:-none} server_starts=$starts" \
@@ -257,20 +297,31 @@ shape() {
     "reasons=\"$(IFS=';'; echo "${reasons[*]:-none}")\""
 }
 
-# Postgres, its data on the run's own volume. pg_stat_statements is the instrument (track_utility
-# off, so a transaction's begin and commit are not statements of their own, and track_planning on,
-# so a statement's planning counts in its database time), and the jsonlog file holds each
-# statement the instrument turns the log on for, with its query id and parameters. Its timestamps
-# are in UTC (log_timezone), the zone the instrument reads them in: Go reads a zone abbreviation it
-# does not know at offset 0, so a log in another zone would shift each statement away from the read
-# it ran in (capture.go's readStatementLog). The migration and the load run with fsync, full-page
-# writes and synchronous commit off (postgresql.auto.conf, which a reload reads), which only speeds
-# them; the measurement runs with all three back on, as a served database runs, since the writes it
-# times (a stale cut's first paint, a move's refold) wait on them. wal_level stays minimal, which
-# a restart alone changes and which spares only the WAL of a table written in the transaction that
-# made it. Each pg_ctl runs under Postgres's supervisor, so the postmaster it starts runs in
-# Postgres's container. The trap is set before Postgres starts, so every exit from here on stops it,
-# and then the supervisors started here.
+# Postgres, its data on the run's own volume, runs production Dispatch's settings
+# (production_pg_settings, above, as pg_settings read them on 2026-12-03T11:28:10Z:
+# dispatch://INFRA-6238/comment/e686e2b6-cc7a-4e2a-b6d4-7713be75108c), since the plan a read gets
+# and whether its pages come from memory or from disk follow from them. Each equals production's
+# but shared_buffers, which is 12GB, the most Postgres's 16Gi container holds (render-job.py
+# refuses a smaller one), below production's about 17.0 GiB: at 1GB the bench read from disk pages
+# production's cache serves (dispatch://INFRA-6238/comment/082ea23f-74af-46ae-861c-95c5d36cd434).
+# effective_cache_size is production's own, which allocates no memory and only steers the plans;
+# work_mem, random_page_cost, max_parallel_workers_per_gather and jit (on) are Postgres's
+# defaults, which production runs too; and wal_level is replica, as production's, which
+# max_wal_senders 0 still allows. pg_stat_statements is the instrument (track_utility off, so a
+# transaction's begin and commit are not statements of their own, and track_planning on, so a
+# statement's planning counts in its database time), and the jsonlog file holds each statement
+# the instrument turns the log on for, with its query id and parameters. Its timestamps are in UTC
+# (log_timezone), the zone the instrument reads them in: Go reads a zone abbreviation it does not
+# know at offset 0, so a log in another zone would shift each statement away from the read it ran
+# in (capture.go's readStatementLog). The migration and the load run with fsync, full-page writes
+# and synchronous commit off (postgresql.auto.conf, which a reload reads), which only speeds them;
+# the measurement runs with all three back on, equal to production, since the writes it times (a
+# stale cut's first paint, a move's refold) wait on them. Each SHAPE line, the first once
+# durability is back on and before the measurement, reads the ten settings from pg_settings,
+# prints them beside production's on a RESULT pg_settings line and reads record where one is not
+# the bench's (judge_pg_settings). Each pg_ctl runs under Postgres's supervisor, so the postmaster
+# it starts runs in Postgres's container. The trap is set before Postgres starts, so every exit
+# from here on stops it, and then the supervisors started here.
 pg_ctl() {
   local code=0
   "$here/supervise.sh" exec "$control/postgres" "$work/pg-ctl.log" "$PGBIN/pg_ctl" --pgdata "$work/pg" "$@" || code=$?
@@ -290,13 +341,14 @@ stop_postgres() {
 trap stop_postgres EXIT
 "$PGBIN/initdb" --pgdata "$work/pg" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$work/initdb.log"
 pg_ctl --log "$work/pg-server.log" --wait --timeout 300 --options "-p $port -k $work/sock \
-  -c listen_addresses=127.0.0.1 -c max_connections=200 -c shared_buffers=${EVALBENCH_SHARED_BUFFERS:-1GB} \
+  -c listen_addresses=127.0.0.1 -c max_connections=200 -c shared_buffers=${EVALBENCH_SHARED_BUFFERS:-12GB} \
+  -c effective_cache_size=${EVALBENCH_EFFECTIVE_CACHE_SIZE:-21384792kB} \
   -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=top -c pg_stat_statements.track_utility=off \
   -c pg_stat_statements.track_planning=on \
   -c compute_query_id=on -c logging_collector=on -c log_destination=jsonlog -c log_directory=$work/pglog \
   -c log_filename=postgres.log -c log_rotation_age=0 -c log_rotation_size=0 -c log_timezone=UTC \
-  -c wal_level=minimal -c max_wal_senders=0 \
-  -c max_wal_size=4GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off" start
+  -c wal_level=replica -c max_wal_senders=0 \
+  -c max_wal_size=4GB -c huge_pages=off -c dynamic_shared_memory_type=mmap" start
 psql "postgres://postgres@127.0.0.1:$port/postgres" -Atc 'select version()'
 # durability sets fsync, full_page_writes and synchronous_commit on or off and prints them, each
 # ALTER SYSTEM a statement of its own, since none runs in a transaction block.
