@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // podRegistries opens the interest registry twice on one pair of buckets, each over its own NATS
@@ -220,6 +222,35 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	}
 	if got := string(claim["future_claim_field"]); got != `"kept"` {
 		t.Fatalf("claim future_claim_field after a hand-back = %q, want \"kept\"; stored %v", got, claim)
+	}
+}
+
+// The interest reaper's stop keeps a newer build's field: the row it writes back, stopped and
+// naming no machine, is built from the row the bucket holds, and encodeInterest writes back the
+// keys that row carries which this build does not name (stopInterest).
+func TestTheReapersStopWriteKeepsFieldsThisBuildDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	clock := &manualClock{at: time.Now()}
+	reg, kv := clockedRegistry(t, clock)
+	const id = "ses_newer_build_stopped"
+	row := `{"session_id":"` + id + `","machine_id":"box-a","dir":"/work/newer","topics":["` + stoppedTestTopic + `"],"updated_at":` +
+		strconv.FormatInt(clock.Now().UnixMilli(), 10) + `,"future_field":[1,2]}`
+	if _, err := kv.Put(id, []byte(row)); err != nil {
+		t.Fatalf("store a newer build's interest: %v", err)
+	}
+	testwait.Eventually(t, "the copy to hold the newer build's row", func() bool { _, ok := reg.Cached(id); return ok })
+	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
+	reapGone(t, reg, InterestSweep{Stopped: 1})
+
+	stored := storedJSON(t, kv, id)
+	if got := string(stored["future_field"]); got != "[1,2]" {
+		t.Fatalf("interest future_field after the reaper's stop = %q, want [1,2]; stored %s", got, stored)
+	}
+	if got := string(stored["stopped"]); got != "true" {
+		t.Fatalf("interest stopped after the reaper's stop = %q, want true; stored %s", got, stored)
+	}
+	if got := string(stored["machine_id"]); got != "" && got != `""` {
+		t.Fatalf("interest machine_id after the reaper's stop = %s, want none; stored %s", got, stored)
 	}
 }
 
