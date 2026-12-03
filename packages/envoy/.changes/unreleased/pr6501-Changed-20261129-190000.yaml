@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.7`, in place of `sjawhar/ygo`
+  `v1.55.1-sami.14`, which it holds whole. With it a close ygo sends for a cause, such as a
+  revoked admission, waits out the WebSocket closing handshake, up to 5 s, before the connection
+  closes. A document socket still reads a message of at most 64 MiB, ygo's own default, now set
+  explicitly. ygo now closes it when a frame arrives while 70 MiB or more wait for that browser
+  or 1,121 frames fill its queue, where those bounds were 128 MiB and 512 frames. It now gives one
+  write 280 s, where ygo gave 10 s. The server now builds with `github.com/gorilla/websocket`
+  `v1.5.4-0.20240701034025-d67f41855da4`, which the pinned fork requires, in place of `v1.5.3`: it
+  fixes GO-2026-6278, a weak random source for the WebSocket mask key. The server, `envoy-listener`
+  and `agent-secrets` builds now take every other module they link at least at the version the root
+  workspace selects, among them `github.com/go-jose/go-jose/v4` `v4.1.6`, which fixes
+  GHSA-mgcc-cww5-fp2q, `golang.org/x/net` `v0.62.0` and `google.golang.org/grpc` `v1.85.0`.
+time: 2026-11-29T19:00:00Z
+custom:
+    Issue: pr6501

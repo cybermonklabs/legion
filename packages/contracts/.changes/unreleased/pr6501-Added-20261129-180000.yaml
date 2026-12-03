@@ -47,4 +47,4 @@ body: |-
   Dispatch gives the page.
 time: 2026-11-29T18:00:00Z
 custom:
-    Issue: INFRA-6195
+    Issue: pr6501
