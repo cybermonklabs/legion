@@ -1662,29 +1662,32 @@ async function untilIssueReadsSettle(
   await waitForReads(pending);
 }
 
-/** Waits until the Steps section's catch-up (`useCatchUp` in `StepsTab.tsx`) has made its read at
- *  once and its reads at the first `count` of `CATCH_UP_READS_MS` after its start, and each has
- *  answered: a counting window opens once its read at the first of those times has, and closes once
- *  its read at the second has, so each window holds that one catch-up read and no other. Answers
- *  the earliest time the catch-up's next read can go out, in `Date.now()` of this process: its time
- *  in `CATCH_UP_READS_MS` after that page's first `/steps` read, less the second within which that
+/** How many of `CATCH_UP_READS_MS` a counting window waits out: the Steps section's catch-up
+ *  (`useCatchUp` in `StepsTab.tsx`) reads the issue's `/steps` at once and again at each of those
+ *  times after its start, and each window opens once its reads at the first two have answered and
+ *  closes before its third can go out, so it holds none of the catch-up's reads. */
+const CATCH_UP_READS_WAITED = 2;
+
+/** Waits until that page's Steps section has made its catch-up's read at once and its reads at the
+ *  first `CATCH_UP_READS_WAITED` of `CATCH_UP_READS_MS`, and each has answered. Answers the
+ *  earliest time the catch-up's next read can go out, in `Date.now()` of this process: its time in
+ *  `CATCH_UP_READS_MS` after that page's first `/steps` read, less the second within which that
  *  first read follows the catch-up's start, since the tab reads at most once a second (`ownQuery`
  *  in `api/query-refresh.ts`). `times` holds when each of `reads` went out (`trackIssueReads`). */
-async function untilCatchUpReads(
+async function untilCatchUpReadsPass(
   reads: readonly string[],
   times: readonly number[],
-  pending: ReadonlySet<Request>,
-  count: 1 | 2
+  pending: ReadonlySet<Request>
 ): Promise<number> {
   const steps = `${ISSUE_PATH}/steps`;
   await expect
     .poll(() => reads.filter((read) => read === steps).length, {
-      message: `the Steps section's catch-up made no read at ${CATCH_UP_READS_MS[count - 1]} ms`,
-      timeout: CATCH_UP_READS_MS[count - 1] + 5_000,
+      message: "the Steps section's catch-up made none of its first reads",
+      timeout: CATCH_UP_READS_MS[CATCH_UP_READS_WAITED - 1] + 5_000,
     })
-    .toBeGreaterThanOrEqual(1 + count);
+    .toBeGreaterThanOrEqual(1 + CATCH_UP_READS_WAITED);
   await waitForReads(pending);
-  return times[reads.indexOf(steps)] + CATCH_UP_READS_MS[count] - 1_000;
+  return times[reads.indexOf(steps)] + CATCH_UP_READS_MS[CATCH_UP_READS_WAITED] - 1_000;
 }
 
 /** Every document the page fetched for itself, in order: its first load and every reload after
@@ -1717,12 +1720,12 @@ function trackDocumentLoads(page: Page): string[] {
 // `CATCH_UP_READS_MS` after that start, on a clock of its own (`IssueHistory.tsx`'s
 // `useCatchUp`): a read the page would have made anyway, which lands inside one page's window and
 // outside the other's as the two pages' timing falls. So each window opens once that page's
-// catch-up has made its read at the first of those times, and closes once it has made its read at
-// the second and before its third can go out (`untilCatchUpReads`): each window holds that one
-// catch-up read. The times are read from `main`'s one source (`StepsTab.tsx`) rather than copied.
-// The rotating page makes its wait for the first while its next socket is held, so it rotates
-// before it has seen any event, the page's own read mark among them. A `/steps` read that a rotation or an event starts is in its window, so the
-// row still fails on it.
+// catch-up has made its reads at the first two of those times, and closes before its third can go
+// out (`untilCatchUpReadsPass`): neither window holds a catch-up read. The times are read from
+// `main`'s one source (`StepsTab.tsx`) rather than copied. The rotating page waits for those reads
+// while its next socket is held, so it rotates before it has seen any event, the page's own read
+// mark among them. A `/steps` read that a rotation or an event starts - a History drawn again, a
+// catch-up started again - is in its window, so the row still fails on it.
 // SLOW(>=2s): the two quiet windows below, one on the control page and one on the rotating
 // page, are what "no extra read of the issue" is counted over. A count of what a page did not
 // do over a window is that window's own real time, and the two must stay equal for the counts
@@ -1750,10 +1753,15 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       control.getByRole("heading", { exact: true, name: "Comment request control" })
     ).toBeVisible();
     await controlSocket;
-    // The rotating page's window opens once its first reads have settled; this leaves the control
-    // page in that same state, so that neither window holds a read the page would have made anyway.
+    // The rotating page's window opens once its first reads and its catch-up's first two have
+    // settled; this leaves the control page in that same state, so that neither window holds a
+    // read the page would have made anyway.
     await untilIssueReadsSettle(controlReads, controlPending);
-    await untilCatchUpReads(controlReads, controlTimes, controlPending, 1);
+    const controlCatchUpDue = await untilCatchUpReadsPass(
+      controlReads,
+      controlTimes,
+      controlPending
+    );
 
     const controlWindow = controlReads.length;
     const controlComment = await createComment(
@@ -1766,12 +1774,6 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     ).toBeVisible();
     // A read an event invalidates goes out in the frame after that event, so a window that
     // starts once the comment's link is on screen is a settle rather than a guess.
-    const controlCatchUpDue = await untilCatchUpReads(
-      controlReads,
-      controlTimes,
-      controlPending,
-      2
-    );
     await control.waitForTimeout(1_500);
     expect(
       Date.now(),
@@ -1813,7 +1815,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     holdReconnect = true;
     await rotateLiveSockets();
     await expect.poll(() => held !== undefined).toBe(true);
-    await untilCatchUpReads(reads, times, pending, 1);
+    const catchUpDue = await untilCatchUpReadsPass(reads, times, pending);
     const comment = await createComment(issue.key, { body: "Committed while rotation waits" }, bob);
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
 
@@ -1824,7 +1826,6 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)
     ).toBeVisible();
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
-    const catchUpDue = await untilCatchUpReads(reads, times, pending, 2);
     // The control's window, to the millisecond: the two lists are of equal quiet.
     await page.waitForTimeout(1_500);
     expect(
