@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -235,41 +238,48 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	return err
 }
 
-// adoptionDir is the working copy the adoption of branch runs in, derived from the issue's own
-// working copy issue (LEGION_WORKSPACE) and the branch, never from a path the daemon sends: issue
-// itself for "" — the frame of a daemon before the branch — and for the issue's own branch, and
-// the task's working copy beside it otherwise (workspace.TaskDir), a branch of another issue
-// refused. A task's working copy goes through workspace.ProvisionTask at every adoption, with the
-// git and jj of PATH, started through the shim's guard as every child it waits for is
-// (shim.children): it makes the working copy where it is not there, a workspace of the issue's
-// clone on the task's branch as origin has it, and brings one that is there up to date, so a
-// checkout that the adoption's budget or a stop of the shim cut short, which leaves a registered
-// working copy with no file, is finished by the next adoption. The wait for the clone's lock and
-// each command before the checkout hold the adoption's context and budget (ctx, budget); the
-// checkout holds workspace.CheckoutTimeout under the shim's command context (s.commands), which
-// ends with the shim, since a whole checkout outlives an adoption's budget. Such an adoption then
-// fails at its next command, as the daemon, which waits for the budget, has read it, and the next
-// adoption finds the working copy whole. Each task's working copy is warmed for CodeGraph as the
-// issue's is (warmCodegraphOf).
-func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, issue, branch string) (string, error) {
+// adoptionDir is the working copy the adoption of branch runs in, derived from the role's
+// workspace dir (LEGION_WORKSPACE) and the branch, never from a path the daemon sends: dir itself
+// for "" — the frame of a daemon before the branch — and for the issue's own branch (so a reviewer
+// keeps adopting its own clone for either), and the task's working copy beside the issue's own
+// workspace otherwise (workspace.IssueWorkspace maps a reviewer's clone to its issue's workspace,
+// so nothing is built on the reviewer's clone); a branch of another issue is refused. A task's
+// working copy goes through workspace.ProvisionTask at every adoption, with the git and jj of
+// PATH, started through the shim's guard as every child it waits for is (shim.children): it makes
+// the working copy where it is not there, a workspace of the issue's clone on the task's branch as
+// origin has it, and brings one that is there up to date, so a checkout that the adoption's budget
+// or a stop of the shim cut short, which leaves a registered working copy with no file, is
+// finished by the next adoption. The wait for the clone's lock and each command before the
+// checkout hold the adoption's context and budget (ctx, budget); the checkout holds
+// workspace.CheckoutTimeout under the shim's command context (s.commands), which ends with the
+// shim, since a whole checkout outlives an adoption's budget. Such an adoption then fails at its
+// next command, as the daemon, which waits for the budget, has read it, and the next adoption
+// finds the working copy whole. Each task's working copy is warmed for CodeGraph as the issue's is
+// (warmCodegraphOf).
+func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, branch string) (string, error) {
 	if branch == "" {
-		return issue, nil
+		return dir, nil
 	}
-	dir, err := workspace.TaskDir(issue, branch)
-	if err != nil {
-		return "", fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
+	issueKey, part, ok := claim.BranchTask(branch)
+	if !ok {
+		return "", fmt.Errorf("worker-shim: the working copy of %s: %q is no branch of an issue or of a task of one", branch, branch)
 	}
-	if dir == issue {
-		return issue, nil
+	issue := workspace.IssueWorkspace(dir)
+	if strings.ToLower(issueKey) != filepath.Base(issue) {
+		return "", fmt.Errorf("worker-shim: the working copy of %s: branch %s is of issue %s, not of the issue whose working copy is %s", branch, branch, issueKey, issue)
+	}
+	if part == "" {
+		return dir, nil
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
 	}
 	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
-	if _, err := workspace.ProvisionTask(ctx, s.commands, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) }); err != nil {
+	task, err := workspace.ProvisionTask(ctx, s.commands, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	if err != nil {
 		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
 	}
-	s.warmCodegraphOf(dir)
-	return dir, nil
+	s.warmCodegraphOf(task.Dir)
+	return task.Dir, nil
 }

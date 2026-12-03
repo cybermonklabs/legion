@@ -34,4 +34,32 @@ func TestWorkingCopyNamesTheDirectoryOfThePhasesWorker(t *testing.T) {
 			t.Errorf("the working copy line at %s = %q, want %q", tc.at, got, tc.want)
 		}
 	}
+
+	reviewing := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing}
+	for _, tc := range []struct {
+		branch string
+		want   string
+	}{
+		{"", "Working copy: branch legion/LEGION-208, directory /reviews/LEGION-208."},
+		{"legion/LEGION-208", "Working copy: branch legion/LEGION-208, directory /reviews/LEGION-208."},
+		{"legion/LEGION-208.b", "Working copy: branch legion/LEGION-208.b, directory /workspaces/LEGION-208.b."},
+		{"legion/LEGION-208.b.2", "Working copy: branch legion/LEGION-208.b.2, directory /workspaces/LEGION-208.b.2."},
+	} {
+		got, err := taskWorkingCopy(reviewing, tc.branch, dir)
+		if err != nil {
+			t.Fatalf("taskWorkingCopy(%q): %v", tc.branch, err)
+		}
+		if got.String() != tc.want {
+			t.Errorf("taskWorkingCopy in reviewing for %q = %q, want %q", tc.branch, got.String(), tc.want)
+		}
+	}
+
+	engine := stepEngine(nil)
+	engine.cfg.WorkspaceDir = dir
+	const rest = "\nContinue root. Issue: LEGION-208. Phase: reviewing."
+	repo := ghrepo.MustParse("acme/widgets")
+	if got, want := engine.WorkingCopyAtSend("Working copy: branch legion/LEGION-208.b, directory /reviews/LEGION-208.b."+rest, "LEGION-208", repo, claim.RoleReviewer),
+		"Working copy: branch legion/LEGION-208.b, directory /workspaces/LEGION-208.b."+rest; got != want {
+		t.Errorf("WorkingCopyAtSend for a reviewer's task branch = %q, want %q", got, want)
+	}
 }
