@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The architecture importer lists `.dispatch` first at each moved head (and once at an unmoved
+  head whose repository has no stored row yet), reads `.dispatch/ci-checks.yaml` when its blob
+  changes, validates it through the new `internal/dispatch/cichecks` package, and keeps each
+  version in the new `ci_check_maps` table under the source row's lock and row-version guard. A
+  moved head whose `.dispatch` entries did not change still makes one GitHub listing and no blob
+  read. A malformed file stores no row, logs `dispatch: refused the CI checks map` with the
+  repository, commit and reason, keeps the previously stored version, and lets the architecture
+  notes of the same sync import; a process reads and logs a refused file once, and lists the
+  same refused blob again with no read. A stored version logs `dispatch: imported the CI checks map`.
+  A failed GitHub read of the file fails the sync so the next trigger reads that commit again.
+  This repository also gains `.dispatch/ci-checks.yaml` naming GitHub Actions (`app_id: 15368`).
+time: 2026-12-03T08:48:00Z
+custom:
+    Issue: INFRA-7388

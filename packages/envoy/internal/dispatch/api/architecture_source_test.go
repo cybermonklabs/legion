@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,6 +71,7 @@ var fixtureBranches = map[string]bool{"main": true, "release": true}
 type fakeArchitectureRepo struct {
 	commit        string
 	files         map[string]string
+	ciChecks      *string
 	branchMissing bool
 }
 
@@ -153,8 +155,9 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if _, dir, ok := strings.Cut(r.PathValue("ref"), ":"); !ok || dir != architecture.SourceDir {
-			t.Errorf("tree read %q is not the %s subtree", r.PathValue("ref"), architecture.SourceDir)
+		_, dir, ok := strings.Cut(r.PathValue("ref"), ":")
+		if !ok || (dir != ".dispatch" && dir != architecture.SourceDir) {
+			t.Errorf("tree read %q is neither .dispatch nor %s", r.PathValue("ref"), architecture.SourceDir)
 		}
 		repo := f.repo(r)
 		if repo == nil {
@@ -170,15 +173,39 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 		sort.Strings(names)
 		digest := sha256.New()
-		entries := []map[string]any{}
 		for _, name := range names {
 			fmt.Fprintf(digest, "%s\x00%s\x00", name, repo.files[name])
+		}
+		subSHA := "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
+		if dir == ".dispatch" {
+			entries := []map[string]any{
+				{"path": "architecture", "mode": "040000", "type": "tree", "sha": subSHA},
+			}
+			dispatchDigest := sha256.New()
+			fmt.Fprintf(dispatchDigest, "architecture\x00%s\x00", subSHA)
+			if repo.ciChecks != nil {
+				sum := sha256.Sum256([]byte(*repo.ciChecks))
+				blobSHA := "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
+				fmt.Fprintf(dispatchDigest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
+				entries = append(entries, map[string]any{
+					"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": blobSHA, "size": len(*repo.ciChecks),
+				})
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"sha": "dispatch-" + hex.EncodeToString(dispatchDigest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			}); err != nil {
+				t.Errorf("encode .dispatch tree: %v", err)
+			}
+			return
+		}
+		entries := []map[string]any{}
+		for _, name := range names {
 			entries = append(entries, map[string]any{
 				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			"sha": subSHA, "truncated": false, "tree": entries,
 		}); err != nil {
 			t.Errorf("encode tree: %v", err)
 		}
@@ -189,7 +216,20 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		content, ok := repo.files[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
+		blobSHA := r.PathValue("sha")
+		if strings.HasPrefix(blobSHA, "blob-cichecks-") {
+			if repo.ciChecks == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"content": base64.StdEncoding.EncodeToString([]byte(*repo.ciChecks)), "encoding": "base64",
+			}); err != nil {
+				t.Errorf("encode ci-checks blob: %v", err)
+			}
+			return
+		}
+		content, ok := repo.files[strings.TrimPrefix(blobSHA, "blob-")]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return

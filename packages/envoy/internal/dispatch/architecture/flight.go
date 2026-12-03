@@ -11,10 +11,13 @@ package architecture
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -250,65 +253,190 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
+	mapRepo := i.canonicalRepo(source.Repo)
+	lastMapBlob, hasMapRow, err := i.latestCIChecksMapBlob(ctx, mapRepo)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	owner, name, token, importErr := i.resolve(ctx, &source)
 	if importErr != nil {
-		// Each of the four steps of the sync that read GitHub -- resolve here, then Ref, Dir and
-		// DirFiles -- gives up this source's read when it fails, which the running import's
-		// attempt records (githubreads), whatever failed inside it. The client notes only the
-		// answers no caller takes as data; a repository the App is not installed on, a missing
-		// Contents permission, a branch GitHub does not have and a 4xx GitHub answers a read with
-		// are answers it leaves to its caller, so the sync notes them here. ctx carries the values
-		// of the caller that started the flight, so a sync that a route, a command or a push's
-		// import (Importer.Pushed's worker) started notes nothing. The content of the files (a note
-		// over notes.MaxFileSize, notes.Parse, the projection) is no GitHub read: last_error
-		// records it, and the attempt does not.
+		// Each step of the sync that reads GitHub -- resolve here, then Ref, Dir and DirFiles --
+		// gives up this source's read when it fails, which the running import's attempt records
+		// (githubreads), whatever failed inside it. The client notes only the answers no caller
+		// takes as data; a repository the App is not installed on, a missing Contents permission,
+		// a branch GitHub does not have and a 4xx GitHub answers a read with are answers it leaves
+		// to its caller, so the sync notes them here. ctx carries the values of the caller that
+		// started the flight, so a sync that a route, a command or a push's import
+		// (Importer.Pushed's worker) started notes nothing. The content of the files (a note over
+		// notes.MaxFileSize, notes.Parse, the projection) is no GitHub read: last_error records
+		// it, and the attempt does not.
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, nil)
 	}
 	flight.headAt = time.Now()
 	commit, importErr := i.github.Ref(ctx, token, owner, name, source.Branch)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, nil)
 	}
-	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
-		return i.touch(ctx, source, commit)
+	// A source whose repository has no ci_check_maps row yet still lists .dispatch once so the
+	// first sync after deploy stores a row even when the branch head has not moved. A file this
+	// process refused at this very head stores no row, and that one listing was its read.
+	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit &&
+		(hasMapRow || i.refusedMapAt(mapRepo, commit)) {
+		return i.touch(ctx, source, commit, nil)
 	}
-	listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
+	dispatchListing, importErr := i.github.Dir(ctx, token, owner, name, commit, dispatchDir, isDispatchEntry)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, nil)
 	}
-	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == listing.SHA {
-		return i.touch(ctx, source, commit)
-	}
-	files, importErr := i.github.DirFiles(ctx, token, owner, name, listing)
-	if importErr != nil {
-		// The client refuses the source's content at two bounds before any blob read, by the
-		// listing: a set over notes.MaxFiles or notes.MaxSetSize is notes.ErrSetTooLarge
-		// (notes.CheckSet), and a note over notes.MaxFileSize is notes.ErrFileTooLarge
-		// (notes.CheckSize), which a blob's decoded size after the read GitHub answered can be too.
-		// Each is the source's content and no failure of GitHub's, so the attempt does not note it,
-		// and the source records it (failed), as the results route reads the same two bounds
-		// (specresults.Reads.FilesAt).
-		if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
-			githubreads.NoteFailure(ctx, importErr)
+	var archEntry, mapEntry *githubapp.DirFile
+	for idx := range dispatchListing.Files {
+		entry := &dispatchListing.Files[idx]
+		switch entry.Name {
+		case archSubdirName:
+			archEntry = entry
+		case cichecks.FileName:
+			mapEntry = entry
 		}
-		return i.failed(ctx, parent, source, importErr)
+	}
+	archTreeSHA := ""
+	if archEntry != nil {
+		archTreeSHA = archEntry.SHA
+	}
+	mapWrite, importErr := i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry, lastMapBlob, hasMapRow)
+	if importErr != nil {
+		githubreads.NoteFailure(ctx, importErr)
+		return i.failed(ctx, parent, source, importErr, nil)
+	}
+	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
+		return i.touch(ctx, source, commit, mapWrite)
+	}
+	var files map[string][]byte
+	treeSHA := ""
+	if archEntry != nil {
+		listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
+		if importErr != nil {
+			githubreads.NoteFailure(ctx, importErr)
+			return i.failed(ctx, parent, source, importErr, mapWrite)
+		}
+		treeSHA = listing.SHA
+		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
+		if importErr != nil {
+			// The client refuses the source's content at two bounds before any blob read, by the
+			// listing: a set over notes.MaxFiles or notes.MaxSetSize is notes.ErrSetTooLarge
+			// (notes.CheckSet), and a note over notes.MaxFileSize is notes.ErrFileTooLarge
+			// (notes.CheckSize), which a blob's decoded size after the read GitHub answered can be
+			// too. Each is the source's content and no failure of GitHub's, so the attempt does
+			// not note it, and the source records it (failed), as the results route reads the same
+			// two bounds (specresults.Reads.FilesAt).
+			if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
+				githubreads.NoteFailure(ctx, importErr)
+			}
+			return i.failed(ctx, parent, source, importErr, mapWrite)
+		}
+	} else {
+		files = map[string][]byte{}
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, mapWrite)
 	}
-	updated, importErr := i.project(ctx, source, commit, listing.SHA, files, parsed)
+	updated, importErr := i.project(ctx, source, commit, treeSHA, files, parsed, mapWrite)
 	// A projection PostgreSQL refused, or one whose ids another source of the project holds, is
 	// recorded like any other import failure. A source that moved or was deleted while the sync
 	// ran has nothing to record it on, and one another sync recorded first is retried.
 	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
 		!errors.Is(importErr, errSuperseded) {
-		return i.failed(ctx, parent, source, importErr)
+		return i.failed(ctx, parent, source, importErr, mapWrite)
 	}
 	return updated, importErr
+}
+
+// readCIChecksMap reads and validates .dispatch/ci-checks.yaml when its blob id differs from the
+// repository's newest stored row (or when no row exists yet). A commit holding no file returns an
+// empty map write with blob_sha "" once, when the newest stored row is not already "". A file that
+// violates cichecks's rules (including exceeding notes.MaxFileSize) is logged and skipped so the
+// rest of the sync proceeds, and the blob this process refused last for the repository is skipped
+// again with no read and no log (Importer.refusedMaps). A failed GitHub blob read is returned as
+// an error to fail the sync.
+func (i *Importer) readCIChecksMap(
+	ctx context.Context,
+	token, owner, name, mapRepo, commit string,
+	mapEntry *githubapp.DirFile,
+	lastMapBlob string,
+	hasMapRow bool,
+) (*ciChecksMapWrite, error) {
+	if mapEntry == nil {
+		if hasMapRow && lastMapBlob == "" {
+			return nil, nil
+		}
+		return &ciChecksMapWrite{
+			repo:      mapRepo,
+			commitSHA: commit,
+			blobSHA:   "",
+			parsed:    cichecks.Map{Apps: map[string]int64{}, Checks: map[string][]string{}},
+		}, nil
+	}
+	if hasMapRow && lastMapBlob == mapEntry.SHA {
+		return nil, nil
+	}
+	if i.refusedMapBlob(mapRepo, mapEntry.SHA) {
+		i.refuseMap(mapRepo, commit, mapEntry.SHA)
+		return nil, nil
+	}
+	if err := notes.CheckSize(cichecks.Path, mapEntry.Size); err != nil {
+		return nil, i.refusedMap(mapRepo, commit, mapEntry.SHA, err)
+	}
+	blobs, err := i.github.DirFiles(ctx, token, owner, name, githubapp.Dir{Files: []githubapp.DirFile{*mapEntry}})
+	if err != nil {
+		if errors.Is(err, notes.ErrFileTooLarge) {
+			return nil, i.refusedMap(mapRepo, commit, mapEntry.SHA, err)
+		}
+		return nil, err
+	}
+	parsed, err := cichecks.Parse(blobs[cichecks.FileName])
+	if err != nil {
+		return nil, i.refusedMap(mapRepo, commit, mapEntry.SHA, err)
+	}
+	return &ciChecksMapWrite{
+		repo:      mapRepo,
+		commitSHA: commit,
+		blobSHA:   mapEntry.SHA,
+		parsed:    parsed,
+	}, nil
+}
+
+// refusedCIChecksMap is the blob of a repository's .dispatch/ci-checks.yaml this process refused
+// last, and the newest commit it listed that blob at (Importer.refusedMaps).
+type refusedCIChecksMap struct {
+	commit, blob string
+}
+
+// refusedMap logs the refusal of blob, the file at commit of mapRepo, for reason, keeps it in
+// Importer.refusedMaps, and answers nil: a refused file fails no sync.
+func (i *Importer) refusedMap(mapRepo, commit, blob string, reason error) error {
+	slog.Warn(ciChecksRefusedMessage, "repo", mapRepo, "commit", commit, "reason", reason.Error())
+	i.refuseMap(mapRepo, commit, blob)
+	return nil
+}
+
+// refuseMap keeps blob as the refused file of mapRepo, listed at commit.
+func (i *Importer) refuseMap(mapRepo, commit, blob string) {
+	i.refusedMaps.Store(mapRepo, refusedCIChecksMap{commit: commit, blob: blob})
+}
+
+// refusedMapBlob answers whether blob is the file of mapRepo this process refused last.
+func (i *Importer) refusedMapBlob(mapRepo, blob string) bool {
+	held, ok := i.refusedMaps.Load(mapRepo)
+	return ok && held.(refusedCIChecksMap).blob == blob
+}
+
+// refusedMapAt answers whether this process refused the file of mapRepo it listed at commit.
+func (i *Importer) refusedMapAt(mapRepo, commit string) bool {
+	held, ok := i.refusedMaps.Load(mapRepo)
+	return ok && held.(refusedCIChecksMap).commit == commit
 }
 
 // failed records importErr on the source row and hands both back: the Sync
@@ -321,12 +449,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 // still listening does not come into it: a flight has no single caller, and
 // nobody being there was never a reason to lose the fact that GitHub timed
 // out.
-func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error) (model.ArchitectureSource, error) {
+func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	recordCtx := ctx
 	if ctx.Err() != nil {
 		recordCtx = parent
 	}
-	updated, err := i.recordFailure(recordCtx, source, importErr)
+	updated, err := i.recordFailure(recordCtx, source, importErr, mapWrite)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
